@@ -246,6 +246,10 @@ def build(state: Any) -> dict:
         ),
         "calibration": calibration(state),
         "canopy_tooling": canopy_tooling(state),
+        # Where the run lives on canopy-web: the agent project that owns findings
+        # nobody else does (scripts.ddd.owner_routing's digest task).
+        "store": {k: (getattr(state, "store", None) or {}).get(k) for k in ("agent", "project")}
+        if isinstance(getattr(state, "store", None), dict) else None,
         "routing": None,
     }
 

@@ -36,8 +36,9 @@ run is local-only and says so.
 
 Local-only mode
 ---------------
-``CANOPY_DDD_STORE=local``, no canopy-web token, or a DDD dir outside a repo ->
-local-only, announced once per process on stderr. Tests are local-only unless
+``CANOPY_DDD_STORE=local``, no canopy-web token, or a DDD dir outside a repo whose
+config names no ``loop.product_repo`` -> local-only, announced once per process on
+stderr. Tests are local-only unless
 ``CANOPY_DDD_STORE=web``.
 """
 from __future__ import annotations
@@ -122,11 +123,26 @@ def agent_hint() -> str:
 
 def repo_slug(ddd_dir: Path) -> str | None:
     """The target repo's name (main checkout, never a worktree's) — the tag an
-    agent project carries for the repo it touches."""
+    agent project carries for the repo it touches.
+
+    A DDD dir outside any checkout (reviewing a deployed product, a run started
+    from ``~/.canopy/ddd/<name>``) takes the name from ``loop.product_repo``
+    (``owner/name`` → ``name``): the repo the product lives in, even when this
+    runner has no clone of it. With neither, there is no tag and the run stays
+    local-only."""
     from scripts.ddd.runstate import _enclosing_repo, _repo_identity
 
     root = _enclosing_repo(Path(ddd_dir).resolve())
-    return _repo_identity(root) if root is not None else None
+    if root is not None:
+        return _repo_identity(root)
+    try:
+        from scripts.ddd import loop_config
+
+        configured = str(loop_config.load(ddd_dir).loop.product_repo or "").strip()
+    except Exception:  # noqa: BLE001 — a config that cannot load leaves the run local-only
+        configured = ""
+    name = configured.rsplit("/", 1)[-1] if "/" in configured else ""
+    return name or None
 
 
 def _token() -> str | None:
@@ -147,7 +163,8 @@ def mode(ddd_dir: Path) -> tuple[str, str]:
         return "local", "under pytest (set CANOPY_DDD_STORE=web to exercise the store)"
     repo = repo_slug(ddd_dir)
     if not repo:
-        return "local", f"{ddd_dir} is not inside a repo"
+        return "local", (f"{ddd_dir} is not inside a repo and its config sets no loop.product_repo "
+                         "(owner/name of the product's repo) to file the run under")
     if not _token():
         return "local", "no canopy-web token (CANOPY_WEB_PAT or the workbench token)"
     return "web", repo

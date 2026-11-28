@@ -93,8 +93,9 @@ def test_an_owner_without_a_repo_is_listed_never_guessed():
                               cfg=_cfg(fixed_surfaces=[surface]), client=gh)
     assert out["results"] == [] and not gh.comments and not gh.created
     whys = {u["finding_id"]: u["why"] for u in out["unrouted"]}
-    assert "add `repo:`" in whys["s1.visual_polish.1"]
-    assert "no owner recorded" in whys["s3.trust.1"]
+    # With no product repo and no agent project either, they are listed, not guessed.
+    assert "loop.product_repo" in whys["s1.visual_polish.1"] and "`repo:`" in whys["s1.visual_polish.1"]
+    assert "loop.product_repo" in whys["s3.trust.1"]
 
 
 def test_product_clarity_goes_to_the_product_repo_as_documentation():

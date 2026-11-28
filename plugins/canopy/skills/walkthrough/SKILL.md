@@ -1060,6 +1060,12 @@ unstable structural positions — those targets silently break the day someone
 reorders a list, and the failure mode is "this action was skipped" buried in
 the run report, not a loud failure.
 
+**Targets inside an iframe.** When a page has content frames (a canopy
+workspace-app page renders its bundle in an iframe; canopy-web's chat widget is
+skipped), every target is searched for in the page and in each frame, polling
+until the action's timeout. Write the target as the frame's content shows it; there
+is no frame prefix. A page with no frames resolves exactly as before.
+
 **`must_succeed: true` for critical actions.** Default behavior: a failed
 action prints a warning and the recording continues — one bad step never
 aborts the render. This is right for the common case, but it hides cascade

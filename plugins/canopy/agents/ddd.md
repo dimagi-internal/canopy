@@ -216,6 +216,21 @@ enforced by `tests/ddd/test_gates.py`:
 | `concept_change` | **`defer`** | Never block. The review stays posted and resolvable; the run terminates and reports what it could not decide. Nothing is published, so deferring costs nothing. |
 | `external_release` | **`hold`** | Never publish to external humans without an approval. The asymmetry is deliberate: holding is the safe direction here, deferring is the safe direction there. |
 
+**Posting a gate — one command.** Every `concept_change` / `external_release` review
+other than the narrative gate (`narrative post`) and the findings review
+(`findings_review post`) goes through `scripts.ddd.gate`. It builds the request from
+the gap walk's decision gaps, from redesign/options findings, or from a decisions
+file (three at most, recommended answer pre-selected), posts it, and resolves it under
+the policy above. Never hand-build `Decision`/`ReviewRequest` objects:
+
+```bash
+(cd "$DDD_REPO" && uv run python -m scripts.ddd.gate post --run-id <run_id> --gate concept_change \
+    --from-gaps <run_dir>/gaps.json --narrative <slug>)          # or --from-findings F / --decisions F
+```
+
+It prints the review id and URL, the decision and `resolved_by`; `--dry-run` shows the
+request without posting.
+
 **A turn raised from a storyboard feedback-round task** (its next action says `Run ddd-feedback-round …`) does not poll a review. Run the `ddd-feedback-round` skill; it is the human input for this iteration.
 
 Resolve every gate through it rather than calling `review.await_resolution`
@@ -486,6 +501,10 @@ bootstrap pattern exactly.
      - `{"store": "local"}` → no canopy-web (no token / `CANOPY_DDD_STORE=local`):
        `new_run` mints locally and every save warns the run is invisible to other
        runners. Say so in the digest.
+     - **Reviewing a product you have no checkout of** (a deployed app, a DDD dir
+       under `~/.canopy/ddd/<name>`): set `loop.product_repo: <owner>/<name>` in that
+       dir's `config.yaml` before step 5. The run files under that repo's projects
+       like any other, instead of falling back to local-only.
 
      The run is then a run document on that project
      (`/api/agent-runs/<run_id>/`): canopy-web minted its id, every
@@ -807,7 +826,7 @@ re-walks after build batches run the gap walk only:
 |--------|------|
 | `render` | proceed to Step 7. |
 | `build` | implement every `build` gap as ONE batch in the target repo (parallel fixers fine; one PR, one deploy), `judge_gate set-fix-sha <run_id> <merge-sha>`, re-walk. Never render first — on a v1 product a judge round would spend ~600k tokens re-discovering that the feature is missing. |
-| `decide` | `concept_change` gate with the `decision` gaps (or `redraft` the narrative). |
+| `decide` | `concept_change` gate with the `decision` gaps (`gate post --from-gaps`, below), or `redraft` the narrative. |
 
 A review-only run (`--review-only` / `loop.review_only`) never gets `build` or `decide`:
 `check` answers `render`, says what it would have been (`blocked_action`) and writes
@@ -1602,7 +1621,10 @@ After every complete iteration:
      `issue` → this run's evidence is commented there; else (entry has `repo:`)
      an open issue carrying `<!-- ddd-finding:<narrative>/<finding_id> -->` is
      commented, or one is opened (≤ `loop.max_new_issues`, default 3, per run);
-     an owner with no repo is listed in the summary only;
+     findings with no owner, or an owner with no repo, go together as ONE digest:
+     an issue in the product repo (`loop.product_repo`, else the target repo's
+     origin), else a board task on the run's agent project on canopy-web, else
+     listed in the summary only;
    - findings a judge tagged `product_clarity` → a `documentation` issue in the
      product repo (`loop.product_repo`, else the target repo's origin) asking
      for the product doc / UI copy to make it unambiguous — a product lesson
