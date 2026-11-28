@@ -72,7 +72,7 @@ def latest_walk_dir(transcript: str, cwd: str) -> Path | None:
     """--out of the most recent Bash call that ran the walker (not --check-findings)."""
     found = None
     try:
-        with open(transcript, errors="replace") as fh:
+        with open(transcript, encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 if not any(m in line for m in WALKER_MARKERS):
                     continue
@@ -129,10 +129,10 @@ def over_cap(session_id: str) -> bool:
     try:
         STATE_DIR.mkdir(parents=True, exist_ok=True)
         f = STATE_DIR / f"{re.sub(r'[^A-Za-z0-9_-]', '_', session_id)}.n"
-        n = int(f.read_text()) if f.exists() else 0
+        n = int(f.read_text(encoding="utf-8")) if f.exists() else 0
         if n >= MAX_DENIALS:
             return True
-        f.write_text(str(n + 1))
+        f.write_text(str(n + 1), encoding="utf-8")
         return False
     except Exception:
         return True

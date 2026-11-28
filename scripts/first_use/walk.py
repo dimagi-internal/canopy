@@ -19,12 +19,12 @@ Things here are easy to get silently wrong by hand, which is why they are code:
    a 3,900px document with a ranked chart box and a 30,000px table box below the fold).
    We capture the document a viewport at a time, then bring each inner box into view
    and capture it a viewport at a time. Scrolling a box that is off screen photographs
-   the top of the page over and over (2026-11-08: 25 identical shots of the CEA page).
+   the top of the page over and over: one viewport, photographed again and again.
 2. **The dangerous-first-click list.** Which controls commit or destroy something is
    read off the DOM for every identity, so "the member sees Submit — approve & build
    where the guest sees Send suggestions" is a diff, not a recollection.
 3. **Who the walk actually ran as.** A member walk whose token the site does not honour
-   is a guest walk wearing a member's name (2026-10-08, ace Spark decisions tab). The
+   is a guest walk wearing a member's name. The
    summary says ``MEMBER WALK RAN AS GUEST`` instead of letting it pass as evidence.
 4. **One bad URL must not cost the batch.** Pages that poll forever never reach
    networkidle; every URL is walked in isolation and failures are listed, not fatal.
@@ -64,7 +64,7 @@ def caller_slug() -> tuple[str | None, str | None]:
         pj = d / ".claude-plugin" / "plugin.json"
         if pj.is_file():
             try:
-                name = str(json.loads(pj.read_text()).get("name", "")).strip().lower()
+                name = str(json.loads(pj.read_text(encoding="utf-8")).get("name", "")).strip().lower()
             except (OSError, ValueError):
                 return None, None
             return (name, f"{pj}") if SLUG_RE.match(name) else (None, None)
@@ -159,7 +159,7 @@ def env_value(var: str) -> str:
     files = ([pathlib.Path.home() / f".{slug}" / ".env"] if slug else []) + [pathlib.Path(".env")]
     for f in files:
         try:
-            for line in f.read_text().splitlines():
+            for line in f.read_text(encoding="utf-8").splitlines():
                 if line.strip().startswith(f"{var}="):
                     v = line.partition("=")[2].strip().strip('"').strip("'")
                     if v:
@@ -357,7 +357,7 @@ async def walk_one(ctx, url: str, tag: str, who: str, w: int, out: pathlib.Path,
                     url=url, status=None, controls=[], risky=[], risky_all=[], text="", headings=[], h1=None)
     finally:
         await page.close()
-    (out / f"{tag}.json").write_text(json.dumps(info, indent=1))
+    (out / f"{tag}.json").write_text(json.dumps(info, indent=1), encoding="utf-8")
     return info
 
 
@@ -594,7 +594,7 @@ def check_findings(path: pathlib.Path) -> list[str]:
         return [f"{f} does not exist — run the walk first (it writes findings.md)"]
     problems: list[str] = []
     tag = ""
-    for n, line in enumerate(f.read_text().splitlines(), 1):
+    for n, line in enumerate(f.read_text(encoding="utf-8").splitlines(), 1):
         if line.startswith("## "):
             tag = line[3:].split(" — ")[0]
         elif line.startswith("|") and re.search(rf"\|\s*{PLACEHOLDER}\s*(?=\|)", line):
@@ -618,7 +618,7 @@ def ddd_findings(path: pathlib.Path) -> list[dict]:
     f = path / "findings.md" if path.is_dir() else path
     out: dict[str, dict] = {}
     tags = ""
-    for line in f.read_text().splitlines():
+    for line in f.read_text(encoding="utf-8").splitlines():
         if line.startswith("## "):
             tags = line[3:].split(" — ")[0]
             continue
@@ -670,7 +670,7 @@ def main() -> int:
             print("first-use-review: findings.md is incomplete — finish the cold read first.", file=sys.stderr)
             return 1
         found = ddd_findings(walk_dir)
-        dest.write_text(json.dumps({"findings": found}, indent=1))
+        dest.write_text(json.dumps({"findings": found}, indent=1), encoding="utf-8")
         print(f"{len(found)} first-use finding(s) -> {dest}")
         return 0
 
@@ -695,8 +695,8 @@ def main() -> int:
     out = pathlib.Path(a.out)
     rows = asyncio.run(walk(a.urls, identities, [int(x) for x in a.widths.split(",")], out, a.max_shots))
     md = summary(rows, warns)
-    (out / "summary.md").write_text(md)
-    (out / "findings.md").write_text(findings_template(rows))
+    (out / "summary.md").write_text(md, encoding="utf-8")
+    (out / "findings.md").write_text(findings_template(rows), encoding="utf-8")
     print(md)
     print(f"\nfindings.md written to {out}/ — fill it before opening code.")
     return 1 if any(r.get("error") for r in rows) else 0
