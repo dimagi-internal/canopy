@@ -738,6 +738,21 @@ dispatch over all scenes, as the persona doing the job. Outputs
 objective) + advisory `verdict-product.yaml`. Skip it on incremental passes:
 its last findings stay in the run dir and are re-judged at the next checkpoint.
 
+**3e. Entry-URL lens (first look)** — on the same passes as 3d, when
+`.canopy/ddd/config.yaml` lists `product.entry_urls`: run `canopy:first-use-review`
+in report mode on those URLs, with the why-brief's persona as the audience. Every
+scene judge sees the product through the script; this lens sees the pages people
+actually open, unscripted, as a guest and on a phone. Walk into
+`<run_dir>/first_use/`, fill its `findings.md` (the skill's step 3), then convert:
+
+```bash
+(cd "$CANOPY_ROOT" && uv run python -m scripts.first_use.walk --ddd-findings "<run_dir>/first_use" "<run_dir>/first_use_findings.json")
+```
+
+`assemble` loads `first_use_findings.json` as `source: first_use`, a product
+source: S1/S2 → `high` and S3 → `medium` block in the product objective, S4 →
+`low` rides the polish pass. No `entry_urls` → skip it.
+
 **3b. User-artifact judge** — invoke `canopy:visual-judge` (via Skill tool)
 over the rendered screenshots + page text, with `audience="feature user"`.
 
