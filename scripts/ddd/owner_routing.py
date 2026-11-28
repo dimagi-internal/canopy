@@ -15,7 +15,11 @@ a. **Out-of-scope floor findings with an owner** (``loop.fixed_surfaces`` entry
      this finding's marker ``<!-- ddd-finding:<narrative>/<finding_id> -->`` →
      comment on it;
    * else open one there (capped per run, :data:`DEFAULT_MAX_NEW`).
-   An owner with no repo is listed in the summary only — never guessed.
+   Findings with NO owner, or an owner with no repo, are not guessed at one by
+   one: they go together as ONE digest, to the product repo (``loop.product_repo``,
+   else the target repo's origin) as an issue, else to the run's agent project on
+   canopy-web as a board task (no GitHub repo needed: a deployed app, a workspace
+   app). With neither they are listed in the summary only.
 b. **Product-clarity findings** (a judge tagged ``product_clarity``) → an issue
    in the PRODUCT repo (``loop.product_repo``, else the target repo's GitHub
    origin), labelled ``documentation``, asking for the doc or UI copy to make it
@@ -249,10 +253,10 @@ def plan(summary: dict, *, cfg: Any = None, repo_root: str | Path | None = None,
     narrative = summary.get("narrative_slug")
     intents: list[dict] = []
     unrouted: list[dict] = []
+    orphans: list[dict] = []
     for row in summary.get("out_of_scope") or []:
         if not (row.get("owner") or row.get("issue") or row.get("surface")):
-            unrouted.append({"kind": "out_of_scope", "finding_id": row.get("finding_id"),
-                             "why": "no owner recorded — configure loop.fixed_surfaces with owner + repo"})
+            orphans.append(row)
             continue
         repo = owner_repo(row, surfaces)
         ref = issue_ref(row, repo)
@@ -264,9 +268,16 @@ def plan(summary: dict, *, cfg: Any = None, repo_root: str | Path | None = None,
             intents.append({"kind": "out_of_scope", "row": row, "key": key, "repo": repo,
                             "issue": None, "action": "comment_or_open"})
         else:
-            unrouted.append({"kind": "out_of_scope", "finding_id": row.get("finding_id"), "owner": row.get("owner"),
-                             "why": f"owner {row.get('owner') or row.get('surface')!r} has no repo — add `repo:` "
-                                    "to its loop.fixed_surfaces entry"})
+            orphans.append(row)
+    if orphans:
+        digest = digest_intent(summary, orphans, cfg=cfg, repo_root=repo_root, _git=_git)
+        if digest:
+            intents.append(digest)
+        else:
+            unrouted += [{"kind": "out_of_scope", "finding_id": r.get("finding_id"), "owner": r.get("owner"),
+                          "why": "no owner repo, no loop.product_repo and no agent project — set "
+                                 "loop.product_repo (owner/repo) or an owner `repo:` in loop.fixed_surfaces"}
+                         for r in orphans]
     clarity = summary.get("product_clarity") or []
     prepo = product_repo(cfg, repo_root, _git=_git) if clarity else None
     for row in clarity:
@@ -280,6 +291,52 @@ def plan(summary: dict, *, cfg: Any = None, repo_root: str | Path | None = None,
     return intents, unrouted
 
 
+def digest_intent(summary: dict, rows: list[dict], *, cfg: Any = None,
+                  repo_root: str | Path | None = None, _git=None) -> dict | None:
+    """ONE filing for every finding with no owner of its own: an issue in the product
+    repo, else a board task on the run's agent project, else ``None``."""
+    key = marker_key(summary.get("narrative_slug"), "unowned")
+    base = {"kind": "digest", "row": {"finding_id": "unowned", "rows": rows}, "key": key, "issue": None}
+    prepo = product_repo(cfg, repo_root, _git=_git)
+    if prepo:
+        return {**base, "repo": prepo, "action": "comment_or_open"}
+    store = summary.get("store") or {}
+    if store.get("agent") and store.get("project"):
+        return {**base, "repo": None, "agent": store["agent"], "project": store["project"], "action": "task"}
+    return None
+
+
+def _digest_body(summary: dict, rows: list[dict], link: str, key: str) -> str:
+    ending = summary.get("ending") or {}
+    lines = [
+        f"DDD run `{summary.get('run_id')}` (narrative `{summary.get('narrative_slug')}`) found "
+        f"{len(rows)} product finding(s) it could not fix and nobody else owns. They are the product's:",
+        "",
+    ]
+    for r in rows:
+        scene = r.get("scene") if r.get("scene") is not None else "?"
+        lines.append(f"- scene {scene}, `{r.get('dimension')}`: {r.get('fix') or '(no recommendation)'}"
+                     + (f" — {r['reason']}" if r.get("reason") else ""))
+    lines += ["", f"Run ended `{ending.get('action')}` ({ending.get('terminal_status')}). Run: {link}", "",
+              marker(key) + f" <!-- ddd-run:{summary.get('run_id')} -->"]
+    return "\n".join(lines) + "\n"
+
+
+def post_task(agent: str, project: str, title: str, notes: str, key: str) -> str:
+    """A board task on the run's agent project (canopy-web); returns its reference."""
+    from scripts.ddd import run_store
+
+    status, body = run_store._call("POST", f"/api/agents/{agent}/tasks/", [
+        {"title": title[:300], "notes": notes, "project": project, "status": "todo",
+         "idempotency_key": f"{agent}:{key}"[:128]},
+    ])
+    if status >= 300:
+        raise RuntimeError(f"task create returned HTTP {status}: {str(body)[:200]}")
+    rows = body if isinstance(body, list) else (body or {}).get("results") or [body]
+    ref = (rows[0] or {}).get("ext_id") if rows and isinstance(rows[0], dict) else None
+    return f"{agent}/{ref}" if ref else f"{agent} task"
+
+
 def route(
     summary: dict,
     *,
@@ -288,6 +345,7 @@ def route(
     repo_root: str | Path | None = None,
     prior: dict | None = None,
     max_new: int | None = None,
+    task_client: Any = None,
     _git=None,
 ) -> dict:
     """File (or record the intent to file) every owned finding; never raises."""
@@ -296,6 +354,7 @@ def route(
     cap = int(max_new if max_new is not None else (DEFAULT_MAX_NEW if configured is None else configured))
     intents, unrouted = plan(summary, cfg=cfg, repo_root=repo_root, _git=_git)
     mode, why = _mode(client)
+    task_mode, task_why = mode, why  # a board task needs canopy-web, not gh
     if mode == "live":
         client = client or GhClient()
         try:
@@ -318,7 +377,23 @@ def route(
         if it["key"] in done:
             results.append({**done[it["key"]], "why": "already filed for this run"})
             continue
-        body = (_clarity_body if it["kind"] == "product_clarity" else _evidence)(summary, row, link, it["key"])
+        if it["kind"] == "digest":
+            body = _digest_body(summary, row["rows"], link, it["key"])
+            title = f"DDD {summary.get('narrative_slug')}: {len(row['rows'])} finding(s) this run could not fix"
+        else:
+            body = (_clarity_body if it["kind"] == "product_clarity" else _evidence)(summary, row, link, it["key"])
+            title = _title(it["kind"], summary, row)
+        if it["action"] == "task":
+            base = {**base, "agent": it["agent"], "project": it["project"]}
+            if task_mode != "live":
+                results.append({**base, "status": "intended", "action": "task", "why": task_why})
+                continue
+            try:
+                ref = (task_client or post_task)(it["agent"], it["project"], title, body, it["key"])
+                results.append({**base, "status": "opened", "url": ref})
+            except Exception as exc:  # noqa: BLE001
+                results.append({**base, "status": "error", "why": " ".join(str(exc).split())[:300]})
+            continue
         if mode != "live":
             results.append({**base, "status": "intended", "action": it["action"], "why": why})
             continue
@@ -338,7 +413,7 @@ def route(
                                 "why": f"new-issue cap of {cap} per run reached"})
                 continue
             labels = [CLARITY_LABEL] if it["kind"] == "product_clarity" else []
-            url = client.create(it["repo"], _title(it["kind"], summary, row), body, labels)
+            url = client.create(it["repo"], title, body, labels)
             opened += 1
             results.append({**base, "status": "opened", "url": url})
         except Exception as exc:  # noqa: BLE001 — one failed filing never stops the rest

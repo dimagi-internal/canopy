@@ -47,7 +47,8 @@ existing spec records the same.
 
 from __future__ import annotations
 
-from typing import NamedTuple
+import time
+from typing import Any, NamedTuple
 
 from playwright.sync_api import Locator, Page
 
@@ -258,8 +259,53 @@ def _resolve_via_text(page: Page, value: str, *, timeout_ms: int) -> Locator | N
     return None
 
 
+#: canopy-web's chat widget mounts on every page as an iframe: never a target.
+WIDGET_FRAME_MARKERS = ("/embed/chat",)
+#: Per-scope budget for one polling round when a page has content frames.
+FRAME_ROUND_MS = 400
+
+
+def content_frames(page: Any) -> list[Any]:
+    """The page's child frames a target can live in: not the top document, not blank,
+    not the chat widget. A workspace-app page is a shell around one of these."""
+    main = getattr(page, "main_frame", None)
+    out = []
+    for fr in list(getattr(page, "frames", None) or []):
+        url = getattr(fr, "url", "") or ""
+        if fr is main or not url or url == "about:blank" or any(m in url for m in WIDGET_FRAME_MARKERS):
+            continue
+        out.append(fr)
+    return out
+
+
 def resolve_target(page: Page, target: str, *, timeout_ms: int = 6000) -> ResolvedTarget | None:
-    """Resolve a ``target`` string to a Playwright ``Locator`` + cursor coordinate.
+    """Resolve ``target`` on the page or inside one of its content frames.
+
+    A page with no content frames resolves exactly as :func:`_resolve_in` does on
+    the page. A page that has some (a canopy workspace-app page renders its bundle
+    in an iframe) is searched in rounds, top document first and then each frame,
+    each with a short budget, until ``timeout_ms`` runs out, so a target inside the
+    frame is found without first spending the whole budget on the shell. The
+    locator's box is relative to the main viewport, so the cursor lands right.
+    """
+    if not target:
+        return None
+    frames = content_frames(page)
+    if not frames:
+        return _resolve_in(page, target, timeout_ms=timeout_ms)
+    deadline = time.monotonic() + timeout_ms / 1000.0
+    while True:
+        for scope in (page, *content_frames(page)):
+            found = _resolve_in(scope, target, timeout_ms=FRAME_ROUND_MS)
+            if found is not None:
+                return found
+        if time.monotonic() >= deadline:
+            return None
+
+
+def _resolve_in(page: Page, target: str, *, timeout_ms: int = 6000) -> ResolvedTarget | None:
+    """Resolve a ``target`` string to a Playwright ``Locator`` + cursor coordinate,
+    in one scope (the page, or one frame: both carry ``locator`` / ``get_by_*``).
 
     Routing:
       - Explicit ``css:|testid:|aria:|role:|text:`` — the matching
