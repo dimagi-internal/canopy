@@ -20,8 +20,9 @@ CANOPY_ROOT="$(bash "$_CANOPY_PLUGIN/scripts/canopy-runtime.sh")" || { echo "ERR
 ```
 
 `$WALK` is an **absolute** path to a fresh directory in your scratchpad (the command runs
-from the runtime root, so a relative path lands there). If Playwright reports a missing browser,
-run `(cd "$CANOPY_ROOT" && uv run --extra browser playwright install chromium)` once and walk again.
+from the runtime root, so a relative path lands there). On a runner whose Playwright browser
+is missing (a fresh box, or right after canopy updated Playwright) the walker installs Chromium once
+and carries on.
 Never write your own Playwright script instead: it will miss inner scrollers and iframes.
 
 ## Why this exists
