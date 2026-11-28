@@ -90,7 +90,7 @@ PRODUCT_DIMENSIONS = frozenset(
 )
 
 #: Sources whose findings are product findings whatever their dimension says.
-PRODUCT_SOURCES = frozenset({"product_lens", "product_lint"})
+PRODUCT_SOURCES = frozenset({"product_lens", "product_lint", "first_use"})
 
 #: Product-lint dimensions that block in EVERY objective, ``demo`` included
 #: (a ``demo`` run would otherwise leave "added 1 explanatory line to scene 6"

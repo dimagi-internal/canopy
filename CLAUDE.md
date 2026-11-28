@@ -15,7 +15,7 @@ checks size and history.
 - `plugins/canopy/` — the plugin: `skills/`, `commands/`, `agents/`, `hooks/`, `mcp/`, and `agent-core/` (fleet process docs and shared rail bodies every agent reads at runtime).
 - `plugins/canopy-web/` — a slim plugin that is only canopy-web's HTTP MCP server with browser sign-in; versions on its own.
 - `packages/canopy_agent_factory/` — the published, zero-dependency agent factory; edit templates in `canopy_agent_factory/_factory.py`.
-- `scripts/` (`ddd/`, `narrative/`, `walkthrough/`) ships in the plugin runtime; `video-engine/` (Remotion) does not.
+- `scripts/` (`ddd/`, `first_use/`, `narrative/`, `walkthrough/`) ships in the plugin runtime; `video-engine/` (Remotion) does not.
 - `hooks/` — repo-local Claude Code guards (`.claude/settings.json`).
 
 ## Test

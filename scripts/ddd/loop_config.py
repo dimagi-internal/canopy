@@ -94,6 +94,7 @@ module reads the two blocks the v1/backlog loop adds::
       presentation_floor: 2   # a presentation cell below this still blocks (broken, not unpolished)
       block_severities: [high, medium]  # product findings at these severities block
       polish_pass: true       # one batch of the deferred polish findings before stop_done
+      entry_urls: []          # pages people open cold (first-use-review walks them every full pass)
       lint:                   # scripts.ddd.product_lint — deterministic, every render
         max_words_per_screen: 800
         max_long_lines_per_screen: 3   # a "long line" = >= long_line_words words of UI text
@@ -341,6 +342,7 @@ class ProductConfig:
     block_severities: tuple[str, ...] = ("high", "medium")
     polish_pass: bool = True
     lint: LintConfig = field(default_factory=LintConfig)
+    entry_urls: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -537,6 +539,8 @@ def _parse_product(raw: Any) -> ProductConfig:
         block_severities=sev,
         polish_pass=raw.get("polish_pass") is not False,
         lint=lint,
+        entry_urls=tuple(str(u).strip() for u in (raw.get("entry_urls") or [])
+                         if isinstance(u, str) and u.strip().startswith(("http://", "https://"))),
     )
 
 

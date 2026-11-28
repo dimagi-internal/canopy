@@ -68,12 +68,15 @@ def _user_findings(run_dir: Path) -> list[dict]:
     return out
 
 
-#: Findings files written by the product objective's two lenses: the LLM product
-#: review (skills/ddd-product-review) and the deterministic product lint
-#: (scripts.ddd.product_lint). Each finding is stamped with its ``source``.
+#: Findings files written by the product objective's lenses: the LLM product
+#: review (skills/ddd-product-review), the deterministic product lint
+#: (scripts.ddd.product_lint) and the first-use review of the entry URLs
+#: (skills/first-use-review, converted by ``scripts.first_use.walk --ddd-findings``).
+#: Each finding is stamped with its ``source``.
 PRODUCT_FINDING_FILES = {
     "product_findings.json": "product_lens",
     "lint_findings.json": "product_lint",
+    "first_use_findings.json": "first_use",
 }
 
 
