@@ -19,7 +19,8 @@ CANOPY_ROOT="$(bash "$_CANOPY_PLUGIN/scripts/canopy-runtime.sh")" || { echo "ERR
 (cd "$CANOPY_ROOT" && uv run --extra browser python -m scripts.first_use.walk --out "$WALK" <url> [<url> ...])
 ```
 
-`$WALK` is a fresh directory in your scratchpad. If Playwright reports a missing browser,
+`$WALK` is an **absolute** path to a fresh directory in your scratchpad (the command runs
+from the runtime root, so a relative path lands there). If Playwright reports a missing browser,
 run `(cd "$CANOPY_ROOT" && uv run --extra browser playwright install chromium)` once and walk again.
 Never write your own Playwright script instead: it will miss inner scrollers and iframes.
 
