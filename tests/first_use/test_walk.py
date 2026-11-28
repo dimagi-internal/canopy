@@ -233,3 +233,41 @@ def test_entry_urls_parse_from_config():
     cfg = _parse_product({"entry_urls": ["https://x.test/a", "  https://x.test/b ", "not a url", 7]})
     assert cfg.entry_urls == ("https://x.test/a", "https://x.test/b")
     assert _parse_product({}).entry_urls == ()
+
+
+# ------------------------------------------------------------- a missing browser
+class _Chromium:
+    def __init__(self, fails):
+        self.fails, self.calls = fails, 0
+
+    async def launch(self):
+        self.calls += 1
+        if self.calls <= self.fails:
+            raise RuntimeError("BrowserType.launch: Executable doesn't exist at /x/chrome-headless-shell")
+        return "browser"
+
+
+class _P:
+    def __init__(self, fails):
+        self.chromium = _Chromium(fails)
+
+
+def test_a_missing_browser_is_installed_once_then_launched(monkeypatch):
+    installs = []
+    monkeypatch.setattr(fw, "install_chromium", lambda: installs.append(1) or True)
+    p = _P(fails=1)
+    assert asyncio.run(fw.launch_chromium(p)) == "browser"
+    assert installs == [1] and p.chromium.calls == 2
+
+
+def test_other_launch_errors_are_not_swallowed(monkeypatch):
+    monkeypatch.setattr(fw, "install_chromium", lambda: pytest.fail("must not install"))
+
+    class _Bad:
+        async def launch(self):
+            raise RuntimeError("Host system is missing dependencies")
+
+    p = _P(0)
+    p.chromium = _Bad()
+    with pytest.raises(RuntimeError, match="missing dependencies"):
+        asyncio.run(fw.launch_chromium(p))

@@ -44,6 +44,7 @@ import json
 import os
 import pathlib
 import re
+import subprocess
 import sys
 from urllib.parse import urlparse
 
@@ -376,6 +377,31 @@ async def with_bearer(ctx, urls: list[str], token: str) -> None:
     await ctx.route("**/*", add)
 
 
+MISSING_BROWSER = "Executable doesn't exist"
+
+
+def install_chromium() -> bool:
+    """Download the Chromium build this Playwright expects. The runtime's browser cache
+    is per machine and is cleared or outdated whenever canopy updates Playwright, so a
+    walk on a fresh or updated runner otherwise dies before its first page."""
+    print("first-use-walk: Chromium is missing for this Playwright; installing it (one time)…", file=sys.stderr)
+    done = subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
+                          capture_output=True, text=True, timeout=600)
+    if done.returncode != 0:
+        print(f"first-use-walk: install failed: {(done.stderr or done.stdout)[-400:]}", file=sys.stderr)
+    return done.returncode == 0
+
+
+async def launch_chromium(p):
+    """Launch Chromium, installing it once if this Playwright's build is missing."""
+    try:
+        return await p.chromium.launch()
+    except Exception as exc:  # noqa: BLE001 — anything but a missing build is re-raised below
+        if MISSING_BROWSER not in str(exc) or not install_chromium():
+            raise
+    return await p.chromium.launch()
+
+
 async def walk(urls: list[str], identities: list[str], widths: list[int], out: pathlib.Path, max_shots: int) -> list[dict]:
     from playwright.async_api import async_playwright
 
@@ -383,7 +409,7 @@ async def walk(urls: list[str], identities: list[str], widths: list[int], out: p
     kwargs = {who: context_kwargs(who) for who in identities}  # fail on bad auth config BEFORE launching
     rows: list[dict] = []
     async with async_playwright() as p:
-        browser = await p.chromium.launch()
+        browser = await launch_chromium(p)
         for who in identities:
             for w in widths:
                 h = 844 if w < 600 else 900
