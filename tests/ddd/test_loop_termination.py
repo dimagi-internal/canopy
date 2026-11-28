@@ -24,6 +24,9 @@ import pytest
 from scripts.ddd.run_pipeline import classify_termination, compute_auto_iterate
 from scripts.ddd.schemas.models import RunState, Verdict
 
+# A replay of runs made when demo was the default objective.
+pytestmark = pytest.mark.usefixtures("demo_objective")
+
 
 def _v(score: float, verdict_str: str = "pass") -> Verdict:
     return Verdict(

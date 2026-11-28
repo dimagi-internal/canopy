@@ -93,8 +93,14 @@ you've been hand-driving and should re-enter via the orchestrator instead.
 ## Objective — product or demo (load-bearing — decide this before anything else)
 
 A DDD run optimizes ONE of two things, set by `loop.objective` in
-`.canopy/ddd/config.yaml` (`demo` — the default — | `product` | `auto`) and stamped once on
-`state.objective` by `assemble` (`scripts/ddd/objective.py`):
+`.canopy/ddd/config.yaml` (`product` — the default — | `demo` | `auto`) and stamped once on
+`state.objective` by `assemble` (`scripts/ddd/objective.py`). A run whose deliverable
+is the video (ACE's demo loops) sets `demo`; reviewing or improving a product is `product`.
+
+**Review-only runs** (`loop.review_only: true`, or a caller who asked for findings and
+forbade changes, or no repo to change): the gap walk reports its gaps as product
+findings (`gap_findings.json`) and the loop renders and judges what exists instead of
+stopping at `build`. The run ends `stop_out_of_scope` with its findings as the report.
 
 | | **product** (v1 / "the product has distance to go") | **demo** (mature product; the video is the deliverable) |
 |---|---|---|
@@ -802,6 +808,10 @@ re-walks after build batches run the gap walk only:
 | `render` | proceed to Step 7. |
 | `build` | implement every `build` gap as ONE batch in the target repo (parallel fixers fine; one PR, one deploy), `judge_gate set-fix-sha <run_id> <merge-sha>`, re-walk. Never render first — on a v1 product a judge round would spend ~600k tokens re-discovering that the feature is missing. |
 | `decide` | `concept_change` gate with the `decision` gaps (or `redraft` the narrative). |
+
+A review-only run (`--review-only` / `loop.review_only`) never gets `build` or `decide`:
+`check` answers `render`, says what it would have been (`blocked_action`) and writes
+the gaps to `gap_findings.json`, which `assemble` loads as product findings.
 
 Resumed runs whose product already renders can skip the walk when
 `state.open_gaps == 0` and nothing has been built since.

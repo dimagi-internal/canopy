@@ -368,6 +368,36 @@ def _looks_like_auth_url(url: str) -> bool:
 
 
 
+
+#: canopy-web's chat widget mounts on every page as an iframe: chrome, not content.
+WIDGET_FRAME_MARKERS = ("/embed/chat",)
+#: A visible frame at least this big with less text than BLANK_FRAME_CHARS rendered
+#: nothing a person could read: a failed load, a refused bridge, a spinner.
+BLANK_FRAME_MIN_PX = 200
+BLANK_FRAME_CHARS = 20
+
+
+def frame_texts(page: Any) -> list[dict]:
+    """Text of every content frame on the page (not the top document, not the chat
+    widget), with its size and whether it rendered blank. Best-effort: a frame that
+    cannot be read (cross-origin, detached) is skipped."""
+    out: list[dict] = []
+    main = getattr(page, "main_frame", None)
+    for fr in list(getattr(page, "frames", []) or []):
+        url = getattr(fr, "url", "") or ""
+        if fr is main or not url or url == "about:blank" or any(m in url for m in WIDGET_FRAME_MARKERS):
+            continue
+        try:
+            text = fr.evaluate("() => document.body && document.body.innerText || ''") or ""
+            box = fr.frame_element().bounding_box() or {}
+        except Exception:  # noqa: BLE001 — capture is best-effort
+            continue
+        w, h = int(box.get("width") or 0), int(box.get("height") or 0)
+        chars = len(text.strip())
+        out.append({"url": url, "text": text, "chars": chars, "width": w, "height": h,
+                    "blank": w >= BLANK_FRAME_MIN_PX and h >= BLANK_FRAME_MIN_PX and chars < BLANK_FRAME_CHARS})
+    return out
+
 class Recorder:
     """Run a sequence of scenes against a Playwright Page.
 
@@ -726,11 +756,15 @@ class Recorder:
         except Exception as e:  # noqa: BLE001
             print(f"  ! snapshot page-text failed for scene {scene_index}: {e}")
             inner_text = ""
+        frames = frame_texts(page)
         payload = {
             "scene_index": scene_index,
             "url": getattr(page, "url", "") or "",
             "title": scene.get("title", f"Scene {scene_index}"),
-            "page_text": inner_text,
+            # The page's own text plus every content frame's: a workspace-app page is a
+            # shell around its bundle's iframe, and lenses reading only the shell saw nothing.
+            "page_text": "\n".join([inner_text, *(f["text"] for f in frames if f["text"])]),
+            "frames": [{k: f[k] for k in ("url", "chars", "width", "height", "blank")} for f in frames],
             "render_id": self.render_id,
         }
         # Always write the text dump so downstream judges have at least one

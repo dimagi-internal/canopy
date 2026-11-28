@@ -406,7 +406,7 @@ def test_spec_qa_still_requires_an_overview_for_an_explainer(tmp_path):
     from scripts.ddd.spec_qa import spec_qa
 
     explainer = {k: v for k, v in _spec().items() if k not in ("style", "cuts")}
-    v = spec_qa(_qa_spec(tmp_path, explainer))
+    v = spec_qa(_qa_spec(tmp_path, explainer), objective="demo")
     assert "role: overview" in (v.blocking_reason or "")
 
 

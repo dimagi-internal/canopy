@@ -7,11 +7,15 @@ findings go to their owners.
 """
 from __future__ import annotations
 
+import pytest
 import json
 from pathlib import Path
 
 from scripts.ddd import run_learnings, run_store, run_summary
 from scripts.ddd.schemas.models import RunState
+
+# A replay of runs made when demo was the default objective.
+pytestmark = pytest.mark.usefixtures("demo_objective")
 
 
 def _state(**kw) -> RunState:

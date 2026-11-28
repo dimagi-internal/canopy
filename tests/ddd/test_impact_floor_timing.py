@@ -27,6 +27,9 @@ from scripts.ddd.run_pipeline import classify_termination, compute_auto_iterate
 from scripts.ddd.schemas.models import RunState, Verdict
 from scripts.walkthrough._lib import regions
 
+# A replay of runs made when demo was the default objective.
+pytestmark = pytest.mark.usefixtures("demo_objective")
+
 W, H = 400, 300
 
 

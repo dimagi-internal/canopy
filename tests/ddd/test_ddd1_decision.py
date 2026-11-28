@@ -29,6 +29,9 @@ from scripts.ddd import decision, denoise, floor, loop_config, predict
 from scripts.ddd.run_pipeline import compute_auto_iterate
 from scripts.ddd.schemas.models import RunState, Verdict
 
+# A replay of runs made when demo was the default objective.
+pytestmark = pytest.mark.usefixtures("demo_objective")
+
 FIXTURES = Path(__file__).parent / "fixtures" / "ddd1_replay"
 LABS_TEMPLATE = {
     "match": "labs template",

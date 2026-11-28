@@ -23,6 +23,9 @@ from scripts.ddd import fix_scope, loop_config, parking, pin, preflight, progres
 from scripts.ddd.run_pipeline import classify_termination, compute_auto_iterate
 from scripts.ddd.schemas.models import RunState, Verdict
 
+# A replay of runs made when demo was the default objective.
+pytestmark = pytest.mark.usefixtures("demo_objective")
+
 
 def _v(score: float, verdict: str = "fail") -> Verdict:
     return Verdict(

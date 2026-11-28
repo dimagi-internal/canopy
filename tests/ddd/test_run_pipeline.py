@@ -304,6 +304,7 @@ class TestMaxIterations:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("demo_objective")  # demo-loop termination rules
 class TestComputeAutoIterate:
     """The loop continues while mechanical + improving; stops on stall/gate."""
 

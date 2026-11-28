@@ -65,6 +65,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from typing import Any
 from pathlib import Path
 
 try:
@@ -130,6 +131,49 @@ def check_ffmpeg() -> str:
     if not p:
         sys.exit("ERROR: ffmpeg not found on PATH. Install: brew install ffmpeg")
     return p
+
+
+#: Paths a signed-in browser would not send its credential with: static files and the
+#: sandboxed documents canopy-web serves without auth.
+_NO_AUTH_PATHS = ("/assets/", "/dynamic-views/", "/mcp-apps/", "/app-bundles/")
+_NO_AUTH_SUFFIXES = (".js", ".mjs", ".css", ".woff", ".woff2", ".png", ".svg", ".jpg", ".webp", ".ico", ".map")
+
+
+def bearer_token(auth: dict) -> str:
+    """The token for ``auth.type: bearer``: ``auth.token_env`` names an env var, else the
+    session's own canopy-web identity (``canopy_web.resolve_token``, agent-strict — an
+    agent's run signs in as that agent, never as the operator)."""
+    var = str(auth.get("token_env") or "").strip()
+    if var:
+        token = os.environ.get(var, "").strip()
+        if not token:
+            sys.exit(f"ERROR: auth.type bearer: ${var} is not set")
+        return token
+    from orchestrator import canopy_web
+
+    try:
+        return canopy_web.resolve_token(None, agent_strict=True)
+    except (canopy_web.AgentIdentityError, canopy_web.ScopedSessionError, RuntimeError) as e:
+        sys.exit(f"ERROR: auth.type bearer: no canopy-web identity for this session: {e}")
+
+
+def install_bearer(context: Any, base_url: str, token: str) -> None:
+    """Send ``Authorization: Bearer`` only where a signed-in browser sends its cookie: the
+    spec's own origin, minus static files and sandboxed documents. Never
+    ``extra_http_headers``, which hands the token to every host a page loads."""
+    from urllib.parse import urlsplit
+
+    origin = urlsplit(base_url)[:2]
+
+    def route(r):
+        req = urlsplit(r.request.url)
+        path = req.path.lower()
+        if req[:2] == origin and not (path.startswith(_NO_AUTH_PATHS) or path.endswith(_NO_AUTH_SUFFIXES)):
+            r.continue_(headers={**r.request.headers, "authorization": f"Bearer {token}"})
+        else:
+            r.continue_()
+
+    context.route("**/*", route)
 
 
 def webm_to_mp4(ffmpeg: str, webm: Path, out: Path) -> None:
@@ -932,7 +976,8 @@ def main() -> None:
     if _guard["message"]:
         print(f"WARNING: {_guard['message']}", file=sys.stderr)
 
-    ffmpeg = check_ffmpeg()
+    # Stills (--no-video) need no encoder; only a recording is converted to mp4.
+    ffmpeg = None if args.no_video else check_ffmpeg()
     # Composes <slug>.recipe.yaml + <slug>.narrative.lock.json when that is the
     # on-disk shape; reads a legacy unified spec otherwise. Raw (unvalidated)
     # on purpose: older specs predate required concept_claim and the recorder
@@ -1171,6 +1216,12 @@ def main() -> None:
 
             if cookies_data:
                 context.add_cookies(cookies_data)
+            # `auth: {type: bearer}`: an agent signs in with its canopy-web token
+            # (or `token_env`'s), scoped to the spec's own origin.
+            spec_auth = spec.get("auth") or {}
+            if spec_auth.get("type") == "bearer":
+                install_bearer(context, base_url, bearer_token(spec_auth))
+                print("Auth: bearer token on " + base_url)
 
             page = context.new_page()
             # Capture client-side redirects / SPA route changes via Playwright's

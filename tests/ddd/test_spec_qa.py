@@ -975,9 +975,17 @@ def test_full_demo_with_overview_and_narratives_passes():
 
 def test_full_demo_without_overview_scene_fails():
     from scripts.ddd.spec_qa import spec_qa
-    result = spec_qa(_demo_spec_4_scenes(with_overview=False))
+    result = spec_qa(_demo_spec_4_scenes(with_overview=False), objective="demo")
     assert result.verdict == "fail"
     assert "overview" in result.blocking_reason
+
+
+def test_product_run_does_not_require_an_overview_scene():
+    """The overview opens the VIDEO; a product run skips the video, and requiring it
+    there made the narrative reviewer, spec QA and the arc judges contradict each other."""
+    from scripts.ddd.spec_qa import spec_qa
+    result = spec_qa(_demo_spec_4_scenes(with_overview=False), objective="product")
+    assert result.verdict == "pass", result.blocking_reason
 
 
 def test_full_demo_scene_without_narrative_fails():

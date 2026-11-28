@@ -22,6 +22,7 @@ from scripts.ddd.run_pipeline import compute_auto_iterate
 from scripts.ddd.schemas.models import RunState, Verdict
 
 
+
 def _v(score: float, verdict: str = "fail") -> Verdict:
     return Verdict(
         schema_version=1,
@@ -146,6 +147,7 @@ class TestStallFiresWithMechanicalWork:
             assert a == "continue", (i, reason)
         assert [p["open_findings"] for p in state.progress_history] == [61, 40, 21]
 
+    @pytest.mark.usefixtures("demo_objective")
     def test_stall_fires_even_while_mechanical_findings_remain(self) -> None:
         """Before: ``mechanical -> continue`` preceded the stall check, so a v1 run
         with fresh mechanical findings every pass could only end at HARD_CAP."""
@@ -211,7 +213,7 @@ class TestBacklogMode:
         assert state.next_judge_full is True
 
     def test_every_nth_batch_is_judged_in_full(self) -> None:
-        cfg = LoopConfig(mode="backlog", full_rejudge_every=3)
+        cfg = LoopConfig(objective="demo", mode="backlog", full_rejudge_every=3)
         state = _state()
         fulls = []
         judge_full = True
