@@ -381,6 +381,12 @@ shared across all sessions and projects.
 
 Handle auth based on the spec's `auth` block:
 
+**If `auth.type` is `bearer`** (an agent filming canopy-web, or any site that takes a
+bearer token): the recorder signs in with the session's own canopy-web identity, or with
+the env var `auth.token_env` names. The token goes only to the spec's own origin (static
+files and sandboxed documents excluded), never to third-party hosts. There is no
+browser session and no login to film, and you never need a proxy.
+
 **If `auth.type` is `url`:**
 ```bash
 $B goto <base_url><auth.url>

@@ -26,7 +26,10 @@ from scripts.ddd.loop_config import DDDConfig, InnerLoopConfig, LoopConfig
 from scripts.ddd.run_pipeline import compute_auto_iterate
 from scripts.ddd.schemas.models import RunState, Verdict
 
-CFG = LoopConfig(mode="auto", backlog_min_findings=8, full_rejudge_every=3)
+# A replay of runs made when demo was the default objective.
+pytestmark = pytest.mark.usefixtures("demo_objective")
+
+CFG = LoopConfig(objective="demo", mode="auto", backlog_min_findings=8, full_rejudge_every=3)
 
 
 def _v(score: float, verdict: str = "fail") -> Verdict:

@@ -21,6 +21,9 @@ from scripts.ddd.loop_config import LoopConfig
 from scripts.ddd.run_pipeline import compute_auto_iterate
 from scripts.ddd.schemas.models import RunState, Verdict
 
+# A replay of runs made when demo was the default objective.
+pytestmark = pytest.mark.usefixtures("demo_objective")
+
 REPO = Path(__file__).resolve().parents[2]
 
 

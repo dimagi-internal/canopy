@@ -139,7 +139,7 @@ class TestConfig:
 
     def test_defaults_and_garbage(self):
         cfg = loop_config.parse({"loop": {"objective": "vibes"}, "product": "nope"})
-        assert cfg.loop.objective == "demo"  # the default: ACE's demo runs ship the video
+        assert cfg.loop.objective == "product"  # the default; a video loop (ACE) sets demo
         assert cfg.product == ProductConfig()
 
 

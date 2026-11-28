@@ -104,6 +104,7 @@ Before submitting a spec for the actionability gate, scan this list. Each
 bullet points down to the section that explains it. Authors who already know
 the patterns scan the checklist; authors who don't read the deeper sections.
 
+- **A `demo`-objective spec with 4+ scenes opens on one `role: overview` scene** (the goal-setting "why", with its own `narrative`; it needs no `features`). `spec_qa` enforces it, because it is how the video opens. A `product` run skips the video, so it needs none; don't add one there, or the arc judges will mark it down for repeating scene 2. Every scene in a 4+ scene spec needs a `narrative` in both objectives.
 - **Use `Scene.url:` for the entry point — don't repeat the URL as the first `goto` action.** The recorder navigates to `scene.url` automatically; a duplicate leading `goto` causes a visible page reload ~1-2s into the scene. (See Step 4 — Quick reference for scene-start authoring.)
 - **Open with `wait_for`, not `hold`.** A leading `wait_for` also skips the recorder's default `initial_hold_ms` + `goto_settle_ms` blind pauses. (Step 4.)
 - **For long waits use `wait_for seconds: N`, not `hold seconds: N`.** `wait_for` exits the instant the success text appears; `hold` burns the full duration even if the job finished in 5 seconds. (Step 4.)

@@ -66,6 +66,7 @@ def _finding(**overrides) -> dict:
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("demo_objective")  # demo-loop termination rules
 class TestUnroutableFixKindDoesNotVanish:
     def test_targeted_escalates_instead_of_silently_refiring(self) -> None:
         """The measured case: `targeted` from the arc judge.

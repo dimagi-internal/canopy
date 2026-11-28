@@ -256,6 +256,8 @@ def _verify_is_vacuous(verify: str) -> bool:
 
 def spec_qa(
     spec_obj_or_path: Any,
+    *,
+    objective: str | None = None,
 ) -> Verdict:
     """Run structural QA on a UnifiedSpec.
 
@@ -273,6 +275,11 @@ def spec_qa(
     spec_obj_or_path:
         Either a ``UnifiedSpec`` instance, a ``Path`` / string path to a
         YAML or JSON file containing a UnifiedSpec, or a plain dict.
+    objective:
+        The run's objective (``scripts.ddd.objective``). The opening ``overview``
+        scene exists so the VIDEO opens on the why; it is required only of a
+        ``demo`` run, whose deliverable is the video. ``None`` reads
+        ``loop.objective`` from ``.canopy/ddd/config.yaml``.
 
     Returns
     -------
@@ -470,7 +477,8 @@ def spec_qa(
                             "'assert confirm_message visible in DOM')"
                         )
 
-    # A full narrated demo must open with a goal-setting `overview` scene (the
+    # A full narrated DEMO (objective `demo`: the video is the deliverable) must
+    # open with a goal-setting `overview` scene (the
     # holistic "why", whose `narrative` is the opening voiceover) and give every
     # scene a `narrative` VO. Without them the render opens cold on scene 1 and
     # reads `show` aloud as the voiceover — narrating a screen description
@@ -488,9 +496,16 @@ def spec_qa(
                 where = f"cut '{issue['cut']}': " if issue["cut"] else ""
                 violations.append(f"recorded style — {where}{issue['message']}")
 
+    if objective is None:
+        try:
+            from scripts.ddd import loop_config
+
+            objective = loop_config.load().loop.objective
+        except Exception:
+            objective = "product"
     if spec is not None and spec.scenes and len(spec.scenes) >= 4:
         overviews = [s for s in spec.scenes if (getattr(s, "role", "") or "") == "overview"]
-        if not overviews and not recorded:
+        if not overviews and not recorded and objective == "demo":
             violations.append(
                 "spec has no `role: overview` scene — a full demo (≥4 scenes) must open "
                 "with a goal-setting overview scene (the holistic 'why', carrying its own "

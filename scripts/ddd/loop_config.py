@@ -4,14 +4,16 @@ The same file already carries ``workspace:`` (see :mod:`scripts.ddd.auth`). This
 module reads the two blocks the v1/backlog loop adds::
 
     loop:
-      objective: demo         # demo (default) | product | auto — WHAT the loop optimizes
+      objective: product      # product (default) | demo | auto — WHAT the loop optimizes
                               # (scripts.ddd.objective). product: the demo is a
                               # probe and the product getting better is the goal;
                               # demo: the walkthrough itself is the deliverable.
                               # auto -> product when the first FULL pass has
                               # >= backlog_min_findings open findings, else demo;
-                              # chosen once per run and then sticky. Default demo:
-                              # ACE's /ace:demo runs ship the video.
+                              # chosen once per run and then sticky. A loop whose
+                              # deliverable is the video (ACE's) sets demo.
+      review_only: false      # true: the run cannot change the product; gaps become
+                              # findings and the loop renders + judges what exists
       mode: auto              # auto | backlog | polish — HOW it judges (economics)
       backlog_min_findings: 8 # auto -> backlog when a FULL pass has >= this many open findings
       full_rejudge_every: 3   # backlog: every Nth fix batch is judged in full (= a checkpoint)
@@ -176,7 +178,8 @@ class FixedSurface:
 
 @dataclass(frozen=True)
 class LoopConfig:
-    objective: str = "demo"
+    objective: str = "product"
+    review_only: bool = False
     mode: str = "auto"
     backlog_min_findings: int = 8
     full_rejudge_every: int = 3
@@ -572,11 +575,12 @@ def parse(data: dict | None) -> DDDConfig:
     data = data if isinstance(data, dict) else {}
     loop_raw = data.get("loop") if isinstance(data.get("loop"), dict) else {}
     mode = str(loop_raw.get("mode") or "auto").strip().lower()
-    objective = str(loop_raw.get("objective") or "demo").strip().lower()
+    objective = str(loop_raw.get("objective") or "product").strip().lower()
     narrative_mode = str(loop_raw.get("narrative_mode") or "auto").strip().lower()
     surfaces = _surfaces(loop_raw.get("fixed_surfaces"))
     loop = LoopConfig(
-        objective=objective if objective in OBJECTIVES else "demo",
+        objective=objective if objective in OBJECTIVES else "product",
+        review_only=loop_raw.get("review_only") is True,
         mode=mode if mode in MODES else "auto",
         backlog_min_findings=_int(loop_raw.get("backlog_min_findings"), 8),
         full_rejudge_every=_int(loop_raw.get("full_rejudge_every"), 3),

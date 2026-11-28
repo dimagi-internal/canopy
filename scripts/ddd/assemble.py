@@ -77,6 +77,7 @@ PRODUCT_FINDING_FILES = {
     "product_findings.json": "product_lens",
     "lint_findings.json": "product_lint",
     "first_use_findings.json": "first_use",
+    "gap_findings.json": "gap_walk",
 }
 
 

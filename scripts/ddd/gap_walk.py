@@ -40,6 +40,13 @@ read). ``check`` then answers the loop's one question:
   code for ``build``, recipe/narration wording for ``restate`` — then re-walk)
 * no gaps                        -> ``render``
 
+**Review-only runs** (``--review-only``, or ``loop.review_only: true`` in
+``.canopy/ddd/config.yaml``) cannot change the product: an existing product
+someone else owns, or a caller who asked for findings, not fixes. There every
+gap is a finding, not a stop: ``check`` answers ``render`` and writes the gaps
+to ``gap_findings.json`` beside ``gaps.json`` (``source: gap_walk``, a product
+source), so the judges still run on what exists and the gaps reach the report.
+
 The accuracy / strategy split (the same one ``finding_class`` applies to judge
 findings). "The recipe says 'Deadline' but the page says 'REPLIES BY'" is an
 ACCURACY gap: the built page is the authority and restating the recipe to match
@@ -160,17 +167,53 @@ def validate(doc: Any, *, scene_count: int | None = None) -> list[str]:
     return problems
 
 
-def decide(doc: dict, storyboard: dict | None = None) -> dict[str, Any]:
+def decide(doc: dict, storyboard: dict | None = None, *, review_only: bool = False) -> dict[str, Any]:
     """The loop's next action from a VALID gaps document (+ optional routed storyboard).
 
     ``storyboard`` is :func:`scripts.ddd.storyboard.route` output. Its buckets
     fold into the same three actions, so the gap walk and the storyboard
-    critique produce ONE next step.
+    critique produce ONE next step. ``review_only``: nothing can be built or
+    decided here, so a ``build``/``decide`` answer becomes ``render`` and the gaps
+    become findings (:func:`gap_findings`).
     """
     result = _decide_gaps(doc, storyboard or {})
     if storyboard is not None:
         result["storyboard"] = storyboard
+    if review_only and result["action"] != "render":
+        result["blocked_action"] = result["action"]
+        result["action"] = "render"
+        result["reason"] = (
+            f"review-only: {result['open_gaps']} gap(s) the product cannot show are reported as "
+            "product findings (gap_findings.json), not built; render to judge what exists. "
+            f"Without review-only this would be: {result['blocked_action']}."
+        )
     return result
+
+
+#: gap kind -> the findings contract's severity. A missing capability or an undecided
+#: behaviour is what keeps the persona from the job; a restatement is wording.
+GAP_SEVERITY = {"build": "high", "decision": "high", "restate": "low"}
+
+
+def gap_findings(doc: dict) -> list[dict]:
+    """Every gap as a product finding (``gap_findings.json``, loaded by
+    ``scripts.ddd.assemble`` as ``source: gap_walk``)."""
+    out = []
+    for g in doc.get("gaps") or []:
+        if not isinstance(g, dict):
+            continue
+        kind, _ = gap_class(g)
+        out.append({
+            "scene": str(g.get("scene", "")),
+            "dimension": "missing_capability" if kind == "build" else f"gap_{kind}",
+            "severity": GAP_SEVERITY.get(kind, "medium"),
+            "route": "PRODUCT",
+            "fix_kind": "options" if kind == "decision" else "mechanical",
+            "detail": f"{g.get('claim', '')}: {g.get('missing_capability', '')}".strip(": "),
+            "evidence": list(g.get("evidence") or []),
+            "fix_recommendation": str(g.get("build_hint") or ""),
+        })
+    return out
 
 
 def _decide_gaps(doc: dict, sb: dict) -> dict[str, Any]:
@@ -236,6 +279,8 @@ def _main(argv: list[str] | None = None) -> int:
     c.add_argument("--spec", default=None, help="spec path; enforces every scene was walked")
     c.add_argument("--run-id", default=None, help="stamp gaps_path/open_gaps on run_state")
     c.add_argument("--storyboard", default=None, help="storyboard.json from ddd-arc-eval storyboard mode")
+    c.add_argument("--review-only", action="store_true",
+                   help="nothing can be built: report gaps as findings and render (default: loop.review_only)")
     args = ap.parse_args(argv)
 
     path = Path(args.gaps)
@@ -275,7 +320,16 @@ def _main(argv: list[str] | None = None) -> int:
             routed = {"restate": [], "seed": [], "decide": [], "suppressed": [], "consumed": True}
         else:
             routed = sbmod.route(sb_doc)
-    result = decide(doc, routed)
+    review_only = args.review_only
+    if not review_only:
+        from scripts.ddd import loop_config
+
+        review_only = loop_config.load().loop.review_only
+    result = decide(doc, routed, review_only=review_only)
+    if review_only:
+        found = gap_findings(doc)
+        (path.parent / "gap_findings.json").write_text(json.dumps({"findings": found}, indent=1), encoding="utf-8")
+        result["gap_findings"] = len(found)
     if state is not None:
         from scripts.ddd.runstate import save
 

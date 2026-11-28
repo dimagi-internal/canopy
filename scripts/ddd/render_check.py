@@ -9,7 +9,7 @@ same shape: generate + upload straight after the render, with no exit-code or
 freshness check in the snippet. A stale deck then carries the wrong frames into
 every surfaced finding, gate and digest that links it.
 
-Two checks, both required before any upload:
+Three checks, all required before any upload:
 
 1. **exit code** — the recorder / render wrapper's own exit status (pass it with
    ``--exit-code``; a non-zero code fails the check whatever the files say).
@@ -17,6 +17,11 @@ Two checks, both required before any upload:
    ``walkthrough-run-data.json``, ``run-report.json``, and ``scene_<N>.png`` for
    every scene in the manifest's ``scenes_run`` (plus the clip, if named), all
    with mtime >= ``--since`` (the epoch second the render started).
+3. **content rendered** — no scene's page text records a content frame that
+   rendered blank (``frames[].blank`` in ``scene_<N>_page_text.json``). A
+   workspace-app page whose iframe failed to load looks like a finished page
+   with an empty panel; every lens passed it and every judge reported "blank
+   panel" as a product defect. A blank frame is a capture failure, never a finding.
 
     RENDER_START=$(date +%s)
     <render> ; RENDER_RC=$?
@@ -84,6 +89,15 @@ def check(
             problems.append("walkthrough-run-data.json unreadable")
     for n in scenes:
         fresh(_find(run, f"scene_{n}.png"), f"scene_{n}.png")
+        text = _find(run, f"scene_{n}_page_text.json")
+        try:
+            frames = json.loads(text.read_text(encoding="utf-8")).get("frames") or [] if text else []
+        except (ValueError, OSError):
+            frames = []
+        for fr in frames:
+            if isinstance(fr, dict) and fr.get("blank"):
+                problems.append(f"scene {n}: content frame {fr.get('url', '?')} rendered blank "
+                                f"({fr.get('width')}x{fr.get('height')}px, {fr.get('chars', 0)} chars)")
     if clip is not None:
         fresh(Path(clip), Path(clip).name)
 
