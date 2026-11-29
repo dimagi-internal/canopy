@@ -67,7 +67,7 @@ it).
 opening and closeout.
 
 **A dispatch can choose the mode (and the box) for ONE turn:** `canopy agent dispatch --slug <agent>
---mode auto|manual [--runner <name|id>]` is the top rung above every turn-mode rule and the
+--managed --mode auto|manual [--runner <name|id>]` is the top rung above every turn-mode rule and the
 agent-wide switch (basis `dispatch by <email> (<relationship>)`); run it like any other basis.
 `manual` — anyone who may dispatch to the agent. `auto` — only the target agent's owner or an admin
 (workspace owners count; a workspace *admin* does not); anyone else gets a 403, and an admin revoked
@@ -748,6 +748,11 @@ reason, in the line's place (e.g. `projects: 2 loose tasks — T4, T6 are single
 where the audit stops counting it (`[MANUAL`, a `Parked:` / `[PARKED` next action, or
 `snoozed_until`). If the audit could not reach canopy-web, report that line as-is.
 
+**No idle managed child at the close.** If this turn started sessions, run `canopy sessions
+children` before the status line: close each managed one you have the result of, hand off any a
+person should take, and name the handoffs in your summary. Only a still-running child may be left
+(§ Spawning sessions: managed or handoff).
+
 **Publishing to canopy-web is MANUAL — none of it is an automatic close step** (the exception is the
 auto-mode turn record, see "Turn mode"). `/agents/<slug>` is refreshed on request; a turn is complete
 when the work is done and the status line is set. Do any of these ONLY when the human explicitly
@@ -832,6 +837,27 @@ Dispatch only when it is genuinely cleaner:
 A person asking you a question in chat about something you just diagnosed is the clearest case
 for doing it yourself: they are here and waiting, and a brief answered with "I sent another
 session" leaves them coordinating work they asked you to do.
+
+## Spawning sessions: managed or handoff
+
+**Decide who owns a session before you start it.** Every child session (a dispatch, a project
+dispatch, `create_session` / `enqueue_turn` with a parent) declares one mode, and there is no
+default: `canopy agent dispatch` and `canopy project dispatch` refuse without `--managed` or
+`--handoff`, and canopy-web refuses an agent's create with no mode (`ownership_required`).
+- **`--managed` — you drive it.** You read its result and **close it before your turn ends**
+  (`canopy sessions close <id>`), or hand it off if it turns out to need a person. People see it
+  collapsed under your session. Huddle rounds and thread messages are managed by the conductor.
+- **`--handoff --handoff-reason "<one line: why this person>" [--handoff-to EMAIL]` — a person
+  takes it over.** `--handoff-to` defaults to the person your turn runs for; it lands in their
+  attention list with your reason. Your duty ends at the handoff; name the session in your close.
+- **Never leave a managed child idle.** `canopy sessions children` lists this turn's children and
+  flags the ones to finish; the Stop hook `managed_children_guard.py` holds a turn once that would
+  end with an open managed child that is not running. A child that is **still running** may be
+  left: canopy-web's reaper archives it when it goes inert after your turn, or marks it
+  `needs_judgment` for Ada's conduct. Changed your mind? `canopy sessions handoff <id> --reason ...`;
+  a person who wants one of yours runs `canopy sessions take-over <id>`.
+- **Caps:** at most 8 open managed children per turn and a lineage depth of 3 (canopy-web refuses
+  past them with `spawn_cap`). Hitting one means fan-out has gone wrong: finish what you started.
 
 ## Related skills
 - `<slug>:agent-turn-review` — YOUR wrapper, by full name; gates every outbound reply. Invoke the

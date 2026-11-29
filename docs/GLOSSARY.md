@@ -27,6 +27,8 @@ _Avoid_: "a repo-less plugin".
 
 **Turn**: one unit of agent work, scheduled, dispatched or started by a person; recorded on canopy-web with its transcript.
 
+**Session ownership (`managed` | `handoff`)**: who owns a session an agent started as a child. `managed`: the parent turn drives it and closes it before it ends. `handoff`: made for a named person to take over, with a one-line reason; it sits in their attention list. Chosen at dispatch (`canopy agent dispatch --managed | --handoff`); `canopy sessions children` lists a turn's children. An idle managed child whose parent turn has ended is an *orphan*, which canopy-web's *reaper* archives or marks `needs_judgment`.
+
 **Turn mode (`manual` | `auto`)**: whether outbound actions wait for the person (`manual`) or run within the agent's rails and are reviewed afterwards (`auto`). Decided by canopy-web at claim; `canopy agent mode` prints it.
 
 **Vault**: an agent's secrets store on canopy-web. Opened per computer by a *device grant* that the vault's keeper approves.

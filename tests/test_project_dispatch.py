@@ -63,7 +63,7 @@ def test_payload_targets_a_project_and_never_an_agent():
     """The server enforces agent_slug XOR project with a 422. Sending both is a
     hard error, so the project payload must not carry an agent_slug at all."""
     p = build_project_turn_payload("connect-labs", prompt="fix the scope model",
-                                   idempotency_key="k1")
+                                   ownership="managed", idempotency_key="k1")
     assert p["project"] == "connect-labs"
     assert "agent_slug" not in p
     assert p["prompt"].startswith("fix the scope model")
@@ -74,18 +74,18 @@ def test_every_project_dispatch_gets_a_thread_key():
     """Same trap as the agent path: with no thread_key the runner resolves
     `<target>:main` and types the prompt into whatever session already holds that
     key rather than spawning a fresh one."""
-    p = build_project_turn_payload("connect-labs", prompt="x", idempotency_key="k9")
+    p = build_project_turn_payload("connect-labs", prompt="x", ownership="managed", idempotency_key="k9")
     assert p["origin_ref"]["thread_key"] == "k9"
 
 
 def test_empty_prompt_is_omitted_not_sent_blank():
-    assert "prompt" not in build_project_turn_payload("x", prompt="", idempotency_key="k")
+    assert "prompt" not in build_project_turn_payload("x", prompt="", ownership="managed", idempotency_key="k")
 
 
 @pytest.mark.parametrize("name", ["", "  ", None])
 def test_a_project_dispatch_needs_a_target(name):
     with pytest.raises(DispatchError):
-        build_project_turn_payload(name, prompt="x", idempotency_key="k")
+        build_project_turn_payload(name, prompt="x", ownership="managed", idempotency_key="k")
 
 
 # --- workspace: the tenant gate ---------------------------------------------
@@ -370,7 +370,7 @@ def test_cli_dispatch_enqueues_a_project_turn_on_the_tenant_path(net):
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"])])
 
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "fix it",
                                   "--json-output"])
     assert r.exit_code == 0, r.output
@@ -392,7 +392,7 @@ def test_cli_dispatch_writes_no_board_task(net):
     invent state nothing reads and nobody owns."""
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code == 0, r.output
     assert not [c for c in calls if "/tasks" in c[1]]
@@ -406,7 +406,7 @@ def test_cli_dispatch_REFUSES_and_names_the_MACHINE_when_nothing_reports_the_rep
     calls = []
     net(calls, [_runner("jj-mbp", projects=["canopy-web"])])
 
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code != 0
     assert not [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]], \
@@ -422,7 +422,7 @@ def test_cli_dispatch_NEVER_PATCHES_capabilities(net):
     from here is both futile and a lie about where the truth lives."""
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code == 0, r.output
     assert not [c for c in calls if c[0] == "PATCH"]
@@ -440,7 +440,7 @@ def test_cli_declare_is_gone():
 def test_cli_declare_FLAG_is_gone(net):
     calls = []
     net(calls, [_runner("jj-mbp", projects=["canopy-web"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs", "--declare",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs", "--declare",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code != 0
     assert "no such option" in r.output.lower()
@@ -453,7 +453,7 @@ def test_cli_no_preflight_is_gone_so_the_check_cannot_be_routed_around(net):
     routing around it queues a turn forever. No escape hatch."""
     calls = []
     net(calls, [_runner("jj-mbp", projects=["canopy-web"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--no-preflight", "--workspace", "dimagi",
                                   "--prompt", "x"])
     assert r.exit_code != 0
@@ -473,7 +473,7 @@ def test_cli_dispatch_REFUSES_when_the_TARGET_WORKSPACE_has_no_runners(net):
     calls = []
     net(calls, [])
 
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code != 0
     assert not [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
@@ -492,7 +492,7 @@ def test_cli_dispatch_PREFLIGHTS_THE_TENANT_IT_ENQUEUES_INTO(net):
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"])])
 
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "connect", "--prompt", "x"])
     assert r.exit_code == 0, r.output
     gets = [c for c in calls if c[0] == "GET" and "/harness/runners/" in c[1]]
@@ -511,7 +511,7 @@ def test_cli_ENQUEUES_with_a_warning_when_the_only_runner_is_ASLEEP(net):
     left to reach it."""
     calls = []
     net(calls, [_runner("jj-mbp", status="stale", projects=["connect-labs"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code == 0, r.output
     assert [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
@@ -525,7 +525,7 @@ def test_cli_still_REFUSES_when_the_sleeping_runner_lacks_the_repo(net):
     and the refusal must survive."""
     calls = []
     net(calls, [_runner("jj-mbp", status="stale", projects=["canopy-web"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code != 0
     assert not [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
@@ -534,7 +534,7 @@ def test_cli_still_REFUSES_when_the_sleeping_runner_lacks_the_repo(net):
 def test_cli_warns_loudly_when_the_only_reporting_runner_is_not_ready(net):
     calls = []
     net(calls, [_runner("jj-mbp", ready=False, projects=["connect-labs"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code == 0, r.output
     assert "WARNING" in r.output
@@ -544,7 +544,7 @@ def test_cli_warns_loudly_when_the_only_reporting_runner_is_not_ready(net):
 def test_cli_human_output_says_launched_and_how_to_check(net):
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x"])
     assert r.exit_code == 0, r.output
     assert "launched" in r.output.lower()
@@ -637,12 +637,13 @@ def test_agent_dispatch_payload_is_byte_for_byte_what_it_was(net):
     obvious way to unify the two builders — fails here: the server enforces
     agent_slug XOR project by truthiness today, and a shared builder is one refactor
     away from sending both."""
-    p = build_turn_payload("hal", prompt="do it", idempotency_key="k1", task_ext_id="T7")
+    p = build_turn_payload("hal", prompt="do it", ownership="managed", idempotency_key="k1", task_ext_id="T7")
     assert p == {
         "agent_slug": "hal",
         "origin": "api",
         "idempotency_key": "k1",
         "origin_ref": {"thread_key": "k1", "task_ext_id": "T7"},
+        "ownership": "managed",
         "prompt": stamp_dispatched("do it", card=("hal", "T7")),
     }
 
@@ -654,7 +655,7 @@ def test_agent_dispatch_still_writes_its_board_task_and_uses_the_FLAT_path(net):
     calls = []
     net(calls, [_runner("jj-mbp", agents=["hal"], projects=["connect-labs"])])
 
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal",
                                   "--title", "Fix the cursor", "--prompt", "do it",
                                   "--json-output"])
     assert r.exit_code == 0, r.output
@@ -672,7 +673,7 @@ def test_agent_dispatch_does_not_preflight_runners(net):
     scoped to alter, and adding a network round-trip would change its failure modes."""
     calls = []
     net(calls, [_runner("jj-mbp", agents=[], projects=[])])
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal",
                                   "--prompt", "x", "--no-task"])
     assert r.exit_code == 0, r.output
     assert not [c for c in calls if "/harness/runners/" in c[1]]
@@ -833,8 +834,8 @@ def test_a_pinned_key_differs_per_runner_and_unpinned_keys_are_unchanged():
 
 
 def test_payload_carries_runner_id_only_when_pinned():
-    assert "runner_id" not in build_project_turn_payload("p", idempotency_key="k")
-    assert build_project_turn_payload("p", idempotency_key="k",
+    assert "runner_id" not in build_project_turn_payload("p", ownership="managed", idempotency_key="k")
+    assert build_project_turn_payload("p", ownership="managed", idempotency_key="k",
                                       runner_id="rid-1")["runner_id"] == "rid-1"
 
 
@@ -842,7 +843,7 @@ def test_cli_pins_the_turn_to_the_named_runner(net):
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"], rid="rid-jj"),
                 _runner("ace-mbp", projects=["connect-labs"], rid="rid-ace")])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x",
                                   "--runner", "ace-mbp", "--json-output"])
     assert r.exit_code == 0, r.output
@@ -859,7 +860,7 @@ def test_cli_refuses_a_pin_to_a_box_without_the_repo_even_when_another_serves_it
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"]),
                 _runner("ace-mbp", projects=["canopy-web"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x",
                                   "--runner", "ace-mbp"])
     assert r.exit_code != 0
@@ -870,7 +871,7 @@ def test_cli_refuses_a_pin_to_a_box_without_the_repo_even_when_another_serves_it
 def test_cli_refuses_an_unknown_runner(net):
     calls = []
     net(calls, [_runner("jj-mbp", projects=["connect-labs"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--prompt", "x",
                                   "--runner", "nope"])
     assert r.exit_code != 0 and "no runner named 'nope'" in r.output
@@ -880,7 +881,7 @@ def test_cli_refuses_an_unknown_runner(net):
 def test_cli_a_sleeping_pinned_box_needs_queue_if_not_ready(net):
     calls = []
     net(calls, [_runner("jj-mbp", status="stale", projects=["connect-labs"])])
-    args = ["project", "dispatch", "connect-labs", "--workspace", "dimagi",
+    args = ["project", "dispatch", "--managed", "connect-labs", "--workspace", "dimagi",
             "--prompt", "x", "--runner", "jj-mbp"]
     r = CliRunner().invoke(main, args)
     assert r.exit_code != 0 and "--queue-if-not-ready" in r.output
@@ -894,6 +895,6 @@ def test_cli_a_sleeping_pinned_box_needs_queue_if_not_ready(net):
 
 def test_cli_queue_if_not_ready_without_runner_is_a_usage_error(net):
     net([], [_runner("jj-mbp", projects=["connect-labs"])])
-    r = CliRunner().invoke(main, ["project", "dispatch", "connect-labs",
+    r = CliRunner().invoke(main, ["project", "dispatch", "--managed", "connect-labs",
                                   "--workspace", "dimagi", "--queue-if-not-ready"])
     assert r.exit_code == 2

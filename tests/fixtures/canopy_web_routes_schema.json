@@ -876,6 +876,17 @@
     "operationId": "set_turn_mode"
    }
   },
+  "/api/agents/{slug}/turn-mode-rules": {
+   "delete": {
+    "operationId": "delete_turn_mode_rule"
+   },
+   "get": {
+    "operationId": "list_turn_mode_rules"
+   },
+   "put": {
+    "operationId": "set_turn_mode_rule"
+   }
+  },
   "/api/agents/{slug}/turns/": {
    "get": {
     "operationId": "agents_list_turns"
@@ -1145,6 +1156,11 @@
     "operationId": "set_target_budget"
    }
   },
+  "/api/brain/targets/{target_id}/operator": {
+   "put": {
+    "operationId": "set_target_operator"
+   }
+  },
   "/api/brain/targets/{target_id}/runs": {
    "post": {
     "operationId": "run_learning_target"
@@ -1217,6 +1233,11 @@
   "/api/canopy-sessions/join-requests/{request_id}/decline": {
    "post": {
     "operationId": "decline_join_request"
+   }
+  },
+  "/api/canopy-sessions/lineage-stats": {
+   "get": {
+    "operationId": "lineage_stats"
    }
   },
   "/api/canopy-sessions/lineage/report-back": {
@@ -1450,6 +1471,11 @@
     "operationId": "set_session_notify"
    }
   },
+  "/api/canopy-sessions/{session_id}/ownership": {
+   "post": {
+    "operationId": "set_session_ownership"
+   }
+  },
   "/api/canopy-sessions/{session_id}/page-actions": {
    "get": {
     "operationId": "list_page_actions"
@@ -1662,6 +1688,16 @@
   "/api/coaching/workspaces/{slug}/coaches/{role_id}/": {
    "delete": {
     "operationId": "remove_coach"
+   }
+  },
+  "/api/coaching/workspaces/{slug}/learning-mode/": {
+   "get": {
+    "operationId": "list_learning_mode"
+   }
+  },
+  "/api/coaching/workspaces/{slug}/learning-mode/{user_id}/": {
+   "put": {
+    "operationId": "set_member_learning_mode"
    }
   },
   "/api/connections/": {
@@ -3751,6 +3787,14 @@
   "/api/people/me/grants/{grant_id}/collection/": {
    "put": {
     "operationId": "set_my_grant_collection"
+   }
+  },
+  "/api/people/me/learning-mode/": {
+   "get": {
+    "operationId": "get_my_learning_mode"
+   },
+   "put": {
+    "operationId": "set_my_learning_mode"
    }
   },
   "/api/people/me/memory-collections/": {

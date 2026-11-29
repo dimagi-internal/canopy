@@ -87,7 +87,9 @@ Open a thread with `canopy thread open` (a huddle leader uses `canopy huddle agr
 one agreement thread per open amend), then run `canopy thread run --thread <id>` in the
 FOREGROUND until it exits 0 (closed). Exit 3 means a message is still being written — run the
 SAME command again; never background it, never end your turn with a thread open. Exit 2 is a
-refusal (read it). `canopy thread show --thread <id>` prints the transcript. The loop is
+refusal (read it). `canopy thread show --thread <id>` prints the transcript. Messages are
+dispatched **managed** (yours): once the thread closes, close the participants' finished sessions
+(`canopy sessions children`, `canopy sessions close <id>`; turn.md § Spawning sessions). The loop is
 stateless — everything comes from canopy-web — so it resumes from any turn, any box.
 Messages run on YOUR runner (`--runner caller`, the default — a person's own session: that
 machine's runner); `--runner <name>` pins another box, `--runner none` leaves each participant

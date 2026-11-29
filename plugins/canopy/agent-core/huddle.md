@@ -219,7 +219,9 @@ filed (`digest.md` empty) → no email; say so in your close. The principal deci
 Declining on the board; the lead drains that command and starts.
 
 **7. Close** your turn naming the huddle page (`canopy huddle view --huddle <id>`), what was
-filed and held, and who was not reached.
+filed and held, and who was not reached. Round turns are dispatched **managed** (you, the
+conductor, own them): close each member's finished round session first (`canopy sessions children
+--turn <anchor turn>`, then `canopy sessions close <id>`; turn.md § Spawning sessions).
 
 ## Check-in runs (`--checkin-run <id>`)
 

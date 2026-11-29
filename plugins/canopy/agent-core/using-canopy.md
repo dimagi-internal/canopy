@@ -52,6 +52,7 @@ If your recommendation contradicts a page you have just read, say so and reconci
 | Runners, schedules, routing | canopy-web [runners.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/runners.md) | `canopy agent doctor`, the runner list |
 | Setting up / vaults / device grants | `docs/architecture/agent-setup-lifecycle.md` | `canopy agent doctor`, the agent's vault members |
 | Stored agents (repo hosted by canopy-web): create (with files: `--from`), drafts, publish, rollback, clone, convert/export | `docs/architecture/stored-agents.md` | `canopy create-agent <slug> --stored --workspace <ws> --from <dir>`, `canopy agent definition show --slug <slug>`, `canopy agent definition --help` |
+| Sessions an agent starts: who owns them (managed vs handoff), closing, handing off, the reaper | `agent-core/turn.md` § Spawning sessions: managed or handoff; canopy-web [session-ownership.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/session-ownership.md) | `canopy sessions children`, `canopy agent dispatch --help` |
 | Words used here (plugin, instance, runner, local turn…) | `docs/GLOSSARY.md` | — |
 | How this repo's docs are kept honest | `docs/documentation.md` | — |
 

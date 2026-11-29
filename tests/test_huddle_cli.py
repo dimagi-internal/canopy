@@ -532,6 +532,7 @@ def test_dispatch_tags_the_round_parents_it_and_pins_the_plans_runner(tmp_path, 
     assert body["agent_slug"] == "eva" and body["origin"] == "api"
     assert body["idempotency_key"] == f"huddle-{H}-eva-r1-a1"
     assert body["parent"] == {"turn": "anchor-uuid"}
+    assert body["ownership"] == "managed"          # the conductor drives the round sessions
     ref = body["origin_ref"]
     assert ref["kind"] == "huddle_round" and ref["huddle"] == H and ref["round"] == 1
     assert ref["member"] == "eva" and ref["attempt"] == 1
