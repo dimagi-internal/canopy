@@ -150,7 +150,17 @@ main.add_command(mcp_headers_cmd)
 
 @main.group()
 def sessions():
-    """Session log commands."""
+    """Session log commands, and the child sessions this turn started (who owns each)."""
+
+
+def _register_session_ownership():
+    from orchestrator.session_ownership import COMMANDS
+
+    for cmd in COMMANDS:
+        sessions.add_command(cmd)
+
+
+_register_session_ownership()
 
 
 @sessions.command("list")

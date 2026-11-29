@@ -457,7 +457,10 @@ def _parent_lines(env: dict, tid: str) -> list:
         return []
     return [f"- parent: when this turn starts work in canopy-web (create_session, create_turn, "
             f"enqueue_turn), pass parent={json.dumps(parent)} so the new session includes this "
-            "conversation's people. The canopy CLI sends it for you."]
+            "conversation's people, and say who owns it: ownership=\"managed\" (you close it "
+            "before this turn ends) or ownership=\"handoff\" with handoff_reason (a person takes "
+            "it over). The canopy CLI sends the parent for you; `canopy agent dispatch` needs "
+            "--managed or --handoff."]
 
 
 def _fresh_lines(conversation) -> list:

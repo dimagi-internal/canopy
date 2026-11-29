@@ -39,7 +39,7 @@ def _no_local_use_note(request, monkeypatch):
 # --- the payload -------------------------------------------------------------
 
 def test_payload_carries_slug_prompt_and_origin():
-    p = build_turn_payload("hal", prompt="fix the thing", idempotency_key="k1")
+    p = build_turn_payload("hal", prompt="fix the thing", ownership="managed", idempotency_key="k1")
     assert p["agent_slug"] == "hal"
     assert p["prompt"].startswith("fix the thing")
     assert p["origin"] == "api"
@@ -52,26 +52,26 @@ def test_every_dispatch_gets_a_thread_key_so_it_lands_in_a_FRESH_session():
     typed into the conversation that sent it instead of spawning a new one. A one-shot
     dispatch always wants isolation, so the key is unconditional rather than a rule the
     caller has to remember for the one case that bites."""
-    p = build_turn_payload("ada", prompt="x", idempotency_key="k1")
+    p = build_turn_payload("ada", prompt="x", ownership="managed", idempotency_key="k1")
     assert p["origin_ref"]["thread_key"] == "k1"
-    p2 = build_turn_payload("hal", prompt="x", idempotency_key="k2")
+    p2 = build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k2")
     assert p2["origin_ref"]["thread_key"] == "k2", "non-self targets need it too"
 
 
 def test_empty_prompt_is_omitted_not_sent_blank():
     """No prompt = default board drain. An empty string is a different instruction."""
-    assert "prompt" not in build_turn_payload("hal", prompt="", idempotency_key="k")
+    assert "prompt" not in build_turn_payload("hal", prompt="", ownership="managed", idempotency_key="k")
 
 
 def test_task_ref_is_threaded_into_the_payload():
-    p = build_turn_payload("hal", prompt="x", idempotency_key="k", task_ext_id="T7")
+    p = build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k", task_ext_id="T7")
     assert p["origin_ref"]["task_ext_id"] == "T7"
 
 
 @pytest.mark.parametrize("slug", ["", "  ", None])
 def test_a_dispatch_needs_a_target(slug):
     with pytest.raises(DispatchError):
-        build_turn_payload(slug, prompt="x", idempotency_key="k")
+        build_turn_payload(slug, prompt="x", ownership="managed", idempotency_key="k")
 
 
 # --- idempotency -------------------------------------------------------------
@@ -118,7 +118,7 @@ def test_cli_untitled_redispatch_with_a_corrected_prompt_gets_a_new_key(monkeypa
     _patch(monkeypatch, _mode_transport(calls))
     keys = []
     for brief in (_BRIEF + "v1", _BRIEF + "v2", _BRIEF + "v2"):
-        r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task",
+        r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
                                       "--prompt", brief, "--json-output"])
         assert r.exit_code == 0, r.output
         keys.append(json.loads(r.output)["idempotency_key"])
@@ -177,7 +177,7 @@ def test_cli_dispatch_creates_the_task_then_enqueues_the_turn(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", _fake_transport(calls))
 
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal",
                                   "--title", "Fix the cursor", "--prompt", "do it",
                                   "--json-output"])
     assert r.exit_code == 0, r.output
@@ -204,7 +204,7 @@ def test_cli_no_task_skips_the_board_write(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", _fake_transport(calls))
 
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal",
                                   "--prompt", "just go", "--no-task", "--json-output"])
     assert r.exit_code == 0, r.output
     assert not [c for c in calls if "/tasks" in c[1] and c[0] == "POST"]
@@ -214,7 +214,7 @@ def test_cli_no_task_skips_the_board_write(monkeypatch):
 def test_cli_requires_a_title_when_creating_a_task(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--prompt", "x"])
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--prompt", "x"])
     assert r.exit_code != 0
     assert "--title" in r.output
 
@@ -226,7 +226,7 @@ def test_cli_human_output_says_launched_and_how_to_check(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", _fake_transport(calls))
 
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal",
                                   "--title", "T", "--prompt", "p"])
     assert r.exit_code == 0, r.output
     assert "launched" in r.output.lower()
@@ -276,7 +276,7 @@ def test_a_claimed_or_running_turn_does_not_report_it_was_never_spawned():
 def test_build_turn_payload_stamps_the_dispatch_marker():
     from orchestrator.agent_dispatch import DISPATCH_MARKER, build_turn_payload
 
-    payload = build_turn_payload("hal", prompt="do the thing", idempotency_key="k")
+    payload = build_turn_payload("hal", prompt="do the thing", ownership="managed", idempotency_key="k")
     assert payload["prompt"].startswith("do the thing")
     assert payload["prompt"].endswith(DISPATCH_MARKER)
 
@@ -285,15 +285,15 @@ def test_build_turn_payload_still_omits_an_absent_prompt():
     """An absent prompt means "drain your board" — stamping must not invent one."""
     from orchestrator.agent_dispatch import build_turn_payload
 
-    assert "prompt" not in build_turn_payload("hal", prompt="", idempotency_key="k")
-    assert "prompt" not in build_turn_payload("hal", prompt="   ", idempotency_key="k")
+    assert "prompt" not in build_turn_payload("hal", prompt="", ownership="managed", idempotency_key="k")
+    assert "prompt" not in build_turn_payload("hal", prompt="   ", ownership="managed", idempotency_key="k")
 
 
 def test_dispatched_prompt_names_the_receivers_own_card():
     """The card `agent dispatch` filed must be named IN the prompt, or the session never closes it."""
     from orchestrator.agent_dispatch import DISPATCH_MARKER
 
-    p = build_turn_payload("hal", prompt="review the repo", idempotency_key="k",
+    p = build_turn_payload("hal", prompt="review the repo", ownership="managed", idempotency_key="k",
                            task_ext_id="T179", sender="otto")["prompt"]
     assert "Your board card for this work is T179 on hal's board" in p
     assert "canopy agent set --slug hal --task-id T179 --status done" in p
@@ -303,7 +303,7 @@ def test_dispatched_prompt_names_the_receivers_own_card():
 
 
 def test_no_card_line_without_a_card():
-    p = build_turn_payload("hal", prompt="x", idempotency_key="k", sender="otto")["prompt"]
+    p = build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k", sender="otto")["prompt"]
     assert "Your board card" not in p
 
 
@@ -320,7 +320,7 @@ def test_project_dispatch_payload_stamps_too():
     from orchestrator.agent_dispatch import DISPATCH_MARKER
     from orchestrator.project_dispatch import build_project_turn_payload
 
-    payload = build_project_turn_payload("canopy", prompt="fix it", idempotency_key="k")
+    payload = build_project_turn_payload("canopy", prompt="fix it", ownership="managed", idempotency_key="k")
     assert payload["prompt"].endswith(DISPATCH_MARKER)
 
 
@@ -330,7 +330,7 @@ def test_project_dispatch_payload_stamps_too():
 # querying the queue. "Which turns did I dispatch?" had no answer.
 
 def test_origin_ref_records_who_dispatched():
-    p = build_turn_payload("hal", prompt="fix the thing", idempotency_key="k1",
+    p = build_turn_payload("hal", prompt="fix the thing", ownership="managed", idempotency_key="k1",
                            sender="ada")
     assert p["origin_ref"]["dispatched_by"] == "ada"
 
@@ -338,7 +338,7 @@ def test_origin_ref_records_who_dispatched():
 def test_a_board_drain_carries_lineage_even_with_no_prompt():
     """The prompt-less drain has NO marker at all — it is the case with the least
     provenance, so it is exactly the one that must carry the field."""
-    p = build_turn_payload("echo", prompt="", idempotency_key="k2", sender="ada")
+    p = build_turn_payload("echo", prompt="", ownership="managed", idempotency_key="k2", sender="ada")
     assert "prompt" not in p
     assert p["origin_ref"]["dispatched_by"] == "ada"
 
@@ -346,7 +346,7 @@ def test_a_board_drain_carries_lineage_even_with_no_prompt():
 def test_lineage_is_the_sender_not_the_target():
     """thread_key encodes the TARGET, which is why it cannot answer this question:
     two agents dispatching to the same target produce the same-shaped key."""
-    p = build_turn_payload("ace", prompt="x", idempotency_key="dispatch-ace-abc",
+    p = build_turn_payload("ace", prompt="x", ownership="managed", idempotency_key="dispatch-ace-abc",
                            sender="hal")
     assert p["origin_ref"]["dispatched_by"] == "hal"
     assert "ace" in p["origin_ref"]["thread_key"]
@@ -355,12 +355,12 @@ def test_lineage_is_the_sender_not_the_target():
 def test_lineage_is_omitted_rather_than_blank_when_unknown():
     """An empty slug must not write dispatched_by:'' — a reader filtering on the key
     would then match a turn whose sender is genuinely unknown."""
-    p = build_turn_payload("hal", prompt="x", idempotency_key="k3", sender="")
+    p = build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k3", sender="")
     assert "dispatched_by" not in p["origin_ref"]
 
 
 def test_the_prompt_marker_and_the_field_agree():
-    p = build_turn_payload("hal", prompt="do it", idempotency_key="k4", sender="ada")
+    p = build_turn_payload("hal", prompt="do it", ownership="managed", idempotency_key="k4", sender="ada")
     assert dispatched_by(p["prompt"]) == p["origin_ref"]["dispatched_by"] == "ada"
 
 
@@ -465,9 +465,9 @@ def test_online_but_not_ready_is_a_warning_not_a_hold():
 
 
 def test_payload_carries_runner_id_only_when_pinned():
-    unpinned = build_turn_payload("eva", prompt="p", idempotency_key="k")
+    unpinned = build_turn_payload("eva", prompt="p", ownership="managed", idempotency_key="k")
     assert "runner_id" not in unpinned
-    pinned = build_turn_payload("eva", prompt="p", idempotency_key="k", runner_id=JJ_ID)
+    pinned = build_turn_payload("eva", prompt="p", ownership="managed", idempotency_key="k", runner_id=JJ_ID)
     assert pinned["runner_id"] == JJ_ID
     # everything else identical — the pin changes WHERE, not what
     assert {k: v for k, v in pinned.items() if k != "runner_id"} == unpinned
@@ -503,7 +503,7 @@ def _patch(monkeypatch, transport):
 def test_cli_runner_by_name_pins_the_turn_by_uuid(monkeypatch):
     calls = []
     _patch(monkeypatch, _pin_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--title", "Copy allowlist",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "Copy allowlist",
                                   "--prompt", "read ~/.eva/allowlist.txt", "--runner", "jj-mbp-cdp",
                                   "--json-output"])
     assert r.exit_code == 0, r.output
@@ -525,7 +525,7 @@ def test_cli_runner_by_name_pins_the_turn_by_uuid(monkeypatch):
 def test_cli_unknown_runner_fails_before_touching_the_board(monkeypatch):
     calls = []
     _patch(monkeypatch, _pin_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--title", "T",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "T",
                                   "--prompt", "p", "--runner", "nope"])
     assert r.exit_code != 0
     assert "no runner named 'nope'" in r.output and "jj-mbp-cdp" in r.output
@@ -535,7 +535,7 @@ def test_cli_unknown_runner_fails_before_touching_the_board(monkeypatch):
 def test_cli_refuses_a_runner_that_does_not_serve_the_agent(monkeypatch):
     calls = []
     _patch(monkeypatch, _pin_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--title", "T",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "T",
                                   "--prompt", "p", "--runner", "cloud-ec2-1",
                                   "--queue-if-not-ready"])
     assert r.exit_code != 0
@@ -547,7 +547,7 @@ def test_cli_paused_runner_is_refused_without_the_escape(monkeypatch):
     calls = []
     paused = [_runner("jj-mbp-cdp", JJ_ID, status="paused", paused=True)]
     _patch(monkeypatch, _pin_transport(calls, paused))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--title", "T",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "T",
                                   "--prompt", "p", "--runner", "jj-mbp-cdp"])
     assert r.exit_code != 0
     assert "stays QUEUED" in r.output and "--queue-if-not-ready" in r.output
@@ -558,7 +558,7 @@ def test_cli_paused_runner_with_the_escape_enqueues_and_says_so(monkeypatch):
     calls = []
     paused = [_runner("jj-mbp-cdp", JJ_ID, status="paused", paused=True)]
     _patch(monkeypatch, _pin_transport(calls, paused))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--title", "T",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "T",
                                   "--prompt", "p", "--runner", "jj-mbp-cdp",
                                   "--queue-if-not-ready"])
     assert r.exit_code == 0, r.output
@@ -570,7 +570,7 @@ def test_cli_paused_runner_with_the_escape_enqueues_and_says_so(monkeypatch):
 
 def test_cli_queue_if_not_ready_needs_a_runner(monkeypatch):
     _patch(monkeypatch, _pin_transport([]))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--no-task",
                                   "--prompt", "p", "--queue-if-not-ready"])
     assert r.exit_code != 0 and "only applies with --runner" in r.output
 
@@ -578,7 +578,7 @@ def test_cli_queue_if_not_ready_needs_a_runner(monkeypatch):
 def test_cli_unpinned_dispatch_sends_no_runner_and_lists_no_runners(monkeypatch):
     calls = []
     _patch(monkeypatch, _pin_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--no-task",
                                   "--prompt", "p", "--json-output"])
     assert r.exit_code == 0, r.output
     assert json.loads(r.output)["runner"] is None
@@ -611,23 +611,23 @@ def _mode_transport(calls, *, record=True, runners=RUNNERS):
 
 
 def test_payload_carries_turn_mode_only_when_requested():
-    plain = build_turn_payload("hal", prompt="p", idempotency_key="k")
+    plain = build_turn_payload("hal", prompt="p", ownership="managed", idempotency_key="k")
     assert "turn_mode" not in plain
-    auto = build_turn_payload("hal", prompt="p", idempotency_key="k", turn_mode="auto")
+    auto = build_turn_payload("hal", prompt="p", ownership="managed", idempotency_key="k", turn_mode="auto")
     assert auto["turn_mode"] == "auto"
     assert {k: v for k, v in auto.items() if k != "turn_mode"} == plain
     with pytest.raises(DispatchError):
-        build_turn_payload("hal", prompt="p", idempotency_key="k", turn_mode="yolo")
+        build_turn_payload("hal", prompt="p", ownership="managed", idempotency_key="k", turn_mode="yolo")
 
 
 def test_payload_carries_acts_as_only_when_asked():
-    plain = build_turn_payload("hal", prompt="p", idempotency_key="k")
+    plain = build_turn_payload("hal", prompt="p", ownership="managed", idempotency_key="k")
     assert "acts_as" not in plain
-    capped = build_turn_payload("hal", prompt="p", idempotency_key="k", acts_as="editor")
+    capped = build_turn_payload("hal", prompt="p", ownership="managed", idempotency_key="k", acts_as="editor")
     assert capped["acts_as"] == "editor"
     assert {k: v for k, v in capped.items() if k != "acts_as"} == plain
     with pytest.raises(DispatchError):
-        build_turn_payload("hal", prompt="p", idempotency_key="k", acts_as="admin")
+        build_turn_payload("hal", prompt="p", ownership="managed", idempotency_key="k", acts_as="admin")
 
 
 def test_a_moded_key_never_dedupes_onto_an_unmoded_one():
@@ -641,7 +641,7 @@ def test_a_moded_key_never_dedupes_onto_an_unmoded_one():
 def test_cli_mode_and_runner_together(monkeypatch):
     calls = []
     _patch(monkeypatch, _mode_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
                                   "--prompt", "ping", "--mode", "manual",
                                   "--runner", "haldimagi-mbp-cdp"])
     assert r.exit_code == 0, r.output
@@ -655,7 +655,7 @@ def test_cli_mode_and_runner_together(monkeypatch):
 def test_cli_mode_json_reports_what_the_server_recorded(monkeypatch):
     calls = []
     _patch(monkeypatch, _mode_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
                                   "--prompt", "ping", "--mode", "auto", "--json-output"])
     assert r.exit_code == 0, r.output
     out = json.loads(r.output)
@@ -668,7 +668,7 @@ def test_cli_mode_json_reports_what_the_server_recorded(monkeypatch):
 def test_cli_mode_warns_when_an_older_server_drops_it(monkeypatch):
     calls = []
     _patch(monkeypatch, _mode_transport(calls, record=False))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
                                   "--prompt", "ping", "--mode", "auto"])
     assert r.exit_code == 0, r.output
     assert "did not report recording it" in r.output
@@ -677,7 +677,7 @@ def test_cli_mode_warns_when_an_older_server_drops_it(monkeypatch):
 def test_cli_unmoded_dispatch_says_the_rules_decide(monkeypatch):
     calls = []
     _patch(monkeypatch, _mode_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
                                   "--prompt", "ping"])
     assert r.exit_code == 0, r.output
     [post] = [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
@@ -688,7 +688,7 @@ def test_cli_unmoded_dispatch_says_the_rules_decide(monkeypatch):
 def test_cli_rejects_an_unknown_mode(monkeypatch):
     calls = []
     _patch(monkeypatch, _mode_transport(calls))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
                                   "--prompt", "ping", "--mode", "yolo"])
     assert r.exit_code != 0
     assert not [c for c in calls if c[0] == "POST"]
@@ -700,7 +700,7 @@ def test_cli_surfaces_a_403_for_auto(monkeypatch):
             return 403, json.dumps({"detail": "turn_mode=auto is for hal's owner or admins"})
         return 200, json.dumps([])
     _patch(monkeypatch, transport)
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
                                   "--prompt", "ping", "--mode", "auto"])
     assert r.exit_code != 0
     assert "owner or admins" in r.output or "403" in r.output
@@ -712,7 +712,7 @@ def test_cli_surfaces_a_403_for_auto(monkeypatch):
 # would have to call who_is_asking to find out a human sent it.
 
 def test_a_person_is_named_as_a_person_not_an_agent():
-    p = build_turn_payload("ace", prompt="read-only test", idempotency_key="k5",
+    p = build_turn_payload("ace", prompt="read-only test", ownership="managed", idempotency_key="k5",
                            sender="", person="someone@dimagi.com")
     assert "Sent by someone@dimagi.com" in p["prompt"]
     assert "not by a canopy agent" in p["prompt"]
@@ -723,7 +723,7 @@ def test_a_person_is_named_as_a_person_not_an_agent():
 
 
 def test_an_agent_sender_outranks_the_person_whose_token_it_uses():
-    p = build_turn_payload("hal", prompt="x", idempotency_key="k6",
+    p = build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k6",
                            sender="ada", person="jj@dimagi.com")
     assert "ada, a canopy agent" in p["prompt"]
     assert "jj@dimagi.com" not in p["prompt"]
@@ -747,7 +747,7 @@ def test_cli_dispatch_from_outside_an_agent_repo_names_the_person(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", transport)
     monkeypatch.setattr("orchestrator.agent_dispatch.local_agent_slug", lambda start=None: "")
 
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "ace", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "ace", "--no-task",
                                   "--prompt", "read-only test", "--json-output"])
     assert r.exit_code == 0, r.output
     post = [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]][0][2]
@@ -780,7 +780,7 @@ def _behalf_setup(monkeypatch, tmp_path, *, verified=True, kind="user"):
 def test_on_behalf_of_caller_names_the_turns_verified_asker_and_reports_what_was_recorded(
         monkeypatch, tmp_path):
     seen = _behalf_setup(monkeypatch, tmp_path)
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--no-task", "--prompt", "go",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--no-task", "--prompt", "go",
                                   "--on-behalf-of", "caller", "--json-output"])
     assert r.exit_code == 0, r.output
     post = [h for m, u, h in seen if m == "POST" and "/harness/turns/" in u][0]
@@ -790,7 +790,7 @@ def test_on_behalf_of_caller_names_the_turns_verified_asker_and_reports_what_was
 
 def test_without_the_flag_the_agent_acts_for_itself(monkeypatch, tmp_path):
     seen = _behalf_setup(monkeypatch, tmp_path)
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--no-task", "--prompt", "go",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--no-task", "--prompt", "go",
                                   "--json-output"])
     assert r.exit_code == 0, r.output
     assert all("X-Canopy-On-Behalf-Of" not in h for _, _, h in seen)
@@ -801,7 +801,7 @@ def test_without_the_flag_the_agent_acts_for_itself(monkeypatch, tmp_path):
 def test_caller_with_no_verified_person_is_refused_before_anything_is_sent(
         monkeypatch, tmp_path, verified, kind):
     seen = _behalf_setup(monkeypatch, tmp_path, verified=verified, kind=kind)
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "eva", "--title", "x", "--prompt", "go",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "x", "--prompt", "go",
                                   "--on-behalf-of", "caller"])
     assert r.exit_code != 0 and "no verified person" in r.output
     assert not [s for s in seen if s[0] == "POST"]  # no board card, no turn
@@ -893,7 +893,7 @@ def test_cli_dispatch_prints_the_local_use_note_on_stderr_only(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", _fake_transport(calls))
     monkeypatch.setattr("orchestrator.agent_dispatch.local_use_note_for",
                         lambda slug, call: AD.local_use_note(slug))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "ace", "--no-task",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "ace", "--no-task",
                                   "--prompt", "q", "--json-output"])
     assert r.exit_code == 0, r.output
     json.loads(r.stdout)  # stdout stays pure JSON
@@ -909,13 +909,13 @@ def test_cli_dispatch_still_dispatches_when_the_note_check_blows_up(monkeypatch)
     def boom(slug, call):
         raise RuntimeError("x")
     monkeypatch.setattr("orchestrator.agent_dispatch.local_use_note_for", boom)
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "ace", "--no-task", "--prompt", "q"])
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "ace", "--no-task", "--prompt", "q"])
     assert r.exit_code == 0, r.output
     assert [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
 
 
 def test_dispatch_help_points_people_to_local_use_and_reply():
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--help"])
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--help"])
     text = " ".join(r.output.split())
     assert "UNATTENDED" in text and "canopy agent use <slug>" in text
     assert "canopy agent reply" in text
@@ -1032,7 +1032,7 @@ def test_cli_dispatch_tells_how_to_follow_up_without_polling(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport",
                         _fake_transport(calls, turn_status="queued"))
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task", "--prompt", "p"])
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task", "--prompt", "p"])
     assert r.exit_code == 0, r.output
     assert "canopy agent reply turn-123" in r.output
     # One enqueue, and no re-reads of the turn waiting for its session.
@@ -1049,10 +1049,10 @@ def test_cli_dispatch_prints_the_session_link_when_the_server_has_one(monkeypatc
     monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", transport)
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task", "--prompt", "p"])
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task", "--prompt", "p"])
     assert r.exit_code == 0, r.output
     assert f"Session: https://x/w/connect/chat/{SID}" in r.output
-    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task", "--prompt", "p",
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task", "--prompt", "p",
                                   "--json-output"])
     out = json.loads(r.output[:r.output.rindex("}") + 1])  # a stderr note may follow the JSON
     assert out["turn"]["canopy_session_id"] == SID
@@ -1114,7 +1114,7 @@ def test_cli_dispatch_card_links_the_briefs_issue_so_project_audit_can_see_it(mo
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", _fake_transport(calls))
 
     r = CliRunner().invoke(main, [
-        "agent", "dispatch", "--slug", "hal", "--title", "Fix it",
+        "agent", "dispatch", "--managed", "--slug", "hal", "--title", "Fix it",
         "--links", "spec|https://example.com/spec",
         "--prompt", "Ship https://github.com/dimagi-internal/canopy-web/issues/2092",
         "--json-output"])
@@ -1168,8 +1168,8 @@ def test_a_turn_whose_events_cannot_be_read_is_listed_without_a_reason(monkeypat
 
 
 def test_reads_for_goes_in_the_body_only_when_named():
-    assert "reads_for" not in build_turn_payload("trellis", prompt="x", idempotency_key="k", sender="trellis")
-    body = build_turn_payload("trellis", prompt="x", idempotency_key="k", sender="trellis",
+    assert "reads_for" not in build_turn_payload("trellis", prompt="x", ownership="managed", idempotency_key="k", sender="trellis")
+    body = build_turn_payload("trellis", prompt="x", ownership="managed", idempotency_key="k", sender="trellis",
                               reads_for=" Lili@Dimagi.com ")
     assert body["reads_for"] == "lili@dimagi.com"
     # Never as a client's own stamp: canopy-web writes that, and drops a client's copy.

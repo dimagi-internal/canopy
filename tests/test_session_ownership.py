@@ -1,0 +1,224 @@
+"""Session ownership: every child session canopy starts says who owns it.
+
+`managed` — the dispatching turn drives it and closes it before it ends; `handoff` — a named
+person takes it over, with why. There is no default (a default is how sessions came to sit
+open with nobody's name on them), so the CLI refuses before anything is written, exactly as
+canopy-web refuses with `ownership_required`.
+"""
+import json
+
+import pytest
+from click.testing import CliRunner
+
+from orchestrator import session_ownership as so
+from orchestrator.agent_dispatch import DispatchError, build_turn_payload, ownership_fields
+from orchestrator.cli import main
+
+TURN = "b8489f84-bd40-4c33-bb0d-8868938d0c33"
+KID = "5f0c1a2e-0000-4000-8000-000000000001"
+KID2 = "5f0c1a2e-0000-4000-8000-000000000002"
+
+
+@pytest.fixture(autouse=True)
+def _quiet(monkeypatch, tmp_path):
+    monkeypatch.setattr("orchestrator.agent_dispatch.local_use_note_for", lambda slug, call: "")
+    monkeypatch.setattr(so, "CLOSED_ROOT", tmp_path / "closed")
+    monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")
+    monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
+
+
+def _transport(calls, routes):
+    def transport(method, url, headers, data):
+        body = json.loads(data) if data else None
+        calls.append((method, url, body))
+        for (m, frag), (status, out) in routes.items():
+            if m == method and frag in url:
+                return status, json.dumps(out)
+        return 200, json.dumps([])
+    return transport
+
+
+def _patch(monkeypatch, calls, routes):
+    monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", _transport(calls, routes))
+
+
+# --- the payload -----------------------------------------------------------------------
+
+def test_no_mode_is_refused_naming_both():
+    with pytest.raises(DispatchError) as e:
+        ownership_fields(None)
+    assert "--managed" in str(e.value) and "--handoff" in str(e.value)
+    with pytest.raises(DispatchError):
+        build_turn_payload("hal", prompt="x", idempotency_key="k")
+
+
+def test_managed_and_handoff_shapes():
+    assert ownership_fields("managed") == {"ownership": "managed"}
+    assert ownership_fields("handoff", handoff_reason="she owns the budget") == {
+        "ownership": "handoff", "handoff_reason": "she owns the budget"}
+    assert ownership_fields("handoff", handoff_reason="r", handoff_to="a@b.c")["handoff_to"] == "a@b.c"
+    p = build_turn_payload("hal", prompt="x", idempotency_key="k", ownership="handoff",
+                           handoff_reason="why", handoff_to="a@b.c")
+    assert (p["ownership"], p["handoff_reason"], p["handoff_to"]) == ("handoff", "why", "a@b.c")
+
+
+@pytest.mark.parametrize("kw", [
+    {"ownership": "handoff"},                                          # no reason
+    {"ownership": "handoff", "handoff_reason": "a\nb"},                # not one line
+    {"ownership": "handoff", "handoff_reason": "x" * 301},             # over 300: never cut
+    {"ownership": "managed", "handoff_reason": "x"},                   # handoff fields on managed
+    {"ownership": "managed", "handoff_to": "a@b.c"},
+    {"ownership": "owned"},
+])
+def test_bad_ownership_is_refused(kw):
+    mode = kw.pop("ownership")
+    with pytest.raises(DispatchError):
+        ownership_fields(mode, **kw)
+
+
+# --- every child-creating command refuses without a mode, before it writes anything -----
+
+@pytest.mark.parametrize("args", [
+    ["agent", "dispatch", "--slug", "hal", "--title", "t", "--prompt", "p"],
+    ["agent", "dispatch", "--slug", "hal", "--title", "t", "--prompt", "p", "--managed",
+     "--handoff", "--handoff-reason", "r"],
+    ["agent", "dispatch", "--slug", "hal", "--title", "t", "--prompt", "p", "--handoff"],
+    ["agent", "dispatch", "--slug", "hal", "--title", "t", "--prompt", "p", "--managed",
+     "--handoff-to", "a@b.c"],
+    ["project", "dispatch", "connect-labs", "--prompt", "p"],
+])
+def test_dispatch_without_a_clear_mode_touches_nothing(monkeypatch, args):
+    calls = []
+    _patch(monkeypatch, calls, {})
+    r = CliRunner().invoke(main, args)
+    assert r.exit_code == 2, r.output
+    assert calls == [], "a refused dispatch must not reach canopy-web (no card, no turn)"
+
+
+def test_dispatch_handoff_sends_the_fields_and_reports_them(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {("POST", "/harness/turns/"): (201, {
+        "id": "turn-9", "status": "queued", "ownership": "handoff", "handoff_to": "jj@x.org"})})
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task", "--prompt",
+                                  "draft it", "--handoff", "--handoff-reason",
+                                  "Jonathan decides the wording", "--json-output"])
+    assert r.exit_code == 0, r.output
+    body = [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]][0][2]
+    assert body["ownership"] == "handoff"
+    assert body["handoff_reason"] == "Jonathan decides the wording"
+    assert "handoff_to" not in body                       # the server defaults it
+    out = json.loads(r.output)["ownership"]
+    assert out == {"requested": "handoff", "recorded": "handoff", "handoff_to": "jj@x.org",
+                   "handoff_reason": "Jonathan decides the wording"}
+
+
+def test_dispatch_managed_says_whose_it_is(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {("POST", "/harness/turns/"): (201, {
+        "id": "turn-9", "status": "queued", "ownership": "managed"})})
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "hal", "--no-task", "--prompt",
+                                  "go", "--managed"])
+    assert r.exit_code == 0, r.output
+    assert "managed" in r.output and "canopy sessions close" in r.output
+
+
+def test_thread_messages_are_managed(monkeypatch):
+    """The moderator drives a thread (huddle rounds: tests/test_huddle_cli.py)."""
+    import datetime as dt
+
+    from orchestrator import thread_cli
+    sent = []
+    monkeypatch.setattr(thread_cli, "_call",
+                        lambda m, path, body=None: sent.append(body) or {"id": "t1"})
+    monkeypatch.setattr(thread_cli.T, "render_message_prompt", lambda *a: "hello")
+    thread_cli.send_message({"id": "th1", "moderator": "ada"}, "eva", 1, "none",
+                            dt.datetime.now(dt.timezone.utc))
+    assert sent[0]["ownership"] == "managed"
+
+
+# --- canopy sessions children / close / handoff / take-over ----------------------------
+
+def _row(sid, *, ownership="managed", running=False, status="active", parent=TURN, **kw):
+    return {"id": sid, "title": "t", "agent_slug": "hal", "status": status, "running": running,
+            "ownership": ownership, "parent_turn_id": parent, **kw}
+
+
+def test_children_lists_and_flags_what_needs_finishing(monkeypatch):
+    calls = []
+    rows = [_row(KID), _row(KID2, running=True),
+            _row("5f0c1a2e-0000-4000-8000-000000000003", ownership="handoff",
+                 handoff_to="jj@x.org", handoff_reason="his call"),
+            _row("5f0c1a2e-0000-4000-8000-000000000004", parent="someone-else")]
+    _patch(monkeypatch, calls, {("GET", "/api/canopy-sessions/"): (200, rows)})
+    r = CliRunner().invoke(main, ["sessions", "children", "--turn", TURN, "--json-output"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert "parent_turn=" + TURN in calls[0][1]
+    # A server that ignored the filter must not make another turn's session ours.
+    assert [k["id"] for k in out["children"]] == [KID, KID2,
+                                                 "5f0c1a2e-0000-4000-8000-000000000003"]
+    assert out["needs_action"] == [KID]
+    assert [k["state"] for k in out["children"]] == ["idle", "running", "idle"]
+
+
+def test_children_defaults_to_this_turn_and_refuses_outside_one(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {})
+    monkeypatch.setattr(so, "current_turn_id", lambda: "")
+    r = CliRunner().invoke(main, ["sessions", "children"])
+    assert r.exit_code != 0 and "--turn" in r.output and calls == []
+    monkeypatch.setattr(so, "current_turn_id", lambda: TURN)
+    r = CliRunner().invoke(main, ["sessions", "children", "--current"])
+    assert r.exit_code == 0 and "no child sessions" in r.output
+
+
+def test_close_posts_and_remembers_it_for_the_guard(monkeypatch):
+    calls = []
+    monkeypatch.setattr(so, "current_turn_id", lambda: TURN)
+    _patch(monkeypatch, calls, {("POST", "/close"): (200, {"ok": True, "closing": True,
+                                                           "reason": ""}),
+                                ("GET", "/api/canopy-sessions/"): (200, [_row(KID)])})
+    r = CliRunner().invoke(main, ["sessions", "close", f"https://canopy/x/{KID}"])
+    assert r.exit_code == 0, r.output
+    assert calls[0][:2] == ("POST", f"https://x/api/canopy-sessions/{KID}/close")
+    assert so.closed_here(TURN) == {KID}
+    # Listed while its runner deletes it, and not something to finish.
+    r = CliRunner().invoke(main, ["sessions", "children", "--json-output"])
+    out = json.loads(r.output)
+    assert out["children"][0]["state"] == "closing" and out["needs_action"] == []
+
+
+def test_close_refused_says_why(monkeypatch):
+    _patch(monkeypatch, [], {("POST", "/close"): (200, {"ok": False, "reason": "unavailable"})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code != 0 and "unavailable" in r.output
+
+
+def test_handoff_posts_the_transition(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {("POST", "/ownership"): (200, {"handoff_to": "jj@x.org"})})
+    r = CliRunner().invoke(main, ["sessions", "handoff", KID, "--reason", "his decision",
+                                  "--to", "jj@x.org"])
+    assert r.exit_code == 0, r.output
+    assert calls[0] == ("POST", f"https://x/api/canopy-sessions/{KID}/ownership",
+                        {"ownership": "handoff", "reason": "his decision",
+                         "handoff_to": "jj@x.org"})
+    r = CliRunner().invoke(main, ["sessions", "handoff", KID, "--reason", "x" * 301])
+    assert r.exit_code == 2 and "--reason" in r.output
+
+
+def test_take_over_names_you(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {("GET", "/api/me/"): (200, {"email": "me@x.org"}),
+                                ("POST", "/ownership"): (200, {})})
+    r = CliRunner().invoke(main, ["sessions", "take-over", KID])
+    assert r.exit_code == 0, r.output
+    post = [c for c in calls if c[0] == "POST"][0]
+    assert post[2] == {"ownership": "handoff", "handoff_to": "me@x.org", "reason": "taken over"}
+
+
+def test_take_over_refuses_when_it_cannot_name_you(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {("GET", "/api/me/"): (200, {})})
+    r = CliRunner().invoke(main, ["sessions", "take-over", KID])
+    assert r.exit_code != 0 and not [c for c in calls if c[0] == "POST"]

@@ -19,6 +19,7 @@ from pathlib import Path
 import click
 
 from orchestrator.agent_client import CanopyError
+from orchestrator.session_ownership import ownership_from_flags, ownership_options
 
 RUNNERS_PATH = "/api/harness/runners/"
 WORKSPACES_PATH = "/api/workspaces/"
@@ -94,9 +95,11 @@ def project():
               help="With --runner: enqueue even though the runner is paused/stale/offline. "
                    "The server holds a pinned turn QUEUED (it never expires) and the runner "
                    "claims it once back online. Without this flag such a pin is refused.")
+@ownership_options
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
 def project_dispatch_cmd(project_name, workspace, prompt, prompt_file, title,
-                         idempotency_key, runner_ref, queue_if_not_ready, as_json):
+                         idempotency_key, runner_ref, queue_if_not_ready, managed, handoff,
+                         handoff_reason, handoff_to, as_json):
     """Trigger a runner session in a repo — `canopy project dispatch connect-labs`.
 
     The one-shot counterpart to a schedule, aimed at a codebase rather than at a
@@ -121,6 +124,8 @@ def project_dispatch_cmd(project_name, workspace, prompt, prompt_file, title,
     Reports the result as LAUNCHED (unverified): a harness turn flips to `done`
     within seconds carrying "created session '<name>'", which is the runner finishing,
     not the work succeeding. Verify with `canopy project turns <project>`.
+
+    --managed | --handoff is REQUIRED, as on `canopy agent dispatch`: who owns the session.
     """
     from orchestrator import canopy_web
     from orchestrator.agent_dispatch import DispatchError, resolve_runner, summarize_turn
@@ -136,6 +141,7 @@ def project_dispatch_cmd(project_name, workspace, prompt, prompt_file, title,
         unknown_message,
     )
 
+    owned = ownership_from_flags(managed, handoff, handoff_reason, handoff_to)
     if prompt_file:
         prompt = Path(prompt_file).read_text(encoding="utf-8")
     if queue_if_not_ready and not runner_ref.strip():
@@ -202,7 +208,8 @@ def project_dispatch_cmd(project_name, workspace, prompt, prompt_file, title,
             runner_id=str(pinned["id"]) if pinned else "")
         payload = build_project_turn_payload(
             project_name, prompt=prompt, idempotency_key=key,
-            runner_id=str(pinned["id"]) if pinned else None)
+            runner_id=str(pinned["id"]) if pinned else None, ownership=owned["ownership"],
+            handoff_to=owned.get("handoff_to"), handoff_reason=owned.get("handoff_reason"))
         turn = canopy_web.call("POST", project_turns_path(ws), payload)
     except DispatchError as e:
         raise click.ClickException(str(e))

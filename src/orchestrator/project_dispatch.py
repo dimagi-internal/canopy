@@ -101,6 +101,7 @@ from orchestrator.agent_dispatch import (
     DispatchError,
     check_pin_liveness,
     local_agent_slug,
+    ownership_fields,
     stamp_dispatched,
     untitled_work_basis,
 )
@@ -183,7 +184,9 @@ def derive_project_idempotency_key(project: str, title: str, day: str,
 
 
 def build_project_turn_payload(project: str, *, prompt: str = "",
-                               idempotency_key: str, runner_id: str | None = None) -> dict:
+                               idempotency_key: str, runner_id: str | None = None,
+                               ownership: str | None = None, handoff_to: str | None = None,
+                               handoff_reason: str | None = None) -> dict:
     """The `POST /api/w/<ws>/harness/turns/` body for a one-shot project dispatch.
 
     Note what is NOT here: `agent_slug`. The server enforces agent_slug XOR project
@@ -195,6 +198,8 @@ def build_project_turn_payload(project: str, *, prompt: str = "",
         raise DispatchError("dispatch needs a target project (the repo name)")
     if not (idempotency_key or "").strip():
         raise DispatchError("dispatch needs an idempotency key")
+    # Who owns the session it starts — required, as on the agent path (`ownership_fields`).
+    owned = ownership_fields(ownership, handoff_to=handoff_to, handoff_reason=handoff_reason)
 
     payload = {
         "project": project,
@@ -205,6 +210,7 @@ def build_project_turn_payload(project: str, *, prompt: str = "",
         # that key instead of spawning a fresh one. A one-shot wants isolation by
         # definition, so this is unconditional.
         "origin_ref": {"thread_key": idempotency_key},
+        **owned,
     }
     # An absent prompt means "just open a session here" — meaningfully different
     # from an empty one, so send nothing rather than "".

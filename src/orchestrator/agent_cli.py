@@ -10,6 +10,7 @@ import click
 import yaml
 
 from orchestrator.agent_client import AgentClient, catalog_from_repo, CanopyError
+from orchestrator.session_ownership import ownership_from_flags, ownership_options
 
 
 log = logging.getLogger(__name__)
@@ -2086,10 +2087,12 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
                    "who let the agent review them, by email. canopy-web holds it to that "
                    "person's sessions, lets it write mail only to them and gives it no GitHub "
                    "identity. Without it such a turn reads no one's sessions.")
+@ownership_options
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
 def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links,
                    next_action, idempotency_key, runner_ref, queue_if_not_ready, turn_mode,
-                   acts_as, on_behalf_of, reads_for, as_json):
+                   acts_as, on_behalf_of, reads_for, managed, handoff, handoff_reason,
+                   handoff_to, as_json):
     """Hand work to an agent to do UNATTENDED: record it on the agent's board, then a
     runner session does it.
 
@@ -2120,6 +2123,11 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
 
     --mode auto|manual chooses this turn's mode explicitly (default: the agent's routing
     rules, then its own switch). auto is for the agent's owner/admins only.
+
+    --managed | --handoff is REQUIRED: who owns the session this starts. managed — you
+    read its result and close it (`canopy sessions close <id>`) before your turn ends.
+    handoff — a person takes it over (--handoff-reason says why them; --handoff-to,
+    default the person your turn runs for). `canopy sessions children` lists them.
     """
     import datetime as _dt
 
@@ -2139,6 +2147,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         summarize_turn,
     )
 
+    # Who owns the session this starts — refused first, so a missing mode leaves nothing.
+    owned = ownership_from_flags(managed, handoff, handoff_reason, handoff_to)
     if prompt_file:
         prompt = Path(prompt_file).read_text(encoding="utf-8")
     make_task = not no_task and not task_ext_id
@@ -2213,7 +2223,9 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
                                      task_ext_id=task_ext_id,
                                      runner_id=str(pinned["id"]) if pinned else None,
                                      turn_mode=turn_mode, person=person, acts_as=acts_as,
-                                     reads_for=reads_for)
+                                     reads_for=reads_for, ownership=owned["ownership"],
+                                     handoff_to=owned.get("handoff_to"),
+                                     handoff_reason=owned.get("handoff_reason"))
         turn = canopy_web.call("POST", TURNS_PATH, payload, headers=behalf or None)
         if reads_for and not ((turn or {}).get("origin_ref") or {}).get("reads_for"):
             # An older canopy-web ignores the field: that turn runs with no scope recorded here.
@@ -2240,9 +2252,15 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     if pinned:
         runner_out = {"id": pinned.get("id"), "name": pinned.get("name"),
                       "status": pinned.get("status"), "warnings": pin_notes}
+    # Ownership as the server RECORDED it (None from a canopy-web that predates the field).
+    owner_out = {"requested": owned["ownership"],
+                 "recorded": turn.get("ownership") if "ownership" in turn else None,
+                 "handoff_to": turn.get("handoff_to") or owned.get("handoff_to"),
+                 "handoff_reason": owned.get("handoff_reason")}
     if as_json:
         _emit({"task_ext_id": task_ext_id, "idempotency_key": key, "turn": summary,
-               "runner": runner_out, "mode": mode_out, "on_behalf_of": behalf_out})
+               "runner": runner_out, "mode": mode_out, "on_behalf_of": behalf_out,
+               "ownership": owner_out})
         _note_local_use(slug, canopy_web)  # stderr: stdout stays pure JSON
         return
 
@@ -2270,6 +2288,15 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
             click.echo(f"Mode:   requested {turn_mode}, server recorded {rec!r}", err=True)
     else:
         click.echo("Mode:   (not requested — the agent's rules decide at claim)")
+    if owned["ownership"] == "managed":
+        click.echo("Owner:  managed — yours to close (`canopy sessions close <id>`) or hand off "
+                   "before your turn ends; `canopy sessions children` lists it")
+    else:
+        click.echo(f"Owner:  handoff → {owner_out['handoff_to'] or 'the person this turn runs for'}"
+                   f" — {owned['handoff_reason']}")
+    if owner_out["recorded"] is None:
+        click.echo("warning: the server did not report recording the ownership (older "
+                   "canopy-web?)", err=True)
     click.echo(f"Turn:   {summary['id']}  →  {summary['headline']}")
     if summary.get("canopy_session_url"):
         click.echo(f"Session: {summary['canopy_session_url']}")

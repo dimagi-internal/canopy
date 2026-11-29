@@ -1,0 +1,321 @@
+"""Who owns a child session — the CLI half of canopy-web's session ownership.
+
+Every session an agent starts as a child declares one mode (agent-core/turn.md § Spawning
+sessions: managed or handoff):
+
+  managed  the dispatching turn drives it, consumes its result and CLOSES it (or hands it off)
+           before it ends.
+  handoff  made for a named person to take over, with a one-line reason; the parent's duty
+           ends at the handoff.
+
+This module holds the shared click flags every child-creating command takes
+(`ownership_options` / `ownership_from_flags`) and the `canopy sessions children | close |
+handoff | take-over` commands. Every canopy-web call goes through `canopy_web.call`:
+
+  GET  /api/canopy-sessions/?parent_turn=<turn>[&ownership=]   this turn's children
+  POST /api/canopy-sessions/<id>/close                         {ok, closing, reason}
+  POST /api/canopy-sessions/<id>/ownership  {ownership, handoff_to?, reason}
+
+A close this machine relayed is remembered per turn (`~/.canopy/caller/closed-children/`): a
+runner-reported session stays listed until the box deletes it, and the plugin's Stop hook
+`managed_children_guard.py` must not hold the turn for a child it already closed.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import time
+from pathlib import Path
+from urllib.parse import quote, urlencode
+
+import click
+
+from orchestrator.agent_dispatch import DispatchError, OWNERSHIP_FIX, ownership_fields
+
+SESSIONS_PATH = "/api/canopy-sessions/"
+#: Read at call time so tests can move it. The Stop hook reads the same directory.
+CLOSED_ROOT = Path.home() / ".canopy" / "caller" / "closed-children"
+_UUID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+
+
+# ── the flags every child-creating command takes ──────────────────────────────────────
+
+def ownership_options(fn):
+    """`--managed | --handoff [--handoff-reason TEXT] [--handoff-to EMAIL]` on a command."""
+    for opt in reversed([
+        click.option("--managed", is_flag=True,
+                     help="You drive the session this starts: you read its result and close "
+                          "it (`canopy sessions close <id>`) or hand it off before your turn "
+                          "ends. One of --managed / --handoff is required."),
+        click.option("--handoff", is_flag=True,
+                     help="The session is for a PERSON to take over (needs --handoff-reason). "
+                          "Your duty ends at the handoff; it sits in their attention list."),
+        click.option("--handoff-reason", default="",
+                     help="With --handoff: one line (max 300 chars), why this person."),
+        click.option("--handoff-to", default="",
+                     help="With --handoff: their email (default: the person this turn runs "
+                          "for)."),
+    ]):
+        fn = opt(fn)
+    return fn
+
+
+def ownership_from_flags(managed: bool, handoff: bool, handoff_reason: str = "",
+                         handoff_to: str = "") -> dict:
+    """The payload keys for the chosen mode; a click error naming both choices otherwise.
+    Called BEFORE anything is written, so a refusal leaves nothing behind."""
+    if managed and handoff:
+        raise click.UsageError("pick one of --managed or --handoff, not both")
+    if not (managed or handoff):
+        raise click.UsageError("say who owns the session this starts: " + OWNERSHIP_FIX)
+    if managed and ((handoff_reason or "").strip() or (handoff_to or "").strip()):
+        raise click.UsageError("--handoff-reason / --handoff-to only apply with --handoff")
+    try:
+        return ownership_fields("managed" if managed else "handoff",
+                                handoff_to=handoff_to, handoff_reason=handoff_reason)
+    except DispatchError as e:
+        raise click.UsageError(str(e))
+
+
+# ── reading this turn's children ──────────────────────────────────────────────────────
+
+def current_turn_id() -> str:
+    from orchestrator.provenance import resolve_parent
+
+    try:
+        return resolve_parent().get("turn_id") or ""
+    except Exception:  # noqa: BLE001 — "no turn" is an answer, not a crash
+        return ""
+
+
+def _rows(body) -> list:
+    if isinstance(body, dict):
+        body = body.get("items") or body.get("results") or body.get("sessions") or []
+    return [r for r in (body or []) if isinstance(r, dict)]
+
+
+def is_open(row: dict) -> bool:
+    return str(row.get("status") or "active").lower() not in ("archived", "closed") \
+        and not row.get("archived_at")
+
+
+def child_state(row: dict) -> str:
+    """One word for a child: running | waiting | idle | closed."""
+    if not is_open(row):
+        return "closed"
+    if row.get("running"):
+        return "running"
+    if row.get("waiting_on_you") or row.get("feed_status") == "parked":
+        return "waiting"
+    return "idle"
+
+
+def list_children(turn_id: str, *, ownership: str = "") -> list[dict]:
+    """The sessions started as children of `turn_id`, newest first as served.
+
+    Filtered here as well as on the server: a canopy-web that ignores `parent_turn` would
+    otherwise hand back every session the caller can see, and the Stop hook would hold the
+    turn for sessions that are not its children."""
+    from orchestrator import canopy_web
+
+    q = {"parent_turn": turn_id}
+    if ownership:
+        q["ownership"] = ownership
+    rows = _rows(canopy_web.call("GET", SESSIONS_PATH + "?" + urlencode(q)))
+    out = [r for r in rows if str(r.get("parent_turn_id") or "").lower() == turn_id.lower()]
+    if ownership:
+        out = [r for r in out if str(r.get("ownership") or "") == ownership]
+    return out
+
+
+def closed_here(turn_id: str) -> set:
+    """Children this machine already closed for `turn_id` (still listed while a box deletes
+    them)."""
+    if not turn_id or not _UUID.match(turn_id):
+        return set()
+    try:
+        rec = json.loads((CLOSED_ROOT / f"{turn_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {str(s) for s in (rec.get("sessions") or [])} if isinstance(rec, dict) else set()
+
+
+def remember_closed(turn_id: str, session_id: str) -> None:
+    """Best-effort, 0600: never fails the close it records."""
+    if not turn_id or not _UUID.match(turn_id):
+        return
+    ids = sorted(closed_here(turn_id) | {session_id})
+    path = CLOSED_ROOT / f"{turn_id}.json"
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"turn_id": turn_id, "sessions": ids, "at": time.time()}, fh)
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def summarize(row: dict, closed: set = frozenset()) -> dict:
+    sid = str(row.get("id") or "")
+    state = "closing" if sid in closed and is_open(row) else child_state(row)
+    return {
+        "id": sid,
+        "title": row.get("title") or "",
+        "agent_slug": row.get("agent_slug") or "",
+        "ownership": row.get("ownership") or "",
+        "handoff_to": row.get("handoff_to") or None,
+        "handoff_reason": row.get("handoff_reason") or "",
+        "reap_state": row.get("reap_state") or "",
+        "state": state,
+        "running": bool(row.get("running")),
+        "last_activity_at": row.get("last_activity_at"),
+    }
+
+
+def needs_action(child: dict) -> bool:
+    """A managed child the parent must close or hand off before it ends: open, not running,
+    and not already closed from here. A RUNNING one may be left — the reaper owns it then."""
+    return child["ownership"] == "managed" and child["state"] in ("idle", "waiting")
+
+
+# ── the commands (registered on `canopy sessions` in cli.py) ──────────────────────────
+
+def _session_id(ref: str) -> str:
+    ref = (ref or "").strip()
+    m = re.search(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}",
+                  ref)
+    if not m:
+        raise click.UsageError(f"{ref!r} is not a session id (or a canopy-web link to one)")
+    return m.group(0).lower()
+
+
+def _call(method: str, path: str, body=None):
+    from orchestrator import canopy_web
+
+    try:
+        return canopy_web.call(method, path, body)
+    except (canopy_web.CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+
+
+@click.command("children")
+@click.option("--turn", "turn_id", default="", help="The parent turn's id.")
+@click.option("--current", is_flag=True,
+              help="This session's own turn (the default when --turn is not given).")
+@click.option("--ownership", type=click.Choice(["managed", "handoff"]), default=None,
+              help="Only children of this mode.")
+@click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
+def children_cmd(turn_id, current, ownership, as_json):
+    """The sessions this turn started, with who owns each and what state it is in.
+
+    \b
+    Every managed child that is idle or waiting must be closed (`canopy sessions close <id>`)
+    or handed to a person (`canopy sessions handoff <id> --reason ...`) before your turn
+    ends; a running one may be left, and canopy-web's reaper owns it after your turn."""
+    if turn_id and current:
+        raise click.UsageError("pass --turn <id> or --current, not both")
+    turn_id = (turn_id or "").strip() or current_turn_id()
+    if not turn_id:
+        raise click.ClickException("no turn: this session is not running a canopy turn — pass "
+                                   "--turn <id>")
+    from orchestrator import canopy_web
+
+    try:
+        rows = list_children(turn_id, ownership=ownership or "")
+    except (canopy_web.CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+    closed = closed_here(turn_id)
+    kids = [summarize(r, closed) for r in rows]
+    todo = [k for k in kids if needs_action(k)]
+    if as_json:
+        click.echo(json.dumps({"turn_id": turn_id, "children": kids,
+                               "needs_action": [k["id"] for k in todo]}, indent=2, default=str))
+        return
+    if not kids:
+        click.echo(f"Turn {turn_id}: no child sessions.")
+        return
+    click.echo(f"Turn {turn_id}: {len(kids)} child session(s)")
+    for k in kids:
+        who = (f"handoff → {k['handoff_to'] or '(the person this turn runs for)'}"
+               if k["ownership"] == "handoff" else k["ownership"] or "(no mode)")
+        flag = "  ← close or hand off" if needs_action(k) else ""
+        click.echo(f"  {k['id']}  {k['state']:<8} {who:<28} {k['agent_slug']:<8} "
+                   f"{str(k['title'])[:48]}{flag}")
+    if todo:
+        click.echo(f"\n{len(todo)} managed child(ren) to close or hand off before this turn "
+                   "ends: canopy sessions close <id> | canopy sessions handoff <id> --reason ...")
+
+
+@click.command("close")
+@click.argument("session_ref")
+def close_cmd(session_ref):
+    """Close a session for good (a child you managed, once you have its result)."""
+    sid = _session_id(session_ref)
+    out = _call("POST", f"{SESSIONS_PATH}{quote(sid)}/close") or {}
+    if not out.get("ok") and out.get("reason") != "already_closed":
+        raise click.ClickException(f"canopy-web did not close {sid}: "
+                                   f"{out.get('reason') or 'no reason given'}")
+    remember_closed(current_turn_id(), sid)
+    if out.get("closing"):
+        click.echo(f"Closing {sid}: relayed to its runner, which deletes it on its next report.")
+    else:
+        click.echo(f"Closed {sid}.")
+
+
+def _transition(sid: str, body: dict) -> dict:
+    return _call("POST", f"{SESSIONS_PATH}{quote(sid)}/ownership", body) or {}
+
+
+@click.command("handoff")
+@click.argument("session_ref")
+@click.option("--reason", required=True, help="One line (max 300 chars): why this person.")
+@click.option("--to", "to", default="",
+              help="Their email (default: the person this turn runs for).")
+def handoff_cmd(session_ref, reason, to):
+    """Hand a session to a person to take over; it joins their attention list."""
+    sid = _session_id(session_ref)
+    try:
+        fields = ownership_fields("handoff", handoff_to=to, handoff_reason=reason)
+    except DispatchError as e:
+        raise click.UsageError(str(e).replace("--handoff-reason", "--reason")
+                               .replace("--handoff-to", "--to"))
+    body = {"ownership": "handoff", "reason": fields["handoff_reason"]}
+    if fields.get("handoff_to"):
+        body["handoff_to"] = fields["handoff_to"]
+    out = _transition(sid, body)
+    who = out.get("handoff_to") or body.get("handoff_to") or "the person this turn runs for"
+    click.echo(f"Handed {sid} to {who}: {fields['handoff_reason']}")
+
+
+@click.command("take-over")
+@click.argument("session_ref")
+@click.option("--reason", default="", help="One line, optional (default: \"taken over\").")
+def take_over_cmd(session_ref, reason):
+    """Take a managed session over yourself: it becomes a handoff to you, so the agent that
+    started it stops driving it."""
+    sid = _session_id(session_ref)
+    from orchestrator import canopy_web
+
+    try:
+        me = (canopy_web.call("GET", canopy_web.ME_PATH) or {}).get("email") or ""
+    except (canopy_web.CanopyError, RuntimeError) as e:
+        raise click.ClickException(f"could not read who you are from canopy-web: {e}")
+    if not me:
+        # Never send it without a name: canopy-web would default the handoff to the person the
+        # parent turn runs for, who is not necessarily you.
+        raise click.ClickException("canopy-web did not say who you are, so the take-over would "
+                                   "not name you; nothing was changed")
+    try:
+        fields = ownership_fields("handoff", handoff_to=me,
+                                  handoff_reason=reason or "taken over")
+    except DispatchError as e:
+        raise click.UsageError(str(e).replace("--handoff-reason", "--reason"))
+    _transition(sid, {"ownership": "handoff", "handoff_to": me,
+                      "reason": fields["handoff_reason"]})
+    click.echo(f"Took over {sid}: it is handed to you ({me}).")
+
+
+COMMANDS = (children_cmd, close_cmd, handoff_cmd, take_over_cmd)

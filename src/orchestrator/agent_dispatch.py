@@ -60,6 +60,13 @@ or their own PAT — canopy-web answers anyone else with a 403, and re-checks th
 A workspace editor's dispatch runs manual even with no `--mode`. Like a pin, a mode folds into the idempotency key, so an
 `--mode auto` re-dispatch never dedupes onto a turn first sent without one.
 
+**7. Every child session says who owns it.** `--managed` (the dispatching turn drives it,
+consumes its result and closes it before it ends) or `--handoff --handoff-reason ...` (made for a
+named person to take over; `--handoff-to`, default the person the turn runs for). No default:
+`ownership_fields` refuses a payload without one, as canopy-web does (`ownership_required`). The
+canopy plugin's Stop hook `managed_children_guard.py` holds a turn that would end with an idle
+managed child (agent-core/turn.md § Spawning sessions: managed or handoff).
+
 Deterministic: builds payloads and reads status. Judgment about what to dispatch, and
 verification that it worked, stay with the caller.
 """
@@ -94,6 +101,52 @@ class DispatchError(Exception):
 
 
 TURN_MODES = ("auto", "manual")
+
+#: Who owns a child session (canopy-web session ownership; agent-core/turn.md § Spawning
+#: sessions: managed or handoff). `managed`: the dispatching turn drives it and closes it (or
+#: hands it off) before it ends. `handoff`: made for a named person to take over, with why.
+OWNERSHIP_MODES = ("managed", "handoff")
+HANDOFF_REASON_MAX = 300
+#: The fix canopy-web's `ownership_required` refusal names; the CLI refuses the same way first.
+OWNERSHIP_FIX = ("`canopy agent dispatch --managed` (you drive it and close it before your turn "
+                 "ends) or `--handoff --handoff-reason \"why this person\" [--handoff-to EMAIL]` "
+                 "(a person takes it over)")
+
+
+def ownership_fields(ownership: str | None, *, handoff_to: str | None = None,
+                     handoff_reason: str | None = None) -> dict:
+    """The `ownership` / `handoff_to` / `handoff_reason` keys of a child turn's create payload.
+
+    Every session canopy creates as a child declares who owns it — there is no default, because
+    a default is exactly how 122 sessions came to sit open with nobody's name on them. Raises
+    `DispatchError` (naming both choices) for a missing or unknown mode, a handoff with no
+    reason, a reason over 300 chars or on more than one line, and handoff fields on a
+    `managed` child. `handoff_to` is optional: canopy-web defaults it to the person the
+    parent turn runs for."""
+    mode = (ownership or "").strip().lower()
+    if not mode:
+        raise DispatchError("say who owns the session this starts: " + OWNERSHIP_FIX)
+    if mode not in OWNERSHIP_MODES:
+        raise DispatchError(f"ownership must be one of {', '.join(OWNERSHIP_MODES)}, not {mode!r}")
+    to = (handoff_to or "").strip()
+    reason = (handoff_reason or "").strip()
+    if mode == "managed":
+        if to or reason:
+            raise DispatchError("--handoff-to / --handoff-reason only apply with --handoff; a "
+                                "managed child is yours to close")
+        return {"ownership": "managed"}
+    if not reason:
+        raise DispatchError("--handoff needs --handoff-reason: one line saying why this person "
+                            "should take it over")
+    if "\n" in reason or "\r" in reason:
+        raise DispatchError("--handoff-reason must be one line")
+    if len(reason) > HANDOFF_REASON_MAX:
+        raise DispatchError(f"--handoff-reason is {len(reason)} chars; max "
+                            f"{HANDOFF_REASON_MAX} — REJECTED, never truncated")
+    out = {"ownership": "handoff", "handoff_reason": reason}
+    if to:
+        out["handoff_to"] = to
+    return out
 #: The lower roles a turn may be started as — only ever lowers.
 ACTS_AS = ("editor", "viewer")
 
@@ -254,8 +307,13 @@ def build_turn_payload(slug: str, *, prompt: str = "", idempotency_key: str,
                        task_ext_id: str | None = None, sender: str | None = None,
                        runner_id: str | None = None, turn_mode: str | None = None,
                        person: str | None = None, acts_as: str | None = None,
-                       reads_for: str | None = None) -> dict:
+                       reads_for: str | None = None, ownership: str | None = None,
+                       handoff_to: str | None = None,
+                       handoff_reason: str | None = None) -> dict:
     """The `POST /api/harness/turns/` body for a one-shot dispatch.
+
+    `ownership` (`managed` | `handoff`, with `handoff_reason` and optionally `handoff_to`) is
+    REQUIRED: every child session says who owns it (`ownership_fields`).
 
     `sender` is the dispatching agent's slug, defaulting to whichever agent repo we are standing
     in. It reaches the receiving agent as a plain-language provenance line, not just the marker —
@@ -267,6 +325,7 @@ def build_turn_payload(slug: str, *, prompt: str = "", idempotency_key: str,
         raise DispatchError("dispatch needs a target agent slug")
     if not (idempotency_key or "").strip():
         raise DispatchError("dispatch needs an idempotency key")
+    owned = ownership_fields(ownership, handoff_to=handoff_to, handoff_reason=handoff_reason)
 
     origin_ref = {"thread_key": idempotency_key}   # see §1 above — always, not conditionally
     if task_ext_id:
@@ -300,6 +359,7 @@ def build_turn_payload(slug: str, *, prompt: str = "", idempotency_key: str,
         "origin": "api",
         "idempotency_key": idempotency_key,
         "origin_ref": origin_ref,
+        **owned,
     }
     # An absent prompt means "drain your board" — meaningfully different from an
     # empty one, so send nothing rather than "".

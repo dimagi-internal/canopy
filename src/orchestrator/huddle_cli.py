@@ -990,9 +990,12 @@ def dispatch_cmd(plan_path, member, round_no, prompt_file, attempt, mode):
         raise HuddleError(f"{prompt_file} is empty")
     pin = plan_runner(plan)
     key = H.idempotency_key(hid, member, round_no, attempt)
+    # Managed by the huddle's conductor: the leader reads every round reply and closes the
+    # members' round sessions when the huddle closes (agent-core/turn.md § Spawning sessions).
     payload = build_turn_payload(member, prompt=text, idempotency_key=key, sender=leader,
                                  runner_id=pin["id"] or None,
-                                 turn_mode=None if mode == "none" else mode)
+                                 turn_mode=None if mode == "none" else mode,
+                                 ownership="managed")
     payload["origin_ref"].update(H.round_origin_ref(hid, plan.get("type") or "work",
                                                     round_no, member, attempt))
     if plan.get("anchor_turn_id"):

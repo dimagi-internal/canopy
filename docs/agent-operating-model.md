@@ -97,6 +97,13 @@ What improves is the scaffolding (skills, hooks, rails, `CLAUDE.md`), never the 
   (`plugins/canopy/hooks/caller_context.py`), and the agent records new ones in the session that has
   the context (`agent-core/turn.md` Step 4, `hcp_addPreference`). Keep memory behind the MCP/CLI
   boundary so it can be swapped.
+- **A parent does not finish with live children it owns.** Every session an agent starts as a
+  child declares `managed` (the parent drives it and closes it before it ends) or `handoff` (a named
+  person takes it over, with a reason); there is no default, and canopy-web is the source of truth
+  (canopy-web [session-ownership.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/session-ownership.md)). `canopy agent dispatch` refuses without the choice,
+  the Stop hook `plugins/canopy/hooks/managed_children_guard.py` holds a turn once that would end
+  with an idle managed child, and canopy-web's reaper archives inert orphans or marks them for Ada's
+  judgment (`agent-core/turn.md` § Spawning sessions: managed or handoff).
 - **Docs and skills hold current state only.** Every stamped agent carries a
   `test_docs_current_state` test and a workflow that runs it (`_DOCS_CURRENT_STATE_TEST` and
   `_TEST_WORKFLOW` in `_factory.py`, stamped verbatim), which fails on dates, issue/PR numbers and before-and-after narrative in

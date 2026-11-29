@@ -119,7 +119,9 @@ def send_message(thread: dict, to: str, n: int, mode: str, now: dt.datetime,
     payload = build_turn_payload(to, prompt=text, idempotency_key=T.idempotency_key(tid, n),
                                  sender=thread.get("moderator") or None,
                                  runner_id=(pin or {}).get("id") or None,
-                                 turn_mode=None if mode == "none" else mode)
+                                 turn_mode=None if mode == "none" else mode,
+                                 # The moderator drives the thread and reads every reply.
+                                 ownership="managed")
     payload["origin_ref"].update(T.message_origin_ref(tid, n, to))
     fallback = False
     try:
