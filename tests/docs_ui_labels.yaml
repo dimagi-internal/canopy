@@ -27,10 +27,10 @@
   pages: [docs/setting-up-an-agent-from-claude.md, docs/onboarding-a-new-operator.md, docs/running-an-agent.md]
   file: frontend/src/pages/agents/settingsTabs.ts
   needles: ["label: 'Security'"]
-- label: "Overview → Routing"
+- label: "Overview → Where it runs → Turn mode"
   pages: [docs/onboarding-a-new-operator.md]
-  file: frontend/src/pages/agents/settingsTabs.ts
-  needles: ["label: 'Overview'", "routing: 'overview'"]
+  file: frontend/src/pages/agents/settings/OverviewTab.tsx
+  needles: ['title="Where it runs"', 'title="Turn mode"']
 - label: "Members"
   pages: [docs/onboarding-a-new-operator.md]
   file: frontend/src/pages/WorkspaceSettingsPage.tsx
