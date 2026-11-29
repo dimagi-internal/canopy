@@ -46,12 +46,7 @@ _MAX_DEPTH = 12
 # Calls canopy-web does not serve, kept on purpose — each with its reason and its way
 # out. `routes` prints them, so canopy-web's check skips them rather than failing on a
 # route it already removed.
-ALLOWED_MISSING: dict = {
-    ("POST", "/api/canopy-sessions/{}/ownership"):
-        "session ownership transitions (`canopy sessions handoff | take-over`), added to "
-        "canopy-web alongside this CLI; refresh the vendored schema once it deploys and drop "
-        "this entry",
-}
+ALLOWED_MISSING: dict = {}
 
 _NOT_PATH_BUILDERS = frozenset({"quote", "quote_plus", "urlencode", "str", "int", "get", "dumps"})
 
