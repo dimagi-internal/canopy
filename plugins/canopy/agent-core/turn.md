@@ -16,8 +16,12 @@ When the model ends its turn on a cloud runner the session ends and nothing re-o
 background task's completion has nobody to notify. `hooks/one_shot_turn_guard.py` therefore DENIES,
 in a one-shot runner turn only, Bash `run_in_background`, background/fork/remote Agent spawns and
 Monitor / ScheduleWakeup / CronCreate. Run in the FOREGROUND, split long runs into chunks under 10
-minutes (the Bash timeout cap) and loop; never end the turn with work outstanding. Laptop (emdash)
-turns and interactive sessions are not affected.
+minutes (the Bash timeout cap) and loop; never end the turn with work outstanding. Work can still
+land in the background without being asked for — a foreground Bash call that outlives its timeout,
+or an Agent Claude Code runs async by default — so `hooks/background_wait_guard.py` says so the
+moment it happens and blocks the turn's stop until each such task's completion notice arrives (or
+you TaskStop it): wait for it in foreground polls of at most 270 s, never "I'll pick it up later".
+Laptop (emdash) turns and interactive sessions are not affected.
 
 ## Turn mode — manual (default) vs auto
 Every access word used here (roles `owner` / `admin` / `member` / `contact` / `system`, access
