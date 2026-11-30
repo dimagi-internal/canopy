@@ -1225,6 +1225,11 @@
     "operationId": "put_sealed_attachment"
    }
   },
+  "/api/canopy-sessions/handoff-nudges/run": {
+   "post": {
+    "operationId": "run_handoff_nudges"
+   }
+  },
   "/api/canopy-sessions/join-requests/{request_id}/cancel": {
    "post": {
     "operationId": "cancel_join_request"
@@ -1268,6 +1273,19 @@
     "operationId": "purge_session_noise"
    }
   },
+  "/api/canopy-sessions/reaper/run": {
+   "post": {
+    "operationId": "run_session_reaper"
+   }
+  },
+  "/api/canopy-sessions/reaper/state": {
+   "get": {
+    "operationId": "get_session_reaper_state"
+   },
+   "post": {
+    "operationId": "set_session_reaper_state"
+   }
+  },
   "/api/canopy-sessions/reset": {
    "post": {
     "operationId": "reset_sessions"
@@ -1276,6 +1294,19 @@
   "/api/canopy-sessions/search": {
    "get": {
     "operationId": "search_sessions"
+   }
+  },
+  "/api/canopy-sessions/settle/run": {
+   "post": {
+    "operationId": "run_session_settle"
+   }
+  },
+  "/api/canopy-sessions/settle/state": {
+   "get": {
+    "operationId": "get_session_settle_state"
+   },
+   "post": {
+    "operationId": "set_session_settle_state"
    }
   },
   "/api/canopy-sessions/slack/detach": {
@@ -1566,6 +1597,11 @@
   "/api/canopy-sessions/{session_id}/send": {
    "post": {
     "operationId": "canopy_sessions_send"
+   }
+  },
+  "/api/canopy-sessions/{session_id}/settle": {
+   "post": {
+    "operationId": "settle_session"
    }
   },
   "/api/canopy-sessions/{session_id}/slash-commands": {
@@ -4870,6 +4906,11 @@
   "/api/workspace-projects/{workspace}/{handle}/files/revisions/{number}/rollback": {
    "post": {
     "operationId": "rollback_project_files"
+   }
+  },
+  "/api/workspace-projects/{workspace}/{handle}/files/settings": {
+   "put": {
+    "operationId": "set_project_files_settings"
    }
   },
   "/api/workspace-projects/{workspace}/{handle}/kb/file": {

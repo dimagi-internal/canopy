@@ -103,7 +103,7 @@ What improves is the scaffolding (skills, hooks, rails, `CLAUDE.md`), never the 
   (canopy-web [session-ownership.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/session-ownership.md)). `canopy agent dispatch` refuses without the choice,
   the Stop hook `plugins/canopy/hooks/managed_children_guard.py` holds a turn once that would end
   with an idle managed child, and canopy-web's reaper archives inert orphans or marks them for Ada's
-  judgment (`agent-core/turn.md` § Spawning sessions: managed or handoff).
+  judgment (`agent-core/turn.md` § Spawning sessions: managed or handoff). Each of those automatic steps is also run by hand, dry run first (`canopy sessions reap | settle | nudge-handoffs`), and `canopy sessions smoke` / `doctor` test and read the whole loop.
 - **Docs and skills hold current state only.** Every stamped agent carries a
   `test_docs_current_state` test and a workflow that runs it (`_DOCS_CURRENT_STATE_TEST` and
   `_TEST_WORKFLOW` in `_factory.py`, stamped verbatim), which fails on dates, issue/PR numbers and before-and-after narrative in

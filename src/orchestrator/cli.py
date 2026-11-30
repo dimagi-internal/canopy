@@ -156,9 +156,10 @@ def sessions():
 
 
 def _register_session_ownership():
+    from orchestrator.session_ops import COMMANDS as OPS
     from orchestrator.session_ownership import COMMANDS
 
-    for cmd in COMMANDS:
+    for cmd in COMMANDS + OPS:
         sessions.add_command(cmd)
 
 

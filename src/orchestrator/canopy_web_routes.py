@@ -46,6 +46,10 @@ _MAX_DEPTH = 12
 # Calls canopy-web does not serve, kept on purpose — each with its reason and its way
 # out. `routes` prints them, so canopy-web's check skips them rather than failing on a
 # route it already removed.
+_OWNERSHIP_2 = (
+        "child-session ownership phase 2 (`canopy sessions reap | reaper | settle | settle-state | "
+        "nudge-handoffs | doctor | smoke`), built in canopy-web alongside this CLI; refresh the "
+        "vendored schema once it deploys and drop this entry")
 ALLOWED_MISSING: dict = {}
 
 _NOT_PATH_BUILDERS = frozenset({"quote", "quote_plus", "urlencode", "str", "int", "get", "dumps"})
