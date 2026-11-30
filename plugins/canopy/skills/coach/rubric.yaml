@@ -1,0 +1,149 @@
+# The coaching rubric as REVIEWED DATA: the closed list of what a coach may coach on in a retrospective.
+# These are canopy's defaults. A coaching agent whose repo has `config/coach/rubric.yaml` uses that file
+# instead of this one, whole (the `canopy:coach` router states the rule); the same rules apply to it.
+# `habits.md` carries each item's long text (Look for / Good / Don't flag when); this file carries what a
+# reviewer checks: the one-line statement, where it comes from, who owns it, and when it goes.
+#
+# Rules (tests/test_coach_skills.py enforces the checkable ones):
+#  - an item's id is never reused or renumbered; a retired item stays here with status: retired.
+#  - every item has a plain statement, a `signal`, at least one `not_when`, a maintainer and a retire_when.
+#  - every `source` is a doc, skill or CLI help a person can open, with a `contains` phrase that must
+#    still appear in it (the test fails when a source drifts). No source yet -> `sources: []` plus a
+#    `source_gap` saying what was looked for, and the item can only be `trial`.
+#  - status: trial (new, or no source) | active (has a source and 5 reviewed positives) | retired.
+#  - change an item by PR; the maintainer reviews. `reviewed_on` stays null until a human has reviewed it.
+#
+# Source refs: `canopy:<path>` is a file in the canopy repo, `canopy-web:<path>` a file in the canopy-web
+# repo, `cli:<command>` is that command's --help output.
+version: 1
+items:
+  - id: H1
+    statement: When an agent has a skill or slash command for the whole job, ask for that instead of walking it through the steps one by one.
+    signal: Several consecutive prompts that each name one step of a procedure the agent ships as one skill (/<agent>:turn, "do a turn").
+    not_when:
+      - They are deliberately doing one step.
+      - The agent has no such skill.
+      - They are debugging the procedure itself.
+    evidence_needed: Two or more quoted prompts with their message numbers, and the skill that covers them.
+    suggestion: Next time say "do a turn" or /<agent>:<skill>, then steer.
+    concept: C-USE-OR-DISPATCH
+    sources:
+      - ref: canopy:docs/running-an-agent.md
+        contains: "Then start a new Claude Code session there and run `/<slug>:turn`"
+      - ref: canopy:plugins/canopy/agent-core/turn.md
+        contains: "the fleet-canonical full turn of work"
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: Called wrong or not useful in more than a quarter of the notes that cite it (from `canopy coach ledger summary`), or when agents stop shipping a turn skill.
+  - id: H2
+    statement: Work with an agent in your own Claude Code when you want back-and-forth; dispatch only work you will not watch.
+    signal: Several short dispatches, or fresh sessions, that are follow-ups about the same thing.
+    not_when:
+      - The work really was unattended.
+      - They have no Claude Code.
+    evidence_needed: Two or more quoted dispatches or sessions about the same thing, with message numbers.
+    suggestion: Run `canopy agent use <slug>` once and work in that session; dispatch what you will not watch.
+    concept: C-USE-OR-DISPATCH
+    sources:
+      - ref: cli:canopy agent dispatch --help
+        contains: "Dispatch starts a fresh session on a runner each time, with no memory of the last one"
+      - ref: canopy:docs/running-an-agent.md
+        contains: "There are two ways to run an agent."
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: Called wrong or not useful in more than a quarter of the notes that cite it, or when dispatch keeps a session's memory between runs.
+  - id: H3
+    statement: Give a brief that stands on its own, because the receiver starts with none of your context.
+    signal: A one-line request that relies on context the receiver does not have, followed by the receiver guessing or asking.
+    not_when:
+      - The receiver plainly had the context (same session, earlier turn).
+    evidence_needed: The quoted request and the quoted guess or question that followed, with message numbers.
+    suggestion: Say the goal, link the evidence, say what done looks like, and list what is already ruled out.
+    concept: C-NO-MEMORY
+    sources:
+      - ref: cli:canopy agent dispatch --help
+        contains: "with no memory of the last one"
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: Called wrong or not useful in more than a quarter of the notes that cite it.
+  - id: H4
+    statement: Put one task in one thread, so later replies do not mix tasks up or lose one.
+    signal: Unrelated tasks piled into one long session or email thread, and a later reply that mixes them or drops one.
+    not_when:
+      - The tasks were genuinely connected.
+    evidence_needed: The quoted prompts that start two unrelated tasks and the quoted reply that mixed or dropped one, with message numbers.
+    suggestion: Start a new chat or thread per task; they can run in parallel.
+    concept: null
+    sources: []
+    source_gap: Looked in canopy's docs and agent-core for a stated one-task-per-thread practice and found none for people; the nearest is task-tracker.md (a thread that has produced deliverables and more than one task is a project), which is about the board. Needs a source or a measured outcome before it can leave trial.
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: No source is found within a quarter, or it is called wrong or not useful in more than a quarter of the notes that cite it.
+  - id: H5
+    statement: Read what you approve, because in manual mode your yes is what lets it go out.
+    signal: An approval of an outbound action (email, post, share, merge) within seconds of the draft appearing, or a yes given to a different question.
+    not_when:
+      - The draft was short and shown in full right before the yes.
+    evidence_needed: The quoted draft message and the quoted approval, with message numbers and the gap between them.
+    suggestion: Read the draft, then give a clear yes or a change.
+    concept: C-TURN-MODE
+    sources:
+      - ref: canopy:docs/GLOSSARY.md
+        contains: "whether outbound actions wait for the person (`manual`)"
+      - ref: canopy-web:docs/architecture/approvals.md
+        contains: "An **approval request** asks a person to approve ONE specific action."
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: Called wrong or not useful in more than a quarter of the notes that cite it, or when approvals stop being the check before outbound actions.
+  - id: H6
+    statement: Secrets go through the vault or the secret card, never into a chat, prompt or email.
+    signal: A password, token or API key pasted into a chat, prompt or email.
+    not_when:
+      - It is a placeholder or an example value, not a live secret.
+    evidence_needed: Where it appeared (session and message number). Never the secret itself.
+    suggestion: Rotate it, and next time use the Secrets option in the chat's session menu or the agent's Credentials page.
+    concept: C-VAULT
+    sources:
+      - ref: canopy-web:docs/architecture/chat-sessions-recording-and-transfer.md
+        contains: "## Secrets shared with a chat: sealed to the machine running it"
+      - ref: canopy:docs/running-an-agent.md
+        contains: "In its **canopy vault** on canopy-web."
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: Never for being rare; retire only if canopy makes pasting a secret impossible, or the notes are called wrong in more than a quarter of cases.
+  - id: H7
+    statement: Ask the agent how it checked its work before you rely on "done", because a finished turn means the runner finished, not that the work succeeded.
+    signal: Taking "done" or "fixed" at face value, followed by finding it was not.
+    not_when:
+      - The agent already showed its verification.
+    evidence_needed: The quoted "done" and the quoted later discovery that it was not, with message numbers.
+    suggestion: Ask what it ran to check, or check the result yourself.
+    concept: C-VERIFY
+    sources:
+      - ref: cli:canopy agent dispatch --help
+        contains: "which is the runner finishing, not the agent's work succeeding"
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: Called wrong or not useful in more than a quarter of the notes that cite it.
+  - id: H8
+    statement: Put results where the team can find them (a project, task or shared doc), not in a local file or a long chat message.
+    signal: A deliverable others will need that exists only as a local file or a long chat message.
+    not_when:
+      - It really was only for them.
+    evidence_needed: The quoted message, with its message number, that produced the deliverable, and where it ended up.
+    suggestion: Put it in a canopy-web project, task or doc, or the shared drive, and link it from the conversation.
+    concept: null
+    sources:
+      - ref: canopy:plugins/canopy/agent-core/deliverables.md
+        contains: "A doc in the agent's personal My Drive root, or a loose local file, serves neither"
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: Called wrong or not useful in more than a quarter of the notes that cite it. Source is about where agents file their output; the person-side practice has no doc of its own yet.

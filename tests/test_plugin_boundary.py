@@ -44,6 +44,7 @@ PRODUCT = {
     "campaigns", "tracker", "labels", "patterns", "router", "digest", "harvest", "project_history",
     "shareout", "openclaw_harvest",
     "issue_origin", "verify_findings", "corpus", "test_audit", "prompts",
+    "coach_cli", "coach_canopy", "coach_sessions", "coach_ledger", "coach_friction",
 }
 
 
