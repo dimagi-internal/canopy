@@ -1,0 +1,140 @@
+# The concept map for EXPLANATORY coaching: the ideas a new person needs, each tied to a source a person can
+# open, with a question that checks the explanation landed. canopy's defaults: a coaching agent whose repo has
+# `config/coach/concepts.yaml` uses that file instead, whole (the `canopy:coach` router states the rule).
+# Reviewed data, like rubric.yaml (same rules: `sources` with a `contains` phrase that tests/test_coach_skills.py
+# re-checks; `trial` until a human has reviewed it; change by PR). The explanation is written in plain words and
+# may say only what its sources say.
+#
+# Not here yet, for lack of a canopy doc to ground them (do not write them from memory): what a context window
+# is, why a model can sound sure and be wrong, why "do it all" requests fail. Add each with a source.
+version: 1
+concepts:
+  - id: C-PLUGIN-VS-INSTANCE
+    title: An agent is its code plus a record
+    explanation: An agent's plugin is its code (persona, skills, rails), installed from its GitHub repo. The instance is canopy-web's record of that agent in one workspace (identity, vault, runner settings). A local install is bound to exactly one instance.
+    sources:
+      - ref: canopy:docs/GLOSSARY.md
+        contains: "an agent's code — persona, skills, rails"
+    check_question: If you install an agent's plugin on your laptop, which record on canopy-web does it talk to?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: The glossary changes what plugin or instance means, or people stop asking.
+  - id: C-USE-OR-DISPATCH
+    title: Use an agent yourself, or let it run on its own
+    explanation: There are two normal ways to run an agent. Use it yourself in your own Claude Code (`canopy agent use <slug>`, then `/<slug>:turn`), or let it run on its own on a runner, started by a schedule, an email or a dispatch. A dispatch starts a fresh session each time.
+    sources:
+      - ref: canopy:docs/running-an-agent.md
+        contains: "There are two ways to run an agent."
+      - ref: cli:canopy agent dispatch --help
+        contains: "Dispatch starts a fresh session on a runner each time"
+    check_question: You want to ask an agent three follow-up questions. Which way fits, and why?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: The two-ways page is replaced, or `canopy agent use` stops being the first step.
+  - id: C-RUNNER
+    title: A runner is a machine that runs turns
+    explanation: "A runner is a machine that claims queued turns and runs them: a fleet cloud box, or a person's own machine set to Private. canopy-web starts turns (schedule, email, dispatch) and a runner does the work."
+    sources:
+      - ref: canopy:docs/GLOSSARY.md
+        contains: "a machine that claims queued turns and runs them"
+    check_question: Where does a scheduled turn actually run, and what has to be true for it to start?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: The glossary entry for runner changes.
+  - id: C-TURN-MODE
+    title: Manual and auto turns
+    explanation: Turn mode says whether an agent's outbound actions wait for a person (manual) or run within its rails and are reviewed afterwards (auto). canopy-web decides it when the turn starts, and the turn states it.
+    sources:
+      - ref: canopy:docs/GLOSSARY.md
+        contains: "whether outbound actions wait for the person (`manual`)"
+    check_question: In manual mode, who sees a draft email before it is sent?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: The glossary entry for turn mode changes.
+  - id: C-ROLES
+    title: A role is a named bundle of permissions
+    explanation: Who may make an agent do what is decided by the agent's access list, not by being in the workspace. An agent role is a named bundle of permissions - the built-ins read_only, read_write and editor, plus any a workspace defines - and owner and admin are fixed, never a line on the list. read_only opens read mode.
+    sources:
+      - ref: canopy-web:docs/architecture/access.md
+        contains: "The one list per agent that says who has what"
+      - ref: canopy-web:CLAUDE.md
+        contains: "nobody is let in by being in the workspace"
+      - ref: canopy-web:CLAUDE.md
+        contains: "the built-ins read_only, read_write and editor, plus any a workspace defines"
+    check_question: A colleague is in your workspace but cannot use your agent. Where do you look, and what do you change?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: access.md changes the role words.
+  - id: C-VAULT
+    title: Secrets live in a vault
+    explanation: An agent's secrets are kept in its vault on canopy-web. For a zero-knowledge agent canopy-web stores only ciphertext, and a value is opened on a device that holds a grant of the agent's vault key. A secret handed to one chat is sealed in the browser to the machine running it.
+    sources:
+      - ref: canopy:docs/running-an-agent.md
+        contains: "In its **canopy vault** on canopy-web."
+      - ref: canopy-web:docs/architecture/chat-sessions-recording-and-transfer.md
+        contains: "## Secrets shared with a chat: sealed to the machine running it"
+    check_question: An agent needs an API key. Where do you put it, and why not in the chat?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: The vault pages change how a value is given.
+  - id: C-SESSION-VISIBILITY
+    title: Who can see a session
+    explanation: A session is visible to the people who were in the conversation where it happened, plus whoever they explicitly add, never to someone merely for being in the same workspace. A laptop session is yours until you choose to share it.
+    sources:
+      - ref: canopy-web:docs/architecture/access-sessions-and-people.md
+        contains: "never to someone merely for being"
+    check_question: You ran a Claude Code session on your laptop. Who can read it today?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: The sessions access page changes.
+  - id: C-OPT-IN-REPOS
+    title: Canopy is opt-in per repo
+    explanation: Canopy works only in the repos a person opted into (Settings, Runners, Opted-in repos); every other repo is plain Claude Code. Sessions from a repo outside the choice are not copied to canopy-web.
+    sources:
+      - ref: canopy-web:docs/architecture/runners.md
+        contains: "Canopy is opt-in per repo"
+    check_question: You work in a repo that is not switched on. What does canopy see of those sessions?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: The opt-in model changes.
+  - id: C-APPROVALS
+    title: An approval is a typed ask for one person's yes
+    explanation: An approval request asks one person to approve one specific action from a closed list of kinds. Approving runs fixed code as the approver; no model is involved in approving or declining.
+    sources:
+      - ref: canopy-web:docs/architecture/approvals.md
+        contains: "An **approval request** asks a person to approve ONE specific action."
+    check_question: What exactly happens when you press Approve on a request?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: approvals.md changes.
+  - id: C-NO-MEMORY
+    title: A fresh session starts with none of your context
+    explanation: A dispatched agent starts a fresh session each time, with no memory of the last one. To follow up on one, reply into that session. So a request has to carry its own context.
+    sources:
+      - ref: cli:canopy agent dispatch --help
+        contains: "with no memory of the last one"
+    check_question: You dispatched an agent yesterday and ask "fix the thing from yesterday". What does it know?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: dispatch starts carrying memory between runs.
+  - id: C-VERIFY
+    title: '"Done" is the runner finishing, not the work succeeding'
+    explanation: When a dispatched turn reports done within seconds, that is the runner finishing, not the agent's work succeeding. Check the turn's result yourself, or ask the agent what it ran to check.
+    sources:
+      - ref: cli:canopy agent dispatch --help
+        contains: "which is the runner finishing, not the agent's work succeeding"
+    check_question: A dispatched turn says done after ten seconds. What have you learned about the work?
+    maintainer: canopy maintainers
+    reviewed_on: null
+    status: trial
+    retire_when: dispatch's status wording changes.

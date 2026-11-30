@@ -627,6 +627,23 @@ def urllib_transport(method: str, url: str, headers: dict, body: Optional[bytes]
     raise AssertionError("unreachable")
 
 
+def timed_transport(seconds: float) -> Transport:
+    """A transport with a fixed timeout and no retry, for a best-effort call (an analytics
+    fact, a state backup) that must never hold up the work it rides along with. Same
+    contract as :func:`urllib_transport`: (status, text) for any HTTP answer,
+    CanopyNetworkError when there is none."""
+    def send(method: str, url: str, headers: dict, body: Optional[bytes]) -> "tuple[int, str]":
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=seconds) as resp:
+                return resp.status, resp.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+        except _NETWORK_ERRORS as e:
+            raise CanopyNetworkError(f"{method} {url} -> no answer: {type(e).__name__}: {e}") from e
+    return send
+
+
 def call(method: str, path: str, body=None, *,
          base_url: Optional[str] = None, token: Optional[str] = None,
          workspace: Optional[str] = None,

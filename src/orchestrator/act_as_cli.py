@@ -595,6 +595,25 @@ def _clean_path(path: str) -> str:
 
 
 def _as_person(method: str, path: str, body, workspace: Optional[str]) -> None:
+    parsed, text = as_person(method, path, body, workspace)
+    click.echo(json.dumps(parsed, indent=2) if parsed is not None else text)
+
+
+def _get(path: str, workspace: Optional[str]) -> "tuple[object, str]":
+    return as_person("GET", path, None, workspace)
+
+
+def get_as_person(path: str, workspace: Optional[str] = None):
+    """What ``canopy act-as get PATH`` prints, parsed: the same grant, checks and errors
+    (click.ClickException). For a command that reads as the person in-process."""
+    parsed, text = _get(path, workspace)
+    if parsed is None:
+        raise click.ClickException(f"GET {path}: canopy-web returned something that is not JSON")
+    return parsed
+
+
+def as_person(method: str, path: str, body, workspace: Optional[str]) -> "tuple[object, str]":
+    """One call AS THE PERSON with the held grant: ``(parsed JSON or None, raw text)``."""
     key, doc = _held_token()
     method = method.upper()
     if doc.get("scope") == "read" and method != "GET":
@@ -613,8 +632,7 @@ def _as_person(method: str, path: str, body, workspace: Optional[str]) -> None:
         raise click.ClickException(f"refused as the person: {_detail(text)}")
     if not (200 <= status < 300):
         raise click.ClickException(f"{method} {path} -> {status}: {_detail(text)}")
-    parsed = _json(text)
-    click.echo(json.dumps(parsed, indent=2) if parsed is not None else text)
+    return _json(text), text
 
 
 @act_as_group.command("get")
@@ -630,7 +648,8 @@ def get_cmd(path, params, workspace):
         pairs.append(tuple(p.split("=", 1)))
     if pairs:
         path = f"{path}{'&' if '?' in path else '?'}{urllib.parse.urlencode(pairs)}"
-    _as_person("GET", path, None, workspace)
+    parsed, text = _get(path, workspace)
+    click.echo(json.dumps(parsed, indent=2) if parsed is not None else text)
 
 
 @act_as_group.command("call")
