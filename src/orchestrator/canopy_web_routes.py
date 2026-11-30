@@ -46,7 +46,28 @@ _MAX_DEPTH = 12
 # Calls canopy-web does not serve, kept on purpose — each with its reason and its way
 # out. `routes` prints them, so canopy-web's check skips them rather than failing on a
 # route it already removed.
-ALLOWED_MISSING: dict = {}
+_OWNERSHIP_2 = (
+        "child-session ownership phase 2 (`canopy sessions reap | reaper | settle | settle-state | "
+        "nudge-handoffs | doctor | smoke`), built in canopy-web alongside this CLI; refresh the "
+        "vendored schema once it deploys and drop this entry")
+ALLOWED_MISSING: dict = {
+    ("POST", "/api/canopy-sessions/reaper/run"):
+        _OWNERSHIP_2,
+    ("GET", "/api/canopy-sessions/reaper/state"):
+        _OWNERSHIP_2,
+    ("POST", "/api/canopy-sessions/reaper/state"):
+        _OWNERSHIP_2,
+    ("POST", "/api/canopy-sessions/settle/run"):
+        _OWNERSHIP_2,
+    ("GET", "/api/canopy-sessions/settle/state"):
+        _OWNERSHIP_2,
+    ("POST", "/api/canopy-sessions/settle/state"):
+        _OWNERSHIP_2,
+    ("POST", "/api/canopy-sessions/{}/settle"):
+        _OWNERSHIP_2,
+    ("POST", "/api/canopy-sessions/handoff-nudges/run"):
+        _OWNERSHIP_2,
+}
 
 _NOT_PATH_BUILDERS = frozenset({"quote", "quote_plus", "urlencode", "str", "int", "get", "dumps"})
 

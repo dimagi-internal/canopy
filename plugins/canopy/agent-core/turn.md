@@ -862,6 +862,16 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   a person who wants one of yours runs `canopy sessions take-over <id>`.
 - **Caps:** at most 8 open managed children per turn and a lineage depth of 3 (canopy-web refuses
   past them with `spawn_cap`). Hitting one means fan-out has gone wrong: finish what you started.
+- **Testing it by hand.** Every automatic step can be run on demand, as a dry run unless
+  `--apply`: `canopy sessions reap [--session <id>] [--ignore-ttl]` (the orphan reaper),
+  `canopy sessions settle [<id>] [--since 24h] [--agent <slug>]` (archive or hand off a finished
+  unattended top-level session), `canopy sessions nudge-handoffs` (one nudge per handoff open
+  over 48h). `canopy sessions reaper|settle-state pause|resume --reason ...|status` are the
+  kill switches. `canopy sessions doctor` is the read-only health view (switches, orphans,
+  needs_judgment, stale handoffs, `ownership_required` refusals by agent, runners on a CLI too
+  old for the flags). `canopy sessions smoke --agent <slug>` runs the whole lifecycle end to end
+  from inside a turn (refusal, managed dispatch, listing, not top-level, Stop-hook check, reaper
+  dry run, close), PASS/FAIL per step; it touches only its own child and closes it.
 
 ## Related skills
 - `<slug>:agent-turn-review` — YOUR wrapper, by full name; gates every outbound reply. Invoke the
