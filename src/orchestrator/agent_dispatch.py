@@ -49,7 +49,11 @@ while that agent has an executing turn anywhere) and still passes the tenant and
 confined-profile gates. A retired or invisible runner is a 422 at enqueue, and a pin is a 403
 unless the dispatcher is the target agent's owner/admin or administers that runner, or unless
 the box's owner is one of the agent's admins (canopy-web docs/architecture/access.md). The
-CLI also checks the runner's self-declared `capabilities.agents` itself.
+CLI also asks canopy-web which boxes the agent may be pinned to
+(`GET /api/agents/<slug>/pinnable-runners`, the list the chat's runner menu shows) and lets a
+box on it through. Any other box is held to its self-declared `capabilities.agents`, a list
+written when the box was paired, which canopy-web does not route by and which is not updated
+when the box starts running another workspace's agents.
 
 **6. The MODE is a per-dispatch choice, not a standing rule.** `--mode auto|manual` sends
 canopy-web's `TurnIn.turn_mode`, the top rung of its turn-mode ladder — above every routing
@@ -241,7 +245,8 @@ _RUNNER_ONLINE = "online"
 _RUNNER_RETIRED = "retired"
 
 
-def check_runner_pin(runner: dict, slug: str) -> tuple[list[str], list[str], list[str]]:
+def check_runner_pin(runner: dict, slug: str, pinnable: set[str] | None = None,
+                     ) -> tuple[list[str], list[str], list[str]]:
     """(problems, not_ready, warnings) for pinning an agent turn for `slug` to `runner`.
 
     - `problems` can never be fixed by waiting — the turn would never be claimed, or
@@ -252,9 +257,18 @@ def check_runner_pin(runner: dict, slug: str) -> tuple[list[str], list[str], lis
     - `warnings`: the turn will be claimed, but something the runner self-reports makes
       it likely to fail (online but `ready: false`, e.g. emdash CDP unreachable). Said,
       not blocked — the server does not gate claiming on it either.
+
+    `pinnable` is canopy-web's answer (`pinnable_runner_ids`): the ids of the boxes the server
+    lets this agent be pinned to — its own rule, the list the chat's runner menu shows. A box
+    on it passes the target check whatever it self-declares. A box NOT on it (or no answer:
+    an older server, a failed read) falls back to the self-declared `capabilities.agents`:
+    the server's list is built for chats (session-capable boxes only), so absence from it is
+    not proof a dispatch pin would fail.
     """
     name = runner.get("name") or runner.get("id")
     problems, not_ready, warnings = check_pin_liveness(runner)
+    if pinnable and str(runner.get("id") or "").lower() in pinnable:
+        return problems, not_ready, warnings
     caps = runner.get("capabilities") or {}
     agents = caps.get("agents") or []
     # A cloud box declares no agent list: it bootstraps every agent routed to it, and
@@ -268,6 +282,28 @@ def check_runner_pin(runner: dict, slug: str) -> tuple[list[str], list[str], lis
             f"runner '{name}' does not serve agent '{slug}' "
             f"(capabilities.agents: {', '.join(agents) or 'none'})")
     return problems, not_ready, warnings
+
+
+PINNABLE_PATH = "/api/agents/{slug}/pinnable-runners"
+
+
+def pinnable_runner_ids(slug: str, call=None) -> set[str] | None:
+    """The ids of the runners canopy-web lets the caller pin `slug`'s turns to — the server's
+    own rule (owner/admin standing, workspace enrollment, dedicated boxes, CLI), not the
+    box's self-report. None when the server cannot say (an older canopy-web without the
+    route, or any read failure): the caller then falls back to `capabilities.agents`."""
+    if call is None:
+        from orchestrator import canopy_web
+        call = canopy_web.call
+    try:
+        rows = call("GET", PINNABLE_PATH.format(slug=slug))
+    except Exception:  # noqa: BLE001 — any failure means "no answer", never "no box"
+        return None
+    if isinstance(rows, dict):
+        rows = rows.get("result") or rows.get("items") or rows.get("results")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) and "runner_id" in r for r in rows):
+        return None
+    return {str(r["runner_id"]).lower() for r in rows}
 
 
 def check_pin_liveness(runner: dict) -> tuple[list[str], list[str], list[str]]:

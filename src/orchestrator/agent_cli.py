@@ -2038,7 +2038,7 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
 
 
 @agent.command("dispatch")
-@click.option("--slug", required=True, help="Agent to send (ace|ada|echo|eva|hal).")
+@click.option("--slug", required=True, help="Agent to send, by slug (e.g. eva, bailey).")
 @click.option("--title", default="",
               help="Board-task title — what the work IS, one line. Max 300 chars.")
 @click.option("--prompt", default="", help="The brief the agent receives. Omit for a board drain.")
@@ -2059,8 +2059,9 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
 @click.option("--runner", "runner_ref", default="",
               help="Pin the turn to ONE runner, by name (e.g. cloud-ec2-live) or id — for work "
                    "only that box can do. Only it may claim the turn. Refused if the runner "
-                   "is unknown/ambiguous/retired or does not list the agent in "
-                   "capabilities.agents; see --queue-if-not-ready for paused/offline.")
+                   "is unknown/ambiguous/retired or is not among the boxes canopy-web lets you pin "
+                   "the agent to (the chat's runner menu); see --queue-if-not-ready for "
+                   "paused/offline.")
 @click.option("--queue-if-not-ready", is_flag=True,
               help="With --runner: enqueue even though the runner is paused/stale/offline. "
                    "The server holds a pinned turn QUEUED (it never expires) and the runner "
@@ -2140,6 +2141,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         build_turn_payload,
         check_runner_pin,
         derive_idempotency_key,
+        pinnable_runner_ids,
         github_links_in,
         local_agent_slug,
         reply_hint,
@@ -2182,7 +2184,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
             raise click.ClickException(str(e))
         except (CanopyError, RuntimeError) as e:
             raise click.ClickException(f"could not list runners to resolve --runner: {e}")
-        problems, not_ready, warnings = check_runner_pin(pinned, slug)
+        problems, not_ready, warnings = check_runner_pin(pinned, slug, pinnable_runner_ids(slug))
         if problems:
             raise click.ClickException(
                 "refusing to pin: " + "; ".join(problems) + ". Nothing was dispatched.")

@@ -91,7 +91,8 @@ def resolve_pin(ref: str, agents: list[str]) -> dict:
 
     `id` None = default routing (`--runner none`). Raises PinError when the ref cannot be
     resolved, or the box can never take (or is not taking) one of the agents' turns."""
-    from orchestrator.agent_dispatch import DispatchError, check_runner_pin, resolve_runner
+    from orchestrator.agent_dispatch import (DispatchError, check_runner_pin, pinnable_runner_ids,
+                                             resolve_runner)
     ref = (ref or CALLER).strip()
     if ref.lower() == NONE:
         return {"id": None, "name": "", "basis": "none — every member follows its own runner order",
@@ -107,7 +108,7 @@ def resolve_pin(ref: str, agents: list[str]) -> dict:
     refusals: list[str] = []
     warnings: list[str] = []
     for slug in agents:
-        problems, not_ready, warns = check_runner_pin(runner, slug)
+        problems, not_ready, warns = check_runner_pin(runner, slug, pinnable_runner_ids(slug))
         refusals += problems + not_ready
         warnings += [w for w in warns if w not in warnings]
     if refusals:

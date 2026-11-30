@@ -1174,3 +1174,62 @@ def test_reads_for_goes_in_the_body_only_when_named():
     assert body["reads_for"] == "lili@dimagi.com"
     # Never as a client's own stamp: canopy-web writes that, and drops a client's copy.
     assert "reads_for" not in body["origin_ref"]
+
+
+# --- the pin check asks canopy-web, not the box's stale self-report -------------------------
+# A box paired for one fleet declares only that fleet's agents, yet canopy-web routes and
+# pins another workspace's agent to it; the server's pinnable list must let that pin through.
+
+from orchestrator.agent_dispatch import pinnable_runner_ids  # noqa: E402
+
+
+def test_server_pinnable_list_overrides_stale_capabilities():
+    jj = _runner("jj-mbp-cdp", JJ_ID)  # declares only the dimagi fleet
+    assert check_runner_pin(jj, "bailey", {JJ_ID}) == ([], [], [])
+    problems, _, _ = check_runner_pin(jj, "bailey")  # no server answer: old fallback
+    assert problems and "capabilities.agents" in problems[0]
+
+
+def test_a_box_not_on_the_server_list_falls_back_to_its_self_report():
+    # the list is chat-only (session-capable boxes), so absence is not a refusal by itself
+    jj = _runner("jj-mbp-cdp", JJ_ID)
+    assert check_runner_pin(jj, "eva", {HAL_ID}) == ([], [], [])
+    problems, _, _ = check_runner_pin(jj, "bailey", {HAL_ID})
+    assert problems and "capabilities.agents" in problems[0]
+    # liveness still applies on the server path
+    _, not_ready, _ = check_runner_pin(_runner("jj-mbp-cdp", JJ_ID, status="offline"), "eva", {JJ_ID})
+    assert not_ready
+
+
+def test_pinnable_runner_ids_reads_the_route_and_degrades_to_none():
+    seen = []
+
+    def call(method, path):
+        seen.append((method, path))
+        return [{"runner_id": JJ_ID.upper(), "runner_name": "jj-mbp-cdp"}]
+    assert pinnable_runner_ids("bailey", call) == {JJ_ID}
+    assert seen == [("GET", "/api/agents/bailey/pinnable-runners")]
+
+    def boom(method, path):
+        raise RuntimeError("404")
+    assert pinnable_runner_ids("bailey", boom) is None
+    # a reply in some other shape (e.g. a runner list) is not an answer, never "no box"
+    assert pinnable_runner_ids("bailey", lambda m, p: [{"id": JJ_ID}]) is None
+
+
+def test_cli_pins_bailey_to_a_box_the_server_lists(monkeypatch):
+    calls = []
+    inner = _pin_transport(calls)
+
+    def transport(method, url, headers, data):
+        if method == "GET" and "/pinnable-runners" in url:
+            calls.append((method, url, None))
+            return 200, json.dumps([{"runner_id": JJ_ID, "runner_name": "jj-mbp-cdp",
+                                     "kind": "emdash", "online": True, "ready": True, "rank": 0}])
+        return inner(method, url, headers, data)
+    _patch(monkeypatch, transport)
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--handoff", "--handoff-reason", "live",
+                                  "--slug", "bailey", "--title", "Remix", "--prompt", "p",
+                                  "--runner", "jj-mbp-cdp", "--json-output"])
+    assert r.exit_code == 0, r.output
+    assert json.loads(r.output)["runner"]["id"] == JJ_ID
