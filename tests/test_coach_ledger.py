@@ -390,6 +390,73 @@ def test_a_repo_name_in_canopy_agent_repo_is_not_a_path(monkeypatch, tmp_path):
     assert L.config()["source"] == "defaults"
 
 
+def _box(monkeypatch, tmp_path):
+    """A box with nothing on it: no runner clones, no turn worktrees, no checkouts, no plugins."""
+    home = tmp_path / "home"
+    home.mkdir(exist_ok=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("AGENT_ROOT", str(tmp_path / "agents"))
+    monkeypatch.setenv("WORK_DIR", str(tmp_path / "work"))
+    monkeypatch.delenv("CANOPY_TURN_ID", raising=False)
+    L._WARNED.clear()
+    return home
+
+
+def _coach_json(d, **cfg):
+    (d / "config").mkdir(parents=True, exist_ok=True)
+    (d / "config" / "coach.json").write_text(json.dumps(cfg))
+    return d / "config" / "coach.json"
+
+
+def test_a_runner_finds_the_config_in_the_agent_clone_from_a_repo_name(monkeypatch, tmp_path):
+    # a runner sets CANOPY_AGENT_REPO to owner/name and the cwd is not the agent's checkout
+    scrub(monkeypatch, tmp_path)
+    _box(monkeypatch, tmp_path)
+    monkeypatch.setenv("CANOPY_AGENT_REPO", "dimagi-internal/" + AGENT)
+    f = _coach_json(tmp_path / "agents" / AGENT, dry_run=False)
+    cfg = L.config()
+    assert cfg["source"] == "agent_checkout" and cfg["source_path"] == str(f) and cfg["dry_run"] is False
+
+
+def test_the_turn_worktree_wins_over_the_runner_clone(monkeypatch, tmp_path):
+    scrub(monkeypatch, tmp_path)
+    _box(monkeypatch, tmp_path)
+    monkeypatch.setenv("CANOPY_TURN_ID", "1562f271-aaaa-bbbb-cccc-000000000000")
+    _coach_json(tmp_path / "agents" / AGENT, dry_run=True)
+    f = _coach_json(tmp_path / "work" / "agents" / AGENT / "1562f271", dry_run=False)
+    assert L.config()["source_path"] == str(f)
+
+
+def test_a_laptop_finds_the_materialized_agent(monkeypatch, tmp_path):
+    scrub(monkeypatch, tmp_path)
+    home = _box(monkeypatch, tmp_path)
+    f = _coach_json(home / ".canopy" / "agents" / AGENT, dry_run=False)
+    assert L.config()["source_path"] == str(f)
+
+
+def test_a_checkout_that_declares_another_agent_is_not_its_config(monkeypatch, tmp_path):
+    scrub(monkeypatch, tmp_path)
+    _box(monkeypatch, tmp_path)
+    d = tmp_path / "agents" / AGENT
+    _coach_json(d, dry_run=False)
+    (d / ".claude-plugin").mkdir()
+    (d / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "otherbot"}))
+    assert L.config()["source"] == "defaults"
+
+
+def test_the_dry_run_default_warns_and_names_where_it_looked(monkeypatch, tmp_path, capsys):
+    scrub(monkeypatch, tmp_path)
+    _box(monkeypatch, tmp_path)
+    monkeypatch.setenv("CANOPY_AGENT_REPO", "dimagi-internal/" + AGENT)
+    cfg = L.config()
+    assert cfg["source"] == "defaults" and cfg["dry_run"] is True
+    err = capsys.readouterr().err
+    assert "WARNING" in err and "DRY RUN" in err
+    assert str(tmp_path / "agents" / AGENT / "config" / "coach.json") in err
+    L.config()
+    assert capsys.readouterr().err == ""            # once per process, not on every call
+
+
 def test_config_command_prints_the_effective_config_and_its_source(ledger, capsys):
     ledger("config", "--dry-run")
     cfg = out(capsys)

@@ -27,6 +27,31 @@
     },
     {
       "tool": "Bash",
+      "bash_only": true,
+      "zsh_only": true,
+      "_zsh_only_doc": "Only where the Bash tool runs zsh (a Mac): under bash these words reach the program unchanged and work, and refusing them on a Linux runner would cost a refused call for nothing.",
+      "per_statement": true,
+      "unquoted": true,
+      "_bash_only_doc": "About the SHELL (zsh NOMATCH), like the EQUALS rail; PowerShell passes these words through.",
+      "_pattern_doc": "zsh NOMATCH. On macOS the Bash tool runs zsh, whose NOMATCH option (on by default) makes a glob word that matches no file a fatal error for the whole command: `grep -r --include=*.md`, `gh api repos/x?per_page=5`, `curl https://h/p?a=1` all died with `no matches found` (7 sessions). Only shapes where the glob is meant for the PROGRAM, never for the shell, are matched: a `--include=`/`--exclude=`/`--exclude-dir=` value with an unescaped `*`, `?` or `[`, and an unquoted `?` in a `gh api` or `curl` argument (not `$?`). Matched with quoted strings blanked (`unquoted`), so the quoted spellings pass. A glob meant for the shell (`ls shot-*.png`) is not railed: it is right when files exist; the fleet guidance (turn.md) covers it.",
+      "pattern": "--(?:include|exclude|exclude-dir)=[^\\s]*(?<!\\\\)[*?\\[]|(?:^|\\b(?:then|do|else)\\s+)(?:gh\\s+api|curl)\\b[^\\n]*\\s[^\\s$`\\\\]*[\\w/=&](?<!\\\\)\\?",
+      "message": "BLOCKED: an unquoted glob or `?` that zsh expands before the program sees it. {slug}'s Bash runs zsh here, where a word with `*`, `?` or `[` that matches no file aborts the WHOLE command (`zsh: no matches found`) -- nothing in the call runs. Quote it; the program gets the same text on every shell:\n  grep -r --include='*.md' ...\n  gh api 'repos/o/r/pulls?per_page=5'\n  curl -s 'https://host/path?a=1'"
+    },
+    {
+      "tool": "Bash",
+      "per_statement": true,
+      "_pattern_doc": "Self-killing `pkill -f`. `-f` matches a pattern against FULL command lines, and the shell Claude Code runs a Bash call in carries the whole call on its own command line -- so `pkill -f RidgeRally.x86_64; ./build.sh` kills the agent's shell along with the game: exit 144, and the build (and any edit in the same call) never runs. A lone `pkill -f X` does the same (verified: exit 144); the loss there is only hidden. pkill excludes itself, not its parent shell. Matches a pkill statement with a `-f`/`--full` option (alone or in a cluster) unless an argument starts with `[` (quoted or not) -- the bracket trick `'[R]idgeRally'`, whose text does not match its own regex. `-x` and plain name matching are untouched; so is `killall` (it matches process NAMES, never the shell's command line).",
+      "pattern": "(?:^|\\b(?:then|do|else)\\s+)(?:sudo\\s+)?pkill\\b(?=[^\\n]*\\s(?:-[A-Za-z0-9]*f[A-Za-z0-9]*|--full)(?:\\s|$))(?![^\\n]*\\s['\"]?\\[)",
+      "message": "BLOCKED: `pkill -f <pattern>` (or `kill` fed by `pgrep -f`) kills {slug}'s OWN shell. -f matches full command lines, and the shell running this call has the whole call -- your pattern included -- on its command line, so it is killed too: exit 144, and every statement after the kill (a build, an edit) silently never runs. Use a form that cannot match the shell:\n  pkill -x <name>                  # exact process name\n  kill $(pgrep -x <name>)\n  pkill -f '[R]idgeRally'         # bracket trick: the regex matches RidgeRally, not its own text"
+    },
+    {
+      "tool": "Bash",
+      "_pattern_doc": "The same self-kill spelled `kill $(pgrep -f X)` or `pgrep -f X | xargs kill` (both verified: exit 143/144 -- pgrep excludes itself, not the shell). Whole-command (not per_statement) because the pipe form spans a `|`. The bracket trick passes.",
+      "pattern": "(?:\\bkill\\b[^\\n;&|]*(?:\\$\\(|`)\\s*(?:sudo\\s+)?pgrep\\b|(?:^|[\\n;&|(]\\s*|\\b(?:then|do|else)\\s+)(?:sudo\\s+)?pgrep\\b(?=[^\\n;&|]*\\|\\s*xargs\\b[^\\n;&|]*\\bkill\\b))(?=[^\\n;&|)`]*\\s(?:-[A-Za-z0-9]*f[A-Za-z0-9]*|--full)(?:\\s|$))(?![^\\n;&|)`]*\\s['\"]?\\[)",
+      "message": "BLOCKED: `pkill -f <pattern>` (or `kill` fed by `pgrep -f`) kills {slug}'s OWN shell. -f matches full command lines, and the shell running this call has the whole call -- your pattern included -- on its command line, so it is killed too: exit 144, and every statement after the kill (a build, an edit) silently never runs. Use a form that cannot match the shell:\n  pkill -x <name>                  # exact process name\n  kill $(pgrep -x <name>)\n  pkill -f '[R]idgeRally'         # bracket trick: the regex matches RidgeRally, not its own text"
+    },
+    {
+      "tool": "Bash",
       "per_statement": true,
       "_pattern_doc": "Raw `aws sso login` from an agent turn. An expired AWS SSO session is fixed by `canopy aws login`, not by an agent stopping to ask a human at the box's terminal; waiting on that ask stalls alarm turns for hours. `canopy aws login` runs the device-code flow and pushes a tap-to-approve alert to the runner owner's phone, and the alert says who is asking, on which runner, and why. A raw `aws sso login` in an agent turn either tries to open a browser on a headless box or prints a link into a transcript nobody is reading, and either way it waits for a human who has not been told. Prose cannot carry this: an agent that has never read the per-agent skill lines still reaches for the AWS CLI's own advice. Matches `aws sso login` at the start of a statement, including after an env prefix (AWS_PROFILE=labs aws sso login) and after then/do/else. `--help` passes. The remedy itself (`canopy aws login`) does not match, because it has no `sso`. It spawns `aws sso login` as a subprocess, which no hook sees. A quoted mention (grep \"aws sso login\") is not at statement start and also passes. `aws configure sso` (first-time profile setup) is a different verb and passes. A human who really wants the terminal flow types it with `!`, which runs outside the hook. `always`, not a channel: AWS is not a channel, and any agent on a runner can hit it.",
       "pattern": "(?:^|\\b(?:then|do|else)\\s+)(?:[A-Za-z_][A-Za-z0-9_]*=\\S*\\s+)*aws\\s+sso\\s+login\\b(?![^\\n]*--help)",

@@ -29,8 +29,18 @@ Only waits are judged. A 10-minute test suite has no sleep in it and is never to
 
 The right patterns, named in the refusal: run the work in the background and wait on
 its completion notification; poll in steps of <= 270 s; `gh pr checks <n> --watch` as a
-background command. In a one-shot runner turn (see one_shot_turn_guard.py) background
-is not available, so the refusal names only the <= 270 s chunk loop.
+background command.
+
+In a ONE-SHOT runner turn (see one_shot_turn_guard.py) background is not available, and
+every layer has to agree on ONE wait shape (`ONE_SHOT_POLL`): a single foreground call of
+at most 270 s that loops a check with short sleeps inside, its Bash `timeout` set to cover
+the loop. Two things there are refused that are allowed elsewhere:
+  * a wait that would outlive the call's own Bash `timeout` — Claude Code does not kill such a
+    command, it MOVES IT TO THE BACKGROUND, the very state one_shot_turn_guard exists to
+    prevent (the result then needs a completion notice the ended session never gets);
+  * so the min(estimate, tool timeout) leniency above does not apply.
+Claude Code's own advice ("use Monitor / run_in_background", and its refusal of a leading
+`sleep N; check`) does not fit a one-shot turn; the loop shape passes both it and these guards.
 
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
@@ -47,6 +57,17 @@ DEFAULT_CAP_S = 270
 #: Claude Code's Bash default when the call names no `timeout` (ms).
 DEFAULT_TOOL_TIMEOUT_MS = 120_000
 SHELL_TOOLS = {"Bash", "PowerShell"}
+
+#: The one wait shape a one-shot runner turn may use — the same words as one_shot_turn_guard.py,
+#: background_wait_guard.py and agent-core/turn.md (tests/test_one_shot_wait_shape.py pins it).
+ONE_SHOT_POLL = (
+    "a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, "
+    "with the call's `timeout` set to cover the loop: "
+    "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with timeout: 270000 — then "
+    "decide, and make another such call if it is still not done. Not a leading `sleep N; <check>` "
+    "(Claude Code refuses it), and not Monitor or a background command (a one-shot turn refuses "
+    "them, whatever Claude Code's hints say)"
+)
 
 _UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 _SEPARATORS = {";", "&&", "||", "|", "&", ";;", "|&"}
@@ -370,18 +391,29 @@ def decide(tool: str, tool_input: dict, env=None):
         return None  # unparseable (e.g. an unterminated quote): fail open
     if slept <= 0:
         return None
-    effective = min(slept, _tool_timeout_s(tool_input, env))
-    if effective <= cap:
-        return None
+    tool_timeout = _tool_timeout_s(tool_input, env)
+    effective = min(slept, tool_timeout)
     shown = "an unbounded loop" if slept == INF else f"~{int(slept)} s"
     if _one_shot(env):
-        fix = (f"poll in foreground steps of at most {int(cap)} s — one short check per Bash "
-               f"call (e.g. `sleep {int(cap) - 30}; gh pr view <n> --json state`), then decide "
-               f"and call again")
-    else:
-        fix = ("run the work itself with run_in_background: true and wait for its completion "
-               "notification (no sleep at all); or `gh pr checks <n> --watch` as a background "
-               f"command; or, if you must poll, poll in steps of at most {int(cap)} s per Bash call")
+        if slept <= cap and slept <= tool_timeout:
+            return None
+        if slept <= cap:
+            # Within the cap, but longer than the call's own timeout: Claude Code would move it
+            # to the background at the timeout — in a one-shot turn, a result nobody receives.
+            return (f"canopy: blocked a foreground wait of {shown} under a Bash timeout of "
+                    f"{int(tool_timeout)} s. When a command outlives its timeout Claude Code moves "
+                    f"it to the background, and in this one-shot runner turn a background result "
+                    f"is never delivered. Set the call's `timeout` to cover the wait (at most "
+                    f"{int(cap) * 1000}). The sanctioned wait here is {ONE_SHOT_POLL}.")
+        return (f"canopy: blocked a foreground wait of {shown} (over {int(cap)} s). The prompt "
+                f"cache expires after 5 minutes idle, and in this one-shot runner turn a call "
+                f"that outlives its Bash timeout is moved to the background, where its result is "
+                f"lost. The sanctioned wait here is {ONE_SHOT_POLL}.")
+    if effective <= cap:
+        return None
+    fix = ("run the work itself with run_in_background: true and wait for its completion "
+           "notification (no sleep at all); or `gh pr checks <n> --watch` as a background "
+           f"command; or, if you must poll, poll in steps of at most {int(cap)} s per Bash call")
     return (f"canopy: blocked a foreground wait of {shown} (counted to {int(effective)} s "
             f"against the Bash timeout). The prompt cache expires after 5 minutes idle, so a "
             f"wait over {int(cap)} s wakes into a cold cache and re-writes the whole context "
