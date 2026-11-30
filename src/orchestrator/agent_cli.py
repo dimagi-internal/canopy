@@ -2141,7 +2141,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         build_turn_payload,
         check_runner_pin,
         derive_idempotency_key,
-        pinnable_runner_ids,
+        pin_verdict,
         github_links_in,
         local_agent_slug,
         reply_hint,
@@ -2184,7 +2184,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
             raise click.ClickException(str(e))
         except (CanopyError, RuntimeError) as e:
             raise click.ClickException(f"could not list runners to resolve --runner: {e}")
-        problems, not_ready, warnings = check_runner_pin(pinned, slug, pinnable_runner_ids(slug))
+        problems, not_ready, warnings = check_runner_pin(pinned, slug, pin_verdict(slug, str(pinned.get("id") or "")))
         if problems:
             raise click.ClickException(
                 "refusing to pin: " + "; ".join(problems) + ". Nothing was dispatched.")

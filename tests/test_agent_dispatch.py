@@ -371,7 +371,9 @@ def test_the_prompt_marker_and_the_field_agree():
 # paused/stale runner leaves the turn QUEUED; a pin bypasses target matching, so the
 # server would hand an agent turn to a box that never declared that agent.
 
-from orchestrator.agent_dispatch import check_runner_pin, resolve_runner  # noqa: E402
+from orchestrator.agent_dispatch import PinVerdict, check_runner_pin, resolve_runner  # noqa: E402
+
+OK = PinVerdict(answered=True)
 
 JJ_ID = "cb9d5262-52da-4d4d-a294-c59c47cd3e15"
 HAL_ID = "7421b48c-2516-4cfe-8cf8-53d3b43332e9"
@@ -417,29 +419,38 @@ def test_resolve_runner_ambiguous_name_demands_the_id():
     assert "matches 2 runners" in str(e.value) and JJ_ID in str(e.value)
 
 
-def test_pin_to_online_runner_serving_the_agent_is_clean():
-    assert check_runner_pin(_runner("jj-mbp-cdp", JJ_ID), "eva") == ([], [], [])
+def test_pin_to_online_runner_the_server_clears_is_clean():
+    assert check_runner_pin(_runner("jj-mbp-cdp", JJ_ID), "eva", OK) == ([], [], [])
 
 
-def test_pin_refuses_a_runner_that_does_not_serve_the_agent():
-    problems, _, _ = check_runner_pin(RUNNERS[2], "eva")
-    assert problems and "does not serve agent 'eva'" in problems[0]
-    problems, _, _ = check_runner_pin(_runner("x", "1", agents=["hal"]), "eva")
-    assert "capabilities.agents: hal" in problems[0]
+def test_pin_refusal_is_the_servers_reason_verbatim():
+    reason = ("jj-mbp-cdp's owner is not an admin of eva: the agent's owner or an owner of "
+              "'dimagi' makes them one")
+    problems, _, _ = check_runner_pin(_runner("jj-mbp-cdp", JJ_ID), "eva",
+                                      PinVerdict(answered=True, cannot_run=reason))
+    assert problems == [reason]
 
 
-def test_pin_to_a_cloud_runner_with_no_agent_list_is_allowed():
-    # cloud-ec2-1 really reports kind=cloud and capabilities without "agents";
-    # it runs ada/eva turns by routing, so an ada pin there is allowed.
-    cloud = {**RUNNERS[2], "kind": "cloud"}
-    assert check_runner_pin(cloud, "ada") == ([], [], [])
-    declared = {**cloud, "capabilities": {"agents": ["hal"]}}
-    problems, _, _ = check_runner_pin(declared, "ada")
-    assert problems, "a cloud box that DOES declare agents is held to its list"
+def test_the_boxs_self_declared_agent_list_decides_nothing():
+    # A box declaring only hal, or nothing, is not refused when canopy-web clears it.
+    assert check_runner_pin(_runner("x", "1", agents=["hal"]), "eva", OK) == ([], [], [])
+    assert check_runner_pin(RUNNERS[2], "eva", OK) == ([], [], [])
+
+
+@pytest.mark.parametrize("verdict", [None, PinVerdict(answered=False, error="HTTP 503")])
+def test_no_server_answer_warns_and_never_refuses(verdict):
+    problems, not_ready, warnings = check_runner_pin(_runner("x", "1", agents=["hal"]), "eva",
+                                                     verdict)
+    assert problems == [] and not_ready == []
+    assert len(warnings) == 1 and "could not check with canopy-web" in warnings[0]
+    assert "dispatching anyway" in warnings[0]
+    assert "capabilities.agents" not in warnings[0]
+    if verdict is not None:
+        assert "HTTP 503" in warnings[0]
 
 
 def test_pin_refuses_a_retired_runner():
-    problems, not_ready, _ = check_runner_pin(_runner("x", "1", status="retired"), "eva")
+    problems, not_ready, _ = check_runner_pin(_runner("x", "1", status="retired"), "eva", OK)
     assert any("retired" in p for p in problems)
     assert not_ready == [], "retired is permanent, never 'wait for it'"
 
@@ -449,7 +460,7 @@ def test_pin_refuses_a_retired_runner():
 def test_a_runner_that_is_not_online_would_leave_the_turn_queued(status, paused):
     problems, not_ready, _ = check_runner_pin(
         _runner("jj-mbp-cdp", JJ_ID, status=status, paused=paused, paused_note="token cap"),
-        "eva")
+        "eva", OK)
     assert problems == []
     assert not_ready and "stays QUEUED" in not_ready[0]
     if paused:
@@ -459,7 +470,7 @@ def test_a_runner_that_is_not_online_would_leave_the_turn_queued(status, paused)
 
 def test_online_but_not_ready_is_a_warning_not_a_hold():
     _, not_ready, warnings = check_runner_pin(
-        _runner("x", "1", ready=False, ready_note="emdash CDP unreachable"), "eva")
+        _runner("x", "1", ready=False, ready_note="emdash CDP unreachable"), "eva", OK)
     assert not_ready == []
     assert warnings and "CDP unreachable" in warnings[0]
 
@@ -532,15 +543,49 @@ def test_cli_unknown_runner_fails_before_touching_the_board(monkeypatch):
     assert not [c for c in calls if c[0] == "POST"], "a refused pin must write nothing"
 
 
-def test_cli_refuses_a_runner_that_does_not_serve_the_agent(monkeypatch):
+CLOUD_ID = "117ee3fb-979c-41d3-988f-58420bc422f3"
+NOT_SERVED = ("cloud-ec2-1 does not serve 'dimagi', eva's workspace: its owner must be an "
+              "editor or above there")
+
+
+def test_cli_refuses_a_runner_the_server_says_cannot_run_the_agent(monkeypatch):
     calls = []
-    _patch(monkeypatch, _pin_transport(calls))
+    inner = _pin_transport(calls)
+
+    def transport(method, url, headers, data):
+        if method == "GET" and url.endswith("/api/agents/eva/default-order"):
+            calls.append((method, url, None))
+            return 200, json.dumps({"own": True, "runners": [
+                {"runner_id": CLOUD_ID, "runner_name": "cloud-ec2-1", "kind": "cloud", "rank": 0,
+                 "online": True, "ready": True, "enabled": True, "cannot_run": NOT_SERVED}]})
+        return inner(method, url, headers, data)
+    _patch(monkeypatch, transport)
     r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "T",
                                   "--prompt", "p", "--runner", "cloud-ec2-1",
                                   "--queue-if-not-ready"])
     assert r.exit_code != 0
-    assert "does not serve agent 'eva'" in r.output
+    assert NOT_SERVED in r.output and "capabilities.agents" not in r.output
     assert not [c for c in calls if c[0] == "POST"]
+
+
+def test_cli_dispatches_with_a_warning_when_the_server_cannot_be_asked(monkeypatch):
+    calls = []
+    inner = _pin_transport(calls)
+
+    def transport(method, url, headers, data):
+        if method == "GET" and ("/pinnable-runners" in url or "/default-order" in url):
+            calls.append((method, url, None))
+            return 503, json.dumps({"detail": "unavailable"})
+        return inner(method, url, headers, data)
+    _patch(monkeypatch, transport)
+    # cloud-ec2-1 declares no agents, which is never a reason to refuse.
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "eva", "--title", "T",
+                                  "--prompt", "p", "--runner", "cloud-ec2-1", "--json-output"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert any("could not check with canopy-web" in w for w in out["runner"]["warnings"])
+    posts = [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
+    assert len(posts) == 1 and posts[0][2]["runner_id"] == CLOUD_ID
 
 
 def test_cli_paused_runner_is_refused_without_the_escape(monkeypatch):
@@ -1180,41 +1225,64 @@ def test_reads_for_goes_in_the_body_only_when_named():
 # A box paired for one fleet declares only that fleet's agents, yet canopy-web routes and
 # pins another workspace's agent to it; the server's pinnable list must let that pin through.
 
-from orchestrator.agent_dispatch import pinnable_runner_ids  # noqa: E402
+from orchestrator.agent_dispatch import pin_verdict  # noqa: E402
 
 
-def test_server_pinnable_list_overrides_stale_capabilities():
-    jj = _runner("jj-mbp-cdp", JJ_ID)  # declares only the dimagi fleet
-    assert check_runner_pin(jj, "bailey", {JJ_ID}) == ([], [], [])
-    problems, _, _ = check_runner_pin(jj, "bailey")  # no server answer: old fallback
-    assert problems and "capabilities.agents" in problems[0]
-
-
-def test_a_box_not_on_the_server_list_falls_back_to_its_self_report():
-    # the list is chat-only (session-capable boxes), so absence is not a refusal by itself
-    jj = _runner("jj-mbp-cdp", JJ_ID)
-    assert check_runner_pin(jj, "eva", {HAL_ID}) == ([], [], [])
-    problems, _, _ = check_runner_pin(jj, "bailey", {HAL_ID})
-    assert problems and "capabilities.agents" in problems[0]
-    # liveness still applies on the server path
-    _, not_ready, _ = check_runner_pin(_runner("jj-mbp-cdp", JJ_ID, status="offline"), "eva", {JJ_ID})
-    assert not_ready
-
-
-def test_pinnable_runner_ids_reads_the_route_and_degrades_to_none():
+def _server(pinnable=None, order=None, fail=()):
+    """A canopy-web `call` answering the two pin reads; a route in `fail` raises."""
     seen = []
 
     def call(method, path):
         seen.append((method, path))
-        return [{"runner_id": JJ_ID.upper(), "runner_name": "jj-mbp-cdp"}]
-    assert pinnable_runner_ids("bailey", call) == {JJ_ID}
-    assert seen == [("GET", "/api/agents/bailey/pinnable-runners")]
+        if any(path.endswith(f) for f in fail):
+            raise RuntimeError(f"503 on {path}")
+        if path.endswith("/pinnable-runners"):
+            return pinnable if pinnable is not None else []
+        if path.endswith("/default-order"):
+            return {"own": True, "runners": order or []}
+        raise AssertionError(path)
+    call.seen = seen
+    return call
 
-    def boom(method, path):
-        raise RuntimeError("404")
-    assert pinnable_runner_ids("bailey", boom) is None
+
+def test_a_box_on_the_servers_pinnable_list_is_cleared():
+    call = _server(pinnable=[{"runner_id": JJ_ID.upper(), "runner_name": "jj-mbp-cdp"}])
+    assert pin_verdict("bailey", JJ_ID, call) == PinVerdict(answered=True)
+    assert call.seen == [("GET", "/api/agents/bailey/pinnable-runners")]
+    # and the box's stale self-report does not undo it
+    assert check_runner_pin(_runner("jj-mbp-cdp", JJ_ID), "bailey",
+                            pin_verdict("bailey", JJ_ID, call)) == ([], [], [])
+
+
+def test_the_orders_cannot_run_is_the_verdict_verbatim():
+    reason = "jj-mbp-cdp's owner is not an admin of bailey"
+    call = _server(order=[{"runner_id": JJ_ID, "runner_name": "jj-mbp-cdp", "cannot_run": reason}])
+    v = pin_verdict("bailey", JJ_ID, call)
+    assert v == PinVerdict(answered=True, cannot_run=reason)
+    assert ("GET", "/api/agents/bailey/default-order") in call.seen
+    clear = _server(order=[{"runner_id": JJ_ID, "runner_name": "jj-mbp-cdp", "cannot_run": ""}])
+    assert pin_verdict("bailey", JJ_ID, clear) == PinVerdict(answered=True)
+
+
+def test_a_box_the_server_lists_nowhere_is_not_refused():
+    # the pinnable list is chat-only and the order may not name the box: canopy-web
+    # decides at dispatch, so the CLI neither refuses nor warns
+    call = _server(pinnable=[{"runner_id": HAL_ID}], order=[{"runner_id": HAL_ID, "cannot_run": ""}])
+    assert pin_verdict("bailey", JJ_ID, call) == PinVerdict(answered=True)
+
+
+def test_one_read_failing_still_lets_the_other_answer():
+    reason = "retired"
+    call = _server(order=[{"runner_id": JJ_ID, "cannot_run": reason}], fail=("/pinnable-runners",))
+    assert pin_verdict("bailey", JJ_ID, call).cannot_run == reason
+
+
+def test_no_usable_answer_is_unanswered_never_a_refusal():
+    v = pin_verdict("bailey", JJ_ID, _server(fail=("/pinnable-runners", "/default-order")))
+    assert v.answered is False and "503" in v.error and v.cannot_run == ""
     # a reply in some other shape (e.g. a runner list) is not an answer, never "no box"
-    assert pinnable_runner_ids("bailey", lambda m, p: [{"id": JJ_ID}]) is None
+    v = pin_verdict("bailey", JJ_ID, lambda m, p: [{"id": JJ_ID}] if "pinnable" in p else {"x": 1})
+    assert v.answered is False
 
 
 def test_cli_pins_bailey_to_a_box_the_server_lists(monkeypatch):

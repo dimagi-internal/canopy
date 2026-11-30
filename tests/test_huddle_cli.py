@@ -45,6 +45,8 @@ class FakeWeb:
              "capabilities": {"agents": ["ada", "eva", "echo", "hal"]}},
         ]
         self.harness_turns = {"lead-turn": {"id": "lead-turn", "claimed_by_name": "cloud-1"}}
+        # canopy-web's verdict on a pin: (agent, runner name) -> its `cannot_run` reason.
+        self.cannot_run = {}
 
     def transport(self, method, url, headers, data):
         body = json.loads(data) if data else None
@@ -107,6 +109,18 @@ class FakeWeb:
             return 201, json.dumps(row)
         if path == "/api/harness/runners/" and method == "GET":
             return 200, json.dumps(self.runners)
+        m = re.match(r"^/api/agents/([^/]+)/(pinnable-runners|default-order)$", path)
+        if m and method == "GET":
+            slug, route = m.groups()
+            if route == "pinnable-runners":
+                return 200, json.dumps([{"runner_id": r["id"], "runner_name": r["name"]}
+                                        for r in self.runners
+                                        if (slug, r["name"]) not in self.cannot_run])
+            return 200, json.dumps({"own": True, "runners": [
+                {"runner_id": r["id"], "runner_name": r["name"], "kind": r["kind"], "rank": i,
+                 "online": True, "ready": True, "enabled": True,
+                 "cannot_run": self.cannot_run.get((slug, r["name"]), "")}
+                for i, r in enumerate(self.runners)]})
         m = re.match(r"^/api/harness/turns/([^/]+)$", path)
         if m and method == "GET":
             t = self.harness_turns.get(m.group(1))
@@ -273,11 +287,19 @@ def test_plan_names_a_runner_or_none(tmp_path, web):
 
 
 def test_plan_refuses_a_runner_that_cannot_carry_every_member(tmp_path, web):
-    web.runners[1]["capabilities"]["agents"] = ["eva"]          # no echo repo on the laptop
+    # canopy-web's reason, verbatim; the box's own agent list says nothing either way.
+    web.cannot_run[("echo", "jj-laptop")] = "jj-laptop's owner is not an admin of echo"
     r, plan = _plan(tmp_path, "--runner", "jj-laptop")
     assert r.exit_code == 2 and plan is None
-    assert "does not serve agent 'echo'" in r.output
+    assert "jj-laptop's owner is not an admin of echo" in r.output
     assert not web.closeouts
+
+
+def test_plan_ignores_the_boxs_self_declared_agent_list(tmp_path, web):
+    web.runners[1]["capabilities"]["agents"] = ["eva"]          # stale self-report
+    r, plan = _plan(tmp_path, "--runner", "jj-laptop")
+    assert r.exit_code == 0, r.output
+    assert plan["runner"]["name"] == "jj-laptop"
 
 
 def test_plan_survives_a_member_it_cannot_read(tmp_path, web):

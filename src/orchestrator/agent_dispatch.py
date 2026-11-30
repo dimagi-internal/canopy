@@ -48,12 +48,12 @@ lands only when that runner is back online. It also still serializes per agent (
 while that agent has an executing turn anywhere) and still passes the tenant and
 confined-profile gates. A retired or invisible runner is a 422 at enqueue, and a pin is a 403
 unless the dispatcher is the target agent's owner/admin or administers that runner, or unless
-the box's owner is one of the agent's admins (canopy-web docs/architecture/access.md). The
-CLI also asks canopy-web which boxes the agent may be pinned to
-(`GET /api/agents/<slug>/pinnable-runners`, the list the chat's runner menu shows) and lets a
-box on it through. Any other box is held to its self-declared `capabilities.agents`, a list
-written when the box was paired, which canopy-web does not route by and which is not updated
-when the box starts running another workspace's agents.
+the box's owner is one of the agent's admins (canopy-web docs/architecture/access.md). Whether
+the box can run the agent at all is canopy-web's call (`pin_verdict`: the boxes it lets the
+agent be pinned to, `GET /api/agents/<slug>/pinnable-runners`, and the `cannot_run` reason on
+the agent's runner order, `GET /api/agents/<slug>/default-order`): a refusal quotes the
+server's reason; when canopy-web cannot be asked the CLI warns and dispatches, and the server
+refuses a wrong pin itself. The box's self-declared `capabilities.agents` decides nothing.
 
 **6. The MODE is a per-dispatch choice, not a standing rule.** `--mode auto|manual` sends
 canopy-web's `TurnIn.turn_mode`, the top rung of its turn-mode ladder — above every routing
@@ -81,6 +81,7 @@ import json
 import os
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 TURNS_PATH = "/api/harness/turns/"
 RUNNERS_PATH = "/api/harness/runners/"
@@ -245,7 +246,7 @@ _RUNNER_ONLINE = "online"
 _RUNNER_RETIRED = "retired"
 
 
-def check_runner_pin(runner: dict, slug: str, pinnable: set[str] | None = None,
+def check_runner_pin(runner: dict, slug: str, verdict: "PinVerdict | None" = None,
                      ) -> tuple[list[str], list[str], list[str]]:
     """(problems, not_ready, warnings) for pinning an agent turn for `slug` to `runner`.
 
@@ -254,56 +255,88 @@ def check_runner_pin(runner: dict, slug: str, pinnable: set[str] | None = None,
     - `not_ready`: the server WILL hold the turn QUEUED until the runner is online again
       (canopy-web `claim_next_turn` returns before pin matching unless `live_status ==
       online`; a pause outranks a pin). The caller refuses unless the operator opts in.
-    - `warnings`: the turn will be claimed, but something the runner self-reports makes
-      it likely to fail (online but `ready: false`, e.g. emdash CDP unreachable). Said,
-      not blocked — the server does not gate claiming on it either.
+    - `warnings`: the turn will be claimed, but something makes it likely to fail (online
+      but `ready: false`), or canopy-web could not be asked whether the box can run the
+      agent at all. Said, not blocked.
 
-    `pinnable` is canopy-web's answer (`pinnable_runner_ids`): the ids of the boxes the server
-    lets this agent be pinned to — its own rule, the list the chat's runner menu shows. A box
-    on it passes the target check whatever it self-declares. A box NOT on it (or no answer:
-    an older server, a failed read) falls back to the self-declared `capabilities.agents`:
-    the server's list is built for chats (session-capable boxes only), so absence from it is
-    not proof a dispatch pin would fail.
+    Whether the box can run the agent at all is canopy-web's call, never the box's
+    self-declared `capabilities.agents` (it routes nothing). `verdict` is canopy-web's
+    answer (`pin_verdict`): a refusal carries the server's reason verbatim; no answer
+    (`verdict` None or unreachable) is a warning, and the dispatch goes on to canopy-web,
+    which refuses a wrong pin with the real reason.
     """
     name = runner.get("name") or runner.get("id")
     problems, not_ready, warnings = check_pin_liveness(runner)
-    if pinnable and str(runner.get("id") or "").lower() in pinnable:
-        return problems, not_ready, warnings
-    caps = runner.get("capabilities") or {}
-    agents = caps.get("agents") or []
-    # A cloud box declares no agent list: it bootstraps every agent routed to it, and
-    # canopy-web's claim matches it by routing, not by `capabilities.agents`
-    # (runner/ec2/cloud_runner.py RUNNER_CAPS). Absence there is not "serves none".
-    cloud_routed = runner.get("kind") == "cloud" and "agents" not in caps
-    if slug not in agents and not cloud_routed:
-        # The server lets a pin bypass target matching, so it WOULD hand this turn over —
-        # and the runner would then try to drive an agent repo it never declared.
-        problems.append(
-            f"runner '{name}' does not serve agent '{slug}' "
-            f"(capabilities.agents: {', '.join(agents) or 'none'})")
+    if verdict is None or not verdict.answered:
+        why = f" ({verdict.error})" if verdict is not None and verdict.error else ""
+        warnings.append(
+            f"could not check with canopy-web whether runner '{name}' can run agent "
+            f"'{slug}'{why}; dispatching anyway — canopy-web refuses the turn, with its "
+            "reason, if the pin is wrong")
+    elif verdict.cannot_run:
+        problems.append(verdict.cannot_run)
     return problems, not_ready, warnings
 
 
 PINNABLE_PATH = "/api/agents/{slug}/pinnable-runners"
+DEFAULT_ORDER_PATH = "/api/agents/{slug}/default-order"
 
 
-def pinnable_runner_ids(slug: str, call=None) -> set[str] | None:
-    """The ids of the runners canopy-web lets the caller pin `slug`'s turns to — the server's
-    own rule (owner/admin standing, workspace enrollment, dedicated boxes, CLI), not the
-    box's self-report. None when the server cannot say (an older canopy-web without the
-    route, or any read failure): the caller then falls back to `capabilities.agents`."""
+class PinVerdict(NamedTuple):
+    """canopy-web's answer to "can this box run this agent's pinned turn?".
+
+    `answered` False: canopy-web could not be asked (`error` says why). Answered with
+    `cannot_run` set: the server's own reason (`routing.why_cannot_run`), verbatim.
+    Answered with `cannot_run` empty: nothing the server knows stops it."""
+    answered: bool
+    cannot_run: str = ""
+    error: str = ""
+
+
+def _rows(reply, *keys: str) -> list | None:
+    if isinstance(reply, dict):
+        for key in keys:
+            if isinstance(reply.get(key), list):
+                return reply[key]
+        return None
+    return reply if isinstance(reply, list) else None
+
+
+def pin_verdict(slug: str, runner_id: str, call=None) -> PinVerdict:
+    """Ask canopy-web whether `runner_id` can run `slug`'s pinned turn.
+
+    Two reads, both canopy-web's own rule: the boxes it lets the caller pin the agent to
+    (`pinnable-runners`, built for chats, so a box missing from it is not refused), then
+    the agent's runner order (`default-order`: its own or the workspace order it
+    follows), whose rows carry `cannot_run`, the server's reason a box can never take
+    the agent's work. A box on neither has no verdict against it; canopy-web decides at
+    dispatch. Never raises."""
     if call is None:
         from orchestrator import canopy_web
         call = canopy_web.call
+    rid = str(runner_id or "").lower()
+    errors: list[str] = []
+    answered = False
     try:
-        rows = call("GET", PINNABLE_PATH.format(slug=slug))
-    except Exception:  # noqa: BLE001 — any failure means "no answer", never "no box"
-        return None
-    if isinstance(rows, dict):
-        rows = rows.get("result") or rows.get("items") or rows.get("results")
-    if not isinstance(rows, list) or not all(isinstance(r, dict) and "runner_id" in r for r in rows):
-        return None
-    return {str(r["runner_id"]).lower() for r in rows}
+        rows = _rows(call("GET", PINNABLE_PATH.format(slug=slug)), "result", "items", "results")
+        if rows is not None and all(isinstance(r, dict) and "runner_id" in r for r in rows):
+            answered = True
+            if rid in {str(r["runner_id"]).lower() for r in rows}:
+                return PinVerdict(answered=True)
+    except Exception as e:  # noqa: BLE001 — any failure means "no answer", never "no box"
+        errors.append(f"{PINNABLE_PATH.format(slug=slug)}: {e}")
+    try:
+        rows = _rows(call("GET", DEFAULT_ORDER_PATH.format(slug=slug)), "runners")
+        if rows is not None and all(isinstance(r, dict) and "runner_id" in r for r in rows):
+            answered = True
+            for r in rows:
+                if str(r["runner_id"]).lower() == rid and "cannot_run" in r:
+                    return PinVerdict(answered=True, cannot_run=str(r.get("cannot_run") or ""))
+    except Exception as e:  # noqa: BLE001
+        errors.append(f"{DEFAULT_ORDER_PATH.format(slug=slug)}: {e}")
+    if answered:
+        return PinVerdict(answered=True)
+    return PinVerdict(answered=False, error="; ".join(errors) or "no usable answer")
 
 
 def check_pin_liveness(runner: dict) -> tuple[list[str], list[str], list[str]]:
