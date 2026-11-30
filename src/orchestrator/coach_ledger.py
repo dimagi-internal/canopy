@@ -47,8 +47,12 @@ owner turns it off. Under it `record-note` only prints what it would record: no 
 backup push, no fact. `reply`, `resume` and `forget` still work, because they are a person's own
 word, and a pause or a forgetting must not wait for the hold to lift.
 
-CONFIG: `config/coach.json` in the agent's repo ($CANOPY_AGENT_REPO when it is a path to a checkout,
-else the agent repo the cwd is in), else the built-in defaults below. `canopy coach ledger config` prints the effective values
+CONFIG: `config/coach.json` in the agent's repo: $CANOPY_AGENT_REPO when it is a path to a checkout,
+else the agent repo the cwd is in, else the agent's checkout found on this box by its slug (this turn's
+worktree `$WORK_DIR/agents/<slug>/<turn>`, the runner clone `$AGENT_ROOT/<slug>`, a laptop's
+`~/.canopy/agents/<slug>` or emdash checkout, the installed plugin) — on a runner $CANOPY_AGENT_REPO is
+a repo NAME (`owner/name`), whose name is searched too. Else the built-in defaults below (a dry run), with
+a warning on stderr naming every place looked. `canopy coach ledger config` prints the effective values
 and where they came from.
 """
 from __future__ import annotations
@@ -59,6 +63,7 @@ import hashlib
 import json
 import os
 import re
+import sys
 import uuid
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -339,16 +344,52 @@ def _repo_agent(repo: Path) -> str:
         return ""
 
 
+def _slug_candidates(slug: str, named: str) -> "list[Path]":
+    """Where the agent's checkout can be on this box, best first. The same places canopy itself
+    puts one: the turn's worktree (`<work>/agents/<slug>/<turn>`, what a cloud runner checks out),
+    the runner clone `agent prepare --runner` makes (`$AGENT_ROOT/<slug>`), a laptop's
+    materialized `~/.canopy/agents/<slug>`, an emdash checkout (`repo_paths`), and the installed
+    plugin. `named` (a runner's `owner/name`) adds its NAME to the slug."""
+    from orchestrator import agent_materialize, repo_paths
+    from orchestrator.agent_email import installed_plugin_root
+
+    names = [n for n in dict.fromkeys([slug, named.rstrip("/").rsplit("/", 1)[-1] if named else ""]) if n]
+    out: list[Path] = []
+    work = os.environ.get("WORK_DIR", "").strip()
+    turn = os.environ.get("CANOPY_TURN_ID", "").strip()
+    for n in names:
+        if work and turn:
+            for t in dict.fromkeys([turn, turn[:8]]):
+                out.append(Path(work).expanduser() / "agents" / n / t)
+        out.append(agent_materialize.default_dest(n, runner=True))
+        out.append(agent_materialize.default_dest(n, runner=False))
+        found = repo_paths.resolve_repo_path(n)
+        if found is not None:
+            out.append(found)
+        plugin = installed_plugin_root(n)
+        if plugin is not None:
+            out.append(plugin)
+    return list(dict.fromkeys(out))
+
+
+#: Warn once per process when the config falls back to the defaults.
+_WARNED: list = []
+
+
 def config_file() -> "tuple[Path | None, str]":
     """(path, source) of the agent's `config/coach.json`: $CANOPY_AGENT_REPO's, else the one in the
-    agent repo the cwd is in (walking up to the repo root). A repo that declares a DIFFERENT agent
-    is not this agent's config. (None, "defaults") when there is none."""
+    agent repo the cwd is in (walking up to the repo root), else the agent's checkout located by its
+    slug (`_slug_candidates`). A repo that declares a DIFFERENT agent is not this agent's config.
+    (None, "defaults") when there is none — with one loud line on stderr naming where it looked,
+    because the defaults are a dry run and a coach silently holding everything looks like a bug."""
     named = os.environ.get("CANOPY_AGENT_REPO", "").strip()
-    # A runner may set it to the repo's NAME (owner/name), not a checkout: only a path counts.
+    looked: list[str] = []
+    # A runner may set it to the repo's NAME (owner/name), not a checkout: only a path counts here.
     if named and Path(named).expanduser().is_absolute():
         f = Path(named).expanduser() / "config" / "coach.json"
         if f.is_file():
             return f, "agent_repo"
+        looked.append(str(f))
     try:
         slug = canopy.agent_slug()
     except canopy.NoAgent:
@@ -362,6 +403,23 @@ def config_file() -> "tuple[Path | None, str]":
                 return f, "cwd_repo"
         if (d / ".git").exists() or (d / ".claude-plugin").is_dir():
             break
+    looked.append(f"the repo around {here}")
+    if slug:
+        repo_name = "" if (not named or Path(named).expanduser().is_absolute()) else named
+        for d in _slug_candidates(slug, repo_name):
+            f = d / "config" / "coach.json"
+            if f.is_file():
+                declared = _repo_agent(d)
+                if not (declared and declared != slug):
+                    return f, "agent_checkout"
+            looked.append(str(f))
+    if not _WARNED:
+        _WARNED.append(True)
+        who = f"agent {slug!r}" if slug else "no agent (CANOPY_AGENT unset)"
+        print(f"canopy coach: WARNING — no config/coach.json found for {who}; using the built-in "
+              f"defaults, which are a DRY RUN (nothing is recorded or sent). Looked in: "
+              f"{'; '.join(looked)}. Set $CANOPY_AGENT_REPO to the agent's checkout path, or run "
+              f"from inside it.", file=sys.stderr)
     return None, "defaults"
 
 

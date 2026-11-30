@@ -49,10 +49,12 @@ _STOP_TOOLS = {"TaskStop", "KillShell", "KillBash"}
 WAIT = (
     "This is a ONE-SHOT canopy turn: when you stop, the session closes and nothing will wake "
     "it, so a background task's completion notice is never delivered and its result is lost. "
-    "Do not end the turn saying you will pick it up later. Wait for it now, in the foreground: "
-    "poll in steps of at most 270 s (e.g. `sleep 240; tail -n 20 <output file>`) until its "
-    "completion notice arrives, or stop it (TaskStop) and re-run the work in the foreground "
-    "with `timeout: 600000`, split into chunks under 10 minutes."
+    "Do not end the turn saying you will pick it up later. Wait for it now, in the foreground, "
+    "with single Bash calls of at most 270 s that loop short sleeps inside, the call's `timeout` "
+    "covering the loop: `for i in $(seq 1 8); do grep -q '<a line it prints when done>' <output file> && break; sleep 30; done; tail -n 20 <output file>` with "
+    "timeout: 270000 (not a leading `sleep N; ...`, which Claude Code refuses, and not Monitor), "
+    "repeated until its completion notice arrives; or stop it (TaskStop) and re-run the work in "
+    "the foreground with `timeout: 600000`, split into chunks under 10 minutes."
 )
 
 

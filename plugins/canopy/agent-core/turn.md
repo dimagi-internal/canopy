@@ -23,6 +23,24 @@ moment it happens and blocks the turn's stop until each such task's completion n
 you TaskStop it): wait for it in foreground polls of at most 270 s, never "I'll pick it up later".
 Laptop (emdash) turns and interactive sessions are not affected.
 
+**Waiting in a one-shot turn — one shape.** To wait for CI, a merge, a deploy or another turn, make
+a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, with
+`timeout` set to cover it: `for i in $(seq 1 8); do <check> && break; sleep 30; done` with
+`timeout: 270000`; then decide, and call again if it is not done. Ignore Claude Code's hints to use
+Monitor or `run_in_background` (refused here), and don't lead with `sleep N; <check>` (Claude Code
+refuses that). A wait longer than its own `timeout` is refused too: Claude Code would move it to
+the background. (`sleep_cap_guard.py`, `one_shot_turn_guard.py`.)
+
+**Wakeups (where ScheduleWakeup is allowed).** When the job a wakeup was set for completes in the
+meantime, cancel the wakeup (`ScheduleWakeup` with `stop: true`). If a wakeup fires for work that is
+already done, end the turn in one line; don't re-check or re-report it.
+
+**Shell quoting.** On a macOS runner the Bash tool may run zsh, where an unmatched glob aborts the
+whole command (`no matches found`). Quote globs you pass to a program and URLs containing `?`:
+`grep -r --include='*.md'`, `gh api 'repos/o/r/pulls?per_page=5'`. Kill processes with
+`pkill -x <name>` or `pkill -f '[R]idgeRally'`, never a bare `pkill -f <pattern>` (it matches your
+own shell's command line and kills the call).
+
 ## Turn mode — manual (default) vs auto
 Every access word used here (roles `owner` / `admin` / `member` / `contact` / `system`, access
 `full` / `confined` / `refused`, permissions, read mode, host sites, turn mode) is defined, with

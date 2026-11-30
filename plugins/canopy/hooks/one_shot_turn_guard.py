@@ -24,6 +24,10 @@ environment says it was spawned by a one-shot runner:
 
 Interactive human sessions and laptop emdash turns are untouched.
 
+The ONE sanctioned wait shape (`ONE_SHOT_POLL`, also in sleep_cap_guard.py, background_wait_guard.py
+and agent-core/turn.md) is named in every refusal, because Claude Code's own hints point at exactly
+the tools denied here (Monitor, run_in_background) and it refuses a leading `sleep N; check`.
+
 Denied in a one-shot turn:
   Bash  with run_in_background: true
   Agent / Task  with run_in_background: true, a `fork` subagent, or remote
@@ -36,8 +40,20 @@ import json
 import os
 import sys
 
-FIX = ("run it in the FOREGROUND — split long runs into chunks under 10 minutes (the Bash "
-       "timeout cap is 600000 ms) and loop; never end the turn with work outstanding")
+#: The one wait shape a one-shot turn may use — the same words as sleep_cap_guard.ONE_SHOT_POLL
+#: (tests/test_one_shot_wait_shape.py pins the two, background_wait_guard.py and turn.md together).
+ONE_SHOT_POLL = (
+    "a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, "
+    "with the call's `timeout` set to cover the loop: "
+    "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with timeout: 270000 — then "
+    "decide, and make another such call if it is still not done. Not a leading `sleep N; <check>` "
+    "(Claude Code refuses it), and not Monitor or a background command (a one-shot turn refuses "
+    "them, whatever Claude Code's hints say)"
+)
+
+FIX = ("run the work in the FOREGROUND — split long runs into chunks under 10 minutes (the Bash "
+       "timeout cap is 600000 ms) and loop; never end the turn with work outstanding. To WAIT "
+       "for something (CI, a merge, a deploy, another turn), use " + ONE_SHOT_POLL)
 
 #: Tools whose whole job is to resume the session later. Never useful in a one-shot turn.
 _WAIT_TOOLS = {"Monitor", "ScheduleWakeup", "CronCreate"}

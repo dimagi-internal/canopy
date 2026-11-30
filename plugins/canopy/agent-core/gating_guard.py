@@ -50,6 +50,10 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  review-wrapper rail applies only where `skills/agent-turn-review/SKILL.md` is
                  present. The alternative is a per-agent copy of the rail, which is the drift
                  this file's whole history is about.
+  zsh_only       apply only when Claude Code's Bash tool runs zsh here (`bash_tool_is_zsh`: the
+                 same choice Claude Code makes from $CLAUDE_CODE_SHELL / $SHELL — zsh on a Mac).
+                 For rails about zsh behaviour that is harmless under bash (NOMATCH), so a Linux
+                 runner is not refused a command that works there.
   unquoted       match the shell subject with its quoted strings ('…', "…") blanked out first, so
                  a rail about a COMMAND does not fire on a commit message or echo that only
                  mentions it (and a `;` inside quotes does not split a statement).
@@ -322,9 +326,26 @@ def _unquoted(subject):
     return _QUOTED.sub("Q", subject)
 
 
+def bash_tool_is_zsh(env=None):
+    """Does Claude Code's Bash tool run zsh in this session? Mirrors its own choice: the first of
+    $CLAUDE_CODE_SHELL, $SHELL that names bash or zsh and is executable; else zsh unless $SHELL is
+    bash, when zsh is installed. Hooks inherit Claude Code's environment, so this sees what it saw."""
+    env = os.environ if env is None else env
+    for var in ("CLAUDE_CODE_SHELL", "SHELL"):
+        val = (env.get(var) or "").strip()
+        if val and ("bash" in val or "zsh" in val) and os.access(val, os.X_OK):
+            return "zsh" in os.path.basename(val)
+    if os.path.basename((env.get("SHELL") or "").strip()) == "bash":
+        return False
+    return any(os.access(os.path.join(d, "zsh"), os.X_OK)
+               for d in ("/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"))
+
+
 def matches(rule, tool_name, subject):
     """Does this rule fire on this call?"""
     if not tool_applies(rule, tool_name):
+        return False
+    if rule.get("zsh_only") and not bash_tool_is_zsh():
         return False
     if rule.get("unquoted") and tool_name in SHELL_TOOLS:
         subject = _unquoted(subject)
