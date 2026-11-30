@@ -1,7 +1,8 @@
 """`canopy aws credentials` / `canopy aws profile`: one hour of a named read-only role.
 
-Pinned: a box broker is asked first, for read-only roles only, and its refusal goes on to
-canopy-web; keys are cached 0600 and reused
+Pinned: this machine's box broker is asked first, for read-only roles only, and it needs a
+person's vouch for the runner; on its refusal the agent's sealed credentials are the only other
+source (`aws_sealed.fetch`; canopy-web holds no AWS role of its own); keys are cached 0600 and reused
 until 5 minutes before expiry; only credential_process keys are printed; the profile is
 added once and an existing one is never edited; and the fleet rail blocks a raw
 `canopy aws credentials` statement (it would print keys into a transcript) while the
@@ -28,26 +29,21 @@ def _no_call(*a, **k):
     raise AssertionError("canopy-web must not be called")
 
 
-def _unsealed(call):
-    """`call` behind a canopy-web with nothing sealed for the role: the sealed route answers
-    404 `no_sealed_source`, so `canopy aws credentials` goes on to canopy-web's own route."""
-    def wrapped(method, path, body):
-        if path.endswith("/aws-credentials/sealed"):
-            raise aws_cli.canopy_web.CanopyError(f'{method} {path} -> 404: {{"error": "no_sealed_source"}}')
-        return call(method, path, body)
-    return wrapped
+def _sealed(doc):
+    """A fetch (`aws_sealed.fetch`) that hands back `doc` as the machine opened it, recording asks."""
+    asked = []
+
+    def fetch(role, agent, call):
+        asked.append((role, agent))
+        return doc
+    fetch.asked = asked
+    return fetch
 
 
-def test_canopy_web_as_the_agent_keeps_only_process_keys(tmp_path):
-    calls = []
-
-    def call(method, path, body):
-        calls.append((method, path, body))
-        return GOOD
-
-    out = aws_cli.aws_credentials("labs-observe", "hal",
-                                  cache_dir=tmp_path, call=_unsealed(call))
-    assert calls == [("POST", "/api/agents/hal/aws-credentials", {"role": "labs-observe"})]
+def test_the_sealed_source_as_the_agent_keeps_only_process_keys(tmp_path):
+    fetch = _sealed(GOOD)
+    out = aws_cli.aws_credentials("labs-observe", "hal", cache_dir=tmp_path, call=_no_call, fetch=fetch)
+    assert fetch.asked == [("labs-observe", "hal")]
     assert set(out) == {"Version", "AccessKeyId", "SecretAccessKey", "SessionToken", "Expiration"}
     assert stat.S_IMODE((tmp_path / "hal--labs-observe.json").stat().st_mode) == 0o600
 
@@ -66,8 +62,7 @@ def test_cached_keys_are_reused_until_near_expiry(tmp_path):
     stale = dict(GOOD, Expiration="2000-01-01T00:00:00Z")
     (tmp_path / "hal--labs-observe.json").write_text(json.dumps(stale))
     fresh = dict(GOOD, AccessKeyId="ASIANEW")
-    out = aws_cli.aws_credentials("labs-observe", "hal",
-                                  cache_dir=tmp_path, call=_unsealed(lambda *a: fresh))
+    out = aws_cli.aws_credentials("labs-observe", "hal", cache_dir=tmp_path, call=_no_call, fetch=_sealed(fresh))
     assert out["AccessKeyId"] == "ASIANEW"
 
 
@@ -115,31 +110,6 @@ def test_rail_lets_the_profile_path_and_mentions_pass(cmd):
     assert not blocks(cmd)
 
 
-def test_labs_read_falls_back_to_the_old_name_where_a_source_predates_it(tmp_path):
-    asked = []
-
-    def old_canopy_web(method, path, body):
-        asked.append(body["role"])
-        if body["role"] != "labs-observe":
-            raise aws_cli.canopy_web.CanopyError("404 canopy does not vend an AWS role named 'labs-read'")
-        return GOOD
-
-    out = aws_cli.aws_credentials("labs-read", "hal",
-                                  cache_dir=tmp_path, call=_unsealed(old_canopy_web))
-    assert asked == ["labs-read", "labs-observe"]
-    assert out["AccessKeyId"] == "ASIA"
-    assert (tmp_path / "hal--labs-read.json").exists()
-
-
-def test_a_refusal_of_every_name_reports_the_new_one(tmp_path):
-    def refuse(method, path, body):
-        raise aws_cli.canopy_web.CanopyError(f"403 not for {body['role']}")
-
-    with pytest.raises(click.ClickException, match="labs-read for hal"):
-        aws_cli.aws_credentials("labs-read", "hal",
-                                cache_dir=tmp_path, call=_unsealed(refuse))
-
-
 @pytest.mark.parametrize("role", ["labs-read", "labs-readwrite", "labs-config", "labs-observe"])
 def test_profiles_for_both_roles_and_the_old_name(tmp_path, role):
     cfg = tmp_path / "config"
@@ -147,15 +117,13 @@ def test_profiles_for_both_roles_and_the_old_name(tmp_path, role):
     assert f"credential_process = canopy aws credentials --role {role}\nregion = us-east-1" in cfg.read_text()
 
 
-def test_approval_required_says_how_to_ask(tmp_path):
-    def refuse(method, path, body):
+def test_no_grant_says_how_to_ask(tmp_path):
+    def no_grant(method, path, body):
         raise aws_cli.canopy_web.CanopyError(
-            'POST /api/agents/hal/aws-credentials -> 403: {"error": "approval_required", '
-            '"request_with": "POST /api/agents/hal/aws-role-requests"}')
+            f'{method} {path} -> 404: {{"error": "no_sealed_source", "request_with": "POST /api/agents/hal/aws-role-requests"}}')
 
     with pytest.raises(click.ClickException) as exc:
-        aws_cli.aws_credentials("labs-readwrite", "hal",
-                                cache_dir=tmp_path, call=_unsealed(refuse))
+        aws_cli.aws_credentials("labs-readwrite", "hal", cache_dir=tmp_path, call=no_grant)
     msg = exc.value.message
     assert "\n" not in msg
     assert 'canopy aws request --role labs-readwrite --reason' in msg
@@ -169,7 +137,7 @@ CARD = {"id": 7, "agent": "hal", "role": "labs-readwrite", "reason": "restore a 
 def test_request_posts_the_role_reason_and_minutes():
     calls = []
     card = aws_cli.request_role("labs-readwrite", "  restore a\nrehearsal copy ", 90, "hal",
-                                call=lambda *a: calls.append(a) or CARD, delivery="custodial")
+                                call=lambda *a: calls.append(a) or CARD)
     assert calls == [("POST", "/api/agents/hal/aws-role-requests",
                       {"role": "labs-readwrite", "reason": "restore a rehearsal copy", "minutes": 90})]
     assert card["approval_url"].endswith("/approvals/41")
@@ -258,46 +226,46 @@ def test_the_box_broker_answers_for_an_agents_own_runner_with_its_vouches(tmp_pa
 
 def test_no_vouches_from_canopy_web_still_asks_the_broker_which_says_why(tmp_path, broker, capsys):
     def down(method, path, body):
-        if path.endswith("/vouches"):
-            raise aws_cli.canopy_web.CanopyError("GET -> 503")
-        return _unsealed(lambda *a: dict(GOOD, AccessKeyId="ASIAWEB"))(method, path, body)
+        raise aws_cli.canopy_web.CanopyError("GET -> 503")
 
     broker.reply = {"error": "nobody this machine trusts has vouched for hal on this runner", "refused": True}
-    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=down, socket_path=broker.path)
-    assert broker.asked[0]["vouches"] == [] and out["AccessKeyId"] == "ASIAWEB"
+    fetch = _sealed(dict(GOOD, AccessKeyId="ASIASEALED"))
+    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=down, socket_path=broker.path,
+                                  fetch=fetch)
+    assert broker.asked[0]["vouches"] == [] and out["AccessKeyId"] == "ASIASEALED"
     assert "vouched for hal" in capsys.readouterr().err
 
 
 def test_no_broker_here_asks_canopy_web_for_no_vouches(tmp_path):
-    seen = []
+    fetch = _sealed(GOOD)
     aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, socket_path=str(tmp_path / "none"),
-                            call=_unsealed(lambda m, p, b: seen.append(p) or GOOD))
-    assert not any(p.endswith("/vouches") for p in seen)
+                            call=_no_call, fetch=fetch)
+    assert fetch.asked == [("labs-read", "hal")]
 
 
 @pytest.mark.parametrize("reply", [
     {"error": "this runner serves several agents", "refused": True},
     {"error": "this broker does not vend a role named 'labs-read' (it vends: nothing)"},
 ])
-def test_a_broker_that_refuses_this_runner_goes_on_to_canopy_web(tmp_path, broker, reply):
+def test_a_broker_that_refuses_this_runner_goes_on_to_the_sealed_source(tmp_path, broker, reply):
     broker.reply = reply
-    web = dict(GOOD, AccessKeyId="ASIAWEB")
-    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path,
-                                  call=_unsealed(lambda m, p, b: _vouches_only(m, p, b) if p.endswith("/vouches") else web),
-                                  socket_path=broker.path)
-    assert out["AccessKeyId"] == "ASIAWEB"
+    fetch = _sealed(dict(GOOD, AccessKeyId="ASIASEALED"))
+    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_vouches_only,
+                                  socket_path=broker.path, fetch=fetch)
+    assert out["AccessKeyId"] == "ASIASEALED" and fetch.asked == [("labs-read", "hal")]
 
 
 def test_a_broker_failure_is_said_not_hidden(tmp_path, broker):
     broker.reply = {"error": "STS AssumeRole answered 403 AccessDenied"}
     with pytest.raises(click.ClickException, match="AccessDenied"):
-        aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_vouches_only, socket_path=broker.path)
+        aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_vouches_only, socket_path=broker.path,
+                                fetch=_sealed(None))
 
 
 @pytest.mark.parametrize("role", ["labs-readwrite", "labs-config"])
 def test_a_write_role_never_asks_the_box_broker(tmp_path, broker, role):
-    aws_cli.aws_credentials(role, "hal", cache_dir=tmp_path, call=_unsealed(lambda *a: GOOD),
-                            socket_path=broker.path)
+    aws_cli.aws_credentials(role, "hal", cache_dir=tmp_path, call=_no_call, socket_path=broker.path,
+                            fetch=_sealed(GOOD))
     assert broker.asked == []
 
 
