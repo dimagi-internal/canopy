@@ -208,10 +208,10 @@ def test_say_with_runner_none_sends_no_pin(web, tmp_path):
 
 def test_say_refuses_a_runner_that_cannot_carry_a_participant(web, tmp_path):
     th = open_agreement(web, tmp_path)
-    web.runners[1]["capabilities"]["agents"] = ["eva"]
+    web.cannot_run[("echo", "jj-laptop")] = "jj-laptop does not serve 'dimagi', echo's workspace"
     r = CliRunner().invoke(main, ["thread", "say", "--thread", th["id"], "--to", "eva",
                                   "--runner", "jj-laptop"])
-    assert r.exit_code == 2 and "does not serve agent 'echo'" in r.output
+    assert r.exit_code == 2 and "jj-laptop does not serve 'dimagi', echo's workspace" in r.output
     assert not web.turn_posts
 
 

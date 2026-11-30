@@ -18,8 +18,8 @@ per agent: the leader says where its fan-out runs, and the default is where the 
             debug a huddle on your laptop while the leader runs in the cloud.
 
 Every resolved pin is vetted against every agent it will carry (`check_runner_pin`) BEFORE
-anything is sent: a box that cannot drive one of them is a refusal, not a turn that sits
-queued or lands on a box without the agent's repo.
+anything is sent: a box canopy-web says cannot run one of them is a refusal, in canopy-web's
+words, not a turn that sits queued or lands on a box without the agent's repo.
 """
 from __future__ import annotations
 
@@ -91,7 +91,7 @@ def resolve_pin(ref: str, agents: list[str]) -> dict:
 
     `id` None = default routing (`--runner none`). Raises PinError when the ref cannot be
     resolved, or the box can never take (or is not taking) one of the agents' turns."""
-    from orchestrator.agent_dispatch import (DispatchError, check_runner_pin, pinnable_runner_ids,
+    from orchestrator.agent_dispatch import (DispatchError, check_runner_pin, pin_verdict,
                                              resolve_runner)
     ref = (ref or CALLER).strip()
     if ref.lower() == NONE:
@@ -108,7 +108,7 @@ def resolve_pin(ref: str, agents: list[str]) -> dict:
     refusals: list[str] = []
     warnings: list[str] = []
     for slug in agents:
-        problems, not_ready, warns = check_runner_pin(runner, slug, pinnable_runner_ids(slug))
+        problems, not_ready, warns = check_runner_pin(runner, slug, pin_verdict(slug, str(runner.get("id") or "")))
         refusals += problems + not_ready
         warnings += [w for w in warns if w not in warnings]
     if refusals:
