@@ -12,8 +12,9 @@ either role.
 | **Reviewer** (an asked, one-off look) | nothing new: its own login, a coaching grant, or a step-up as the person asking | the `canopy:review-*` skills | the access path `canopy:review-who-may-read` picks |
 
 **An operator works only where it lives.** It runs a learner for its own workspace and those below
-it, never a sibling's or another organisation's. A finding is fixed by an operator of the finding's
-own organisation. So one learner has an operator in each organisation, and none holds another's words.
+it, never a sibling's or another organisation's. Whoever fixes a finding is an operator of the
+finding's own organisation. So one learner has an operator in each organisation, and none holds
+another's words.
 
 **Voice is the agent's, policy is canopy's.** A coach writes in its own persona; `skills/coach/policy.md`
 (who may be read about and told, and the coaching style) binds every coach and no persona overrides it.
