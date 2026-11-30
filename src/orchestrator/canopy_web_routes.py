@@ -50,24 +50,7 @@ _OWNERSHIP_2 = (
         "child-session ownership phase 2 (`canopy sessions reap | reaper | settle | settle-state | "
         "nudge-handoffs | doctor | smoke`), built in canopy-web alongside this CLI; refresh the "
         "vendored schema once it deploys and drop this entry")
-ALLOWED_MISSING: dict = {
-    ("POST", "/api/canopy-sessions/reaper/run"):
-        _OWNERSHIP_2,
-    ("GET", "/api/canopy-sessions/reaper/state"):
-        _OWNERSHIP_2,
-    ("POST", "/api/canopy-sessions/reaper/state"):
-        _OWNERSHIP_2,
-    ("POST", "/api/canopy-sessions/settle/run"):
-        _OWNERSHIP_2,
-    ("GET", "/api/canopy-sessions/settle/state"):
-        _OWNERSHIP_2,
-    ("POST", "/api/canopy-sessions/settle/state"):
-        _OWNERSHIP_2,
-    ("POST", "/api/canopy-sessions/{}/settle"):
-        _OWNERSHIP_2,
-    ("POST", "/api/canopy-sessions/handoff-nudges/run"):
-        _OWNERSHIP_2,
-}
+ALLOWED_MISSING: dict = {}
 
 _NOT_PATH_BUILDERS = frozenset({"quote", "quote_plus", "urlencode", "str", "int", "get", "dumps"})
 
