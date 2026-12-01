@@ -52,7 +52,8 @@ the command *ends*, so `request --wait` would hold the very link the person has 
 the wait is over. So: ask without waiting, *say the link as a message*, then wait.
 
 1. **Ask, honestly and narrowly.** Say exactly what you will do as them, and pick the narrowest
-   scope that does the job — `read` unless you must change something:
+   scope that does the job — `read` unless you must change something (or bind it to exactly that,
+   see "A permission bound to one thing" below):
 
    ```bash
    canopy act-as request --reason "Read your session 4328 (transcript + turns) to find why it stalled" --scope read --no-wait
@@ -113,6 +114,34 @@ the wait is over. So: ask without waiting, *say the link as a message*, then wai
 
 5. **Say in your reply what you did as them**: "As you (approved 14:02, read scope) I read
    session 4328's transcript and turn list; nothing else. Stopped at 14:06."
+
+## A permission bound to one thing (storing a credential in your own vault)
+
+Everything above is a **general** request, and it is unchanged: `read` or `write` over what you
+can reach as them, never their tokens, passkeys, vaults or keys. When you need exactly one thing,
+ask for a **bound** request instead. The person's approval page then says, above the passkey
+button, **"Only this: …"**, and the permission can do that and nothing else (every other call is
+refused, saying what it is bound to).
+
+- **To store a credential in your own vault** (an account you just signed up for, say), use
+  `--add-credentials`. A general request can never do this, because an agent's vault is excluded;
+  the bound one only ADDS: new keys you name, to THIS agent's vault, never changing one already
+  set and never another agent's. It implies `--scope write`.
+
+  ```bash
+  canopy act-as request --reason "Store the IHME account I created for myself (email + password)" \
+      --add-credentials IHME_GBD_EMAIL,IHME_GBD_PASSWORD --no-wait
+  # say the link, `canopy act-as status --wait`, then send the values from a file or stdin,
+  # never on the command line (it lands in the transcript):
+  canopy act-as call PUT /api/agents/<you>/credentials --json-file /path/to/values.json
+  canopy act-as stop
+  ```
+
+- **To narrow any request to exact routes**, `--bind 'METHOD /api/path'` (repeatable). It unlocks
+  nothing a general request cannot reach; it only promises the person less.
+
+If canopy-web does not bind the request (an older server), `request` stops it at once and exits 5
+rather than leave a general request waiting: tell the person, and ask them to do it themselves.
 
 ## Housekeeping
 

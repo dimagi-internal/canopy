@@ -8,15 +8,25 @@ minutes, never extended, and only while the turn is still running. canopy-web lo
 call made with it as "<agent> as <person>".
 
     canopy act-as request --reason "…" [--scope read|write|either] [--wait/--no-wait] [--timeout S]
-                          [--open/--no-open]
+                          [--open/--no-open] [--add-credentials K1,K2] [--bind "METHOD /api/path" …]
     canopy act-as status [--wait] [--timeout S]
     canopy act-as get PATH [--param k=v …] [--workspace SLUG]
-    canopy act-as call METHOD PATH [--json BODY] [--workspace SLUG]
+    canopy act-as call METHOD PATH [--json BODY | --json-file FILE|-] [--workspace SLUG]
     canopy act-as stop
 
-Contract (canopy-web): ``POST /api/me/act-as-requests/`` {reason, scope} →
-{id, status:"pending", approve_url, expires_at}; ``GET …/{id}`` → {id, status, scope,
-expires_at} and, on the FIRST read after approval only, ``token``; ``POST …/{id}/stop``.
+Contract (canopy-web): ``POST /api/me/act-as-requests/`` {reason, scope[, bound_actions]} →
+{id, status:"pending", approve_url, expires_at, bound_actions, bound_summary}; ``GET …/{id}`` →
+{id, status, scope, expires_at} and, on the FIRST read after approval only, ``token``;
+``POST …/{id}/stop``.
+
+**A BOUND request** (``--add-credentials`` / ``--bind``) asks for a permission that can do
+exactly the named actions and nothing else; the person's approval page says "Only this: …".
+General requests are unchanged. ``--add-credentials K1,K2`` binds ``agent_credentials_add`` for
+THIS agent (its own vault only; new keys only, never an existing one; implies write) — the one
+way an act-as permission reaches a vault. ``--bind 'PUT /api/…'`` binds one exact route and
+unlocks nothing a general permission cannot reach. A canopy-web that does not echo the bound
+actions back would have granted a GENERAL permission instead, so the request is stopped at once
+and the command fails (``EXIT_NO_BOUND_API``) — it never silently asks for more.
 The request, status and stop calls go out with the TURN's own agent login
 (:func:`canopy_web.resolve_token`, agent-strict — never a person's PAT, never the box's).
 
@@ -63,6 +73,10 @@ API = "/api/me/act-as-requests/"
 SCOPES = ("read", "write", "either")
 EXIT_NO_ACT_AS_API = 3
 EXIT_STILL_PENDING = 4
+EXIT_NO_BOUND_API = 5
+#: A credential's name, as canopy-web's bound `agent_credentials_add` accepts it.
+CRED_KEY = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+BIND_METHODS = ("GET", "POST", "PUT", "PATCH", "DELETE")
 #: Seconds between polls while waiting for the person's answer.
 POLL_SECONDS = 3.0
 #: Default wait. Under the fleet's 270 s foreground-wait cap (sleep_cap_guard): a person
@@ -88,6 +102,12 @@ class NoActAsApi(click.ClickException):
 
 class StillPending(click.ClickException):
     exit_code = EXIT_STILL_PENDING
+
+
+class NoBoundApi(click.ClickException):
+    """canopy-web did not bind the request: the request was stopped, nothing is granted."""
+
+    exit_code = EXIT_NO_BOUND_API
 
 
 class Transient(click.ClickException):
@@ -272,6 +292,70 @@ def _say(doc: dict) -> None:
     has = " (credential stored)" if doc.get("token") else ""
     click.echo(f"act-as #{doc.get('id')}: {doc.get('status')}, scope {doc.get('scope')}, "
                f"expires {doc.get('expires_at')} ({_left(doc)} left){has}")
+    if doc.get("bound_summary"):
+        click.echo(f"  bound to — only this: {doc['bound_summary']}")
+
+
+# --- bound requests -----------------------------------------------------------
+
+def bound_actions(add_credentials, binds, agent: str) -> list:
+    """The ``bound_actions`` for ``--add-credentials`` / ``--bind``, checked locally (canopy-web
+    checks them again). Raises click.UsageError saying what is wrong."""
+    actions = []
+    keys = [k.strip() for chunk in add_credentials or () for k in chunk.split(",") if k.strip()]
+    if add_credentials and not keys:
+        raise click.UsageError("--add-credentials names at least one key (KEY1,KEY2).")
+    if keys:
+        bad = [k for k in keys if not CRED_KEY.match(k)]
+        if bad:
+            raise click.UsageError(
+                f"--add-credentials takes environment-variable names (A-Z, 0-9, _; starting with a "
+                f"letter): {', '.join(bad)}")
+        if len(set(keys)) != len(keys):
+            raise click.UsageError("--add-credentials names a key twice.")
+        if not agent:
+            raise click.UsageError("--add-credentials adds to THIS agent's vault, and this session "
+                                   "belongs to no agent.")
+        actions.append({"kind": "agent_credentials_add", "agent": agent, "keys": sorted(keys)})
+    for raw in binds or ():
+        parts = (raw or "").split()
+        if len(parts) != 2 or parts[0].upper() not in BIND_METHODS or not parts[1].startswith("/api/"):
+            raise click.UsageError(f"--bind {raw!r}: give 'METHOD /api/path', METHOD one of "
+                                   f"{', '.join(BIND_METHODS)}, one exact path.")
+        actions.append({"kind": "route", "method": parts[0].upper(), "path": parts[1]})
+    return actions
+
+
+def _bound_writes(actions) -> bool:
+    return any(a["kind"] == "agent_credentials_add" or a.get("method") != "GET" for a in actions)
+
+
+def _bound_key(actions) -> list:
+    """A comparable form (canopy-web normalizes: sorted keys, upper method, no trailing slash)."""
+    out = []
+    for a in actions or ():
+        if not isinstance(a, dict):
+            continue
+        if a.get("kind") == "agent_credentials_add":
+            out.append(("add", a.get("agent"), tuple(sorted(a.get("keys") or ()))))
+        else:
+            path = str(a.get("path") or "")
+            path = path.rstrip("/") or "/"
+            if path.startswith("/api/w/"):
+                path = "/api/" + path.split("/", 4)[4] if path.count("/") >= 4 else path
+            out.append(("route", str(a.get("method") or "").upper(), path))
+    return sorted(out)
+
+
+def _local_summary(actions) -> str:
+    parts = []
+    for a in actions:
+        if a["kind"] == "agent_credentials_add":
+            parts.append(f"add new credentials {', '.join(a['keys'])} to {a['agent']}'s vault "
+                         "(cannot change existing ones)")
+        else:
+            parts.append(f"{a['method']} {a['path']}")
+    return "; ".join(parts)
 
 
 def _public(doc: dict) -> dict:
@@ -288,6 +372,8 @@ def _fresh_doc(key: str, got: dict) -> dict:
     return {"id": got["id"], "status": got.get("status") or "pending",
             "scope": got.get("scope") or "", "expires_at": got.get("expires_at"),
             "approve_url": got.get("approve_url") or "", "reason": got.get("reason") or "",
+            "bound_actions": got.get("bound_actions") or [],
+            "bound_summary": got.get("bound_summary") or "",
             "base_url": canopy_web.resolve_base_url(None),
             "agent": canopy_web.agent_context_slug(), "key": key,
             "claude_session_id": _claude_session()}
@@ -445,11 +531,32 @@ def act_as_group():
 @click.option("--open/--no-open", "open_page", default=None,
               help="Open the approval page in the person's browser. Default: yes when this runs on "
                    "their own computer with a screen, never on a cloud runner.")
-def request_cmd(reason, scope, wait, timeout, open_page):
-    """Ask the person to let this turn act as them; print the link they approve at."""
+@click.option("--add-credentials", "add_credentials", multiple=True, metavar="KEY1,KEY2",
+              help="Bind the request to ONLY adding these new credentials to this agent's own vault "
+                   "(never changing an existing one). Implies --scope write. The way to store a "
+                   "credential you made (an account you signed up for) in your own vault.")
+@click.option("--bind", "binds", multiple=True, metavar="'METHOD /api/path'",
+              help="Bind the request to ONLY this exact route (repeatable). Unlocks nothing a "
+                   "general request cannot reach.")
+@click.pass_context
+def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, binds):
+    """Ask the person to let this turn act as them; print the link they approve at.
+
+    With --add-credentials or --bind the request is BOUND: the person sees exactly those actions
+    and the permission can do nothing else."""
     reason = " ".join((reason or "").split())
     if len(reason) < 10:
         raise click.UsageError("--reason must say specifically what you will do as them.")
+    bound = bound_actions(add_credentials, binds, canopy_web.agent_context_slug() or "")
+    if bound:
+        explicit = ctx.get_parameter_source("scope") is not click.core.ParameterSource.DEFAULT
+        if _bound_writes(bound):
+            if explicit and scope == "read":
+                raise click.UsageError("these bound actions change something; they need --scope write "
+                                       "(--add-credentials implies it).")
+            scope = "write"
+        elif not explicit:
+            scope = "read"
     present = person_present()
     if wait is None:
         wait = present is not False
@@ -462,6 +569,12 @@ def request_cmd(reason, scope, wait, timeout, open_page):
         held = load_grant(key)
     except TokenGone:
         held = None  # approved elsewhere and already collected: ask afresh
+    if held and _bound_key(held.get("bound_actions")) != _bound_key(bound):
+        what = (f"bound to: {held.get('bound_summary')}" if held.get("bound_actions")
+                else "a general one")
+        raise click.ClickException(
+            f"this session already holds act-as #{held.get('id')} ({held.get('status')}, {what}), "
+            "which is not what you are asking for now. `canopy act-as stop` it first, then ask again.")
     if held and held.get("status") == "approved" and held.get("token"):
         click.echo("already approved for this session — reusing it, nothing new was asked.")
         _say(held)
@@ -472,9 +585,19 @@ def request_cmd(reason, scope, wait, timeout, open_page):
             click.echo(f"\n  Approve at: {held['approve_url']}\n")
         doc = held
     else:
-        got = _agent_call("POST", API, {"reason": reason, "scope": scope})
+        body = {"reason": reason, "scope": scope}
+        if bound:
+            body["bound_actions"] = bound
+        got = _agent_call("POST", API, body)
         if not got.get("id"):
             raise click.ClickException(f"canopy-web answered without a request id: {_public(got)}")
+        if bound and _bound_key(got.get("bound_actions")) != _bound_key(bound):
+            _withdraw(got["id"])
+            raise NoBoundApi(
+                f"canopy-web did not bind act-as #{got['id']} to what you asked "
+                f"({_local_summary(bound)}) — it does not support bound requests yet, and would have "
+                "asked for a GENERAL permission instead. That request was stopped; nothing is "
+                "granted. Ask the person to do it themselves.")
         doc = _fresh_doc(key, got)
         doc["scope"] = doc["scope"] or scope
         doc["reason"] = reason
@@ -483,6 +606,10 @@ def request_cmd(reason, scope, wait, timeout, open_page):
         write_grant(key, doc)
         click.echo(f"Asked to act as the person who started this turn (act-as #{doc['id']}, "
                    f"scope {scope}).")
+        if bound:
+            click.echo("It is BOUND. The person's approval page says, above the passkey button:")
+            click.echo(f"  Only this: {doc.get('bound_summary') or _local_summary(bound)}")
+            click.echo("Once approved it can do exactly that and nothing else; anything else is refused.")
         click.echo("SHOW THIS LINK TO THE PERSON — they approve with their passkey:")
         click.echo(f"\n  Approve at: {doc['approve_url']}\n")
     url = doc.get("approve_url") or ""
@@ -506,6 +633,15 @@ def request_cmd(reason, scope, wait, timeout, open_page):
     click.echo("Approved.")
     _say(doc)
     click.echo("Use `canopy act-as get|call …`; `canopy act-as stop` the moment you are done.")
+
+
+def _withdraw(request_id) -> None:
+    """Stop a request canopy-web created but did not bind; never raises."""
+    try:
+        _agent_call("POST", f"{API}{request_id}/stop", {})
+    except click.ClickException as exc:
+        click.echo(f"warning: could not stop act-as #{request_id} ({exc.message}); it lapses unapproved "
+                   "in 30 minutes. Tell the person not to approve it.", err=True)
 
 
 def _claude_session() -> str:
@@ -657,10 +793,23 @@ def get_cmd(path, params, workspace):
                                              case_sensitive=False))
 @click.argument("path")
 @click.option("--json", "body", default=None, help="JSON request body.")
+@click.option("--json-file", "body_file", type=click.File("r", encoding="utf-8"), default=None,
+              help="Read the JSON body from a file, or - for stdin — so a secret value never sits on "
+                   "the command line or in the transcript.")
 @click.option("--workspace", default=None, help="Workspace slug (default: $CANOPY_WEB_WORKSPACE).")
-def call_cmd(method, path, body, workspace):
+def call_cmd(method, path, body, body_file, workspace):
     """Make any canopy-web request AS THE PERSON (writes need a write-scope grant)."""
     parsed = None
+    if body is not None and body_file is not None:
+        raise click.UsageError("give --json or --json-file, not both.")
+    if body_file is not None:
+        body = body_file.read()
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            raise click.BadParameter("the file is not JSON", param_hint="--json-file") from None
+        _as_person(method, path, parsed, workspace)
+        return
     if body is not None:
         try:
             parsed = json.loads(body)
