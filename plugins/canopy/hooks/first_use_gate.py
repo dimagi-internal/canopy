@@ -68,31 +68,62 @@ def _check_findings():
     return None
 
 
+def _scan(fh, cwd: str, found: str | None) -> str | None:
+    """The last walk --out in the lines `fh` has left, else `found`."""
+    for line in fh:
+        if not any(m in line for m in WALKER_MARKERS):
+            continue
+        try:
+            rec = json.loads(line)
+        except Exception:
+            continue
+        content = (rec.get("message") or {}).get("content") if isinstance(rec, dict) else None
+        for b in content if isinstance(content, list) else []:
+            if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"):
+                continue
+            cmd = (b.get("input") or {}).get("command", "")
+            m = _OUT_RE.search(cmd)
+            if m and runs_walker(cmd) and "--check-findings" not in cmd:
+                out = Path(os.path.expanduser(m.group(1).strip("\"'")))
+                found = str(out if out.is_absolute() else Path(cwd) / out)
+    return found
+
+
 def latest_walk_dir(transcript: str, cwd: str) -> Path | None:
-    """--out of the most recent Bash call that ran the walker (not --check-findings)."""
-    found = None
+    """--out of the most recent Bash call that ran the walker (not --check-findings).
+
+    This hook fires on every Read/Grep/Glob/Edit/Write in every session, and a long
+    session's transcript runs to tens of megabytes, so each call reads only the lines
+    appended since the last one: the offset and the answer so far are kept per
+    transcript under STATE_DIR. A transcript that shrank (rewritten, compacted) is
+    read again from the start."""
+    key = re.sub(r"[^A-Za-z0-9_-]", "_", transcript)[-180:]
+    cache = STATE_DIR / f"scan-{key}.json"
+    offset, found = 0, None
     try:
-        with open(transcript, encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                if not any(m in line for m in WALKER_MARKERS):
-                    continue
-                try:
-                    rec = json.loads(line)
-                except Exception:
-                    continue
-                content = (rec.get("message") or {}).get("content") if isinstance(rec, dict) else None
-                for b in content if isinstance(content, list) else []:
-                    if not (isinstance(b, dict) and b.get("type") == "tool_use" and b.get("name") == "Bash"):
-                        continue
-                    cmd = (b.get("input") or {}).get("command", "")
-                    m = _OUT_RE.search(cmd)
-                    if m and runs_walker(cmd) and "--check-findings" not in cmd:
-                        out = Path(os.path.expanduser(m.group(1).strip("\"'")))
-                        found = out if out.is_absolute() else Path(cwd) / out
+        state = json.loads(cache.read_text(encoding="utf-8"))
+        offset, found = int(state.get("offset", 0)), state.get("found")
+    except Exception:
+        pass
+    try:
+        size = os.path.getsize(transcript)
+        if offset > size:
+            offset, found = 0, None
+        with open(transcript, "rb") as raw:
+            raw.seek(offset)
+            data = raw.read()
+        # Only whole lines: a line still being written is read on the next call.
+        end = data.rfind(b"\n") + 1
+        found = _scan(data[:end].decode("utf-8", errors="replace").splitlines(), cwd, found)
+        try:
+            STATE_DIR.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"offset": offset + end, "found": found}), encoding="utf-8")
+        except Exception:
+            pass
     except Exception:
         return None
     # an unresolved "$SP"-style variable leaves a literal '$': cannot judge, stay inert
-    return found if found and "$" not in str(found) else None
+    return Path(found) if found and "$" not in found else None
 
 
 def decide(payload: dict) -> str | None:
