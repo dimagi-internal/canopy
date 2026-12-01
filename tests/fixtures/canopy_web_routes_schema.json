@@ -174,6 +174,11 @@
     "operationId": "put_agent_app_entry"
    }
   },
+  "/api/agents/{slug}/aws-credentials": {
+   "post": {
+    "operationId": "agent_aws_credentials"
+   }
+  },
   "/api/agents/{slug}/aws-credentials/sealed": {
    "post": {
     "operationId": "agent_aws_sealed_credentials"
