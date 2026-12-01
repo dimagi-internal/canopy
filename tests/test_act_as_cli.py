@@ -607,3 +607,92 @@ def test_the_same_turn_flow_request_then_status_wait(env):
     assert second.exit_code == 0, second.output
     assert "approved" in second.output and SECRET not in second.output
     assert token_file(env.home).exists()
+
+
+# --- bound requests (--add-credentials / --bind) ---------------------------------------------
+
+ADD = {"kind": "agent_credentials_add", "agent": "ada", "keys": ["IHME_GBD_EMAIL", "IHME_GBD_PASSWORD"]}
+ONLY = "add new credentials IHME_GBD_EMAIL, IHME_GBD_PASSWORD to ada's vault (cannot change existing ones)"
+STOP = ("POST", "/api/me/act-as-requests/7/stop")
+
+
+def bound_pending(clock, actions=(ADD,), summary=ONLY):
+    code, doc = pending(clock)
+    return code, {**doc, "scope": "", "bound_actions": list(actions), "bound_summary": summary}
+
+
+def test_add_credentials_binds_this_agents_vault_implies_write_and_says_what_they_will_see(env):
+    c = env.clock
+    srv = env({POST: bound_pending(c)})
+    r = run("request", "--reason", "Store the IHME account I just made", "--no-wait",
+            "--add-credentials", "IHME_GBD_PASSWORD,IHME_GBD_EMAIL")
+    assert r.exit_code == 0, r.output
+    sent = [x for x in srv.calls if x[0] == "POST"][0][3]
+    assert sent == {"reason": "Store the IHME account I just made", "scope": "write", "bound_actions": [ADD]}
+    assert f"Only this: {ONLY}" in r.output and "nothing else" in r.output
+    doc = json.loads(token_file(env.home).read_text())
+    assert doc["bound_actions"] == [ADD] and doc["bound_summary"] == ONLY
+
+
+def test_a_canopy_web_that_does_not_bind_gets_the_request_stopped_and_exits_5(env):
+    c = env.clock
+    srv = env({POST: pending(c), STOP: (200, {"id": 7, "status": "stopped"})})
+    r = run("request", "--reason", "Store the IHME account I just made", "--no-wait",
+            "--add-credentials", "IHME_GBD_EMAIL")
+    assert r.exit_code == act_as_cli.EXIT_NO_BOUND_API, r.output
+    assert "GENERAL permission" in r.output and "stopped" in r.output
+    assert srv.calls[-1][:3] == ("POST", "/api/me/act-as-requests/7/stop", "Bearer agent-turn-login")
+    assert not token_file(env.home).exists()
+
+
+@pytest.mark.parametrize("args,says", [
+    (["--add-credentials", "ihme-email"], "environment-variable"),
+    (["--add-credentials", "A,A"], "twice"),
+    (["--add-credentials", ","], "at least one"),
+    (["--add-credentials", "A", "--scope", "read"], "--scope write"),
+    (["--bind", "GET"], "METHOD /api/path"),
+    (["--bind", "FETCH /api/x"], "METHOD /api/path"),
+    (["--bind", "GET https://evil/api"], "METHOD /api/path"),
+])
+def test_a_bad_binding_is_refused_before_anything_is_sent(env, args, says):
+    srv = env({})
+    r = run("request", "--reason", "Store the IHME account I just made", "--no-wait", *args)
+    assert r.exit_code == 2 and says in r.output, r.output
+    assert srv.calls == []
+
+
+@pytest.mark.parametrize("bind,scope", [("GET /api/agents/ada/", "read"), ("put /api/agents/ada/turn-mode", "write")])
+def test_bind_asks_for_the_scope_its_routes_need(env, bind, scope):
+    c = env.clock
+    method, path = bind.split()
+    action = {"kind": "route", "method": method.upper(), "path": path}
+    srv = env({POST: bound_pending(c, (action,), f"{method.upper()} {path}")})
+    r = run("request", "--reason", "Look at one thing for you please", "--no-wait", "--bind", bind)
+    assert r.exit_code == 0, r.output
+    sent = [x for x in srv.calls if x[0] == "POST"][0][3]
+    assert sent["scope"] == scope and sent["bound_actions"] == [action]
+
+
+def test_a_held_grant_bound_differently_is_not_reused(env):
+    c = env.clock
+    srv = env({POST: pending(c), GET: approved(c)})
+    assert run("request", "--reason", "Read your session 4328 please").exit_code == 0
+    posts = len([x for x in srv.calls if x[0] == "POST"])
+    r = run("request", "--reason", "Store the IHME account I just made", "--add-credentials", "IHME_GBD_EMAIL")
+    assert r.exit_code == 1 and "act-as stop" in r.output and "general" in r.output
+    assert len([x for x in srv.calls if x[0] == "POST"]) == posts
+
+
+def test_call_reads_the_body_from_stdin_so_a_value_stays_off_the_command_line(env):
+    c = env.clock
+    put = ("PUT", "/api/agents/ada/credentials")
+    srv = env({POST: bound_pending(c), GET: approved(c, scope="write"), put: (200, [])})
+    assert run("request", "--reason", "Store the IHME account I just made",
+               "--add-credentials", "IHME_GBD_EMAIL,IHME_GBD_PASSWORD").exit_code == 0
+    r = CliRunner().invoke(act_as_cli.act_as_group, ["call", "PUT", "/api/agents/ada/credentials",
+                                                     "--json-file", "-"],
+                           input='{"values": {"IHME_GBD_EMAIL": "hidden-value"}}')
+    assert r.exit_code == 0, r.output
+    assert srv.calls[-1] == ("PUT", "/api/agents/ada/credentials", f"Bearer {SECRET}",
+                             {"values": {"IHME_GBD_EMAIL": "hidden-value"}})
+    assert "hidden-value" not in r.output
