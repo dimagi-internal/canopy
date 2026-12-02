@@ -58,7 +58,6 @@ and where they came from.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import json
 import os
@@ -72,6 +71,7 @@ import click
 
 from orchestrator import coach_canopy as canopy
 from orchestrator import coach_sessions as sessions
+from orchestrator.file_lock import lock_exclusive
 
 PROG = "canopy coach ledger"
 
@@ -185,8 +185,7 @@ def locked():
     """Hold the ledger for one read-modify-write: dispatched turns for different people can overlap."""
     p = ledger_path()
     p.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(p.with_name(p.name + ".lock"), "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(p.with_name(p.name + ".lock"), "a", encoding="utf-8") as lock, lock_exclusive(lock):
         yield
 
 
