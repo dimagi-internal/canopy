@@ -29,7 +29,6 @@ count is all `report` prints about people.
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import hashlib
 import hmac
 import json
@@ -45,6 +44,7 @@ import click
 from orchestrator import coach_canopy as canopy
 from orchestrator import coach_ledger as ledger
 from orchestrator import coach_sessions as sessions
+from orchestrator.file_lock import lock_exclusive
 
 PROG = "canopy coach friction"
 
@@ -102,8 +102,7 @@ def key(kind: str, value: str) -> str:
 @contextlib.contextmanager
 def locked():
     home().mkdir(parents=True, exist_ok=True, mode=0o700)
-    with open(home() / "friction.lock", "a", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with open(home() / "friction.lock", "a", encoding="utf-8") as lock, lock_exclusive(lock):
         yield
 
 
