@@ -778,6 +778,8 @@ class Server:
         self.vault: dict = {"agents": [], "delegated": []}
         self.work: list = []
         self.connections_status = 200
+        self.refusals_status = 200     # canopy-web may not serve the refusals route yet
+        self.refusals: list = []       # each body the keeper PUT there
         self.requests: list[tuple[str, str, dict]] = []
 
     def __call__(self, method, url, headers, data):
@@ -786,6 +788,11 @@ class Server:
         body = json.loads(data) if data else None
         if path == f"/api/harness/runners/{RID}/vault-keeper":
             return 200, json.dumps(self.vault)
+        if path == f"/api/harness/runners/{RID}/vault-keeper/refusals" and method == "PUT":
+            if self.refusals_status != 200:
+                return self.refusals_status, json.dumps({"error": "not_found", "detail": "no route"})
+            self.refusals.append(body)
+            return 200, json.dumps({"ok": True})
         if path == f"/api/harness/runners/{RID}/vault-keeper/connections":
             if self.connections_status != 200:
                 return self.connections_status, json.dumps({"error": "nope", "detail": "nope"})
@@ -1021,3 +1028,33 @@ def test_a_rate_limited_provider_is_unavailable():
         providers.get("salesforce").revoke(_refresh_plain(), {"client_id": "client-1", "client_secret": SECRET},
                                            http=http)
     assert e.value.code == "unavailable"
+
+
+# ── refusals reported to canopy-web ───────────────────────────────────────────────
+
+
+def test_a_pass_with_nothing_waiting_still_clears_this_runners_refusals(box):
+    server, status = Server(), {}
+    assert box(server, status=status) == []
+    assert server.refusals == [{"refusals": []}] and status == {"refusals_reported": 0}
+
+
+def test_a_route_canopy_web_lacks_does_not_fail_the_pass(fake_web, box, caplog):
+    server, status = Server([fake_web]), {}
+    server.refusals_status = 404
+    server.work = [fake_web.work(fake_web.waiting_for(MY_LAPTOP))]
+    with caplog.at_level("WARNING", logger="orchestrator.vault_keeper"):
+        results = box(server, status=status)
+    assert len(results) == 1 and results[0].granted and results[0].error == ""   # granting unchanged
+    assert status == {"refusals_reported": None}
+    assert [r.getMessage() for r in caplog.records if r.name == "orchestrator.vault_keeper"] \
+        and "could not report 0 refusal" in caplog.records[-1].getMessage()
+
+
+def test_a_pass_that_crashed_reports_no_partial_set(box, tmp_path, capsys):
+    (tmp_path / "vault-pins.json").write_text("{damaged")
+    server, status = Server(), {}
+    server.vault = {"agents": [], "delegated": [_delegated_stub()]}
+    with pytest.raises(vault_zk_cli.ZkCliError):
+        box(server, status=status)
+    assert server.refusals == [] and status == {}
