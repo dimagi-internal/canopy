@@ -271,3 +271,101 @@ def test_other_launch_errors_are_not_swallowed(monkeypatch):
     p.chromium = _Bad()
     with pytest.raises(RuntimeError, match="missing dependencies"):
         asyncio.run(fw.launch_chromium(p))
+
+
+# ------------------------------------------------- whose login, and which identities
+def test_the_canopy_runtime_is_not_the_caller(tmp_path, monkeypatch):
+    """The walk runs from the canopy runtime, whose plugin.json says "canopy": that is not
+    an agent, so an operator's session is never labelled "canopy (the calling agent)"."""
+    (tmp_path / ".claude-plugin").mkdir()
+    (tmp_path / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "canopy"}))
+    for var in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG"):
+        monkeypatch.delenv(var, raising=False)
+    from orchestrator import canopy_web
+    monkeypatch.setattr(canopy_web, "_dispatched_agent_slug", lambda: "")
+    monkeypatch.chdir(tmp_path)
+    assert fw.caller_slug() == (None, None)
+    monkeypatch.setenv("CANOPY_AGENT", "hal")
+    assert fw.caller_slug() == ("hal", "CANOPY_AGENT")
+
+
+def test_as_and_explicit_credentials_are_walked_together():
+    ids, warns = fw.resolve_identities("anon,self", ["token:ACE_PAT", "state:/x/s.json"])
+    assert ids == ["anon", "self", "token:ACE_PAT", "state:/x/s.json"] and warns == []
+    assert fw.resolve_identities(None, ["token:V"])[0] == ["anon", "token:V"]
+    assert fw.resolve_identities("anon,token:V", ["token:V"])[0] == ["anon", "token:V"]
+
+
+# ------------------------------------------------------- frames are photographed
+class _El:
+    def __init__(self, log):
+        self.log = log
+
+    async def scroll_into_view_if_needed(self, timeout=None):
+        self.log.append("into-view")
+
+    async def screenshot(self, path):
+        self.log.append(("shot", path))
+
+
+class _ScrollFrame:
+    def __init__(self, url, sc, log, boom=False):
+        self.url, self._sc, self.log, self._boom = url, sc, log, boom
+
+    async def evaluate(self, js, arg=None):
+        if self._boom:
+            raise RuntimeError("cross-origin")
+        if js is fw._SCROLLERS_JS:
+            return json.loads(json.dumps(self._sc))
+        self.log.append(("eval", self.url, arg))
+
+    async def wait_for_timeout(self, _ms):
+        pass
+
+    async def frame_element(self):
+        return _El(self.log)
+
+
+def test_a_scrolling_iframe_is_scrolled_and_shot_inside():
+    log: list = []
+    tall = {"scrollHeight": 2500, "clientHeight": 900, "boxes": [], "inner": False}
+    flat = {"scrollHeight": 900, "clientHeight": 900, "boxes": [], "inner": False}
+    main = _ScrollFrame("https://c.test/apps/x", flat, log)
+    page = _Page(main, [
+        _ScrollFrame("https://c.test/app-bundles/x/app.html", tall, log),
+        _ScrollFrame("https://c.test/embed/chat", tall, log),
+        _ScrollFrame("https://c.test/app-bundles/y/flat.html", flat, log),
+        _ScrollFrame("https://other.test/x", tall, log, boom=True),
+    ])
+    count = {"shots": 2}
+    frames = asyncio.run(fw.capture_frames(page, lambda n: f"s{n:02d}.png", count, max_shots=25))
+    shots = [x[1] for x in log if isinstance(x, tuple) and x[0] == "shot"]
+    assert shots == ["s03.png", "s04.png", "s05.png"]  # top, then two viewports down
+    assert [f["url"] for f in frames] == ["https://c.test/app-bundles/x/app.html", "https://other.test/x"]
+    assert frames[0]["first_shot"] == 3 and frames[0]["last_shot"] == 5 and frames[0]["complete"]
+    assert "error" in frames[1] and count["shots"] == 5
+    assert not any(x[1] == "https://c.test/embed/chat" for x in log if isinstance(x, tuple) and x[0] == "eval")
+    md = fw.summary([dict(_row(), scroller={**_row()["scroller"], "frames": frames}, scroll_shots=5)])
+    assert "frame https://c.test/app-bundles/x/app.html: document 2500px → shots 03-05" in md
+    assert "NOT CAPTURED (RuntimeError" in md
+
+
+# ------------------------------------------------- structural fixes reach a decision
+def test_the_fix_column_maps_to_fix_kind(tmp_path):
+    assert fw.FIX_KIND_HEADER in fw.findings_template([_row()])
+    assert [fw.fix_kind(x) for x in ("redesign", "Structural", "options", "mechanical", "", "—")] == \
+        ["redesign", "redesign", "options", "mechanical", "mechanical", "mechanical"]
+    (tmp_path / "findings.md").write_text(FILLED.replace(
+        "| Move them behind a maintainer role |", "| Move them behind a maintainer role | redesign |").replace(
+        "| S2 | Says to connect via the extension | UI | kanban.ts:4 |\n|", "| S2 | Says to connect via the extension | UI | kanban.ts:4 | | options |\n|"))
+    got = {g["first_use_severity"]: g["fix_kind"] for g in fw.ddd_findings(tmp_path)}
+    assert got == {"S4": "redesign", "S2": "options"}  # one view calling it options escalates the merge
+
+
+def test_an_unfilled_fix_cell_blocks_the_gate(tmp_path):
+    md = fw.findings_template([_row()]).replace("TODO", "x")
+    lines = md.splitlines()
+    i = next(n for n, line in enumerate(lines) if line.startswith("| x | x | x | x | x | x |"))
+    lines[i] = "| x | x | x | x | x | TODO |"
+    (tmp_path / "findings.md").write_text("\n".join(lines))
+    assert len(fw.check_findings(tmp_path)) == 1

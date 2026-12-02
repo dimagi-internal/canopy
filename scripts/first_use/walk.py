@@ -55,21 +55,19 @@ def caller_slug() -> tuple[str | None, str | None]:
     """(slug, source) of the agent running this walk, or (None, None).
 
     The walk's member identity is the CALLER: borrowing another agent's token is the
-    "silently act as someone else" pattern. Same resolution canopy uses: the runner's CANOPY_AGENT,
-    else the nearest .claude-plugin/plugin.json above the cwd."""
-    env = os.environ.get("CANOPY_AGENT", "").strip().lower()
-    if SLUG_RE.match(env):
-        return env, "CANOPY_AGENT"
-    here = pathlib.Path.cwd().resolve()
-    for d in (here, *here.parents):
-        pj = d / ".claude-plugin" / "plugin.json"
-        if pj.is_file():
-            try:
-                name = str(json.loads(pj.read_text(encoding="utf-8")).get("name", "")).strip().lower()
-            except (OSError, ValueError):
-                return None, None
-            return (name, f"{pj}") if SLUG_RE.match(name) else (None, None)
-    return None, None
+    "silently act as someone else" pattern. This is canopy's own resolver
+    (`canopy_web.agent_context_slug`), not a copy of it: the walk runs from the canopy
+    runtime, whose plugin.json names "canopy", which a hand-rolled walk-up took for the
+    caller and so labelled an operator's token "canopy (the calling agent)"."""
+    try:
+        from orchestrator import canopy_web  # noqa: PLC0415 -- the runtime's own package; the hook imports this file stdlib-only
+        slug = canopy_web.agent_context_slug()
+    except Exception:  # noqa: BLE001 -- no resolver means no caller: walk anonymous and say so
+        return None, None
+    if not slug or not SLUG_RE.match(slug):
+        return None, None
+    env = next((v for v in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG") if os.environ.get(v, "").strip() == slug), None)
+    return slug, env or "canopy's agent resolution (dispatched turn or agent repo)"
 
 
 class IdentityError(RuntimeError):
@@ -304,6 +302,68 @@ async def read_frames(page) -> dict:
     return info
 
 
+async def scroll_capture(scope, sc: dict, shoot, count: dict, max_shots: int, *, top_shot: bool = False) -> None:
+    """Photograph one document's real scrollers: the document a viewport at a time, then
+    each inner box brought into view and scrolled through. ``scope`` is the page or one of
+    its frames (both evaluate in their own document); ``shoot(n)`` writes shot n;
+    ``count["shots"]`` is shared across scopes so every shot of a view has its own number.
+    ``top_shot`` photographs the document at the top first: a frame's top is not
+    necessarily in the page's fold shot."""
+    pos = 0
+    if top_shot and count["shots"] < max_shots:
+        count["shots"] += 1
+        await shoot(count["shots"])
+    while pos + sc["clientHeight"] < sc["scrollHeight"] and count["shots"] < max_shots:
+        pos += int(sc["clientHeight"] * 0.9)
+        await scope.evaluate("y => window.scrollTo(0, y)", pos)
+        await scope.wait_for_timeout(300)
+        count["shots"] += 1
+        await shoot(count["shots"])
+    sc["complete"] = pos + sc["clientHeight"] >= sc["scrollHeight"]
+    for i, box in enumerate(sc["boxes"]):
+        sel = f'[data-first-use-scroller="{i}"]'
+        await scope.evaluate("s => document.querySelector(s).scrollIntoView({block: 'start'})", sel)
+        box["first_shot"], box["complete"], bpos = count["shots"] + 1, False, 0
+        while count["shots"] < max_shots:
+            await scope.evaluate("([s, y]) => { document.querySelector(s).scrollTop = y; }", [sel, bpos])
+            await scope.wait_for_timeout(300)
+            count["shots"] += 1
+            await shoot(count["shots"])
+            if bpos + box["clientHeight"] >= box["scrollHeight"]:
+                box["complete"] = True
+                break
+            bpos += int(box["clientHeight"] * 0.9)
+        box["last_shot"] = count["shots"]
+
+
+async def capture_frames(page, shot_path, count: dict, max_shots: int) -> list[dict]:
+    """Scroll and photograph inside every content frame that scrolls (a workspace-app page
+    is a shell whose bundle scrolls in an iframe: the top document's scroll never moves it,
+    so its text was read but never seen). Each frame is shot as its own element, after the
+    top document's shots. The chat widget, blank frames and frames that cannot be evaluated
+    or shot (cross-origin, detached) are skipped and say so; none of them fails the walk."""
+    frames: list[dict] = []
+    for fr in page.frames:
+        if fr == page.main_frame or not fr.url or fr.url == "about:blank":
+            continue
+        if any(m in fr.url for m in WIDGET_FRAME_MARKERS):
+            continue
+        rec: dict = {"url": fr.url, "first_shot": count["shots"] + 1}
+        try:
+            fsc = await fr.evaluate(_SCROLLERS_JS)
+            if fsc["scrollHeight"] - fsc["clientHeight"] <= 50 and not fsc["boxes"]:
+                continue  # nothing to scroll: the page's own shots already show all of it
+            el = await fr.frame_element()
+            await el.scroll_into_view_if_needed(timeout=5000)
+            rec.update(fsc)
+            await scroll_capture(fr, rec, lambda n: el.screenshot(path=shot_path(n)), count, max_shots, top_shot=True)
+        except Exception as e:  # noqa: BLE001 -- one frame must not cost the view
+            rec["error"] = f"{type(e).__name__}: {str(e)[:200]}"
+        rec["last_shot"] = count["shots"]
+        frames.append(rec)
+    return frames
+
+
 IDLE_WAIT_MS = 10000  # a page that polls forever never idles; this is a wait, not a gate
 SETTLE_MS = 2000
 
@@ -320,29 +380,14 @@ async def walk_one(ctx, url: str, tag: str, who: str, w: int, out: pathlib.Path,
         await page.wait_for_timeout(SETTLE_MS)
         await page.screenshot(path=str(out / f"{tag}-fold.png"))
         sc = await page.evaluate(_SCROLLERS_JS)
-        shots, pos = 0, 0
-        # The document first, a viewport at a time.
-        while pos + sc["clientHeight"] < sc["scrollHeight"] and shots < max_shots:
-            pos += int(sc["clientHeight"] * 0.9)
-            await page.evaluate("y => window.scrollTo(0, y)", pos)
-            await page.wait_for_timeout(300)
-            shots += 1
-            await page.screenshot(path=str(out / f"{tag}-scroll-{shots:02d}.png"))
-        # Then each inner box: bring it into view, then scroll it through.
-        for i, box in enumerate(sc["boxes"]):
-            sel = f'[data-first-use-scroller="{i}"]'
-            await page.evaluate("s => document.querySelector(s).scrollIntoView({block: 'start'})", sel)
-            box["first_shot"], box["complete"], bpos = shots + 1, False, 0
-            while shots < max_shots:
-                await page.evaluate("([s, y]) => { document.querySelector(s).scrollTop = y; }", [sel, bpos])
-                await page.wait_for_timeout(300)
-                shots += 1
-                await page.screenshot(path=str(out / f"{tag}-scroll-{shots:02d}.png"))
-                if bpos + box["clientHeight"] >= box["scrollHeight"]:
-                    box["complete"] = True
-                    break
-                bpos += int(box["clientHeight"] * 0.9)
-            box["last_shot"] = shots
+        count = {"shots": 0}
+
+        def shot_path(n: int) -> str:
+            return str(out / f"{tag}-scroll-{n:02d}.png")
+
+        await scroll_capture(page, sc, lambda n: page.screenshot(path=shot_path(n)), count, max_shots)
+        sc["frames"] = await capture_frames(page, shot_path, count, max_shots)
+        shots = count["shots"]
         info = await read_frames(page)
         for c in info["controls"]:
             c["risk"] = classify_control(c["label"]) if is_action_control(c) else None
@@ -484,6 +529,17 @@ def summary(rows: list[dict], warnings: list[str] | None = None) -> str:
             else:
                 span = "NOT CAPTURED: shot cap reached, raise --max-shots"
             body.append(f"  - inner box {b['label']}: {b['scrollHeight']}px in a {b['clientHeight']}px window → {span}")
+        for f in sc.get("frames") or []:
+            if f.get("error"):
+                body.append(f"  - frame {f['url'][:100]}: NOT CAPTURED ({f['error']}) — its text is read, its shots are missing")
+                continue
+            if f["last_shot"] >= f["first_shot"]:
+                done = f.get("complete") and all(b.get("complete") for b in f.get("boxes") or [])
+                span = f"shots {f['first_shot']:02d}-{f['last_shot']:02d}" + ("" if done else " — PARTIAL: shot cap reached, raise --max-shots")
+            else:
+                span = "NOT CAPTURED: shot cap reached, raise --max-shots"
+            extra = f" + {len(f['boxes'])} inner box(es)" if f.get("boxes") else ""
+            body.append(f"  - frame {f['url'][:100]}: document {f['scrollHeight']}px{extra} → {span}")
         why = guest_reason(r, anon_by.get((r["requested"], r["width"])))
         if why:
             warnings.append(f"MEMBER WALK RAN AS GUEST {r['tag']} ({r['identity']}): {why}")
@@ -526,6 +582,7 @@ QUESTIONS = [
     "Is any explanation too long? (quote the worst; what field, chip, count or table replaces it?)",
 ]
 PLACEHOLDER = "TODO"
+FIX_KIND_HEADER = "Fix (mechanical/options/redesign)"
 LONG_WORDS = 40  # one on-screen passage at or past this many words is an explanation doing structure's job
 LONG_CAP = 5
 FIGURE_CAP = 40
@@ -581,6 +638,8 @@ def findings_template(rows: list[dict]) -> str:
         f"Fill every `{PLACEHOLDER}` from the shots BEFORE opening code (SKILL step 3).",
         "`python -m scripts.first_use.walk --check-findings <this dir>` must pass before step 4.",
         "Severity: S1 harmful · S2 misleading · S3 blocks comprehension · S4 friction.",
+        "Fix: `mechanical` (one clear change, safe to batch) · `options` (several reasonable fixes, someone",
+        "picks) · `redesign` (changes structure or meaning, the owner decides). Blank = mechanical.",
         f"Views that landed on the same screen share a section. A view under {PHONE_MAX_WIDTH}px asks only",
         f"question {PHONE_QUESTION}; its other answers are the desktop view's, so add a finding only for what differs.",
         "",
@@ -595,9 +654,9 @@ def findings_template(rows: list[dict]) -> str:
         asked = [PHONE_QUESTION] if r["width"] < PHONE_MAX_WIDTH else range(1, len(QUESTIONS) + 1)
         lines += ["| # | Newcomer question | Answer (cold, from the shots) |", "|---|---|---|"]
         lines += [f"| {i} | {QUESTIONS[i - 1]} | {PLACEHOLDER} |" for i in asked]
-        lines += ["", "| S | Finding | Kind (UI/data/misread) | file:line | Proposed fix (structure, not copy) |",
-                  "|---|---|---|---|---|",
-                  f"| {PLACEHOLDER} | {PLACEHOLDER} | {PLACEHOLDER} | {PLACEHOLDER} | {PLACEHOLDER} |", ""]
+        lines += ["", f"| S | Finding | Kind (UI/data/misread) | file:line | Proposed fix (structure, not copy) | {FIX_KIND_HEADER} |",
+                  "|---|---|---|---|---|---|",
+                  f"| {PLACEHOLDER} | {PLACEHOLDER} | {PLACEHOLDER} | {PLACEHOLDER} | {PLACEHOLDER} | {PLACEHOLDER} |", ""]
     lines += [
         "## Numbers that should agree — across every view above",
         "",
@@ -633,7 +692,24 @@ def check_findings(path: pathlib.Path) -> list[str]:
 #: first-use severity -> the DDD findings contract's severity. S1/S2 leave the newcomer
 #: harmed or misled, S3 stuck: those block a product-objective run; S4 rides the polish pass.
 DDD_SEVERITY = {"S1": "high", "S2": "high", "S3": "medium", "S4": "low"}
-_FINDING_ROW = re.compile(r"^\|\s*(S[1-4])\s*\|([^|]*)\|([^|]*)\|([^|]*)\|(?:([^|]*)\|)?\s*$")
+_FINDING_ROW = re.compile(r"^\|\s*(S[1-4])\s*\|([^|]*)\|([^|]*)\|([^|]*)\|(?:([^|]*)\|)?(?:([^|]*)\|)?\s*$")
+
+
+def fix_kind(cell: str) -> str:
+    """The Fix column -> the DDD contract's ``fix_kind``. A structural change reaches the
+    decision gate (``scripts.ddd.gate --from-findings``) instead of the auto-fix batch:
+    ``redesign`` (also written structural / structure) and ``options`` pass through.
+    A blank cell, a missing column (a findings.md from before it existed) or anything
+    else is ``mechanical``: the template's TODO already forces a choice on a fresh walk."""
+    c = (cell or "").strip().lower()
+    if c.startswith(("redesign", "structur")):
+        return "redesign"
+    if c.startswith("option"):
+        return "options"
+    return "mechanical"
+
+
+_FIX_KIND_RANK = {"mechanical": 0, "options": 1, "redesign": 2}
 
 
 def ddd_findings(path: pathlib.Path) -> list[dict]:
@@ -651,7 +727,7 @@ def ddd_findings(path: pathlib.Path) -> list[dict]:
         m = _FINDING_ROW.match(line)
         if not m:
             continue
-        sev, detail, kind, where, fix = ((x or "").strip() for x in m.groups())
+        sev, detail, kind, where, fix, how = ((x or "").strip() for x in m.groups())
         if not detail or kind.lower().startswith("misread"):
             continue
         g = out.setdefault(detail, {
@@ -660,7 +736,7 @@ def ddd_findings(path: pathlib.Path) -> list[dict]:
             "severity": DDD_SEVERITY[sev],
             "first_use_severity": sev,
             "route": "PRODUCT",
-            "fix_kind": "mechanical",
+            "fix_kind": fix_kind(how),
             "detail": detail,
             "kind": kind,
             "location": where,
@@ -668,6 +744,8 @@ def ddd_findings(path: pathlib.Path) -> list[dict]:
             "fix_recommendation": fix,
         })
         g["views"] += [t.strip() for t in tags.split(",") if t.strip() and t.strip() not in g["views"]]
+        if _FIX_KIND_RANK[fix_kind(how)] > _FIX_KIND_RANK[g["fix_kind"]]:
+            g["fix_kind"] = fix_kind(how)  # one view calling it structural is enough to stop the auto-fix
     return sorted(out.values(), key=lambda g: g["first_use_severity"])
 
 
@@ -676,8 +754,8 @@ def main() -> int:
     ap.add_argument("urls", nargs="*")
     ap.add_argument("--out")
     ap.add_argument("--as", dest="identities", default=None,
-                    help="comma list of anon | self | token:VAR | state:FILE (default: anon + --token-env/--storage-state "
-                         "identities, else anon + the CALLING agent ('self'))")
+                    help="comma list of anon | self | token:VAR | state:FILE, walked together with any "
+                         "--token-env/--storage-state (default: anon + those identities, else anon + the CALLING agent ('self'))")
     ap.add_argument("--token-env", action="append", default=[], metavar="VAR",
                     help="member identity: bearer token read from env var VAR (e.g. ACE_WEB_PAT_TOKEN)")
     ap.add_argument("--storage-state", action="append", default=[], metavar="FILE",
@@ -712,20 +790,35 @@ def main() -> int:
         ap.error("urls and --out are required")
     extra = [f"token:{v}" for v in a.token_env] + [f"state:{v}" for v in a.storage_state]
     warns: list[str] = []
-    if a.identities:
-        identities = a.identities.split(",")
-    elif extra:
-        identities = ["anon"] + extra
-    else:
-        identities, warns = default_identities()
-    out = pathlib.Path(a.out)
+    identities, warns = resolve_identities(a.identities, extra)
+    out = pathlib.Path(a.out).expanduser().resolve()
     rows = asyncio.run(walk(a.urls, identities, [int(x) for x in a.widths.split(",")], out, a.max_shots))
     md = summary(rows, warns)
     (out / "summary.md").write_text(md, encoding="utf-8")
     (out / "findings.md").write_text(findings_template(rows), encoding="utf-8")
+    # This line is what first_use_gate.py reads from the transcript (the command line only
+    # holds "$WALK", unexpanded). It goes first AND last: a long summary gets cut to a
+    # preview in the tool result, and the first line always survives that.
+    print(written_line(out))
     print(md)
-    print(f"\nfindings.md written to {out}/ — fill it before opening code.")
+    print(f"\n{written_line(out)}")
     return 1 if any(r.get("error") for r in rows) else 0
+
+
+def written_line(out: pathlib.Path) -> str:
+    """The stable, absolute 'where is findings.md' line (pinned by tests/hooks/test_first_use_gate.py)."""
+    return f"findings.md written to {out}/ — fill it before opening code."
+
+
+def resolve_identities(as_arg: str | None, extra: list[str]) -> tuple[list[str], list[str]]:
+    """(identities, warnings) from --as and the --token-env/--storage-state identities.
+    --as with either of those walks both: dropping a credential the caller named would
+    walk a member view nobody asked to skip."""
+    if as_arg:
+        return list(dict.fromkeys([*as_arg.split(","), *extra])), []
+    if extra:
+        return ["anon", *extra], []
+    return default_identities()
 
 
 if __name__ == "__main__":

@@ -123,3 +123,94 @@ def test_a_half_written_last_line_waits_for_the_next_call(tmp_path, monkeypatch)
     assert gate.latest_walk_dir(str(t), str(tmp_path)) is None
     t.write_text(line)
     assert gate.latest_walk_dir(str(t), str(tmp_path)) == tmp_path / "w1"
+
+
+# ---- the skill's own command: --out "$WALK" is unexpanded in the transcript ----
+SKILL_CMD = '(cd "$CANOPY_ROOT" && uv run --extra browser python -m scripts.first_use.walk --out "$WALK" https://x.test)'
+
+
+def _use(cmd, tid="toolu_walk"):
+    return json.dumps({"type": "assistant", "message": {"content": [
+        {"type": "tool_use", "id": tid, "name": "Bash", "input": {"command": cmd}}]}}) + "\n"
+
+
+def _result(text, tid="toolu_walk", as_list=False):
+    content = [{"type": "text", "text": text}] if as_list else text
+    return json.dumps({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": tid, "content": content}]}}) + "\n"
+
+
+def test_the_skills_own_walk_command_is_gated(tmp_path):
+    w = _walk_dir(tmp_path)
+    t = tmp_path / "t.jsonl"
+    t.write_text(_use(SKILL_CMD) + _result(f"{fw.written_line(w)}\n# First-use walk\n…\n\n{fw.written_line(w)}"))
+    reason = gate.decide(_payload(tmp_path, str(t), tmp_path / "app.py"))
+    assert reason and str(w) in reason
+    assert gate.decide(_payload(tmp_path, str(t), w / "u1-anon-1440-fold.png")) is None
+
+
+def test_a_cut_preview_still_carries_the_walk_dir(tmp_path):
+    """A long summary reaches the transcript as a 2 KB preview: the FIRST line is what survives."""
+    w = _walk_dir(tmp_path)
+    t = tmp_path / "t.jsonl"
+    t.write_text(_use(SKILL_CMD) + _result(f"Output too large.\n\nPreview (first 2KB):\n{fw.written_line(w)}\n# First…",
+                                           as_list=True))
+    assert gate.latest_walk_dir(str(t), str(tmp_path)) == w
+
+
+def test_the_output_line_arriving_on_a_later_call_is_picked_up(tmp_path):
+    w = _walk_dir(tmp_path)
+    t = tmp_path / "t.jsonl"
+    t.write_text(_use(SKILL_CMD))
+    assert gate.latest_walk_dir(str(t), str(tmp_path)) is None  # still running: "$WALK" cannot be judged
+    with t.open("a") as fh:
+        fh.write(_result(fw.written_line(w)))
+    assert gate.latest_walk_dir(str(t), str(tmp_path)) == w
+
+
+def test_an_output_line_from_some_other_command_is_ignored(tmp_path):
+    w = _walk_dir(tmp_path)
+    t = tmp_path / "t.jsonl"
+    t.write_text(_use("cat /tmp/old/summary.log", tid="toolu_cat") + _result(fw.written_line(w), tid="toolu_cat"))
+    assert gate.latest_walk_dir(str(t), str(tmp_path)) is None
+
+
+def test_the_hook_reads_exactly_the_line_the_walker_prints(tmp_path):
+    m = gate.WRITTEN_RE.search(f"x\n{fw.written_line(tmp_path / 'my walk')}\ny")
+    assert m and m.group(1) == str(tmp_path / "my walk")
+
+
+def test_the_denial_carries_the_skills_resolver_not_a_bare_canopy_root(tmp_path):
+    skill = (HOOK.parents[1] / "skills" / "first-use-review" / "SKILL.md").read_text(encoding="utf-8")
+    for line in gate.RESOLVER.splitlines():
+        assert line in skill  # verbatim: a fresh Bash call has no $CANOPY_ROOT
+    w = _walk_dir(tmp_path)
+    t = _transcript(tmp_path, f"uv run python -m scripts.first_use.walk --out {w} https://x.test")
+    assert gate.RESOLVER in gate.decide(_payload(tmp_path, t, tmp_path / "app.py"))
+
+
+# ---- state files are pruned ----
+def test_old_state_files_are_pruned_and_fresh_ones_kept(tmp_path):
+    import os
+    import time
+
+    sd = gate.STATE_DIR
+    sd.mkdir(parents=True)
+    old, fresh, other = sd / "scan-old.json", sd / "sess.n", sd / "keep.txt"
+    for f in (old, fresh, other):
+        f.write_text("x")
+    stale = time.time() - (gate.STATE_TTL_DAYS + 1) * 86400
+    os.utime(old, (stale, stale))
+    os.utime(other, (stale, stale))
+    gate.prune_state()
+    assert not old.exists() and fresh.exists() and other.exists()
+    os.utime(fresh, (stale, stale))
+    gate.prune_state()  # pruned at most once a day
+    assert fresh.exists()
+    gate.prune_state(now=time.time() + 2 * 86400)
+    assert not fresh.exists()
+
+
+def test_pruning_never_raises(monkeypatch, tmp_path):
+    monkeypatch.setattr(gate, "STATE_DIR", tmp_path / "missing")
+    gate.prune_state()
