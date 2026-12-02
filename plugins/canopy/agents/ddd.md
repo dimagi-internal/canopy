@@ -504,7 +504,10 @@ bootstrap pattern exactly.
      - **Reviewing a product you have no checkout of** (a deployed app, a DDD dir
        under `~/.canopy/ddd/<name>`): set `loop.product_repo: <owner>/<name>` in that
        dir's `config.yaml` before step 5. The run files under that repo's projects
-       like any other, instead of falling back to local-only.
+       like any other, instead of falling back to local-only. A configured
+       `loop.product_repo` always wins over the checkout the DDD dir sits in, both
+       for the run's project tag (`run_store.repo_slug`) and for where findings are
+       filed (`owner_routing.product_repo`).
 
      The run is then a run document on that project
      (`/api/agent-runs/<run_id>/`): canopy-web minted its id, every

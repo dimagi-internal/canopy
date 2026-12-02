@@ -295,6 +295,9 @@ def compute_auto_iterate(
     exhausted. A raw count stopped good runs mid-progress and was blind to
     regressions. This gates on whether the run is still making progress:
 
+    - review-only run (``loop.review_only``)       -> ``stop_out_of_scope`` once judged,
+      every finding out of the edit scope and listed in the reason (the report);
+      ``stop_done`` if every judge passed
     - converged (both judges >= threshold)        -> ``stop_done`` / ``stop_partial``
     - a STRATEGY CONCEPT/redesign finding, with
       mechanical fixes still pending and the score
@@ -524,6 +527,8 @@ def compute_auto_iterate(
         "surfaces": tuple((edit_scope or {}).get("surfaces") or ()),
         "sticky": dict(state.out_of_scope_ids or {}),
         "writable_scopes": tuple((edit_scope or {}).get("writable_scopes") or ()),
+        # A review-only run may change nothing: every finding is out of scope.
+        "review_only": bool(getattr(loop_config, "review_only", False)),
     }
     # Stable ids first (a decline or a fixed surface follows the finding across
     # re-wordings), then every finding's edit scope, stamped once.
@@ -951,6 +956,18 @@ def compute_auto_iterate(
             "were reused). Re-render and judge every scene fresh, arc included, before "
             "declaring convergence — no fixes to apply.",
         )
+    if scope_ctx["review_only"]:
+        # Review-only (``loop.review_only``): the run cannot change the product, so
+        # there is no batch to apply and no gate a human could open. Once judged,
+        # it ends — and its findings ARE the report. ``direct``: no checkpoint
+        # pass could land anything that would change the answer.
+        if converged:
+            return _finish(
+                "stop_done",
+                "Review-only run: every gating judge passed — nothing to report beyond the verdicts.",
+                direct=True,
+            )
+        return _finish("stop_out_of_scope", _review_only_report(findings, hist), direct=True)
     if (
         (product_objective or target_why)
         and converged
@@ -1278,6 +1295,31 @@ def _floor_label(floor: dict | None) -> str:
         f"{'/'.join(floor.get('judges') or [])} "
         f"{', '.join(floor.get('dimensions') or []) or 'overall'} = {floor.get('score')}"
         + (f" on scene(s) {scenes}" if scenes else "")
+    )
+
+
+def _review_only_report(findings: list[dict], hist: list[float]) -> str:
+    """The ``stop_out_of_scope`` reason of a review-only run: its findings, as the report."""
+    sev_rank = {"high": 0, "medium": 1, "low": 2}
+    live = [f for f in findings if str(f.get("route") or "PRODUCT").upper() != "DEFER"]
+    live.sort(key=lambda f: sev_rank.get(str(f.get("severity") or "").lower(), 3))
+    by_source: dict[str, int] = {}
+    for f in live:
+        src = str(f.get("source") or "judge")
+        by_source[src] = by_source.get(src, 0) + 1
+    lines = "; ".join(
+        f"[{f.get('severity') or '?'}] scene {f.get('scene') or '?'} {f.get('dimension') or ''}: "
+        f"{str(f.get('detail') or f.get('fix_recommendation') or '')[:160]}"
+        for f in live[:12]
+    )
+    sources = ", ".join(f"{k} {v}" for k, v in sorted(by_source.items())) or "none"
+    return (
+        f"Review-only run: judged once; the loop may not change the product, so its "
+        f"{len(live)} finding(s) are the report (by source: {sources}"
+        + (f"; {len(findings) - len(live)} advisory DEFER" if len(findings) > len(live) else "")
+        + ")."
+        + (f" {lines}" + (f" (+{len(live) - 12} more)" if len(live) > 12 else "") + "." if lines else "")
+        + f" Full list in state.findings and blocked_report.json (history={hist})."
     )
 
 

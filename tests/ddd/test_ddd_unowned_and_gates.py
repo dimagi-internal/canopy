@@ -21,6 +21,21 @@ def test_a_dir_outside_a_repo_takes_its_name_from_product_repo(tmp_path):
     assert run_store.repo_slug(tmp_path) == "chrome-sales"
 
 
+def test_a_configured_product_repo_wins_over_the_checkout(tmp_path):
+    """The run's project tag and the findings' repo pick the same repo: an explicit
+    loop.product_repo is a statement, the enclosing checkout only an inference."""
+    checkout = tmp_path / "ace"
+    (checkout / ".git").mkdir(parents=True)
+    ddd = checkout / ".canopy" / "ddd"
+    ddd.mkdir(parents=True)
+    assert run_store.repo_slug(ddd) == "ace"
+    (ddd / "config.yaml").write_text("loop:\n  product_repo: dimagi/connect-labs\n")
+    assert run_store.repo_slug(ddd) == "connect-labs"
+    cfg = loop_config.load(ddd)
+    assert owner_routing.product_repo(cfg, checkout, _git=lambda _r: "git@github.com:dimagi/ace.git") \
+        == "dimagi/connect-labs"
+
+
 def test_without_product_repo_it_stays_local_and_says_how_to_fix_it(tmp_path, monkeypatch):
     monkeypatch.setenv("CANOPY_DDD_STORE", "web")
     m, why = run_store.mode(tmp_path)
@@ -76,8 +91,34 @@ def test_with_no_repo_at_all_they_become_a_task_on_the_runs_agent_project():
 
     out = owner_routing.route(_summary(ROWS, store={"agent": "hal", "project": "P4"}), cfg=loop_config.parse({}),
                               client=_Gh(), task_client=task)
-    assert sent == [("hal", "P4", "DDD sales-today: 31 finding(s) this run could not fix", "sales-today/unowned")]
+    assert sent == [("hal", "P4", "DDD sales-today: 31 finding(s) this run could not fix",
+                     "sales-today/unowned@sales-today-001")]
     assert out["results"][0]["status"] == "opened" and out["results"][0]["url"] == "hal/T9"
+
+
+def test_each_run_files_its_own_digest_task(monkeypatch):
+    """The idempotency key carries the run: a later run's findings are not replayed
+    onto the first run's task (canopy-web returns the existing task for a seen key)."""
+    calls = []
+
+    def fake_call(method, path, payload):
+        calls.append(payload[0]["idempotency_key"])
+        return 201, [{"ext_id": f"T{len(calls)}"}]
+
+    monkeypatch.setattr(run_store, "_call", fake_call)
+    for rid in ("sales-today-001", "sales-today-002"):
+        summary = {**_summary(ROWS, store={"agent": "hal", "project": "P4"}), "run_id": rid}
+        out = owner_routing.route(summary, cfg=loop_config.parse({}), client=_Gh(),
+                                  task_client=owner_routing.post_task)
+        assert out["results"][0]["status"] == "opened"
+    assert calls == ["hal:sales-today/unowned@sales-today-001", "hal:sales-today/unowned@sales-today-002"]
+
+
+def test_a_long_task_key_keeps_the_run_distinct():
+    long = "n" * 200 + "/unowned"
+    a = owner_routing._idempotency_key("hal", owner_routing.task_key(long, "run-001"))
+    b = owner_routing._idempotency_key("hal", owner_routing.task_key(long, "run-002"))
+    assert len(a) <= 128 and len(b) <= 128 and a != b
 
 
 def test_a_dry_run_records_the_task_it_would_file(monkeypatch):

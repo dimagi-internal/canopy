@@ -125,24 +125,27 @@ def repo_slug(ddd_dir: Path) -> str | None:
     """The target repo's name (main checkout, never a worktree's) — the tag an
     agent project carries for the repo it touches.
 
-    A DDD dir outside any checkout (reviewing a deployed product, a run started
-    from ``~/.canopy/ddd/<name>``) takes the name from ``loop.product_repo``
-    (``owner/name`` → ``name``): the repo the product lives in, even when this
-    runner has no clone of it. With neither, there is no tag and the run stays
+    Precedence — the same as :func:`scripts.ddd.owner_routing.product_repo`:
+    an explicit ``loop.product_repo`` (``owner/name`` → ``name``) WINS over the
+    checkout the DDD dir sits in. The configured repo is a statement of where the
+    product lives; the checkout is only an inference (a demo authored in one repo
+    can review a product that lives in another, and a DDD dir under
+    ``~/.canopy/ddd/<name>`` has no checkout at all). Without a configured repo,
+    the enclosing checkout's name. With neither, there is no tag and the run stays
     local-only."""
     from scripts.ddd.runstate import _enclosing_repo, _repo_identity
 
-    root = _enclosing_repo(Path(ddd_dir).resolve())
-    if root is not None:
-        return _repo_identity(root)
     try:
         from scripts.ddd import loop_config
 
         configured = str(loop_config.load(ddd_dir).loop.product_repo or "").strip()
-    except Exception:  # noqa: BLE001 — a config that cannot load leaves the run local-only
+    except Exception:  # noqa: BLE001 — a config that cannot load falls back to the checkout
         configured = ""
-    name = configured.rsplit("/", 1)[-1] if "/" in configured else ""
-    return name or None
+    name = configured.rstrip("/").rsplit("/", 1)[-1] if "/" in configured else ""
+    if name:
+        return name
+    root = _enclosing_repo(Path(ddd_dir).resolve())
+    return _repo_identity(root) if root is not None else None
 
 
 def _token() -> str | None:

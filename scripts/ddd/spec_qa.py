@@ -254,6 +254,32 @@ def _verify_is_vacuous(verify: str) -> bool:
     return len(stripped.split()) < 3
 
 
+def resolve_objective(objective: str | None = None, *, run_id: str | None = None) -> str:
+    """The objective spec QA holds a spec to: ``demo`` or ``product``.
+
+    Precedence: an explicit ``objective``; the run's resolved ``state.objective``
+    (``run_id``, stamped by ``assemble``); ``loop.objective`` from
+    ``.canopy/ddd/config.yaml``; ``product``. ``auto`` counts as ``demo``: it is
+    resolved only at the first assemble, after spec QA has run, and an ``auto``
+    run that becomes a demo must not have skipped the overview requirement.
+    """
+    if not objective and run_id:
+        try:
+            from scripts.ddd.runstate import load
+
+            objective = getattr(load(run_id, sync=False), "objective", None)
+        except Exception:  # noqa: BLE001 — a missing run falls back to the config
+            objective = None
+    if not objective:
+        try:
+            from scripts.ddd import loop_config
+
+            objective = loop_config.load().loop.objective
+        except Exception:  # noqa: BLE001
+            objective = "product"
+    return "demo" if objective in ("demo", "auto") else "product"
+
+
 def spec_qa(
     spec_obj_or_path: Any,
     *,
@@ -279,7 +305,8 @@ def spec_qa(
         The run's objective (``scripts.ddd.objective``). The opening ``overview``
         scene exists so the VIDEO opens on the why; it is required only of a
         ``demo`` run, whose deliverable is the video. ``None`` reads
-        ``loop.objective`` from ``.canopy/ddd/config.yaml``.
+        ``loop.objective`` from ``.canopy/ddd/config.yaml`` (:func:`resolve_objective`;
+        ``auto`` counts as ``demo``).
 
     Returns
     -------
@@ -496,13 +523,7 @@ def spec_qa(
                 where = f"cut '{issue['cut']}': " if issue["cut"] else ""
                 violations.append(f"recorded style — {where}{issue['message']}")
 
-    if objective is None:
-        try:
-            from scripts.ddd import loop_config
-
-            objective = loop_config.load().loop.objective
-        except Exception:
-            objective = "product"
+    objective = resolve_objective(objective)
     if spec is not None and spec.scenes and len(spec.scenes) >= 4:
         overviews = [s for s in spec.scenes if (getattr(s, "role", "") or "") == "overview"]
         if not overviews and not recorded and objective == "demo":
@@ -562,24 +583,25 @@ def spec_qa(
 # CLI entry point
 # ---------------------------------------------------------------------------
 
-if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        print(
-            "Usage: python -m scripts.ddd.spec_qa <spec_path>",
-            file=sys.stderr,
-        )
-        sys.exit(2)
+def _main(argv: list[str] | None = None) -> int:
+    import argparse
 
-    _spec_path = sys.argv[1]
-
-    _result = spec_qa(_spec_path)
-
-    if _result.verdict == "pass":
+    ap = argparse.ArgumentParser(prog="python -m scripts.ddd.spec_qa")
+    ap.add_argument("spec_path")
+    ap.add_argument("--run-id", default=None,
+                    help="read the run's state.objective (else loop.objective; auto counts as demo)")
+    ap.add_argument("--objective", choices=("demo", "product", "auto"), default=None)
+    args = ap.parse_args(argv)  # a usage error exits 2
+    result = spec_qa(args.spec_path, objective=resolve_objective(args.objective, run_id=args.run_id))
+    if result.verdict == "pass":
         print("spec_qa: pass")
-        sys.exit(0)
-    else:
-        print("spec_qa: fail")
-        print(f"  blocking_reason: {_result.blocking_reason}")
-        if _result.fix_recommendation:
-            print(f"  fix_recommendation: {_result.fix_recommendation}")
-        sys.exit(1)
+        return 0
+    print("spec_qa: fail")
+    print(f"  blocking_reason: {result.blocking_reason}")
+    if result.fix_recommendation:
+        print(f"  fix_recommendation: {result.fix_recommendation}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(_main())
