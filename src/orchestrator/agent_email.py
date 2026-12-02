@@ -2499,20 +2499,9 @@ def preflight(
             "token — the mailbox can be connected on canopy-web and still fail here.",
             client_file_fix(identity.slug),
         ]
-    cfg_path = os.path.join(gog_home, "config.json")
-    mapped = False
-    if os.path.exists(cfg_path):
-        try:
-            mapped = (json.load(open(cfg_path, encoding="utf-8")).get("account_clients", {})
-                      .get(identity.account) == identity.client)
-        except (ValueError, OSError):
-            mapped = False
-    if not mapped:
-        return False, [
-            f"FIX: {cfg_path} does not map {identity.account} -> {identity.client}.",
-            f"     Add it under account_clients (or re-run: {login_cmd})",
-        ]
-    # Live token check: a read-only search confirms the refresh token is good.
+    # Live token check: a read-only search confirms the refresh token is good. It names the
+    # client, as every send and read does, so gog's own `account_clients` default is not
+    # checked: a mailbox mapped to the other fleet client there sends fine.
     try:
         r = runner(
             ["gog", "gmail", "search", "--account", identity.account,

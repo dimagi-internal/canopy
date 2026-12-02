@@ -905,10 +905,22 @@ def test_the_gog_install_line_suits_the_os(plat, want, never):
     assert want in hint and never not in hint
 
 
-def test_preflight_unmapped_account(tmp_path):
-    ok, lines = preflight(IDENT, gog_dir=_gog_home(tmp_path, mapped=False))
-    assert not ok
-    assert any("account_clients" in ln for ln in lines)
+@pytest.mark.parametrize("config", [None, {"account_clients": {"hal@dimagi-ai.com": "canopy-web"}}])
+def test_preflight_ignores_gogs_default_client_map(tmp_path, config):
+    # A send names its client, so a map that is absent or names another client is no fault.
+    home = _gog_home(tmp_path, mapped=False)
+    if config:
+        with open(os.path.join(home, "config.json"), "w") as fh:
+            json.dump(config, fh)
+    seen = []
+
+    def fake_runner(cmd, **kw):
+        seen.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    ok, lines = preflight(IDENT, gog_dir=home, runner=fake_runner)
+    assert ok, lines
+    assert seen[0][seen[0].index("--client") + 1] == "hal"
 
 
 def test_preflight_live_check_passes(tmp_path):
