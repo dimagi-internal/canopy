@@ -77,6 +77,72 @@ def _run(projects: Path, session_ids, *args, self_id: str = ""):
     )
 
 
+def _run_procs(projects: Path, procs, *args, self_id: str = ""):
+    """Like _run, but the live processes are "<start-epoch> <cwd>" rows with no argv ids
+    — how every Agent-SDK (cloud-runner) session looks to `ps`."""
+    env = dict(os.environ)
+    env["CLAUDE_PROJECTS_DIR"] = str(projects)
+    env.pop("CANOPY_LIVE_TURNS_SESSION_IDS", None)
+    env["CANOPY_LIVE_TURNS_PROCS"] = "\n".join(f"{start} {cwd}" for start, cwd in procs)
+    env.pop("CLAUDE_CODE_SESSION_ID", None)
+    env["CANOPY_LIVE_TURNS_SELF"] = self_id
+    return subprocess.run(
+        ["bash", str(SCRIPT), *args], capture_output=True, text=True, env=env, timeout=60
+    )
+
+
+def _sdk_transcript(projects: Path, cwd: str, sid: str, first_user: str, mtime: int) -> Path:
+    """A transcript in the folder Claude Code derives from a session's working directory."""
+    import json
+    import re
+
+    d = projects / re.sub(r"[^A-Za-z0-9]", "-", cwd)
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"{sid}.jsonl"
+    rows = [{"type": "user", "message": {"role": "user", "content": first_user}}]
+    f.write_text("\n".join(json.dumps(r, separators=(",", ":")) for r in rows) + "\n")
+    os.utime(f, (mtime, mtime))
+    return f
+
+
+def test_sdk_session_without_argv_id_is_found_by_its_working_directory(projects):
+    """canopy#938: a cloud-runner turn has no --session-id/--resume in argv. Its live
+    process is still found, through its cwd's transcript folder."""
+    import time
+
+    now = int(time.time())
+    owner = "a646386e-587b-4ee9-bc65-94d5c75fa2bb"
+    me = "5f7febde-0a92-450c-aa02-9c795991e978"
+    _sdk_transcript(projects, "/work/agents/ace/0ba2a9ab", owner, _prompt(REF_A, "ace"), now - 60)
+    _sdk_transcript(projects, "/work/agents/ace/759a552f", me, "/ace:turn — daily", now - 5)
+    r = _run_procs(
+        projects,
+        [(now - 1400, "/work/agents/ace/0ba2a9ab"), (now - 300, "/work/agents/ace/759a552f")],
+        "--ref",
+        REF_A,
+        "--slug",
+        "ace",
+        self_id=me,
+    )
+    assert "no live claude sessions found" not in r.stdout + r.stderr, r.stdout + r.stderr
+    assert owner in r.stdout, r.stdout
+    assert _count_under(r.stdout, REF_A) == 1, r.stdout
+
+
+def test_transcript_older_than_its_process_is_not_live(projects):
+    """A finished session's transcript in the same folder, last written before the live
+    process started, is history, not a live sibling."""
+    import time
+
+    now = int(time.time())
+    old = "11111111-2222-3333-4444-555555555555"
+    live = "66666666-7777-8888-9999-000000000000"
+    _sdk_transcript(projects, "/w/x", old, _prompt(REF_A), now - 7200)
+    _sdk_transcript(projects, "/w/x", live, _prompt(REF_B), now - 10)
+    r = _run_procs(projects, [(now - 600, "/w/x")], "--ref", REF_A)
+    assert _count_under(r.stdout, REF_A) == 0, r.stdout
+
+
 def _count_under(stdout: str, heading_substr: str) -> int:
     """The COUNT= that follows a given heading."""
     lines = stdout.splitlines()

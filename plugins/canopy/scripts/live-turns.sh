@@ -164,18 +164,83 @@ fi
 # session mid-resume has no process at all (see the resume gap in the header). The second
 # source is RECENT_IDS below.
 #
-# CANOPY_LIVE_TURNS_SESSION_IDS overrides enumeration entirely — a test seam, so
-# the matcher can be exercised against fixture transcripts without a live fleet.
-live_session_ids() {
-  if [ -n "${CANOPY_LIVE_TURNS_SESSION_IDS:-}" ]; then
-    printf '%s\n' $CANOPY_LIVE_TURNS_SESSION_IDS | sed '/^$/d' | sort -u
-    return
-  fi
+# SEVENTH (canopy#938): argv is not the only place a live session hides its id.
+# A session started through the Agent SDK (every canopy cloud-runner turn: the
+# runner spawns `claude --output-format stream-json --input-format stream-json …`)
+# carries NEITHER flag; the SDK hands the session over stdin. On such a box the
+# argv source finds nothing, every live turn is invisible, and the script prints
+# "no live claude sessions found" for a thread another turn is actively working
+# (observed 2026-12-02 on cloud-ec2-live: 5 live `claude` processes, 0 session
+# ids in argv; a second ACE turn found the thread's owner only by reading
+# transcripts by hand).
+#
+# So there is a second argv-free source. Every live `claude` process has a working
+# directory; Claude Code keeps that directory's transcripts in
+# $PROJECTS/<cwd with every non-alphanumeric character turned into '-'>/; and a
+# transcript the process is writing was modified after the process started. Each
+# such transcript counts as live. Two sessions sharing one directory both count,
+# which over-reports only between processes that ARE siblings.
+#
+# Test seams, so the matcher can be exercised against fixture transcripts without
+# a live fleet. Setting EITHER switches enumeration off entirely:
+#   CANOPY_LIVE_TURNS_SESSION_IDS  space-separated ids standing in for argv;
+#   CANOPY_LIVE_TURNS_PROCS        newline-separated "<start-epoch> <cwd>" rows
+#                                  standing in for the live processes.
+proc_cwd_rows() {
+  local now pid age cwd
+  now="$(date +%s)"
+  for pid in $(pgrep -x claude 2>/dev/null); do
+    age="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')"
+    [ -n "$age" ] || continue
+    cwd=""
+    if [ -L "/proc/$pid/cwd" ]; then
+      cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null)"
+    elif command -v lsof >/dev/null 2>&1; then
+      cwd="$(lsof -a -p "$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -1)"
+    fi
+    [ -n "$cwd" ] || continue
+    printf '%s %s\n' "$((now - age))" "$cwd"
+  done
+}
+
+file_mtime() {
+  # GNU first: BSD stat rejects -c and falls through; GNU `stat -f` would
+  # succeed with filesystem data, so the order matters.
+  stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null
+}
+
+cwd_session_ids() {
+  local start cwd dir f mtime
+  while read -r start cwd; do
+    [ -n "$cwd" ] || continue
+    dir="$PROJECTS/$(printf '%s' "$cwd" | sed 's/[^A-Za-z0-9]/-/g')"
+    [ -d "$dir" ] || continue
+    for f in "$dir"/*.jsonl; do
+      [ -f "$f" ] || continue
+      mtime="$(file_mtime "$f")"
+      [ -n "$mtime" ] || continue
+      [ "$mtime" -ge "$start" ] && basename "$f" .jsonl
+    done
+  done
+}
+
+argv_session_ids() {
   ps ax -o args= 2>/dev/null \
     | grep -i '[c]laude' \
     | grep -oE -- '--(session-id|resume) [0-9a-f-]{36}' \
-    | awk '{print $2}' \
-    | sort -u
+    | awk '{print $2}'
+}
+
+live_session_ids() {
+  {
+    if [ -n "${CANOPY_LIVE_TURNS_SESSION_IDS+x}" ] || [ -n "${CANOPY_LIVE_TURNS_PROCS+x}" ]; then
+      printf '%s\n' ${CANOPY_LIVE_TURNS_SESSION_IDS:-}
+      printf '%s\n' "${CANOPY_LIVE_TURNS_PROCS:-}" | cwd_session_ids
+    else
+      argv_session_ids
+      proc_cwd_rows | cwd_session_ids
+    fi
+  } | sed '/^$/d' | sort -u
 }
 
 transcript_for() {
