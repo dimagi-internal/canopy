@@ -162,3 +162,121 @@ def test_bearer_token_from_env(monkeypatch):
     monkeypatch.setenv("SITE_TOKEN", "abc")
     assert rv.bearer_token({"type": "bearer", "token_env": "SITE_TOKEN"}) == "abc"
     os.environ.pop("SITE_TOKEN")
+
+
+# ------------------------------------------------- review-only, end to end through the loop
+def _review_only_replay(tmp_path, monkeypatch, *, review_only=True, product=None):
+    """The noora replay (tests/ddd/fixtures/ddd1_replay) driven through assemble ->
+    compute_auto_iterate, with ``loop.review_only`` set the way a caller sets it."""
+    import shutil
+    from pathlib import Path
+
+    import yaml
+
+    from scripts.ddd.runstate import new_run, run_dir_for
+
+    monkeypatch.setenv("CANOPY_DDD_RUNS_DIR", str(tmp_path / "runs"))
+    ddd = tmp_path / "ddd"
+    ddd.mkdir()
+    cfg = {"loop": {"mode": "backlog", "review_only": review_only}}
+    if product:
+        cfg["product"] = product
+    (ddd / "config.yaml").write_text(yaml.safe_dump(cfg))
+    rid = new_run("replay", ddd_dir=ddd)
+    run = run_dir_for(rid, ddd_dir=ddd)
+    for p in (Path(__file__).parent / "fixtures" / "ddd1_replay" / "noora").iterdir():
+        shutil.copy(p, run / p.name)
+    (run / "gap_findings.json").write_text(json.dumps({"findings": gap_walk.gap_findings(GAPS)}))
+    return rid, run, ddd
+
+
+def test_review_only_run_ends_out_of_scope_with_its_findings_as_the_report(tmp_path, monkeypatch):
+    from scripts.ddd.runstate import load
+
+    rid, run, ddd = _review_only_replay(tmp_path, monkeypatch)
+    out = assemble.assemble(rid, ddd_dir=ddd)
+    assert out["auto_iterate_next_action"] == "stop_out_of_scope", out["auto_iterate_reason"]
+    assert out["terminal_status"] == "blocked_out_of_scope"
+    reason = out["auto_iterate_reason"]
+    assert reason.startswith("Review-only run") and "gap_walk 2" in reason
+    assert "Priya sees who to contact today" in reason or "rank on load" in reason
+    st = load(rid, ddd_dir=ddd)
+    # Nothing is batched: every finding is out of the edit scope, via review_only.
+    live = [f for f in st.findings if f.get("route") != "DEFER"]
+    assert live and all(f["edit_scope"] == "out" for f in live)
+    assert {f.get("edit_scope_via") for f in live} == {"review_only"}
+    assert st.predictions_required is False and st.batch_plan is None
+    assert out["blocked_report"] and (run / "blocked_report.json").exists()
+
+
+def test_without_review_only_the_same_replay_keeps_fixing(tmp_path, monkeypatch):
+    rid, _run, ddd = _review_only_replay(tmp_path, monkeypatch, review_only=False)
+    out = assemble.assemble(rid, ddd_dir=ddd)
+    assert out["auto_iterate_next_action"] != "stop_out_of_scope"
+
+
+def test_review_only_that_passes_every_judge_is_done():
+    from scripts.ddd.run_pipeline import compute_auto_iterate
+    from scripts.ddd.schemas.models import RunState, Verdict
+
+    def v(kind):
+        return Verdict(schema_version=1, kind=kind, gate="gating", rubric_name="r", ran_at="t",
+                       dimensions={}, overall_score=4.5, overall_rule="lowest", verdict="pass")
+
+    st = RunState(run_id="r-001", narrative_slug="r")
+    action, reason = compute_auto_iterate(
+        st, v("concept"), v("user_artifact"), [], converged=True, unattended=True,
+        loop_config=loop_config.LoopConfig(objective="demo", review_only=True),
+    )
+    assert action == "stop_done" and "Review-only" in reason
+
+
+def test_review_only_puts_every_finding_out_of_scope():
+    from scripts.ddd import floor
+
+    f = {"scene": 1, "dimension": "clarity", "route": "PRODUCT", "fix_kind": "mechanical", "detail": "x"}
+    assert floor.scope_detail(f)["edit_scope"] == floor.IN
+    d = floor.scope_detail(f, review_only=True)
+    assert d["edit_scope"] == floor.OUT and d["via"] == "review_only"
+
+
+# ------------------------------------------------ the first-use lens on product.entry_urls
+ENTRY = {"entry_urls": ["https://c.test/w/dimagi/apps/sales"]}
+
+
+def test_entry_urls_without_a_first_use_walk_warn_at_assemble(tmp_path, monkeypatch):
+    rid, _run, ddd = _review_only_replay(tmp_path, monkeypatch, review_only=False, product=ENTRY)
+    out = assemble.assemble(rid, ddd_dir=ddd)
+    assert out["first_use_lens"]["status"] == "missing"
+    assert out["auto_iterate_reason"].startswith("FIRST-USE LENS MISSING")
+
+
+def test_a_first_use_walk_from_this_pass_is_quiet(tmp_path, monkeypatch):
+    rid, run, ddd = _review_only_replay(tmp_path, monkeypatch, review_only=False, product=ENTRY)
+    (run / "first_use_findings.json").write_text(json.dumps({"findings": []}))
+    out = assemble.assemble(rid, ddd_dir=ddd)
+    assert out["first_use_lens"]["status"] == "ok"
+    assert "FIRST-USE" not in out["auto_iterate_reason"]
+
+
+def test_a_first_use_walk_older_than_the_pass_is_stale(tmp_path, monkeypatch):
+    from scripts.ddd.runstate import load, save
+
+    rid, run, ddd = _review_only_replay(tmp_path, monkeypatch, review_only=False, product=ENTRY)
+    p = run / "first_use_findings.json"
+    p.write_text(json.dumps({"findings": []}))
+    old = time.time() - 3600
+    os.utime(p, (old, old))
+    st = load(rid, ddd_dir=ddd)
+    st.pass_timings = [{"iteration": 0, "assembled_at": "2000-01-01T00:00:00+00:00"},
+                       {"iteration": 0, "assembled_at": time.strftime("%Y-%m-%dT%H:%M:%S+00:00",
+                                                                      time.gmtime(old + 60))}]
+    save(st, ddd_dir=ddd)
+    out = assemble.assemble(rid, ddd_dir=ddd)
+    assert out["first_use_lens"]["status"] == "stale", out["first_use_lens"]
+
+
+def test_no_entry_urls_no_first_use_check(tmp_path, monkeypatch):
+    rid, _run, ddd = _review_only_replay(tmp_path, monkeypatch, review_only=False)
+    out = assemble.assemble(rid, ddd_dir=ddd)
+    assert out["first_use_lens"] is None

@@ -90,6 +90,8 @@ DDD_REPO="$(bash "$_CANOPY_PLUGIN/scripts/canopy-runtime.sh")" || { echo "ERROR:
 # pass the file arg as an absolute path (resolved before the cd):
 SPEC_ABS="$(realpath <spec_path>)"
 (cd "$DDD_REPO" && uv run python -m scripts.ddd.spec_qa "$SPEC_ABS")
+# inside a run, add --run-id <run_id>: the spec is then held to the run's
+# state.objective (else loop.objective; `auto` counts as `demo`)
 ```
 
 The module exits 0 on pass, 1 on fail, 2 on usage error.  Capture stdout/stderr

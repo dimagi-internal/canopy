@@ -74,8 +74,11 @@ _CANOPY_PLUGIN="$(python3 -c "import json,os; d=json.load(open(os.path.expanduse
 DDD_REPO="$(bash "$_CANOPY_PLUGIN/scripts/canopy-runtime.sh")" || { echo "ERROR: canopy runtime not found — run /canopy:update"; exit 1; }
 # pass the file arg as an absolute path (resolved before the cd):
 UNIFIED_SPEC_ABS="$(realpath <unified_spec>)"
-(cd "$DDD_REPO" && uv run python -m scripts.ddd.spec_qa "$UNIFIED_SPEC_ABS")
+(cd "$DDD_REPO" && DDD_DIR="$DDD_DIR" uv run python -m scripts.ddd.spec_qa "$UNIFIED_SPEC_ABS" --run-id "<run_id>")
 ```
+
+`--run-id` holds the spec to the run's objective (`state.objective`, else
+`loop.objective`; `auto` counts as `demo`, so the overview scene is required).
 
 If the exit code is non-zero (verdict: fail), stop immediately and tell the user:
 

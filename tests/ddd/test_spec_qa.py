@@ -988,6 +988,43 @@ def test_product_run_does_not_require_an_overview_scene():
     assert result.verdict == "pass", result.blocking_reason
 
 
+def _ddd_dir(tmp_path, monkeypatch, objective: str):
+    ddd = tmp_path / "ddd"
+    ddd.mkdir()
+    (ddd / "config.yaml").write_text(yaml.safe_dump({"loop": {"objective": objective}}))
+    monkeypatch.setenv("DDD_DIR", str(ddd))
+    monkeypatch.setenv("CANOPY_DDD_RUNS_DIR", str(tmp_path / "runs"))
+    return ddd
+
+
+def test_auto_objective_counts_as_demo(tmp_path, monkeypatch):
+    """`auto` resolves only at the first assemble, after spec QA: an auto run that
+    becomes a demo must not have skipped the overview requirement."""
+    from scripts.ddd.spec_qa import resolve_objective, spec_qa
+
+    _ddd_dir(tmp_path, monkeypatch, "auto")
+    assert resolve_objective() == "demo" and resolve_objective("auto") == "demo"
+    result = spec_qa(_demo_spec_4_scenes(with_overview=False))
+    assert result.verdict == "fail" and "overview" in result.blocking_reason
+
+
+def test_cli_reads_the_runs_resolved_objective(tmp_path, monkeypatch, capsys):
+    from scripts.ddd import spec_qa as mod
+    from scripts.ddd.runstate import load, new_run, save
+
+    ddd = _ddd_dir(tmp_path, monkeypatch, "auto")
+    spec = _write_yaml(tmp_path, "spec.yaml", _demo_spec_4_scenes(with_overview=False))
+    rid = new_run("demo", ddd_dir=ddd)
+    # Unresolved yet (no assemble): auto -> demo, the overview is required.
+    assert mod._main([str(spec), "--run-id", rid]) == 1
+    st = load(rid, ddd_dir=ddd)
+    st.objective = "product"
+    save(st, ddd_dir=ddd)
+    # Resolved to product by assemble: the run's objective wins over the config.
+    assert mod._main([str(spec), "--run-id", rid]) == 0
+    assert mod._main([str(spec)]) == 1
+
+
 def test_full_demo_scene_without_narrative_fails():
     from scripts.ddd.spec_qa import spec_qa
     result = spec_qa(_demo_spec_4_scenes(all_narratives=False))

@@ -391,8 +391,13 @@ def scope_detail(
     declined: list[dict] | None = None,
     sticky: dict[str, dict] | None = None,
     writable_scopes: tuple[str, ...] | list[str] = (),
+    review_only: bool = False,
 ) -> dict:
     """``{edit_scope, reason, via, surface, owner, issue}`` — can THIS loop make the fix?
+
+    ``review_only`` (``loop.review_only``): the run may not change the product at
+    all, so every finding is OUT (``via: review_only``) — reported, never batched.
+    It is not sticky: the same finding is IN again on a run that may edit.
 
     OUT when the finding is ``route: DEFER``; carries ``edit_scope: out`` or a
     ``fix_scope`` of data / registry / external / upstream / seed; tags its fix
@@ -440,6 +445,8 @@ def scope_detail(
             f.get("owner"),
             f.get("issue"),
         )
+    if review_only:
+        return out("review-only run: the loop reports findings, it may not change the product", "review_only")
     # A configured surface first: it is the one mechanism that also says WHO
     # owns the fix, so it should name the reason even when a tag would also match.
     named = {_surface_fields(x)[0] for x in surfaces or ()}
@@ -493,6 +500,7 @@ def edit_scope(
     surfaces: tuple | list = (),
     sticky: dict[str, dict] | None = None,
     writable_scopes: tuple[str, ...] | list[str] = (),
+    review_only: bool = False,
 ) -> tuple[str, str]:
     """``(IN | OUT, reason)`` — :func:`scope_detail` without the provenance."""
     d = scope_detail(
@@ -503,6 +511,7 @@ def edit_scope(
         declined=declined,
         sticky=sticky,
         writable_scopes=writable_scopes,
+        review_only=review_only,
     )
     return d["edit_scope"], d["reason"]
 
@@ -518,6 +527,7 @@ def classify_floor(
     surfaces: tuple | list = (),
     sticky: dict[str, dict] | None = None,
     writable_scopes: tuple[str, ...] | list[str] = (),
+    review_only: bool = False,
 ) -> dict:
     """``{findings: [...], in_scope, out_of_scope, all_out}`` for the floor cell(s).
 
@@ -534,6 +544,7 @@ def classify_floor(
             declined=declined,
             sticky=sticky,
             writable_scopes=writable_scopes,
+            review_only=review_only,
         )
         rows.append({**f, "edit_scope": d["edit_scope"], "edit_scope_reason": d["reason"]})
     out_rows = [r for r in rows if r["edit_scope"] == OUT]

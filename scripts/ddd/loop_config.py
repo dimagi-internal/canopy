@@ -48,7 +48,8 @@ module reads the two blocks the v1/backlog loop adds::
                               # out by default; list the ones this loop CAN write
                               # (live data behind an API, not another team's code)
       product_repo: dimagi/connect-labs  # product-clarity findings -> doc/UI-copy
-                              # issue here (default: the target repo's origin)
+                              # issue here, and the run's project tag (default: the
+                              # target repo's origin / checkout; set, it WINS over both)
       max_new_issues: 3       # new issues one run may open across all owners
       recurring_after: 2      # a cell with an open finding this many passes running is
                               # stamped `recurring` and briefed first

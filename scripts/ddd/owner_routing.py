@@ -32,7 +32,8 @@ done, where) and nothing is sent. Every failure is recorded, never raised.
 
 Idempotent per run: a finding already commented/opened for THIS run (the prior
 routing record on ``state.run_summary``) is not filed again when the summary is
-rebuilt.
+rebuilt. Across runs each run files its own: the board task's idempotency key carries
+the run id (:func:`task_key`), as the GitHub digest gets one comment per run.
 
 The finding marker's key is ``<narrative>/<finding_id>``: DDD-1's finding ids
 (``s1.visual_polish.1``) are stable across re-wordings within a narrative's
@@ -166,7 +167,12 @@ def issue_ref(row: dict, repo: str | None) -> tuple[str, str] | None:
 
 
 def product_repo(cfg: Any, repo_root: str | Path | None, *, _git=None) -> str | None:
-    """``loop.product_repo``, else the target repo's GitHub ``origin``."""
+    """``loop.product_repo``, else the target repo's GitHub ``origin``.
+
+    An explicit ``loop.product_repo`` wins over the checkout: it states where the
+    product lives, the checkout only implies it. :func:`scripts.ddd.run_store.repo_slug`
+    (the run's project tag) uses the same order, so a run's findings and its project
+    name the same repo."""
     loop = getattr(cfg, "loop", cfg)
     configured = str(getattr(loop, "product_repo", None) or "").strip()
     if configured and _REPO.match(configured):
@@ -322,13 +328,38 @@ def _digest_body(summary: dict, rows: list[dict], link: str, key: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def task_key(key: str, run_id: str | None) -> str:
+    """The board task's key: the finding marker key, qualified by the RUN.
+
+    canopy-web replays a create whose ``idempotency_key`` it has seen: it returns the
+    existing task and files nothing. The marker key alone (``<narrative>/unowned``)
+    never changes across a narrative's runs, so every run after the first had its
+    digest silently dropped while the result said ``opened``. One task per run, like
+    the GitHub path's one comment per run on the digest issue."""
+    return f"{key}@{run_id}" if run_id else key
+
+
+def _idempotency_key(agent: str, key: str) -> str:
+    """``<agent>:<key>`` within canopy-web's 128-char limit, without truncating away
+    the run id that makes it unique (a long key keeps its head and a digest of the whole)."""
+    raw = f"{agent}:{key}"
+    if len(raw) <= 128:
+        return raw
+    import hashlib
+
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+    return f"{raw[:103]}~{digest}"
+
+
 def post_task(agent: str, project: str, title: str, notes: str, key: str) -> str:
-    """A board task on the run's agent project (canopy-web); returns its reference."""
+    """A board task on the run's agent project (canopy-web); returns its reference.
+
+    ``key`` must be run-scoped (:func:`task_key`)."""
     from scripts.ddd import run_store
 
     status, body = run_store._call("POST", f"/api/agents/{agent}/tasks/", [
         {"title": title[:300], "notes": notes, "project": project, "status": "todo",
-         "idempotency_key": f"{agent}:{key}"[:128]},
+         "idempotency_key": _idempotency_key(agent, key)},
     ])
     if status >= 300:
         raise RuntimeError(f"task create returned HTTP {status}: {str(body)[:200]}")
@@ -389,7 +420,9 @@ def route(
                 results.append({**base, "status": "intended", "action": "task", "why": task_why})
                 continue
             try:
-                ref = (task_client or post_task)(it["agent"], it["project"], title, body, it["key"])
+                ref = (task_client or post_task)(
+                    it["agent"], it["project"], title, body, task_key(it["key"], summary.get("run_id"))
+                )
                 results.append({**base, "status": "opened", "url": ref})
             except Exception as exc:  # noqa: BLE001
                 results.append({**base, "status": "error", "why": " ".join(str(exc).split())[:300]})

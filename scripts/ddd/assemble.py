@@ -185,6 +185,39 @@ def _judge_timeouts(state: Any, run_dir: Path) -> list[dict]:
     return out
 
 
+FIRST_USE_FILE = "first_use_findings.json"
+
+
+def _first_use_lens(state: Any, run_dir: Path, cfg: Any, *, judge_full: bool) -> dict | None:
+    """Did the first-use lens run THIS pass? ``None`` when it does not apply.
+
+    ``product.entry_urls`` names the pages people open cold, and the first-use review
+    must walk them every full pass (skills/first-use-review ->
+    ``first_use_findings.json``). Nothing else checks that it did: a skipped walk
+    just means no ``first_use`` findings, which reads exactly like a clean first use.
+    So on a full pass with entry URLs configured, the file must exist and be newer
+    than the previous assemble (the start of this pass). Warns, never blocks: the
+    warning leads the reason the orchestrator acts on.
+    """
+    urls = tuple(getattr(getattr(cfg, "product", None), "entry_urls", ()) or ())
+    if not urls or not judge_full:
+        return None
+    p = run_dir / FIRST_USE_FILE
+    if not p.exists():
+        return {"status": "missing", "entry_urls": list(urls),
+                "why": f"{FIRST_USE_FILE} is missing — the first-use review of {len(urls)} entry URL(s) did not run"}
+    from scripts.ddd import watchdog
+
+    since = None
+    if state.pass_timings:
+        since = watchdog._parse_iso((state.pass_timings[-1] or {}).get("assembled_at"))
+    if since is not None and p.stat().st_mtime < since:
+        return {"status": "stale", "entry_urls": list(urls),
+                "why": f"{FIRST_USE_FILE} predates this pass (written before the last assemble) — "
+                       "the first-use review was not re-run on this full pass"}
+    return {"status": "ok", "entry_urls": list(urls), "why": "first-use review ran this pass"}
+
+
 def assemble(run_id: str, *, spec: str | None = None, ddd_dir: Path | None = None) -> dict[str, Any]:
     from scripts.ddd import judge_scope, loop_config, progress
     from scripts.ddd.run_pipeline import (
@@ -309,6 +342,16 @@ def assemble(run_id: str, *, spec: str | None = None, ddd_dir: Path | None = Non
             "decide. "
             + reason
         )
+    # Before pass_timing.record: "this pass" starts at the PREVIOUS assemble.
+    first_use = _first_use_lens(state, run_dir, cfg, judge_full=judge_full)
+    if first_use and first_use["status"] != "ok":
+        print(f"assemble: WARNING first-use lens {first_use['status']}: {first_use['why']}", file=sys.stderr)
+        reason = (
+            f"FIRST-USE LENS {first_use['status'].upper()}: {first_use['why']}; product.entry_urls "
+            f"{first_use['entry_urls']} must be walked every full pass (skills/first-use-review, "
+            "then `python -m scripts.first_use.walk --ddd-findings`) and assemble re-run. "
+            + reason
+        )
     from scripts.ddd import pass_timing
 
     timing = pass_timing.record(state, scope=scope, run_dir=run_dir)
@@ -421,6 +464,7 @@ def assemble(run_id: str, *, spec: str | None = None, ddd_dir: Path | None = Non
         } if state.cell_floor else None,
         "predictions_required": state.predictions_required,
         "judge_timeouts": [t for t in state.judge_timeouts or [] if t.get("iteration") == state.iteration],
+        "first_use_lens": first_use,
         "blocked_report": blocked,
         "narrative_guard": state.narrative_guard,
         "target_rubric": state.target,
@@ -509,6 +553,9 @@ def _main(argv: list[str] | None = None) -> int:
         )
     for t in out.get("judge_timeouts") or []:
         print(f"  JUDGE TIMEOUT: {t['judge']} — {t['reason']} (cells carried from the last pass)")
+    fu = out.get("first_use_lens") or {}
+    if fu.get("status") in ("missing", "stale"):
+        print(f"  FIRST-USE:    {fu['status'].upper()} — {fu['why']}")
     if out.get("predictions_required"):
         print("  Next batch:   declare predictions first — python -m scripts.ddd.predict declare "
               f"{out['run_id']} --batch <items.json>")

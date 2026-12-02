@@ -129,9 +129,23 @@ def test_spec_qa_has_main_cli() -> None:
     assert '__name__ == "__main__"' in content or "__name__ == '__main__'" in content
 
 
-def test_spec_qa_cli_exit_codes() -> None:
-    """spec_qa.py must document exit codes 0/1/2."""
-    content = (SCRIPTS_DDD / "spec_qa.py").read_text()
-    assert "sys.exit(0)" in content
-    assert "sys.exit(1)" in content
-    assert "sys.exit(2)" in content
+def test_spec_qa_cli_exit_codes(tmp_path) -> None:
+    """spec_qa's CLI exits 0 on pass, 1 on fail, 2 on a usage error."""
+    import pytest
+
+    from scripts.ddd.spec_qa import _main
+
+    assert _main([str(tmp_path / "missing.yaml"), "--objective", "product"]) == 1
+    with pytest.raises(SystemExit) as exc:
+        _main([])
+    assert exc.value.code == 2
+    good = tmp_path / "spec.yaml"
+    good.write_text(
+        "name: Demo\nnarrative: n\nbase_url: http://localhost:8000\n"
+        "personas: {alice: {name: Alice, role: PM, color: '#3B82F6', intro: Alice.}}\n"
+        "scenes:\n- id: s1\n  persona: alice\n  title: Submits\n  show: click Submit\n"
+        "  concept_claim: Users can submit a form and see confirmation within 2 seconds\n"
+        "  narrative: Alice submits.\n  provenance: S1\n  design_intent: immediate feedback\n"
+        "  features: [{id: F1, description: Submit posts, verify: 'pytest: POST /form returns 200'}]\n"
+    )
+    assert _main([str(good), "--objective", "product"]) == 0
