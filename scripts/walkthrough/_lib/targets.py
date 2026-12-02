@@ -48,9 +48,13 @@ existing spec records the same.
 from __future__ import annotations
 
 import time
+import weakref
 from typing import Any, NamedTuple
 
 from playwright.sync_api import Locator, Page
+
+# A target can live in any content frame (never the chat widget): the shared rule.
+from .auth_scope import WIDGET_FRAME_MARKERS, content_frames  # noqa: F401 — re-exported
 
 # Recognised target prefixes. Order matters for documentation — at parse time
 # we look for an exact prefix match.
@@ -231,7 +235,9 @@ def _resolve_via_text(page: Page, value: str, *, timeout_ms: int) -> Locator | N
     # wait burned its whole half-budget (~3 s at the default) before the
     # substring fallback ran — 3.83 s per hover vs 0.83 s with ``text:``, which
     # pushed every later beat of a ``style: recorded`` cut off its spoken word.
-    text_budget = max(500, timeout_ms // 2)
+    # Never more than the whole budget: a short per-scope budget (FRAME_ROUND_MS)
+    # must cost what it says.
+    text_budget = min(timeout_ms, max(500, timeout_ms // 2))
     substring = page.get_by_text(value)
     exact = page.get_by_text(value, exact=True)
     substring_ok = True
@@ -247,10 +253,19 @@ def _resolve_via_text(page: Page, value: str, *, timeout_ms: int) -> Locator | N
 
     # Role + accessible-name fallback. Each probe is short (we've already
     # spent half the budget); we're covering the icon-only / aria-labeled
-    # case, not doing the primary lookup.
-    probe_budget = max(150, (timeout_ms - text_budget) // len(_ACTIONABLE_ROLES))
+    # case, not doing the primary lookup. When what is left cannot give every
+    # role a real wait, the probes are non-blocking: the text wait above already
+    # gave the page its time, and twelve 150 ms floors on a 400 ms budget turned
+    # every miss into a 2.3 s one.
+    probe_budget = (timeout_ms - text_budget) // len(_ACTIONABLE_ROLES)
     for role in _ACTIONABLE_ROLES:
-        loc = page.get_by_role(role, name=value, exact=True).first  # type: ignore[arg-type]
+        named = page.get_by_role(role, name=value, exact=True)  # type: ignore[arg-type]
+        if probe_budget < _MIN_PROBE_MS:
+            now = _visible_now(named)
+            if now is not None:
+                return now
+            continue
+        loc = named.first
         try:
             loc.wait_for(state="visible", timeout=probe_budget)
             return loc
@@ -259,23 +274,40 @@ def _resolve_via_text(page: Page, value: str, *, timeout_ms: int) -> Locator | N
     return None
 
 
-#: canopy-web's chat widget mounts on every page as an iframe: never a target.
-WIDGET_FRAME_MARKERS = ("/embed/chat",)
 #: Per-scope budget for one polling round when a page has content frames.
 FRAME_ROUND_MS = 400
+#: Below this per-role wait, the role fallback probes without waiting.
+_MIN_PROBE_MS = 150
+
+#: Per page, the URL of the scope a target was last found in ("" = the top document).
+#: Searched first next time: a workspace-app recording acts inside its bundle's frame
+#: scene after scene, and paying the shell's miss first on every action adds up.
+_LAST_SCOPE: "weakref.WeakKeyDictionary[Any, str]" = weakref.WeakKeyDictionary()
 
 
-def content_frames(page: Any) -> list[Any]:
-    """The page's child frames a target can live in: not the top document, not blank,
-    not the chat widget. A workspace-app page is a shell around one of these."""
-    main = getattr(page, "main_frame", None)
-    out = []
-    for fr in list(getattr(page, "frames", None) or []):
-        url = getattr(fr, "url", "") or ""
-        if fr is main or not url or url == "about:blank" or any(m in url for m in WIDGET_FRAME_MARKERS):
-            continue
-        out.append(fr)
-    return out
+def _scope_url(page: Any, scope: Any) -> str:
+    return "" if scope is page else (getattr(scope, "url", "") or "")
+
+
+def _ordered_scopes(page: Any, frames: list[Any]) -> list[Any]:
+    """The top document then each content frame, with the scope that matched last first."""
+    scopes = [page, *frames]
+    try:
+        last = _LAST_SCOPE.get(page)
+    except TypeError:  # an unhashable / un-weakref-able stand-in: no memory
+        return scopes
+    if last:
+        hit = [s for s in scopes if _scope_url(page, s) == last]
+        if hit:
+            return [hit[0], *(s for s in scopes if s is not hit[0])]
+    return scopes
+
+
+def _remember(page: Any, scope: Any) -> None:
+    try:
+        _LAST_SCOPE[page] = _scope_url(page, scope)
+    except TypeError:
+        pass
 
 
 def resolve_target(page: Page, target: str, *, timeout_ms: int = 6000) -> ResolvedTarget | None:
@@ -283,10 +315,12 @@ def resolve_target(page: Page, target: str, *, timeout_ms: int = 6000) -> Resolv
 
     A page with no content frames resolves exactly as :func:`_resolve_in` does on
     the page. A page that has some (a canopy workspace-app page renders its bundle
-    in an iframe) is searched in rounds, top document first and then each frame,
-    each with a short budget, until ``timeout_ms`` runs out, so a target inside the
-    frame is found without first spending the whole budget on the shell. The
-    locator's box is relative to the main viewport, so the cursor lands right.
+    in an iframe) is searched in rounds: the scope the last target was found in
+    first (else the top document), then the rest, each with at most
+    ``FRAME_ROUND_MS`` and never more than what is left of ``timeout_ms``. The
+    deadline is checked before every scope, so a miss costs ``timeout_ms``, not a
+    whole round past it. The locator's box is relative to the main viewport, so
+    the cursor lands right.
     """
     if not target:
         return None
@@ -295,12 +329,14 @@ def resolve_target(page: Page, target: str, *, timeout_ms: int = 6000) -> Resolv
         return _resolve_in(page, target, timeout_ms=timeout_ms)
     deadline = time.monotonic() + timeout_ms / 1000.0
     while True:
-        for scope in (page, *content_frames(page)):
-            found = _resolve_in(scope, target, timeout_ms=FRAME_ROUND_MS)
+        for scope in _ordered_scopes(page, content_frames(page)):
+            left_ms = int((deadline - time.monotonic()) * 1000)
+            if left_ms <= 0:
+                return None
+            found = _resolve_in(scope, target, timeout_ms=min(FRAME_ROUND_MS, left_ms))
             if found is not None:
+                _remember(page, scope)
                 return found
-        if time.monotonic() >= deadline:
-            return None
 
 
 def _resolve_in(page: Page, target: str, *, timeout_ms: int = 6000) -> ResolvedTarget | None:
@@ -353,7 +389,7 @@ def _resolve_in(page: Page, target: str, *, timeout_ms: int = 6000) -> ResolvedT
                 return ResolvedTarget(locator=loc, box=box, kind="css")
         except Exception:
             pass  # selector parse error or no match — text below
-        text_budget = max(500, timeout_ms // 2)
+        text_budget = timeout_ms - timeout_ms // 2  # the half the selector did not use
     else:
         text_budget = timeout_ms
 

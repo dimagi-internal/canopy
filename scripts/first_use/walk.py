@@ -87,21 +87,15 @@ def caller_token(slug: str) -> str:
         raise IdentityError(str(e)) from None
 
 
-# Requests a signed-in browser would send its credential with: the page's own origin,
-# minus static files and sandboxed documents. Keeps a bearer off third-party hosts
-# (fonts, CDNs) — the reason a token never goes in ``extra_http_headers``.
-NO_AUTH_PATHS = ("/assets/", "/dynamic-views/", "/mcp-apps/", "/app-bundles/")
-NO_AUTH_SUFFIXES = (".js", ".mjs", ".css", ".woff", ".woff2", ".png", ".svg", ".jpg", ".webp", ".ico", ".map")
-# canopy-web's chat widget mounts on every page as an iframe; it is chrome, not the page.
-WIDGET_FRAME_MARKERS = ("/embed/chat",)
+# Which requests carry the bearer and which frames are content: one shared rule,
+# scripts/walkthrough/_lib/auth_scope.py. Imported where used: the first-use gate hook
+# execs this file by path, outside the runtime, for check_findings alone.
 
 
 def wants_auth(target: str, request_url: str) -> bool:
-    t, r = urlparse(target), urlparse(request_url)
-    if (r.scheme, r.netloc) != (t.scheme, t.netloc):
-        return False
-    path = r.path.lower()
-    return not (path.startswith(NO_AUTH_PATHS) or path.endswith(NO_AUTH_SUFFIXES))
+    from scripts.walkthrough._lib import auth_scope  # noqa: PLC0415
+
+    return auth_scope.wants_auth(target, request_url)
 
 
 # --------------------------------------------------------------------- classifier
@@ -283,13 +277,11 @@ async def read_frames(page) -> dict:
     folded in (a workspace-app page is a shell around its bundle's iframe). Title, URL and
     H1 stay the top document's unless it has no H1 and a frame does. The chat widget's
     frame and frames that fail to evaluate (cross-origin, detached) are skipped."""
+    from scripts.walkthrough._lib.auth_scope import content_frames  # noqa: PLC0415
+
     info = await page.evaluate(_PAGE_JS)
     info["frames"] = 0
-    for fr in page.frames:
-        if fr == page.main_frame or not fr.url or fr.url == "about:blank":
-            continue
-        if any(m in fr.url for m in WIDGET_FRAME_MARKERS):
-            continue
+    for fr in content_frames(page):
         try:
             sub = await fr.evaluate(_PAGE_JS)
         except Exception:
@@ -342,12 +334,10 @@ async def capture_frames(page, shot_path, count: dict, max_shots: int) -> list[d
     so its text was read but never seen). Each frame is shot as its own element, after the
     top document's shots. The chat widget, blank frames and frames that cannot be evaluated
     or shot (cross-origin, detached) are skipped and say so; none of them fails the walk."""
+    from scripts.walkthrough._lib.auth_scope import content_frames  # noqa: PLC0415
+
     frames: list[dict] = []
-    for fr in page.frames:
-        if fr == page.main_frame or not fr.url or fr.url == "about:blank":
-            continue
-        if any(m in fr.url for m in WIDGET_FRAME_MARKERS):
-            continue
+    for fr in content_frames(page):
         rec: dict = {"url": fr.url, "first_shot": count["shots"] + 1}
         try:
             fsc = await fr.evaluate(_SCROLLERS_JS)
@@ -430,8 +420,12 @@ def install_chromium() -> bool:
     is per machine and is cleared or outdated whenever canopy updates Playwright, so a
     walk on a fresh or updated runner otherwise dies before its first page."""
     print("first-use-walk: Chromium is missing for this Playwright; installing it (one time)…", file=sys.stderr)
-    done = subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
-                          capture_output=True, text=True, timeout=600)
+    try:
+        done = subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
+                              capture_output=True, text=True, timeout=600)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        print(f"first-use-walk: install failed: {exc}", file=sys.stderr)
+        return False
     if done.returncode != 0:
         print(f"first-use-walk: install failed: {(done.stderr or done.stdout)[-400:]}", file=sys.stderr)
     return done.returncode == 0
