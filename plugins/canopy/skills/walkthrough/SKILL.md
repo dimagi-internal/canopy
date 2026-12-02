@@ -203,6 +203,14 @@ video_viewport_height: 720      # default: 720 — with --snapshots, the size is
 prewarm: true                   # default: false — visit every unique scene URL once
                                 # OFF camera before filming, so cold caches don't
                                 # freeze-frame on film (see "Recording time & dead space")
+capture:                        # optional
+  allow_blank_frames:           # content-frame URLs (glob or substring) never recorded as
+    - "*/app-bundles/*/empty-state.html"  # blank. A frame is blank when it is >= 200px both
+                                # ways, < 20 chars of text, no canvas/img/video/svg/embed
+                                # >= 48px, still so on a re-read 1.5s later; render_check
+                                # refuses to upload a render with one. Maps, charts, video
+                                # and image-only frames already pass; list only frames meant
+                                # to be empty of text AND media.
 
 # Review mode (optional, DDD-only) — autonomous (default) | human. Human mode
 # routes PRODUCT judge findings to the product_findings review gate instead of

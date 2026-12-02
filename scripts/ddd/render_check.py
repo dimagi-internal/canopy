@@ -22,6 +22,11 @@ Three checks, all required before any upload:
    workspace-app page whose iframe failed to load looks like a finished page
    with an empty panel; every lens passed it and every judge reported "blank
    panel" as a product defect. A blank frame is a capture failure, never a finding.
+   The recorder decides ``blank`` (``orchestrator.frame_texts``): a frame showing a
+   canvas, image, video, svg or embed (a map, a chart, a player) is not blank, a
+   frame is re-read once before it counts, and a frame whose URL the spec lists in
+   ``capture.allow_blank_frames`` records ``blank_allowed`` instead. This check
+   honours those marks.
 
     RENDER_START=$(date +%s)
     <render> ; RENDER_RC=$?
@@ -95,7 +100,7 @@ def check(
         except (ValueError, OSError):
             frames = []
         for fr in frames:
-            if isinstance(fr, dict) and fr.get("blank"):
+            if isinstance(fr, dict) and fr.get("blank") and not fr.get("blank_allowed") and not fr.get("media"):
                 problems.append(f"scene {n}: content frame {fr.get('url', '?')} rendered blank "
                                 f"({fr.get('width')}x{fr.get('height')}px, {fr.get('chars', 0)} chars)")
     if clip is not None:

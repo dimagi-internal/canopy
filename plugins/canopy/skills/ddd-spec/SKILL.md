@@ -612,6 +612,13 @@ narrative first (Step 3) so the two stay in lockstep.
   app has cold-start cost (first-hit page renders, remote image fetches), and
   express deliberate dwells as `hold` actions, not pacing-knob tweaks.
 
+  **A content frame meant to be empty.** `render_check` refuses a render whose
+  content iframe rendered blank: no text, no canvas / image / video / svg, still
+  so on a re-read. Maps, charts, players and image galleries pass on their own.
+  Only a frame that is meant to show nothing (an intentional empty state) needs
+  `capture: {allow_blank_frames: ["*/app-bundles/*/empty.html"]}` (globs or
+  substrings of the frame URL); the walkthrough SKILL spec reference has the rule.
+
   **Per-scene viewport override.** Most specs render at one viewport (the
   spec-level `video_viewport_width` / `video_viewport_height`, defaults
   1280×720). When one scene needs a wider canvas (a dense plan-review page

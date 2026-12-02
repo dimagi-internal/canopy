@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import fnmatch
 import json
 import time
 from pathlib import Path
@@ -370,29 +371,87 @@ def _looks_like_auth_url(url: str) -> bool:
 
 
 
-#: A visible frame at least this big with less text than BLANK_FRAME_CHARS rendered
-#: nothing a person could read: a failed load, a refused bridge, a spinner.
+#: A visible frame at least this big with less text than BLANK_FRAME_CHARS and no
+#: visual content rendered nothing a person could see: a failed load, a refused
+#: bridge, a spinner.
 BLANK_FRAME_MIN_PX = 200
 BLANK_FRAME_CHARS = 20
+#: A canvas, image, video, svg or embed at least this big on both sides is content: a
+#: map, a chart, a video player and an image gallery carry little or no text.
+BLANK_FRAME_MEDIA_MIN_PX = 48
+#: A frame that reads blank is read once more after this pause before it counts: a
+#: bundle still mounting is not a failed load.
+BLANK_FRAME_RECHECK_MS = 1500
+
+_FRAME_READ_JS = """() => {
+  const minPx = %d;
+  const text = (document.body && document.body.innerText) || '';
+  let media = 0;
+  for (const el of document.querySelectorAll('canvas, img, video, svg, picture, object, embed, iframe')) {
+    const r = el.getBoundingClientRect();
+    if (r.width >= minPx && r.height >= minPx) media += 1;
+  }
+  return { text, media };
+}""" % BLANK_FRAME_MEDIA_MIN_PX
 
 
-def frame_texts(page: Any) -> list[dict]:
+def blank_frame_allowed(url: str, allow: list[str] | tuple[str, ...] | None) -> bool:
+    """True when ``url`` matches an entry of the spec's ``capture.allow_blank_frames``:
+    a glob (``fnmatch``, when the entry holds ``*`` / ``?`` / ``[``) or a substring."""
+    for entry in allow or ():
+        if any(c in entry for c in "*?[") and fnmatch.fnmatchcase(url, entry):
+            return True
+        if entry and entry in url:
+            return True
+    return False
+
+
+def _read_frame(fr: Any) -> dict | None:
+    try:
+        got = fr.evaluate(_FRAME_READ_JS)
+        box = fr.frame_element().bounding_box() or {}
+    except Exception:  # noqa: BLE001 — capture is best-effort
+        return None
+    if isinstance(got, dict):
+        text, media = str(got.get("text") or ""), int(got.get("media") or 0)
+    else:  # a reader that returns bare text
+        text, media = str(got or ""), 0
+    w, h = int(box.get("width") or 0), int(box.get("height") or 0)
+    chars = len(text.strip())
+    return {"url": fr.url, "text": text, "chars": chars, "width": w, "height": h, "media": media,
+            "blank": w >= BLANK_FRAME_MIN_PX and h >= BLANK_FRAME_MIN_PX
+            and chars < BLANK_FRAME_CHARS and media == 0}
+
+
+def frame_texts(page: Any, *, allow_blank: list[str] | tuple[str, ...] | None = None,
+                recheck_ms: int = BLANK_FRAME_RECHECK_MS) -> list[dict]:
     """Text of every content frame on the page (not the top document, not the chat
-    widget), with its size and whether it rendered blank. Best-effort: a frame that
-    cannot be read (cross-origin, detached) is skipped."""
-    out: list[dict] = []
-    for fr in content_frames(page):
-        url = fr.url
-        try:
-            text = fr.evaluate("() => document.body && document.body.innerText || ''") or ""
-            box = fr.frame_element().bounding_box() or {}
-        except Exception:  # noqa: BLE001 — capture is best-effort
-            continue
-        w, h = int(box.get("width") or 0), int(box.get("height") or 0)
-        chars = len(text.strip())
-        out.append({"url": url, "text": text, "chars": chars, "width": w, "height": h,
-                    "blank": w >= BLANK_FRAME_MIN_PX and h >= BLANK_FRAME_MIN_PX and chars < BLANK_FRAME_CHARS})
-    return out
+    widget), with its size, its count of visible media, and whether it rendered blank.
+
+    A frame is blank only when it is big, nearly textless AND shows no canvas / image /
+    video / svg / embed, after one re-read ``recheck_ms`` later. A frame whose URL the
+    spec allows (``capture.allow_blank_frames``) is never blank; it records
+    ``blank_allowed: true``. Best-effort: a frame that cannot be read (cross-origin,
+    detached) is skipped."""
+    frames = content_frames(page)
+    reads = [(fr, _read_frame(fr)) for fr in frames]
+    reads = [(fr, r) for fr, r in reads if r is not None]
+    for _, r in reads:
+        if r["blank"] and blank_frame_allowed(r["url"], allow_blank):
+            r["blank"], r["blank_allowed"] = False, True
+    if any(r["blank"] for _, r in reads):
+        wait = getattr(page, "wait_for_timeout", None)
+        if callable(wait) and recheck_ms > 0:
+            try:
+                wait(recheck_ms)
+            except Exception:  # noqa: BLE001
+                pass
+        for i, (fr, r) in enumerate(reads):
+            if r["blank"]:
+                again = _read_frame(fr)
+                if again is not None:
+                    reads[i] = (fr, again)
+    return [r for _, r in reads]
 
 class Recorder:
     """Run a sequence of scenes against a Playwright Page.
@@ -417,8 +476,12 @@ class Recorder:
         identities: dict[str, list[dict]] | None = None,
         identity: str | None = None,
         hook_cwd: Path | str | None = None,
+        allow_blank_frames: list[str] | tuple[str, ...] | None = None,
     ) -> None:
         self.config = config or RecorderConfig()
+        # The spec's ``capture.allow_blank_frames``: content-frame URLs (glob or
+        # substring) a snapshot never records as blank.
+        self.allow_blank_frames: list[str] = list(allow_blank_frames or [])
         # Where a scene's ``before:`` hook runs — the same cwd as the spec's
         # ``setup.command`` (the git toplevel holding the spec). None = the
         # recorder's own cwd (ad-hoc/test callers).
@@ -752,7 +815,7 @@ class Recorder:
         except Exception as e:  # noqa: BLE001
             print(f"  ! snapshot page-text failed for scene {scene_index}: {e}")
             inner_text = ""
-        frames = frame_texts(page)
+        frames = frame_texts(page, allow_blank=self.allow_blank_frames)
         payload = {
             "scene_index": scene_index,
             "url": getattr(page, "url", "") or "",
@@ -760,7 +823,8 @@ class Recorder:
             # The page's own text plus every content frame's: a workspace-app page is a
             # shell around its bundle's iframe, and lenses reading only the shell saw nothing.
             "page_text": "\n".join([inner_text, *(f["text"] for f in frames if f["text"])]),
-            "frames": [{k: f[k] for k in ("url", "chars", "width", "height", "blank")} for f in frames],
+            "frames": [{k: f[k] for k in ("url", "chars", "width", "height", "media", "blank", "blank_allowed")
+                        if k in f} for f in frames],
             "render_id": self.render_id,
         }
         # Always write the text dump so downstream judges have at least one

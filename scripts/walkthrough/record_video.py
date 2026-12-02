@@ -249,6 +249,24 @@ def collect_prewarm_urls(scenes: list[dict]) -> list[str]:
     return out
 
 
+def allow_blank_frames(spec: dict) -> list[str]:
+    """The spec's ``capture.allow_blank_frames``: content-frame URL patterns (a glob, or
+    a substring) whose frames a snapshot never records as blank, for a frame that is
+    legitimately empty of text and media (an intentionally empty state, a canvas the
+    media check cannot see). Exits on a malformed value rather than ignoring it."""
+    capture = spec.get("capture")
+    if capture is None:
+        return []
+    if not isinstance(capture, dict):
+        sys.exit(f"ERROR: capture must be a mapping (got {type(capture).__name__})")
+    allow = capture.get("allow_blank_frames") or []
+    if isinstance(allow, str):
+        allow = [allow]
+    if not isinstance(allow, list) or not all(isinstance(a, str) and a.strip() for a in allow):
+        sys.exit("ERROR: capture.allow_blank_frames must be a list of URL patterns (strings)")
+    return [a.strip() for a in allow]
+
+
 def open_prewarm_context(
     browser: Any,
     *,
@@ -1301,6 +1319,7 @@ def main() -> None:
                 # swaps them before a scene's nav when its persona changes.
                 identities=identities,
                 hook_cwd=resolve_setup_cwd(Path(args.spec)),
+                allow_blank_frames=allow_blank_frames(spec),
             )
             recorder.recording_epoch = recording_started
             # Provenance: the data this film is made on is part of the run's
