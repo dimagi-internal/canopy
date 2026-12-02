@@ -197,3 +197,90 @@ def test_cli_posts_then_resolves_unattended(tmp_path, monkeypatch, capsys):
     assert gate._main(["post", "--run-id", "r1", "--gate", "concept_change", "--from-gaps", str(p)]) == 0
     out = json.loads(capsys.readouterr().out)
     assert out["review_id"] == "rev-1" and out["decision"] == "defer" and out["resolved_by"] == "unattended_default"
+
+
+# ------------------------------------------- canopy-web's decision-row rules
+# canopy-web skips (logs) a gate decision that is not a valid storyboard row, so the
+# person is never asked it. These pin gate.py's mirror of apps/storyboards/decisions.py
+# validate() + review_gate.gate_key(); keep them in step with canopy-web.
+def _row(**kw):
+    return {"id": "d1", "prompt": "Ship it?", "options": ["yes", "no"], "recommended": "yes", **kw}
+
+
+def test_an_option_of_eight_words_is_a_row_and_nine_is_not():
+    eight, nine = " ".join(["w"] * 8), " ".join(["w"] * 9)
+    assert gate.row_problems(_row(options=[eight, "no"], recommended=eight)) == []
+    assert any("longer than 8 words" in p for p in gate.row_problems(_row(options=[nine, "no"], recommended="no")))
+
+
+def test_words_are_counted_like_str_split():
+    # runs of whitespace are one gap; a hyphenated word is one word; edges are stripped
+    opt = "  one-two  three\tfour\nfive six seven eight  "
+    assert gate.row_problems(_row(options=[opt, "no"], recommended=opt.strip())) == []
+
+
+def test_an_option_over_300_characters_is_not_a_row():
+    long = "x" * 301
+    assert any("300 characters" in p for p in gate.row_problems(_row(options=[long, "no"], recommended="no")))
+
+
+def test_recommended_must_be_an_option_after_stripping():
+    assert gate.row_problems(_row(recommended="  yes ")) == []
+    assert any("not one of the options" in p for p in gate.row_problems(_row(recommended="Yes")))
+    assert any("not one of the options" in p for p in gate.row_problems(_row(recommended="")))
+    # no options: canopy-web does not check recommended at all
+    assert gate.row_problems(_row(options=[], recommended="anything")) == []
+
+
+def test_blank_options_are_dropped_before_the_rules_apply():
+    assert gate.row_problems(_row(options=["yes", "  ", "no"])) == []
+
+
+def test_the_row_key_is_canopy_web_gate_key():
+    assert gate.gate_row_key("Café Option!") == "gate-00000000-cafe-option"
+    assert gate.gate_row_key("s1.a") == "gate-00000000-s1a"
+    assert gate.gate_row_key("...") == "gate-00000000-decision"
+    assert gate.row_problems(_row(id="gap-s3-nurturing")) == []
+    # slugify keeps "__"; gate_key turns it into "--", which is not a valid key
+    assert any("valid row key" in p for p in gate.row_problems(_row(id="a__b")))
+
+
+def test_default_gap_and_finding_options_are_rows():
+    for options in gate.DEFAULT_OPTIONS.values():
+        assert gate.row_problems(_row(options=options, recommended=options[0])) == []
+
+
+def test_a_long_option_is_relabelled_and_its_text_moves_to_the_prompt():
+    long = "rebuild the coach ranking so it weighs workload across every team"
+    fitted, relabelled, would_drop = gate.fit_to_canopy_web(
+        [_row(options=["keep it", long], recommended=long)])
+    (d,) = fitted
+    assert d["options"] == ["Option A", "Option B"] and d["recommended"] == "Option B"
+    assert "Option B: " + long in d["prompt"] and d["prompt"].startswith("Ship it?")
+    assert relabelled == [{"id": "d1", "options": ["Option A", "Option B"]}] and would_drop == []
+    assert gate.row_problems(d) == []
+
+
+def test_a_recommendation_outside_the_options_would_be_dropped():
+    _, _, would_drop = gate.fit_to_canopy_web([_row(recommended="maybe")])
+    assert would_drop and would_drop[0]["id"] == "d1"
+
+
+def test_cli_dry_run_reports_what_canopy_web_would_drop(tmp_path, capsys):
+    p = tmp_path / "d.json"
+    p.write_text(json.dumps([_row(recommended="maybe"), _row(id="d2", options=["a", " ".join(["w"] * 12)], recommended="a")]))
+    assert gate._main(["post", "--run-id", "r1", "--gate", "concept_change", "--decisions", str(p), "--dry-run"]) == 0
+    out = json.loads(capsys.readouterr().out)
+    assert [r["id"] for r in out["would_drop"]] == ["d1"]
+    assert [r["id"] for r in out["relabelled"]] == ["d2"]
+
+
+def test_cli_refuses_to_post_a_decision_canopy_web_would_drop(tmp_path, monkeypatch, capsys):
+    from scripts.ddd import review
+
+    p = tmp_path / "d.json"
+    p.write_text(json.dumps([_row(recommended="maybe")]))
+    posted = []
+    monkeypatch.setattr(review, "post_review_request", lambda req: posted.append(req) or {"id": "x"})
+    assert gate._main(["post", "--run-id", "r1", "--gate", "concept_change", "--decisions", str(p)]) == 2
+    assert posted == [] and "would_drop" in capsys.readouterr().err
