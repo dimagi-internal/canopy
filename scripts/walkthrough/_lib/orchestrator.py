@@ -299,6 +299,7 @@ _VISUAL_CAPTURE_JS = r"""
 
 from urllib.parse import urlparse
 
+from .auth_scope import content_frames
 from .config import RecorderConfig, apply_scene_pace
 from .recorder import execute_action
 from .results import ActionResult, RunReport, SessionExpiredError
@@ -369,8 +370,6 @@ def _looks_like_auth_url(url: str) -> bool:
 
 
 
-#: canopy-web's chat widget mounts on every page as an iframe: chrome, not content.
-WIDGET_FRAME_MARKERS = ("/embed/chat",)
 #: A visible frame at least this big with less text than BLANK_FRAME_CHARS rendered
 #: nothing a person could read: a failed load, a refused bridge, a spinner.
 BLANK_FRAME_MIN_PX = 200
@@ -382,11 +381,8 @@ def frame_texts(page: Any) -> list[dict]:
     widget), with its size and whether it rendered blank. Best-effort: a frame that
     cannot be read (cross-origin, detached) is skipped."""
     out: list[dict] = []
-    main = getattr(page, "main_frame", None)
-    for fr in list(getattr(page, "frames", []) or []):
-        url = getattr(fr, "url", "") or ""
-        if fr is main or not url or url == "about:blank" or any(m in url for m in WIDGET_FRAME_MARKERS):
-            continue
+    for fr in content_frames(page):
+        url = fr.url
         try:
             text = fr.evaluate("() => document.body && document.body.innerText || ''") or ""
             box = fr.frame_element().bounding_box() or {}

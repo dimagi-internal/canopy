@@ -73,6 +73,7 @@ try:
 except ImportError:
     sys.exit("ERROR: pyyaml not installed. Run: pip install pyyaml")
 
+from scripts.walkthrough._lib.auth_scope import wants_auth
 from scripts.walkthrough._lib.capture_mode import snapshot_full_page
 from scripts.walkthrough._lib.urls import absolutize_url
 from scripts.walkthrough._lib.viewport_guard import check_viewport, record_viewport
@@ -133,12 +134,6 @@ def check_ffmpeg() -> str:
     return p
 
 
-#: Paths a signed-in browser would not send its credential with: static files and the
-#: sandboxed documents canopy-web serves without auth.
-_NO_AUTH_PATHS = ("/assets/", "/dynamic-views/", "/mcp-apps/", "/app-bundles/")
-_NO_AUTH_SUFFIXES = (".js", ".mjs", ".css", ".woff", ".woff2", ".png", ".svg", ".jpg", ".webp", ".ico", ".map")
-
-
 def bearer_token(auth: dict) -> str:
     """The token for ``auth.type: bearer``: ``auth.token_env`` names an env var, else the
     session's own canopy-web identity (``canopy_web.resolve_token``, agent-strict — an
@@ -161,14 +156,8 @@ def install_bearer(context: Any, base_url: str, token: str) -> None:
     """Send ``Authorization: Bearer`` only where a signed-in browser sends its cookie: the
     spec's own origin, minus static files and sandboxed documents. Never
     ``extra_http_headers``, which hands the token to every host a page loads."""
-    from urllib.parse import urlsplit
-
-    origin = urlsplit(base_url)[:2]
-
     def route(r):
-        req = urlsplit(r.request.url)
-        path = req.path.lower()
-        if req[:2] == origin and not (path.startswith(_NO_AUTH_PATHS) or path.endswith(_NO_AUTH_SUFFIXES)):
+        if wants_auth(base_url, r.request.url):
             r.continue_(headers={**r.request.headers, "authorization": f"Bearer {token}"})
         else:
             r.continue_()
@@ -258,6 +247,33 @@ def collect_prewarm_urls(scenes: list[dict]) -> list[str]:
         seen.add(url)
         out.append(url)
     return out
+
+
+def open_prewarm_context(
+    browser: Any,
+    *,
+    viewport: dict,
+    storage_state: str | None,
+    cookies: list | None,
+    base_url: str,
+    bearer: str | None,
+) -> Any:
+    """The NON-recorded pre-warm context, signed in exactly as the recorded one is:
+    the same storage_state / cookies, and the same origin-scoped bearer route. Without
+    the bearer a ``type: bearer`` spec warms its sign-in redirects, not its pages."""
+    kwargs: dict = {"viewport": viewport}
+    if storage_state:
+        kwargs["storage_state"] = storage_state
+    context = browser.new_context(**kwargs)
+    try:
+        if cookies:
+            context.add_cookies(cookies)
+        if bearer:
+            install_bearer(context, base_url, bearer)
+    except Exception:
+        context.close()
+        raise
+    return context
 
 
 def run_prewarm(
@@ -1142,21 +1158,26 @@ def main() -> None:
             # renders, remote-image cold fetches) get paid now instead of as
             # frozen frames mid-scene. Best-effort throughout: any failure is
             # logged and the render proceeds with whatever stayed cold.
+            # `auth: {type: bearer}`: an agent signs in with its canopy-web token
+            # (or `token_env`'s), scoped to the spec's own origin. Resolved once, so the
+            # pre-warm context and the recorded context sign in as the same identity.
+            spec_auth = spec.get("auth") or {}
+            spec_bearer = bearer_token(spec_auth) if spec_auth.get("type") == "bearer" else None
             prewarm_provenance: dict | None = None
             if prewarm_enabled:
                 prewarm_urls = collect_prewarm_urls(scenes)
                 if prewarm_urls:
                     print(f"Prewarm: visiting {len(prewarm_urls)} unique scene URL(s) off camera")
                     try:
-                        prewarm_kwargs: dict = dict(
+                        prewarm_context = open_prewarm_context(
+                            browser,
                             viewport={"width": viewport_w, "height": viewport_h},
+                            storage_state=args.storage_state,
+                            cookies=cookies_data,
+                            base_url=base_url,
+                            bearer=spec_bearer,
                         )
-                        if args.storage_state:
-                            prewarm_kwargs["storage_state"] = args.storage_state
-                        prewarm_context = browser.new_context(**prewarm_kwargs)
                         try:
-                            if cookies_data:
-                                prewarm_context.add_cookies(cookies_data)
                             prewarm_auth_url: str | None = None
                             if not args.cookies and not args.storage_state:
                                 auth = spec.get("auth") or {}
@@ -1216,11 +1237,8 @@ def main() -> None:
 
             if cookies_data:
                 context.add_cookies(cookies_data)
-            # `auth: {type: bearer}`: an agent signs in with its canopy-web token
-            # (or `token_env`'s), scoped to the spec's own origin.
-            spec_auth = spec.get("auth") or {}
-            if spec_auth.get("type") == "bearer":
-                install_bearer(context, base_url, bearer_token(spec_auth))
+            if spec_bearer:
+                install_bearer(context, base_url, spec_bearer)
                 print("Auth: bearer token on " + base_url)
 
             page = context.new_page()
