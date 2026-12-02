@@ -726,36 +726,6 @@ parallel:
 
 Outputs: `verdict-concept.yaml` + `design_findings.json` inside the run dir.
 
-**3c. Arc judge** — invoke `ddd-arc-eval` (via Skill tool). Unlike the other
-two this is ONE dispatch over ALL scenes in order, because it is the only lens
-that can see repetition, a sagging middle, or a payoff that lands before its
-setup. Every per-scene judge is structurally blind to those. Outputs
-`verdict-arc.yaml` + `arc_findings.json`, and it is `gate: gating` — a
-narrative that passes every per-scene judge and has no arc is not converged.
-
-**3d. Product lens** — on every FULL pass of a run whose objective is not
-`demo` (`state.objective` / `.canopy/ddd/config.yaml` `loop.objective`; an
-unresolved `auto` runs it), invoke `ddd-product-review` (Skill tool) — ONE
-dispatch over all scenes, as the persona doing the job. Outputs
-`product_findings.json` (severity-graded; these are what block in the product
-objective) + advisory `verdict-product.yaml`. Skip it on incremental passes:
-its last findings stay in the run dir and are re-judged at the next checkpoint.
-
-**3e. Entry-URL lens (first look)** — on the same passes as 3d, when
-`.canopy/ddd/config.yaml` lists `product.entry_urls`: run `canopy:first-use-review`
-in report mode on those URLs, with the why-brief's persona as the audience. Every
-scene judge sees the product through the script; this lens sees the pages people
-actually open, unscripted, as a guest and on a phone. Walk into
-`<run_dir>/first_use/`, fill its `findings.md` (the skill's step 3), then convert:
-
-```bash
-(cd "$CANOPY_ROOT" && uv run python -m scripts.first_use.walk --ddd-findings "<run_dir>/first_use" "<run_dir>/first_use_findings.json")
-```
-
-`assemble` loads `first_use_findings.json` as `source: first_use`, a product
-source: S1/S2 → `high` and S3 → `medium` block in the product objective, S4 →
-`low` rides the polish pass. No `entry_urls` → skip it.
-
 **3b. User-artifact judge** — invoke `canopy:visual-judge` (via Skill tool)
 over the rendered screenshots + page text, with `audience="feature user"`.
 
@@ -933,6 +903,39 @@ Two traps this catches:
   dispatches on this field, matching `mechanical` and `options`/`redesign` by
   exact string, so a fourth value is routed by neither branch and drops out of
   the loop decision in silence.
+
+**3c. Arc judge** — invoke `ddd-arc-eval` (via Skill tool). Unlike the other
+two this is ONE dispatch over ALL scenes in order, because it is the only lens
+that can see repetition, a sagging middle, or a payoff that lands before its
+setup. Every per-scene judge is structurally blind to those. Outputs
+`verdict-arc.yaml` + `arc_findings.json`, and it is `gate: gating` — a
+narrative that passes every per-scene judge and has no arc is not converged.
+
+**3d. Product lens** — on every FULL pass of a run whose objective is not
+`demo` (`state.objective` / `.canopy/ddd/config.yaml` `loop.objective`; an
+unresolved `auto` runs it), invoke `ddd-product-review` (Skill tool) — ONE
+dispatch over all scenes, as the persona doing the job. Outputs
+`product_findings.json` (severity-graded; these are what block in the product
+objective) + advisory `verdict-product.yaml`. Skip it on incremental passes:
+its last findings stay in the run dir and are re-judged at the next checkpoint.
+
+**3e. Entry-URL lens (first look)** — on the same passes as 3d, when
+`.canopy/ddd/config.yaml` lists `product.entry_urls`: run `canopy:first-use-review`
+in report mode on those URLs, with the why-brief's persona as the audience. Every
+scene judge sees the product through the script; this lens sees the pages people
+actually open, unscripted, as a guest and on a phone. Walk into
+`<run_dir>/first_use/`, fill its `findings.md` (the skill's step 3), then convert:
+
+```bash
+(cd "$CANOPY_ROOT" && uv run python -m scripts.first_use.walk --ddd-findings "<run_dir>/first_use" "<run_dir>/first_use_findings.json")
+```
+
+`assemble` loads `first_use_findings.json` as `source: first_use`, a product
+source: S1/S2 → `high` and S3 → `medium` block in the product objective, S4 →
+`low` rides the polish pass. No `entry_urls` → skip it. With `entry_urls` set, a
+full pass whose `first_use_findings.json` is missing or older than the pass gets a
+`FIRST-USE LENS MISSING|STALE` warning at the head of `assemble`'s reason: run the
+lens, then re-run `assemble`.
 
 ### Step 4 — Assemble + convergence (one command)
 

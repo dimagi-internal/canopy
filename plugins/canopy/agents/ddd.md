@@ -105,7 +105,7 @@ stopping at `build`. The run ends `stop_out_of_scope` with its findings as the r
 | | **product** (v1 / "the product has distance to go") | **demo** (mature product; the video is the deliverable) |
 |---|---|---|
 | The demo is… | a probe of the product | the deliverable |
-| Blocks / drives `continue` | product findings (task completion, trust, clarity, design soundness, use-case soundness, product lens, product lint) at severity `high`/`medium` | every non-DEFER mechanical finding, incl. `prose_density` lint (the one lint that blocks in both objectives) |
+| Blocks / drives `continue` | product findings (task completion, trust, clarity, design soundness, use-case soundness, and the product sources: product lens, product lint, first-use review of `product.entry_urls`, gap walk) at severity `high`/`medium` | every non-DEFER mechanical finding, incl. `prose_density` lint (the one lint that blocks in both objectives) |
 | Converged when | the **target rubric** passes (below) — default: each product dimension's median cell ≥ 3 | the **target rubric** passes — default: each gating dimension's median cell ≥ 4 — and no open `prose_density` lint at `high`/`medium` |
 | Polish / arc / framing / claim wording | rides every batch when mechanical (`objective_role: ride_along`) but never holds the run open; only a non-blocking `options`/`redesign` finding is deferred (`route: DEFER`) | chased every iteration |
 | Accuracy findings | narration edits only (`fix_scope: narrative`) — never product code | same |
@@ -158,9 +158,12 @@ open findings. Why this exists: under the demo objective the weakest of many
 noisy cells is always a polish nit, so the run never converges, while fix batches
 accrete explanatory copy and special-case rules to satisfy scene judges. The real
 problems are product-level (a missing summary view, walls of text, wrong
-vocabulary, off-brand fonts). The product objective gates on exactly those: the **product lens**
-(`ddd-product-review`, every full pass) and **product lint**
-(`scripts.ddd.product_lint`, every render).
+vocabulary, off-brand fonts). The product objective gates on exactly those, from four
+product sources (`scripts.ddd.objective.PRODUCT_SOURCES`): the **product lens**
+(`ddd-product-review`, every full pass), **product lint**
+(`scripts.ddd.product_lint`, every render), the **first-use review** of
+`product.entry_urls` (`first_use_findings.json`, every full pass) and the **gap walk**
+(`gap_findings.json`, review-only runs).
 
 **Fix direction (EVERY objective — every fixer brief carries it verbatim):**
 1. Prefer REMOVING or RESTRUCTURING over adding. The best fix deletes something
