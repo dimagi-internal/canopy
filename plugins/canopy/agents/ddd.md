@@ -234,7 +234,7 @@ storyboard row, so the command first fits each one to canopy-web's row rules: an
 over 8 words moves into the prompt (choices become `Option A`/`Option B`, listed under
 `relabelled`). A `recommended` that is not one of the options refuses the post (exit 2,
 `would_drop`). Posting a gap gate while the narrative review is still pending hides that
-review's open rows (canopy-web#3071).
+review's open rows until the gap gate resolves (a canopy-web limit).
 
 **A turn raised from a storyboard feedback-round task** (its next action says `Run ddd-feedback-round …`) does not poll a review. Run the `ddd-feedback-round` skill; it is the human input for this iteration.
 

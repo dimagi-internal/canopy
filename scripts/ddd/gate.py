@@ -30,7 +30,7 @@ one of the options, or an id that cannot become a row key, refuses the post (exi
 
 Known canopy-web limit: a ``concept_change`` gate opens a new version of the narrative,
 and canopy-web shows only the newest pending review's rows, so posting one hides the open
-rows of a pending narrative review for the same narrative (dimagi-internal/canopy-web#3071).
+rows of a pending narrative review for the same narrative until this one resolves.
 """
 from __future__ import annotations
 
