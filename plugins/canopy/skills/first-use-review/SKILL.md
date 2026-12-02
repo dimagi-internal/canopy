@@ -80,9 +80,10 @@ where a real member sees their data. Say so in the verdict. To see what the real
 `canopy:act-as-you` with that person present.
 
 Per URL × identity × width it writes a fold shot, one shot per viewport of the page's real
-scroller (inner scroll boxes included), the full text and controls of every frame (a
-workspace-app page renders inside an iframe), and the committing or destructive buttons. It
-never clicks anything.
+scroller (inner scroll boxes and scrolling iframes included), the full text and controls of
+every frame (a workspace-app page renders inside an iframe), and the committing or destructive
+buttons. It never clicks anything. `--as` and `--token-env`/`--storage-state` combine: every
+identity named is walked.
 
 - **Read `summary.md`'s "Read first" block before any shot.** `MEMBER WALK RAN AS GUEST`
   means that identity was not signed in. `WALK FAILED` rows were not seen: re-run them or
@@ -129,7 +130,9 @@ are "correct" but count different things under one label. No repeated figure: `N
 
 Find the component that renders each finding in the owning repo, on `origin/main`. Record
 whether it is **UI** (fix in code), **data** (fix the content) or **misread** (you got it
-wrong). Data fixes don't fix UI bugs. Cite `file:line`.
+wrong). Data fixes don't fix UI bugs. Cite `file:line`. In the **Fix** column say what the fix
+is: `mechanical` (one clear change), `options` (several reasonable fixes, someone picks) or
+`redesign` (it changes structure or what something means: the owner decides, step 6).
 
 ### 5. Rank by what it does to a newcomer
 
@@ -167,9 +170,11 @@ as S-level before → after, and end with the live link, loaded and checked. The
 
 `ddd-run` runs this as the **entry-URL lens** when the target repo's `.canopy/ddd/config.yaml`
 lists `product.entry_urls`: the pages people actually open, walked unscripted, which the scene
-judges never see. Findings go into `product_findings.json` with `"source": "first_use"`, so in
+judges never see. Findings go into `first_use_findings.json` with `"source": "first_use"`, so in
 the product objective an S1/S2 (`high`) or S3 (`medium`) blocks convergence like a product-lens
-finding. Severity maps S1/S2 → `high`, S3 → `medium`, S4 → `low`.
+finding. Severity maps S1/S2 → `high`, S3 → `medium`, S4 → `low`. The **Fix** column becomes
+`fix_kind`: `redesign` and `options` go to the DDD decision gate, not the auto-fix batch; a blank
+cell counts as `mechanical`, so leave it blank only when one obvious change fixes it.
 
 ## What not to do
 
