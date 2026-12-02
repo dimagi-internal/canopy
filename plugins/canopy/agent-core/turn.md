@@ -191,6 +191,12 @@ approves with a passkey, and `canopy aws requests` shows when the grant is live.
 key, the approver's browser makes the keys and seals them to your machine, so canopy-web never holds them; if
 `canopy aws credentials` says the grant waits for the approver's browser, ask them to open the request's page.
 
+**One of your own vault values needs changing: ask, don't hand it to a person to type.** You cannot
+write your own vault. `canopy agent cred request --config KEY=VALUE --reason "<why, now>"` (a
+non-secret value, shown to the approver), `--set KEY=-` (a secret, read from stdin, never shown) or
+`--delete KEY` prints an approval page someone who manages your vault approves with a passkey;
+`canopy agent cred requests` shows when it is applied. Give the person the page, never the value.
+
 ## Step 2 — Process inbound, one counterpart at a time
 
 ### Step 2.0 — The owed-reply sweep (EVERY turn, BEFORE any early return)

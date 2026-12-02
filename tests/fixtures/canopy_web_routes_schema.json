@@ -273,6 +273,19 @@
     "operationId": "agent_credential_alerts"
    }
   },
+  "/api/agents/{slug}/credential-requests": {
+   "get": {
+    "operationId": "list_credential_changes"
+   },
+   "post": {
+    "operationId": "request_credential_change"
+   }
+  },
+  "/api/agents/{slug}/credential-requests/{request_id}": {
+   "delete": {
+    "operationId": "withdraw_credential_change"
+   }
+  },
   "/api/agents/{slug}/credentials": {
    "put": {
     "operationId": "set_agent_credentials"
