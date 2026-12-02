@@ -35,6 +35,11 @@ proof on every call, and no person pin plays any part. canopy-web gives this wor
 cloud boxes (a laptop runner's list is empty, and it refuses a laptop's re-seal or
 confirmation), so a laptop running this pass does nothing for a connection.
 
+**Refusals are reported.** After each pass the box tells canopy-web which waiting people it
+refused and why (``PUT /api/harness/runners/<id>/vault-keeper/refusals``: the full current
+set, empty when none, thumbprints only), so canopy-web stops promising them a key a keeper
+will not give. The report is best-effort: a failure is one log line and changes nothing.
+
 A target that fails is left waiting and named in the output; nothing is ever wrapped to an
 unverified key "to make it work". canopy-web accepts a keeper's wraps only for targets with
 no copy yet, so a keeper never replaces one. Nothing here prints a key or a value.
@@ -42,6 +47,7 @@ no copy yet, so a keeper never replaces one. Nothing here prints a key or a valu
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import Optional
@@ -67,6 +73,13 @@ class KeepResult:
     error: str = ""
     kind: str = "agent"                             # what `agent` names: "agent" or "connection"
     done: list = field(default_factory=list)        # what else was finished (a connection's revoke)
+    # Waiting people this box refused, structured for canopy-web (`report_refusals`):
+    # {"vault", "user_id", "reason": "key_changed" | "pin_conflict", "pinned_jkt", "current_jkt"}.
+    # Thumbprints only — never a key or a value.
+    refusals: list = field(default_factory=list)
+
+
+log = logging.getLogger(__name__)
 
 
 def _now() -> str:
@@ -76,10 +89,28 @@ def _now() -> str:
 PINS_NAME = "~keeper-pins"
 
 
-def _trust_person(pins: dict, user_id: str, email: str, jkt: str, res: KeepResult) -> bool:
-    """Trusted on first sight; a changed key is refused until an admin confirms it."""
+def _refused(res: KeepResult, vault: Optional[str], user_id: str, reason: str,
+             pinned_jkt: str, current_jkt: str) -> None:
+    """Record a waiting person's refusal for canopy-web — only when ``vault`` names the
+    vault they wait on (a waiting member, not an endorser or a delegated reader)."""
+    if vault is None:
+        return
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return
+    res.refusals.append({"vault": vault, "user_id": uid, "reason": reason,
+                         "pinned_jkt": pinned_jkt or "", "current_jkt": current_jkt or ""})
+
+
+def _trust_person(pins: dict, user_id: str, email: str, jkt: str, res: KeepResult,
+                  *, vault: Optional[str] = None) -> bool:
+    """Trusted on first sight; a changed key is refused until an admin confirms it.
+    ``vault`` (the work's ``agent``) marks a person waiting for that vault's key: their
+    refusal is also recorded in ``res.refusals`` for canopy-web."""
     pin = pins.get(user_id)
     if isinstance(pin, dict) and pin.get("conflict"):
+        _refused(res, vault, user_id, "pin_conflict", "", jkt)
         res.skipped.append(f"{pin.get('email') or email or f'user {user_id}'}: this box and the vault's "
                            "shared record pin different keys for them — an admin must confirm which is theirs")
         return False
@@ -87,6 +118,7 @@ def _trust_person(pins: dict, user_id: str, email: str, jkt: str, res: KeepResul
         if pin["jkt"] == jkt:
             return True
         who = pin.get("email") or email or f"user {user_id}"
+        _refused(res, vault, user_id, "key_changed", str(pin["jkt"]), jkt)
         res.skipped.append(f"{who}: vault key changed since this box pinned it (pinned "
                            f"{fingerprint(pin['jkt'])}, now {fingerprint(jkt)}) — an admin must "
                            f"confirm with them, then remove user {user_id} from the pin file")
@@ -112,7 +144,7 @@ def plan(work: dict, pins: dict) -> tuple[list[Target], KeepResult]:
             continue
         jkt = zk.jwk_thumbprint(t.public_jwk)
         if t.kind == "member":
-            if _trust_person(pins, str(t.target), t.label, jkt, res):
+            if _trust_person(pins, str(t.target), t.label, jkt, res, vault=res.agent):
                 out.append(t)
             continue
         if _endorsed(t, jkt, endorsements, agent_id, pins, res):
@@ -307,13 +339,34 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh) -> KeepResult:
     return res
 
 
+def report_refusals(call, runner_id: str, results: list[KeepResult]) -> Optional[int]:
+    """Tell canopy-web the people this pass refused (the full current set for this runner,
+    so an empty list clears stale ones). Best-effort: canopy-web may not serve the route
+    yet, and nothing here may fail the pass — any error is one log line and ``None``.
+    Returns how many refusals were reported."""
+    refusals = [dict(f) for r in results for f in r.refusals]
+    try:
+        call("PUT", f"/api/harness/runners/{runner_id}/vault-keeper/refusals", {"refusals": refusals})
+    except Exception as e:  # noqa: BLE001 — best-effort by design
+        log.warning("vault keeper: could not report %d refusal(s) to canopy-web: %s",
+                    len(refusals), str(e).splitlines()[0][:200] if str(e) else type(e).__name__)
+        return None
+    return len(refusals)
+
+
 def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
-             transport=None, ecdh=None, pins_file=None) -> list[KeepResult]:
+             transport=None, ecdh=None, pins_file=None, status: Optional[dict] = None) -> list[KeepResult]:
     """One keeper pass over every agent this runner holds a vault key for, then every
     connection canopy-web lists for it (`connections.keep`). The vault work comes first and
     is as it was, including what it raises: the connection work still runs, its results
     are printed since they cannot be returned, and the error is raised again. Failing to
-    read the connection work is one line in the results."""
+    read the connection work is one line in the results.
+
+    After a vault pass that completed, the people it refused are reported to canopy-web
+    (`report_refusals`); ``status["refusals_reported"]`` gets the count, or None when the
+    report failed. A pass that raised reports nothing (its set would be incomplete)."""
+    if status is None:
+        status = {}
     from orchestrator import runner_session
     from orchestrator.connections import keep as connection_keep
 
@@ -337,6 +390,7 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
     machine_call = connection_keep.machine_call(token, base, transport)
     connections, trouble = connection_keep.pending_work(machine_call, runner_id)
     if not work and not delegated and not connections:
+        status["refusals_reported"] = report_refusals(call, runner_id, [])
         return trouble
     if ecdh is None:
         try:
@@ -354,6 +408,7 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
             for d in delegated:
                 out.append(keep_delegated(d, pins=pins, call=call, ecdh=ecdh))
             save_pins(pins, pins_file)
+        status["refusals_reported"] = report_refusals(call, runner_id, out)
     except Exception:
         kept = trouble + connection_keep.keep_all(connections, runner_id=runner_id, call=machine_call, ecdh=ecdh)
         if kept:

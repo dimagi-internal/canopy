@@ -347,3 +347,95 @@ def test_an_unendorsed_machine_waiting_for_a_delegated_credential_names_its_fixe
     res = vault_keeper.keep_delegated(_delegated_work([box_jkt]), pins={}, call=Recorder(),
                                       ecdh=_ecdh(ME_KEY, ME_JWK))
     assert "Confirm access" in res.skipped[0] and "will not help" in res.skipped[0]
+
+
+# ---- refusals reported to canopy-web ------------------------------------------------------
+
+def test_plan_records_a_changed_key_as_a_structured_refusal():
+    pins = {"9": {"jkt": "pinned-thumb", "email": "ed@dimagi.com"}}
+    work = {"agent": "ace", "agent_id": AGENT_ID, "pending": [_member()]}
+    targets, res = vault_keeper.plan(work, pins)
+    assert targets == [] and "vault key changed" in res.skipped[0]   # the human line is unchanged
+    assert res.refusals == [{"vault": "ace", "user_id": 9, "reason": "key_changed",
+                             "pinned_jkt": "pinned-thumb", "current_jkt": zk.jwk_thumbprint(ED_JWK)}]
+
+
+def test_plan_records_a_pin_conflict_and_keeps_a_workspace_vault_name_as_is():
+    pins = {"9": {"conflict": True, "email": "ed@dimagi.com"}}
+    work = {"agent": "vault:5f2c", "agent_id": AGENT_ID, "pending": [_member()]}
+    _, res = vault_keeper.plan(work, pins)
+    assert res.refusals == [{"vault": "vault:5f2c", "user_id": 9, "reason": "pin_conflict",
+                             "pinned_jkt": "", "current_jkt": zk.jwk_thumbprint(ED_JWK)}]
+
+
+def test_plan_records_no_refusal_for_a_trusted_person_or_a_machine():
+    me = zk.jwk_thumbprint(ED_JWK)
+    # An endorser whose key changed leaves the machine waiting, but only waiting people
+    # are reported, not machines and not endorsers.
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    work = {"agent": "ace", "agent_id": AGENT_ID, "pending": [_member(), _machine()],
+            "endorsements": [_endorse(JJ_KEY, "device", box_jkt, box_jkt)]}
+    targets, res = vault_keeper.plan(work, {"9": {"jkt": me}, "7": {"jkt": "jj-old-key"}})
+    assert [t.kind for t in targets] == ["member"]
+    assert res.refusals == []
+    assert any("vault key changed" in s for s in res.skipped)
+
+
+def test_the_refusal_trust_decision_is_unchanged(vk):
+    # Same inputs, same grants and skips as before refusals existed: nothing granted.
+    pins = {"9": {"jkt": "someone-elses-key", "email": "ed@dimagi.com"}}
+    call = Recorder()
+    res = vault_keeper.keep_one(_work(vk, [_member()]), pins=pins, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and call.posts == [] and len(res.refusals) == 1
+    assert pins == {"9": {"jkt": "someone-elses-key", "email": "ed@dimagi.com"}}
+
+
+def test_report_refusals_puts_the_full_set_for_this_runner():
+    a = vault_keeper.KeepResult("ace", refusals=[{"vault": "ace", "user_id": 38, "reason": "key_changed",
+                                                  "pinned_jkt": "p", "current_jkt": "c"}])
+    b = vault_keeper.KeepResult("vault:u1", refusals=[{"vault": "vault:u1", "user_id": 38,
+                                                       "reason": "pin_conflict", "pinned_jkt": "",
+                                                       "current_jkt": "c"}])
+    call = Recorder()
+    assert vault_keeper.report_refusals(call, "r1", [a, vault_keeper.KeepResult("x"), b]) == 2
+    [(method, path, body)] = call.posts
+    assert (method, path) == ("PUT", "/api/harness/runners/r1/vault-keeper/refusals")
+    assert body == {"refusals": a.refusals + b.refusals}
+
+
+def test_report_refusals_sends_an_empty_list_so_stale_ones_clear():
+    call = Recorder()
+    assert vault_keeper.report_refusals(call, "r1", []) == 0
+    assert call.posts == [("PUT", "/api/harness/runners/r1/vault-keeper/refusals", {"refusals": []})]
+
+
+@pytest.mark.parametrize("err", [
+    __import__("orchestrator.canopy_web", fromlist=["CanopyError"]).CanopyError("404 Not Found: no route"),
+    RuntimeError("connection reset"),
+])
+def test_a_failed_report_is_swallowed_and_logged(err, caplog):
+    def call(method, path, body=None):
+        raise err
+    res = vault_keeper.KeepResult("ace", refusals=[{"vault": "ace", "user_id": 9, "reason": "key_changed",
+                                                    "pinned_jkt": "p", "current_jkt": "c"}])
+    with caplog.at_level("WARNING", logger="orchestrator.vault_keeper"):
+        assert vault_keeper.report_refusals(call, "r1", [res]) is None
+    assert len(caplog.records) == 1 and "could not report 1 refusal" in caplog.records[0].getMessage()
+
+
+@pytest.mark.parametrize("reported, line", [
+    (2, "refused people: 2 reported to canopy-web"),
+    (None, "refused people: not reported to canopy-web"),
+])
+def test_keep_cli_says_whether_refusals_reached_canopy_web(monkeypatch, reported, line):
+    from click.testing import CliRunner
+
+    from orchestrator import vault_zk_cli
+
+    def run_keep(*, status):
+        status["refusals_reported"] = reported
+        return []
+    monkeypatch.setattr(vault_keeper, "run_keep", run_keep)
+    out = CliRunner().invoke(vault_zk_cli.zk_group, ["keep"])
+    assert out.exit_code == 0, out.output
+    assert line in out.output

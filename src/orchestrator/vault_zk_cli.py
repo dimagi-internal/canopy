@@ -1017,11 +1017,17 @@ def keep_cmd(as_json):
     # vault_keeper imports this module's helpers, so it is imported here, at the call.
     from orchestrator import vault_keeper
 
-    results = vault_keeper.run_keep()
+    status: dict = {}
+    results = vault_keeper.run_keep(status=status)
     if as_json:
         click.echo(json.dumps([r.__dict__ for r in results], indent=2))
     else:
         click.echo(vault_keeper.render(results))
+        n = status.get("refusals_reported")
+        if n is not None:
+            click.echo(f"refused people: {n} reported to canopy-web")
+        elif "refusals_reported" in status:
+            click.echo("refused people: not reported to canopy-web (see the log line above)")
 
 
 # ──────────────────────────────────────────────────────────────────────────────
