@@ -391,7 +391,11 @@ In order, it:
    `.render_start` / `.render_rc` that `iteration render` wrote: a non-zero exit
    or any manifest / run-report / scene PNG / clip older than the render start
    is exit 1 and NO upload (a wrapper that returned 0 over a failed recorder once
-   uploaded the PREVIOUS iteration's deck as the new one). The verdict is stamped
+   uploaded the PREVIOUS iteration's deck as the new one). A content frame that
+   rendered blank (no text and no canvas / image / video / svg, still so on a
+   re-read) is exit 1 too: it is a failed load, not a finding. A frame meant to be
+   empty goes in the spec's `capture.allow_blank_frames` (walkthrough SKILL spec
+   reference); maps, charts, video and image frames need no entry. The verdict is stamped
    on `state.steps.render_check`; `ddd-upload` refuses to package an iteration
    whose render failed.
 2. **Generates `iter<N>_deck.html`** (scene anchors `id="scene-<N>"` for deep links).

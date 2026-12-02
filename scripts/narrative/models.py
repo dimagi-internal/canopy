@@ -793,6 +793,21 @@ class Cut(BaseModel):
     most one cut; a scene in no cut is recorded but not rendered."""
 
 
+class CaptureSettings(BaseModel):
+    """How the recorder judges what it captured (``capture:`` on the spec)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    allow_blank_frames: list[str] = []
+    """Content-frame URL patterns (a glob such as ``*/app-bundles/*/map.html``, or a
+    substring) that a snapshot never records as blank. A frame counts as blank when
+    it is at least 200 px on both sides, has under 20 characters of text and shows
+    no canvas, image, video, svg or embed of 48 px or more, still so after one
+    re-read 1.5 s later; ``scripts.ddd.render_check`` refuses to upload a render
+    with one. List a frame here only when it is meant to be empty of both text and
+    media."""
+
+
 class UnifiedSpec(BaseModel):
     name: str
     narrative: str
@@ -816,6 +831,8 @@ class UnifiedSpec(BaseModel):
     them. Best-effort: a failing pre-warm page is logged and skipped, never
     fatal. CLI ``--prewarm`` / ``--no-prewarm`` overrides this value. See the
     walkthrough SKILL's "Recording time & dead space" section."""
+    capture: CaptureSettings | None = None
+    """Optional capture settings — see :class:`CaptureSettings`."""
     why_brief: str | None = None
     personas: dict[str, Persona]
     scenes: list[Scene]

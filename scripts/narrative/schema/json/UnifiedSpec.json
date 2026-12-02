@@ -119,6 +119,22 @@
       "title": "CaptureAction",
       "type": "object"
     },
+    "CaptureSettings": {
+      "additionalProperties": false,
+      "description": "How the recorder judges what it captured (``capture:`` on the spec).",
+      "properties": {
+        "allow_blank_frames": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "title": "Allow Blank Frames",
+          "type": "array"
+        }
+      },
+      "title": "CaptureSettings",
+      "type": "object"
+    },
     "ClickAction": {
       "additionalProperties": false,
       "description": "Click a visible text label or CSS selector.\n\n``target`` supports the recorder's prefix syntax: ``css:#sel``,\n``testid:foo``, ``aria:Foo``, ``role:button``, ``text:Foo`` (force the\nvisible-text path). Bare strings use a heuristic \u2014 CSS-shaped \u2192 selector\nengine; English \u2192 visible-text ranking.",
@@ -1912,6 +1928,17 @@
       "default": false,
       "title": "Prewarm",
       "type": "boolean"
+    },
+    "capture": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/CaptureSettings"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
     },
     "why_brief": {
       "anyOf": [
