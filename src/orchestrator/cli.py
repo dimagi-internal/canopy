@@ -8,6 +8,7 @@ from orchestrator.paths import ensure_canopy_dir
 from orchestrator.pipeline import run_cycle, CycleConfig
 from orchestrator.server import run_server
 from orchestrator.agent_cli import agent as agent_group
+from orchestrator.agent_cred_cli import agent_cred_group
 from orchestrator.agent_email import email_group
 from orchestrator.caller import caller_group
 from orchestrator.agent_gdoc import gdoc_group, gsheet_group
@@ -117,6 +118,7 @@ def main():
     _make_stdio_unbreakable()
 
 
+agent_group.add_command(agent_cred_group)
 main.add_command(agent_group)
 main.add_command(email_group)
 main.add_command(caller_group)
