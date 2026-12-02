@@ -106,8 +106,8 @@ def _sdk_transcript(projects: Path, cwd: str, sid: str, first_user: str, mtime: 
 
 
 def test_sdk_session_without_argv_id_is_found_by_its_working_directory(projects):
-    """canopy#938: a cloud-runner turn has no --session-id/--resume in argv. Its live
-    process is still found, through its cwd's transcript folder."""
+    """A cloud-runner turn has no --session-id/--resume in argv. Its live process is
+    still found, through its cwd's transcript folder."""
     import time
 
     now = int(time.time())

@@ -164,15 +164,12 @@ fi
 # session mid-resume has no process at all (see the resume gap in the header). The second
 # source is RECENT_IDS below.
 #
-# SEVENTH (canopy#938): argv is not the only place a live session hides its id.
-# A session started through the Agent SDK (every canopy cloud-runner turn: the
-# runner spawns `claude --output-format stream-json --input-format stream-json …`)
-# carries NEITHER flag; the SDK hands the session over stdin. On such a box the
-# argv source finds nothing, every live turn is invisible, and the script prints
-# "no live claude sessions found" for a thread another turn is actively working
-# (observed 2026-12-02 on cloud-ec2-live: 5 live `claude` processes, 0 session
-# ids in argv; a second ACE turn found the thread's owner only by reading
-# transcripts by hand).
+# SEVENTH: argv is not the only place a live session hides its id. A session
+# started through the Agent SDK (every canopy cloud-runner turn: the runner spawns
+# `claude --output-format stream-json --input-format stream-json …`) carries
+# NEITHER flag; the SDK hands the session over stdin. Read from argv alone, such a
+# box shows no live session at all, and the script would print "no live claude
+# sessions found" for a thread another turn is actively working.
 #
 # So there is a second argv-free source. Every live `claude` process has a working
 # directory; Claude Code keeps that directory's transcripts in
