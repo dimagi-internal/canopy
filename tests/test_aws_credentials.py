@@ -1,7 +1,7 @@
 """`canopy aws credentials` / `canopy aws profile`: one hour of a named read-only role.
 
-Pinned: canopy-web is the only source (the box broker is retired: it could not tell which
-agent asked, so it could not honour an approval); keys are cached 0600 and reused
+Pinned: a box broker is asked first, for read-only roles only, and its refusal goes on to
+canopy-web; keys are cached 0600 and reused
 until 5 minutes before expiry; only credential_process keys are printed; the profile is
 added once and an existing one is never edited; and the fleet rail blocks a raw
 `canopy aws credentials` statement (it would print keys into a transcript) while the
@@ -206,7 +206,67 @@ def test_requests_command_lists_pending_and_live_grants(monkeypatch):
     assert lines[1].startswith("#6 labs-readwrite approved") and "until 2026-11-23T03:00:00Z" in lines[1]
 
 
-def test_no_role_asks_a_box_broker():
-    # Retired: the broker could not tell which agent asked, so it could not honour an approval.
-    assert not hasattr(aws_cli, "from_broker")
-    assert "socket_path" not in aws_cli.aws_credentials.__code__.co_varnames
+@pytest.fixture
+def broker():
+    """A box broker on a real Unix socket: `broker.reply` is its answer, `broker.asked` the requests."""
+    import socket
+    import tempfile
+    import threading
+
+    class Broker:
+        reply: object = GOOD
+        asked: list = []
+
+    b = Broker()
+    b.asked = []
+    with tempfile.TemporaryDirectory(dir="/tmp") as d:   # a Unix socket path has a short limit
+        b.path = os.path.join(d, "s")
+        server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        server.bind(b.path)
+        server.listen()
+
+        def serve():
+            while True:
+                try:
+                    conn, _ = server.accept()
+                except OSError:
+                    return
+                with conn, conn.makefile("rb") as f:
+                    b.asked.append(json.loads(f.readline()))
+                    conn.sendall((json.dumps(b.reply) + "\n").encode())
+
+        threading.Thread(target=serve, daemon=True).start()
+        yield b
+        server.close()
+
+
+def test_the_box_broker_answers_for_an_agents_own_runner(tmp_path, broker):
+    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_no_call,
+                                  socket_path=broker.path)
+    assert out["AccessKeyId"] == "ASIA"
+    assert broker.asked == [{"role": "labs-read", "agent": "hal"}]
+
+
+@pytest.mark.parametrize("reply", [
+    {"error": "this runner serves several agents", "refused": True},
+    {"error": "this broker does not vend a role named 'labs-read' (it vends: nothing)"},
+])
+def test_a_broker_that_refuses_this_runner_goes_on_to_canopy_web(tmp_path, broker, reply):
+    broker.reply = reply
+    web = dict(GOOD, AccessKeyId="ASIAWEB")
+    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_unsealed(lambda *a: web),
+                                  socket_path=broker.path)
+    assert out["AccessKeyId"] == "ASIAWEB"
+
+
+def test_a_broker_failure_is_said_not_hidden(tmp_path, broker):
+    broker.reply = {"error": "STS AssumeRole answered 403 AccessDenied"}
+    with pytest.raises(click.ClickException, match="AccessDenied"):
+        aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_no_call, socket_path=broker.path)
+
+
+@pytest.mark.parametrize("role", ["labs-readwrite", "labs-config"])
+def test_a_write_role_never_asks_the_box_broker(tmp_path, broker, role):
+    aws_cli.aws_credentials(role, "hal", cache_dir=tmp_path, call=_unsealed(lambda *a: GOOD),
+                            socket_path=broker.path)
+    assert broker.asked == []
