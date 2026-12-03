@@ -130,6 +130,17 @@
           },
           "title": "Allow Blank Frames",
           "type": "array"
+        },
+        "geolocation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Geolocation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "title": "CaptureSettings",
@@ -515,6 +526,36 @@
         "value"
       ],
       "title": "FillAction",
+      "type": "object"
+    },
+    "Geolocation": {
+      "additionalProperties": false,
+      "description": "A fixed device location the recorder's browser reports (``capture.geolocation``).",
+      "properties": {
+        "latitude": {
+          "maximum": 90,
+          "minimum": -90,
+          "title": "Latitude",
+          "type": "number"
+        },
+        "longitude": {
+          "maximum": 180,
+          "minimum": -180,
+          "title": "Longitude",
+          "type": "number"
+        },
+        "accuracy": {
+          "default": 20,
+          "exclusiveMinimum": 0,
+          "title": "Accuracy",
+          "type": "number"
+        }
+      },
+      "required": [
+        "latitude",
+        "longitude"
+      ],
+      "title": "Geolocation",
       "type": "object"
     },
     "GotoAction": {

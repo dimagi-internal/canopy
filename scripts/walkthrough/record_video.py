@@ -75,6 +75,7 @@ except ImportError:
 
 from scripts.walkthrough._lib.auth_scope import wants_auth
 from scripts.walkthrough._lib.capture_mode import snapshot_full_page
+from scripts.walkthrough._lib.geolocation import geolocation_context_kwargs
 from scripts.walkthrough._lib.urls import absolutize_url
 from scripts.walkthrough._lib.viewport_guard import check_viewport, record_viewport
 from scripts.walkthrough.identities import mint_identities
@@ -275,11 +276,14 @@ def open_prewarm_context(
     cookies: list | None,
     base_url: str,
     bearer: str | None,
+    geolocation: dict | None = None,
 ) -> Any:
     """The NON-recorded pre-warm context, signed in exactly as the recorded one is:
     the same storage_state / cookies, and the same origin-scoped bearer route. Without
-    the bearer a ``type: bearer`` spec warms its sign-in redirects, not its pages."""
-    kwargs: dict = {"viewport": viewport}
+    the bearer a ``type: bearer`` spec warms its sign-in redirects, not its pages.
+    ``geolocation`` is :func:`geolocation_context_kwargs` of the spec, so a page that
+    asks for the device location gets the same answer it will get on film."""
+    kwargs: dict = {"viewport": viewport, **(geolocation or {})}
     if storage_state:
         kwargs["storage_state"] = storage_state
     context = browser.new_context(**kwargs)
@@ -1181,6 +1185,11 @@ def main() -> None:
             # pre-warm context and the recorded context sign in as the same identity.
             spec_auth = spec.get("auth") or {}
             spec_bearer = bearer_token(spec_auth) if spec_auth.get("type") == "bearer" else None
+            # `capture.geolocation`: a fixed location + the permission, on the
+            # pre-warm and the recorded context alike. {} when unset.
+            geo_kwargs = geolocation_context_kwargs(spec.get("capture"))
+            if geo_kwargs:
+                print("Geolocation: spec's fixed location set, permission granted")
             prewarm_provenance: dict | None = None
             if prewarm_enabled:
                 prewarm_urls = collect_prewarm_urls(scenes)
@@ -1194,6 +1203,7 @@ def main() -> None:
                             cookies=cookies_data,
                             base_url=base_url,
                             bearer=spec_bearer,
+                            geolocation=geo_kwargs,
                         )
                         try:
                             prewarm_auth_url: str | None = None
@@ -1244,6 +1254,7 @@ def main() -> None:
             # any page opens, so the first scene navigation is already logged in.
             if args.storage_state:
                 context_kwargs["storage_state"] = args.storage_state
+            context_kwargs.update(geo_kwargs)
             context = browser.new_context(**context_kwargs)
             # Synthetic cursor + click ripple (headless Chromium draws no OS
             # cursor). add_init_script runs at document-create on every nav, so

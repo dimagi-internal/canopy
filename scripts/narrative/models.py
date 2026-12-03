@@ -793,6 +793,17 @@ class Cut(BaseModel):
     most one cut; a scene in no cut is recorded but not rendered."""
 
 
+class Geolocation(BaseModel):
+    """A fixed device location the recorder's browser reports (``capture.geolocation``)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    latitude: float = Field(ge=-90, le=90)
+    longitude: float = Field(ge=-180, le=180)
+    accuracy: float = Field(default=20, gt=0)
+    """Reported accuracy radius in metres."""
+
+
 class CaptureSettings(BaseModel):
     """How the recorder judges what it captured (``capture:`` on the spec)."""
 
@@ -806,6 +817,12 @@ class CaptureSettings(BaseModel):
     re-read 1.5 s later; ``scripts.ddd.render_check`` refuses to upload a render
     with one. List a frame here only when it is meant to be empty of both text and
     media."""
+
+    geolocation: Geolocation | None = None
+    """A fixed location (``{latitude, longitude, accuracy}``) the browser reports to
+    ``navigator.geolocation``, with the ``geolocation`` permission granted, in the
+    recorded context, the pre-warm context and recipe preflight alike. Unset, the
+    browser grants no location and a page that asks for one is denied."""
 
 
 class UnifiedSpec(BaseModel):
