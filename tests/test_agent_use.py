@@ -292,6 +292,17 @@ def test_an_older_canopy_web_without_the_members_list_falls_back_to_asking(w, tm
     assert s.fix == f"ask jj@dimagi.com (its owner) to press Grant pending on {BASE}/agents/eva"
 
 
+def test_no_vault_key_yet_names_the_one_step_not_grant_pending(w, tmp_path):
+    # A non-admin on an agent born zero-knowledge (no key yet) was told to ask the owner
+    # to press Grant pending — a button with nothing to grant.
+    w.zk_error = CanopyError("canopy-web refused GET /api/agents/eva/vault/zk: -> 403: admins only")
+    w.holders = {"has_key": False, "people": [], "keepers": []}
+    s = _step(_run(w, tmp_path), "vault access")
+    assert "eva has no vault key yet" in s.detail
+    assert "`canopy vault zk enable --agent eva`" in s.detail
+    assert "press Grant pending" not in s.detail
+
+
 def test_no_grant_but_you_hold_one_says_press_it_yourself(w, tmp_path):
     w.zk["this_device"] = "no wrap"
     w.zk["wraps"] = [{"kind": "member", "target": 7, "kv": 1}]
