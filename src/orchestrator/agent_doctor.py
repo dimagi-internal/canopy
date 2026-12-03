@@ -899,9 +899,9 @@ def check_secrets_backend(identity: EmailIdentity | None, *, probe=None) -> Chec
     access = "yes" if b.get("this_device") else "no"
     detail = f"secrets: canopy vault (zero-knowledge, kv {kv}), this device has access: {access}"
     if not b.get("this_device"):
-        return CheckResult(name, False, detail + f" — an admin presses Grant pending on "
-                                                 f"/agents/{slug} (`canopy agent use {slug}` "
-                                                 f"says what else is missing)")
+        return CheckResult(name, False, detail + f" — `canopy agent use {slug}` says who "
+                                                 f"grants it (often a keeper, by itself; "
+                                                 f"otherwise an admin on /agents/{slug})")
     return CheckResult(name, True, detail)
 
 

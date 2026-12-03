@@ -429,6 +429,14 @@ def _grant_next(slug: str, deps: Deps, *, page: str, ask: str, first: str = "") 
         holders = {}
     keepers = [str(k) for k in holders.get("keepers") or []]
     admins = [str(p) for p in holders.get("people") or []]
+    if holders.get("has_key") is False:
+        # Nobody holds a vault key yet (an agent born zero-knowledge, kv 0): there is no
+        # grant to pass on, so "press Grant pending" sends a teammate to ask for a button
+        # that does nothing. The one real step is creating the key, once.
+        return (f"{first}{slug} has no vault key yet, so there is no grant to pass on and "
+                f"nothing to press on {page} — {ask} creates the key once, from a machine "
+                f"already approved for {slug}: `canopy vault zk enable --agent {slug}`; after "
+                f"that a keeper grants this device by itself — re-run `canopy agent use {slug}`")
     if keepers:
         return (f"{first}nothing to do: a keeper ({', '.join(keepers)}) passes {slug}'s key to this "
                 f"device by itself within a couple of minutes while online, and {slug}'s admins are "

@@ -981,7 +981,7 @@ def _ident(slug="hal"):
     ({"enabled": True, "kv": 1, "this_device": True},
      True, False, "secrets: canopy vault (zero-knowledge, kv 1), this device has access: yes"),
     ({"enabled": True, "kv": 2, "this_device": False},
-     False, False, "this device has access: no — an admin presses Grant pending on /agents/hal"),
+     False, False, "this device has access: no — `canopy agent use hal` says who grants it"),
     ({"enabled": True, "kv": 0, "this_device": False},
      True, False, "kv 0"),
     ({"enabled": None, "kv": None, "this_device": None},
