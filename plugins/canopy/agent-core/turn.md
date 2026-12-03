@@ -573,6 +573,13 @@ word from approving. Taking duplicate turns (a recoverable cost the collision ch
 better than suppressing them with a read-mark (an unrecoverable one).
 - **Parked at the gate → leave it UNREAD**, and say in your closeout that it is unread *on purpose*
   and a sibling turn should stand down rather than re-work it.
+- **…and put the parked body where the approver and the next turn can read it: the task card.**
+  `canopy agent set --task-id <T> --append-notes "PARKED REPLY (thread <id>, to <recipients>): <the
+  full body>"` and `--waiting-on-email <approver>`. Your chat summary is not enough: an unattended
+  turn's closeout reaches canopy-web, but a laptop session's transcript does not, so the draft
+  exists only on that machine. The approver opens the board and finds a card that says "reply
+  drafted" with no reply on it, and every later turn that stands down on the thread can't show
+  them the draft either.
 - **Mark read / archive only once the item is actually disposed of** — sent, or consciously decided
   against.
 - **If you already marked it read, put the label back** (there is deliberately no `canopy email
