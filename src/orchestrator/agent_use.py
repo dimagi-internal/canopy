@@ -116,6 +116,9 @@ class Deps:
     sealed_skipped: Callable[[str], list] = field(default=lambda slug: [])
     #: The GitHub account this computer's `gh` is signed in as, or "".
     github_login: Callable[[], str] = field(default=lambda: "")
+    #: Is the agent catalog declared in user settings WITH its headersHelper? Without it
+    #: Claude Code fetches the catalog with no token and every update/install 401s.
+    catalog_declared: Callable[[], bool] = field(default=lambda: True)
     #: slug -> {"repo_error": str, "hosted": str (the hosted-mail note, "" if not),
     #: "gog": bool (gog on PATH), "install": str (how to install gog on this OS)}.
     google_check: Callable[[str], dict] = field(
@@ -504,14 +507,25 @@ def _own_account_steps(rep: UseReport, slug: str, deps: Deps, withheld: list) ->
 
 def _plugin_step(rep: UseReport, plugin: str, deps: Deps) -> None:
     line = f"/plugin install {plugin}@{CATALOG}"
-    installed = deps.installed_plugins()
-    if installed is not None and plugin in installed:
-        rep.add("plugin", OK, f"{plugin} installed")
-        return
     try:
         known = deps.known_marketplaces()
     except Exception:  # noqa: BLE001
         known = set()
+    # Known by name is not set up: only the user-settings declaration carries the
+    # headersHelper, and without it every fetch of the catalog goes out with no token (401).
+    # Checked before "installed" too, because an installed plugin from an undeclared catalog
+    # never updates.
+    if CATALOG in known and not deps.catalog_declared():
+        rep.add("plugin", NEEDS,
+                f"your agent catalog ({CATALOG}) is registered without its sign-in helper, so "
+                f"Claude Code fetches it with no token and updates fail with HTTP 401",
+                f"run `canopy agents connect` in a terminal, then restart Claude Code and "
+                f"re-run this")
+        return
+    installed = deps.installed_plugins()
+    if installed is not None and plugin in installed:
+        rep.add("plugin", OK, f"{plugin} installed")
+        return
     if CATALOG not in known:
         rep.add("plugin", NEEDS, f"{plugin} is not installed and your agent catalog is not set up",
                 f"run /canopy:setup in Claude Code, then `{line}`")
@@ -681,6 +695,7 @@ def real_deps() -> Deps:
         zk_status=zk_status,
         installed_plugins=installed_plugin_names,
         known_marketplaces=lambda: workspace_cli._known(subprocess.run),
+        catalog_declared=workspace_cli.catalog_declared,
         install_plugin=lambda p: workspace_cli.install_plugins(CATALOG, [p], subprocess.run)[0][1:],
         set_session_agent=local_cli.set_session_agent,
         sync_env=sync_env,

@@ -47,7 +47,7 @@ If your recommendation contradicts a page you have just read, say so and reconci
 | Question | Read | Then verify with |
 |---|---|---|
 | How do I use / run an agent? Local vs runner | `docs/running-an-agent.md` | `canopy agent use --help`, `canopy agent runs-as` |
-| How does a person get an agent's plugin? The `canopy-agents` catalog | canopy-web [plugin-marketplace.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/plugin-marketplace.md) | the catalog (`GET /plugins/marketplace.json`), `canopy agent use` output |
+| How does a person get an agent's plugin? The `canopy-agents` catalog | canopy-web [plugin-marketplace.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/plugin-marketplace.md) | the catalog (`GET /plugins/marketplace.json`), `canopy agent use` output. A `marketplace update canopy-agents` that 401s while the headers helper gets a 200 by hand means the user-settings entry (the only place Claude Code runs the helper from) is missing: `canopy agents connect` |
 | Who can do what; licences; turn modes | canopy-web [access.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/access.md), [roles.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/roles.md) | `who_is_asking`, `canopy agent read-mode get --slug <slug>`, `canopy agent sites list --slug <slug>` |
 | Runners, schedules, routing | canopy-web [runners.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/runners.md) | `canopy agent doctor`, the runner list |
 | Setting up / vaults / device grants | `docs/architecture/agent-setup-lifecycle.md` | `canopy agent doctor`, the agent's vault members |
