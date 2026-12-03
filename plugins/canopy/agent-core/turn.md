@@ -579,7 +579,7 @@ better than suppressing them with a read-mark (an unrecoverable one).
   turn's closeout reaches canopy-web, but a laptop session's transcript does not, so the draft
   exists only on that machine. The approver opens the board and finds a card that says "reply
   drafted" with no reply on it, and every later turn that stands down on the thread can't show
-  them the draft either. Seen with a colleague's agent move on 2026-12-03.
+  them the draft either.
 - **Mark read / archive only once the item is actually disposed of** — sent, or consciously decided
   against.
 - **If you already marked it read, put the label back** (there is deliberately no `canopy email
