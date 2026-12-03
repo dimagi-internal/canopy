@@ -1189,8 +1189,7 @@ def main() -> None:
             # pre-warm and the recorded context alike. {} when unset.
             geo_kwargs = geolocation_context_kwargs(spec.get("capture"))
             if geo_kwargs:
-                g = geo_kwargs["geolocation"]
-                print(f"Geolocation: {g['latitude']}, {g['longitude']} (±{g['accuracy']} m), permission granted")
+                print("Geolocation: spec's fixed location set, permission granted")
             prewarm_provenance: dict | None = None
             if prewarm_enabled:
                 prewarm_urls = collect_prewarm_urls(scenes)
