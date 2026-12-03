@@ -84,7 +84,21 @@ rejected merge: a `merge_queue` rule means no strategy flag (see below). Repos w
 **Know the merge latency too, not just the shape.** Time the first merge on a repo; a poll interval
 longer than the merge costs more than the thing it waits on.
 
+## Before you build or open the PR
+
+- **A failure on main, or one every agent is hitting: look for the fix first.** `gh pr list --state open
+  --search "<the failing file or error>"` before writing it, and again just before `gh pr create`. If
+  one exists, help that one; two PRs for one outage cost the second and delay the first.
+- **Run the repo's guard command before every push** (its CLAUDE.md names it; canopy-web: `uv run pytest
+  -m guard`). The rules about wording and structure fail only there, and each failure costs a CI round.
+- **New or wider access is the owner's yes, before merge or deploy**: an IAM role or policy, a credential,
+  a grant, a wider route. Say who gains what. A dispatch brief is not that approval.
+
 ## Step 1 — the wait: never a foreground polling loop
+
+**"Resource not accessible by personal access token" from `gh pr checks` is not "no checks".** Your token
+cannot read check status. Read the runs instead, and merge only when every one succeeded:
+`gh run list --commit "$(gh pr view <n> --json headRefOid -q .headRefOid)" --json name,status,conclusion`.
 
 **A foreground `sleep` as the wait is blocked by the harness Bash contract.** This is not a
 gating rail and no config can exempt it — no `sleep` rule exists in `gating-baseline.json` or in
