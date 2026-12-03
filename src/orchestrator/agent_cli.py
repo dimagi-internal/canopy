@@ -1,9 +1,11 @@
 """`canopy agent …` — thin CLI over AgentClient for shell-driven agents."""
+import copy
 import json
 import logging
 import os
 import re
 import sys
+import uuid
 from pathlib import Path
 
 import click
@@ -14,6 +16,10 @@ from orchestrator.session_ownership import ownership_from_flags, ownership_optio
 
 
 log = logging.getLogger(__name__)
+
+
+#: A task's own key (CON-351): unique across boards, where T<N> is per agent.
+_TASK_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9]{1,9}-\d+$")
 
 
 def _client(slug, **identity):
@@ -985,6 +991,36 @@ def agent_tasks(slug, open_only, statuses):
         _emit(tasks)
     except (CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
+
+
+@agent.command("task")
+@click.argument("ref")
+@click.option("--slug", default="", help="The agent whose board a T<N> is on (default: this "
+                                         "session's agent). A key (CON-351) needs none.")
+@click.option("--json", "--json-output", "_as_json", is_flag=True, help="Accepted; the output is always JSON.")
+def agent_task(ref, slug, _as_json):
+    """Read ONE task (JSON) by its key (CON-351) or its ext_id (T7). Also: `agent get`."""
+    from orchestrator import canopy_web
+
+    ref = ref.strip()
+    by_key = bool(_TASK_KEY_RE.match(ref))
+    slug = slug or canopy_web.agent_context_slug()
+    if not by_key and not slug:
+        raise click.UsageError(f"{ref} is numbered per agent: pass --slug, or the task's key (CON-351).")
+    try:
+        _emit(canopy_web.call("GET", f"/api/tasks/{ref.upper()}/") if by_key
+              else _client(slug).get_task(ref))
+    except (CanopyError, RuntimeError) as e:
+        if "-> 404" in str(e):
+            raise click.ClickException(
+                f"no task {ref!r} you can read"
+                + ("" if by_key else f" on {slug}'s board (`canopy agent tasks --slug {slug} --open`)"))
+        raise click.ClickException(str(e))
+
+
+_get_alias = copy.copy(agent_task)
+_get_alias.hidden = True
+agent.add_command(_get_alias, "get")
 
 
 def resolve_project_ref(client, ref):
@@ -2450,7 +2486,6 @@ def agent_turns(slug, limit, as_json):
     session shows that session's link; `canopy agent reply <turn-id>` follows up in it.
     """
     from orchestrator import canopy_web
-    from orchestrator.agent_dispatch import summarize_turn
 
     try:
         rows = canopy_web.call("GET", f"/api/harness/turns/?agent={slug}") or []
@@ -2459,14 +2494,39 @@ def agent_turns(slug, limit, as_json):
     if isinstance(rows, dict):
         rows = rows.get("items") or rows.get("results") or []
     rows = rows[:limit]
-    why = {t.get("id"): _why_waiting(t) for t in rows}
-
-    if as_json:
-        _emit([{**summarize_turn(t), "created_at": t.get("created_at"),
-                "prompt": t.get("prompt"), "waiting_why": why.get(t.get("id")) or ""} for t in rows])
-        return
-    if not rows:
+    if not rows and not as_json:
         click.echo(f"no harness turns for {slug}")
+        return
+    _show_turns(rows, as_json)
+
+
+@agent.command("turn-status")
+@click.argument("turn_id")
+@click.option("--json", "--json-output", "as_json", is_flag=True, help="Output as JSON")
+def agent_turn_status(turn_id, as_json):
+    """ONE harness turn's state, by its id — the same lens as `agent turns`.
+
+    (`agent turn` is something else: it writes this turn's close-out record.)"""
+    from orchestrator import canopy_web
+
+    try:
+        turn = canopy_web.call("GET", f"/api/harness/turns/{uuid.UUID(turn_id)}")
+    except ValueError:
+        raise click.UsageError(f"{turn_id!r} is not a turn id (`canopy agent turns --slug …` lists them)")
+    except (CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+    _show_turns([turn], as_json, one=True)
+
+
+def _show_turns(rows, as_json, one=False):
+    """Print harness turn records: a JSON list (one object for `one`), or readable text."""
+    from orchestrator.agent_dispatch import summarize_turn
+
+    why = {t.get("id"): _why_waiting(t) for t in rows}
+    if as_json:
+        out = [{**summarize_turn(t), "created_at": t.get("created_at"),
+                "prompt": t.get("prompt"), "waiting_why": why.get(t.get("id")) or ""} for t in rows]
+        _emit(out[0] if one else out)
         return
     for t in rows:
         s = summarize_turn(t)

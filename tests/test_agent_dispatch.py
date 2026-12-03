@@ -1352,3 +1352,49 @@ def test_cli_dispatch_no_task_title_names_the_session(monkeypatch):
     assert res.exit_code == 0, res.output
     posts = [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
     assert posts[0][2]["prompt"].startswith("# Recipe v3: Niger\n\ndo it")
+
+
+# --- reading one card, one turn -------------------------------------------------
+
+def _reads(monkeypatch, answers):
+    """canopy-web answering GETs from `answers` ({path: body}); anything else is a 404."""
+    seen = []
+
+    def transport(method, url, headers, body):
+        path = url.removeprefix("https://x")
+        seen.append(path)
+        return (200, json.dumps(answers[path])) if path in answers else (404, "{}")
+    monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")
+    monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
+    monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", transport)
+    return seen
+
+
+@pytest.mark.parametrize("verb", ["task", "get"])
+def test_one_task_is_read_by_key_or_by_number_without_the_board(monkeypatch, verb):
+    seen = _reads(monkeypatch, {"/api/tasks/DIM-7/": {"key": "DIM-7"},
+                                "/api/agents/hal/tasks/T191/": {"ext_id": "T191"}})
+    r = CliRunner().invoke(main, ["agent", verb, "dim-7"])
+    assert r.exit_code == 0 and json.loads(r.output) == {"key": "DIM-7"}, r.output
+    r = CliRunner().invoke(main, ["agent", verb, "T191", "--slug", "hal", "--json"])
+    assert r.exit_code == 0 and json.loads(r.output) == {"ext_id": "T191"}, r.output
+    assert seen == ["/api/tasks/DIM-7/", "/api/agents/hal/tasks/T191/"]
+    r = CliRunner().invoke(main, ["agent", verb, "T9", "--slug", "hal"])
+    assert r.exit_code == 1 and "no task 'T9'" in r.output
+
+
+def test_a_task_number_needs_to_know_whose_board(monkeypatch):
+    monkeypatch.setattr("orchestrator.canopy_web.agent_context_slug", lambda *a: "")
+    r = CliRunner().invoke(main, ["agent", "task", "T191"])
+    assert r.exit_code == 2 and "--slug" in r.output
+
+
+def test_one_turns_status_is_read_by_id(monkeypatch):
+    tid = "3f2b8c1e-0000-4000-8000-000000000009"
+    _reads(monkeypatch, {f"/api/harness/turns/{tid}": {
+        "id": tid, "status": "done", "result_note": "created session 'hal-x'", "prompt": "fix it"}})
+    r = CliRunner().invoke(main, ["agent", "turn-status", tid])
+    assert r.exit_code == 0 and "launched" in r.output and "fix it" in r.output, r.output
+    r = CliRunner().invoke(main, ["agent", "turn-status", tid, "--json"])
+    assert json.loads(r.output)["state"] == "launched"
+    assert CliRunner().invoke(main, ["agent", "turn-status", "T9"]).exit_code == 2
