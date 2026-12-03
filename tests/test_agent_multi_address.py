@@ -215,11 +215,12 @@ def test_mark_read_routes_each_thread_by_its_own_ref(monkeypatch, tmp_path):
     monkeypatch.setattr(agent_email, "mark_read", lambda ident, tids: gmail_done.extend(tids) or [
         {"thread_id": t, "ok": True, "error": ""} for t in tids])
     repo = _repo(tmp_path, email=GMAIL, addresses=[SES])
-    r = _run("mark-read", "--repo", str(repo), "18c2f0a9b1d2e3f4", UUID)
+    r = _run("mark-read", "--repo", str(repo), "--no-reply", "a receipt", "18c2f0a9b1d2e3f4", UUID)
     assert r.exit_code == 0, r.output
     assert gmail_done == ["18c2f0a9b1d2e3f4"]
     assert ("POST", f"/api/mail/threads/dimagi/{UUID}/state", {"unread": False}) in web.calls
-    assert r.output.splitlines() == [f"18c2f0a9b1d2e3f4 -> read", f"{UUID} -> read"]
+    assert r.output.splitlines() == [
+        f"{t} -> read (no reply: a receipt)" for t in ("18c2f0a9b1d2e3f4", UUID)]
 
 
 # ---- send --from -----------------------------------------------------------------------

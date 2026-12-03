@@ -440,6 +440,13 @@ def test_exec_canopy_web_refs_are_sent_to_the_server(web, _isolated):
     assert any(c[1].endswith("/credentials/resolve?refs=SETTING_A") for c in web["calls"])
 
 
+def test_exec_says_a_stored_multi_line_value_is_there_but_unusable(web, _isolated):
+    web["access"]["ace"] = {"may_resolve": True, "via": "admin"}
+    web["resolve"]["ace"] = {"values": {"SIGNING_KEY": "line-one\nline-two"}}
+    with pytest.raises(cred_cli.CredError) as e:
+        cred_cli.exec_env("ace", refs=["SIGNING_KEY"])
+    assert "has SIGNING_KEY" in e.value.message and "line breaks" in e.value.message
+    assert "has no" not in e.value.message and "line-one" not in e.value.message
 
 
 # ── connection-token (salesforce-token is its alias; these drive the alias) ──────

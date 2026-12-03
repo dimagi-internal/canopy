@@ -806,10 +806,10 @@ def test_a_persons_turn_and_an_older_canopy_web_say_nothing_new(tmp_path):
 SID = "632136fd-ed49-4fb6-bcac-1df69e0c597f"
 
 
-def _prompt(monkeypatch, capsys, *, sid=SID, tp=TP):
+def _prompt(monkeypatch, capsys, *, sid=SID, tp=TP, prompt="hi"):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
         {"hook_event_name": "UserPromptSubmit", "transcript_path": tp, "session_id": sid,
-         "cwd": "/x", "prompt": "hi"})))
+         "cwd": "/x", "prompt": prompt})))
     assert cc.main() == 0
     return capsys.readouterr().out
 
@@ -842,6 +842,17 @@ def test_the_owner_typing_into_a_canopy_session_is_present(box, monkeypatch, cap
     cc.record_presence(SID, "email", root=str(box))
     assert _prompt(monkeypatch, capsys) == ""          # no envelope → still no output
     assert _presence(box) == {**_presence(box), "origin": "keyboard", "present": True}
+
+
+@pytest.mark.parametrize("prompt", [
+    "<task-notification>\n<task-id>b1</task-id>\n</task-notification>",
+    "<system-reminder>\n<task-notification>done</task-notification>\n</system-reminder>",
+    "<<autonomous-loop-dynamic>>",
+])
+def test_a_prompt_claude_code_wrote_is_not_the_owner_at_the_keyboard(box, monkeypatch, capsys, prompt):
+    cc.record_presence(SID, "api", root=str(box))
+    _prompt(monkeypatch, capsys, prompt=prompt)
+    assert _presence(box)["origin"] == "api" and _presence(box)["present"] is False
 
 
 def test_a_non_canopy_session_gets_no_presence_file(box, monkeypatch, capsys):

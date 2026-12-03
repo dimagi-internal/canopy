@@ -525,9 +525,18 @@ def resolve_token(token: Optional[str], *, agent_strict: bool = False) -> str:
                 f"CANOPY_WEB_PAT or borrow another login. Do only what this turn's "
                 f"profile allows without writing to canopy-web as {slug}, and say in "
                 f"the reply what needs a full turn.")
+        reason, refused = turn_agent_token.miss(slug)
+        if refused:
+            # This turn should act with its own login; a stored PAT would only hide that.
+            raise AgentIdentityError(
+                f"this is agent '{slug}'s session, but {reason}. Refusing to act as the "
+                f"operator instead. A missing key is not the cause, so do not add, change or "
+                f"delete one in the vault: a finished turn gets this answer, and if this one "
+                f"is still running, report the turn id and status as a canopy-web fault.")
         raise _agent_identity_error(
             slug, f"no PAT of its own resolved (CANOPY_WEB_PAT is unset and "
-                  f"~/.{slug}/.env has no CANOPY_WEB_PAT)")
+                  f"~/.{slug}/.env has no CANOPY_WEB_PAT)"
+                  + (f", and it has no login for this turn: {reason}" if reason else ""))
     stored = _operator_token()
     if stored:
         # Only reached in an agent's session through the explicit opt-in. Still
