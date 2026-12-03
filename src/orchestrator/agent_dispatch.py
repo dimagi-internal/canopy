@@ -602,6 +602,24 @@ _OWN_CARD = (
 )
 
 
+def titled_prompt(title: str, prompt: str) -> str:
+    """The brief with the dispatch's `--title` as its first line, so the session is named by it.
+
+    Every naming path (canopy-web's `turn_session_title`, the cloud runner's
+    `_agent_session_title`, the local runner with no board card) titles a dispatched session
+    from the prompt's first line. Without this, `--title` with `--no-task` went nowhere and
+    twelve parallel runs all came out as the same truncated first sentence of their brief.
+    A prompt that already opens with the title, or a board drain (no prompt), is unchanged.
+    """
+    title = " ".join((title or "").split())
+    if not title or not (prompt or "").strip():
+        return prompt
+    first = next((ln.strip() for ln in prompt.splitlines() if ln.strip()), "")
+    if first.lstrip("#").strip() == title:
+        return prompt
+    return f"# {title}\n\n{prompt}"
+
+
 def stamp_dispatched(prompt: str, sender: str = "", person: str = "",
                      card: tuple[str, str] | None = None) -> str:
     """Label `prompt` as dispatched, and SAY SO — and by whom — to the agent receiving it.

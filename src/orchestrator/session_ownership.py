@@ -45,12 +45,16 @@ def ownership_options(fn):
     """`--managed | --handoff [--handoff-reason TEXT] [--handoff-to EMAIL]` on a command."""
     for opt in reversed([
         click.option("--managed", is_flag=True,
-                     help="You drive the session this starts: you read its result and close "
-                          "it (`canopy sessions close <id>`) or hand it off before your turn "
-                          "ends. One of --managed / --handoff is required."),
+                     help="You drive the session this starts: close it (`canopy sessions "
+                          "close <id>`) once you have its result. Work that is still running "
+                          "when your turn ends stays managed: leave it running, and the "
+                          "reaper archives it once it goes quiet. Unattended background "
+                          "runs are --managed. One of --managed / --handoff is required."),
         click.option("--handoff", is_flag=True,
-                     help="The session is for a PERSON to take over (needs --handoff-reason). "
-                          "Your duty ends at the handoff; it sits in their attention list."),
+                     help="ONLY when a PERSON must act on the session (needs "
+                          "--handoff-reason saying what they must do). It becomes theirs and "
+                          "sits in their attention list. Never a way to outlive your turn "
+                          "or dodge the managed cap."),
         click.option("--handoff-reason", default="",
                      help="With --handoff: one line (max 300 chars), why this person."),
         click.option("--handoff-to", default="",

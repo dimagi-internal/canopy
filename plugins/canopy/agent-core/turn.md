@@ -879,12 +879,19 @@ session" leaves them coordinating work they asked you to do.
 dispatch, `create_session` / `enqueue_turn` with a parent) declares one mode, and there is no
 default: `canopy agent dispatch` and `canopy project dispatch` refuse without `--managed` or
 `--handoff`, and canopy-web refuses an agent's create with no mode (`ownership_required`).
-- **`--managed` — you drive it.** You read its result and **close it before your turn ends**
-  (`canopy sessions close <id>`), or hand it off if it turns out to need a person. People see it
-  collapsed under your session. Huddle rounds and thread messages are managed by the conductor.
-- **`--handoff --handoff-reason "<one line: why this person>" [--handoff-to EMAIL]` — a person
-  takes it over.** `--handoff-to` defaults to the person your turn runs for; it lands in their
-  attention list with your reason. Your duty ends at the handoff; name the session in your close.
+- **`--managed` — you drive it.** You read its result and **close it** (`canopy sessions close
+  <id>`), or hand it off if it turns out to need a person. People see it collapsed under your
+  session. Huddle rounds and thread messages are managed by the conductor. **Background work
+  that will still be running when your turn ends is managed too**: a fan-out of unattended runs,
+  a long job whose output lands in a file, Sheet or PR. Leave it running (below); if you need
+  its result, say in your close which later turn collects it.
+- **`--handoff --handoff-reason "<one line: what this person must do>" [--handoff-to EMAIL]` — a
+  person takes it over.** Only when a person has to act in it: answer it, review it, steer it.
+  `--handoff-to` defaults to the person your turn runs for; it lands in their attention list
+  with your reason and becomes their session. Your duty ends at the handoff; name the session in
+  your close. A reason that says there is nothing for them to do ("nothing to do unless it
+  stalls", "agent collects the result") means the session is managed. Handing off unattended
+  runs fills the person's session list with work they never have to touch.
 - **Never leave a managed child idle.** `canopy sessions children` lists this turn's children and
   flags the ones to finish; the Stop hook `managed_children_guard.py` holds a turn once that would
   end with an open managed child that is not running. A child that is **still running** may be
@@ -893,6 +900,8 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   a person who wants one of yours runs `canopy sessions take-over <id>`.
 - **Caps:** at most 8 open managed children per turn and a lineage depth of 3 (canopy-web refuses
   past them with `spawn_cap`). Hitting one means fan-out has gone wrong: finish what you started.
+  More than 8 parallel runs go in batches of at most 8 (the next batch from a later turn); never
+  switch to `--handoff` to get past the cap.
 - **Testing it by hand.** Every automatic step can be run on demand, as a dry run unless
   `--apply`: `canopy sessions reap [--session <id>] [--ignore-ttl]` (the orphan reaper),
   `canopy sessions settle [<id>] [--since 24h] [--agent <slug>]` (archive or hand off a finished

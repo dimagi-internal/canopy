@@ -1301,3 +1301,54 @@ def test_cli_pins_bailey_to_a_box_the_server_lists(monkeypatch):
                                   "--runner", "jj-mbp-cdp", "--json-output"])
     assert r.exit_code == 0, r.output
     assert json.loads(r.output)["runner"]["id"] == JJ_ID
+
+
+# ── --title names the session (titled_prompt) ─────────────────────────────────────────
+
+def test_titled_prompt_puts_the_title_first():
+    from orchestrator.agent_dispatch import titled_prompt
+    out = titled_prompt("KC recipe v3: Niger", "This is one blind run of the recipe.\nMore.")
+    assert out.splitlines()[0] == "# KC recipe v3: Niger"
+    assert out.endswith("This is one blind run of the recipe.\nMore.")
+
+
+def test_titled_prompt_leaves_an_already_titled_prompt_alone():
+    from orchestrator.agent_dispatch import titled_prompt
+    assert titled_prompt("Fix the build", "# Fix the build\n\nbody") == "# Fix the build\n\nbody"
+    assert titled_prompt("Fix the build", "Fix the build\nbody") == "Fix the build\nbody"
+
+
+def test_titled_prompt_without_title_or_prompt_is_unchanged():
+    from orchestrator.agent_dispatch import titled_prompt
+    assert titled_prompt("", "brief") == "brief"
+    assert titled_prompt("A title", "") == ""   # a board drain sends no prompt
+
+
+def test_managed_help_allows_outliving_the_turn_and_handoff_is_for_a_person():
+    from click.testing import CliRunner
+    from orchestrator.cli import main
+    out = CliRunner().invoke(main, ["agent", "dispatch", "--help"]).output
+    flat = " ".join(out.split())
+    assert "before your turn ends" not in flat
+    assert "still running when your turn ends stays managed" in flat
+    assert "ONLY when a PERSON must act" in flat
+
+
+def test_cli_dispatch_no_task_title_names_the_session(monkeypatch):
+    """`--no-task --title X`: the brief opens with X, the line every runner titles from."""
+    from orchestrator import agent_cli
+    calls = []
+
+    def fake_call(method, path, body=None, **kw):
+        calls.append((method, path, body))
+        return {"id": "t-1", "status": "queued", "ownership": "managed"}
+
+    monkeypatch.setattr("orchestrator.canopy_web.call", fake_call)
+    monkeypatch.setattr("orchestrator.agent_dispatch.local_agent_slug", lambda: "ace")
+    from orchestrator.cli import main
+    res = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "ace", "--no-task",
+                                    "--title", "Recipe v3: Niger", "--prompt", "do it",
+                                    "--managed", "--json-output"])
+    assert res.exit_code == 0, res.output
+    posts = [c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]
+    assert posts[0][2]["prompt"].startswith("# Recipe v3: Niger\n\ndo it")
