@@ -322,15 +322,17 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 #   access roles, no audit tampering, production DB and backups not deletable).
 # * `labs-config` (`labs-jj-agent-config`): create and update labs app secrets, never read one.
 #
-# Two sources, in order. First the agent's SEALED source (`orchestrator/aws_sealed.py`): the
-# session an approver's browser made and sealed to this machine, or, for a standing agent, the
-# role's own key sealed to this machine, with which it asks STS itself — canopy-web carries only
-# ciphertext. Then, when canopy-web has nothing sealed for the role, canopy-web itself,
-# `POST /api/agents/<slug>/aws-credentials`, as this agent's own login (canopy-web's task role
-# assumes the role). The cloud runners' box broker no
-# longer vends anything: it could not verify which agent was asking, so it could not honour
-# an approval. A source that predates `labs-read` refuses the name; the request is then
-# repeated as `labs-observe` (same IAM role).
+# Three sources, in order:
+# 1. This machine's root-owned broker (canopy-web `runner/ec2/aws_broker.py`), for labs-read on
+#    a cloud runner that serves one agent: the kernel tells it which agent asks. On any other
+#    runner it refuses, and the next source is asked.
+# 2. The agent's SEALED source (`orchestrator/aws_sealed.py`): the session an approver's browser
+#    made and sealed to this machine, or, for a standing agent, the role's own key sealed to
+#    this machine, with which it asks STS itself. canopy-web carries only ciphertext.
+# 3. When canopy-web has nothing sealed for the role, canopy-web itself,
+#    `POST /api/agents/<slug>/aws-credentials`, as this agent's own login (canopy-web's task role
+#    assumes the role). A source that predates `labs-read` refuses the name; the request is then
+#    repeated as `labs-observe` (same IAM role).
 #
 # The session is stamped with the agent, so CloudTrail says who made each
 # call. Keys are cached (0600) until 5 minutes before they expire, because the AWS CLI
@@ -338,6 +340,9 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 
 AWS_CREDENTIALS_CACHE = Path.home() / ".canopy" / "aws-credentials"
 CREDENTIALS_MIN_LIFE = 300
+AWS_BROKER_SOCKET = "/run/canopy-aws/sock"
+#: The only roles a box broker vends. A write role needs a person's approval, which it cannot check.
+BROKER_ROLES = frozenset({"labs-read", "labs-observe"})
 #: The roles a profile can be written for, and the region each lives in.
 KNOWN_ROLES = {"labs-read": "us-east-1", "labs-readwrite": "us-east-1",
                "labs-config": "us-east-1", "labs-observe": "us-east-1"}
@@ -393,9 +398,35 @@ def _with_fallbacks(role: str, ask: Callable[[str], Optional[dict]]) -> Optional
         raise first
 
 
-def aws_credentials(role: str, agent: str, *, cache_dir: Optional[Path] = None,
+def from_broker(role: str, agent: str, socket_path: str) -> Optional[dict]:
+    """The machine's own broker's answer, or None when there is none here or it refuses this
+    runner. Raises when it would serve this agent but AWS or the broker failed."""
+    import socket
+
+    if not os.path.exists(socket_path):
+        return None
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(30)
+            s.connect(socket_path)
+            s.sendall((json.dumps({"role": role, "agent": agent}) + "\n").encode())
+            with s.makefile("rb") as reply:
+                doc = json.loads(reply.readline() or b"{}")
+    except (OSError, ValueError):
+        return None   # nobody serving it: ask the next source
+    if not isinstance(doc, dict) or doc.get("refused") or not doc:
+        return None
+    error = str(doc.get("error") or "")
+    if "does not vend" in error:
+        return None   # a broker that predates `refused`
+    if error:
+        raise click.ClickException(f"this machine's AWS broker failed: {error}")
+    return doc
+
+
+def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCKET, cache_dir: Optional[Path] = None,
                     now: Optional[float] = None, call: Callable = canopy_web.call) -> dict:
-    """credential_process JSON for `role` as `agent`: cached, else canopy-web."""
+    """credential_process JSON for `role` as `agent`: cached, else this machine's broker, else canopy-web."""
     import time
 
     now = time.time() if now is None else now
@@ -409,7 +440,9 @@ def aws_credentials(role: str, agent: str, *, cache_dir: Optional[Path] = None,
         pass
     from orchestrator import aws_sealed
 
-    doc = aws_sealed.fetch(role, agent, call) if agent else None
+    doc = from_broker(role, agent, socket_path) if agent and role in BROKER_ROLES else None
+    if doc is None and agent:
+        doc = aws_sealed.fetch(role, agent, call)
     if doc is None:
         doc = _with_fallbacks(role, lambda name: from_canopy_web(name, agent, call=call))
     out = _process_json(doc)
