@@ -703,7 +703,7 @@ class RunnerPreparer(Bootstrapper):
         dir) holding ``values``; the caller removes the directory."""
         import tempfile
 
-        from orchestrator.cred_cli import env_values, mkdirs_private
+        from orchestrator.cred_cli import _env_line, env_values, mkdirs_private
         root = (os.environ.get(TURN_ENV_ROOT_VAR) or "").strip() or None
         if root:
             mkdirs_private(Path(root))
@@ -711,7 +711,7 @@ class RunnerPreparer(Bootstrapper):
         os.chmod(d, 0o700)
         usable, _ = env_values(values)
         f = d / "env"
-        _write_private(f, "".join(f"{k}={v}\n" for k, v in usable.items()))
+        _write_private(f, "".join(f"{_env_line(k, v)}\n" for k, v in usable.items()))
         os.chmod(f, 0o600)
         return f
 
