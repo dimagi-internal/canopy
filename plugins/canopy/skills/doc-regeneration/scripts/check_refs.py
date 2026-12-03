@@ -152,6 +152,8 @@ class Checker:
             return None
         if token.startswith(("/", "~", "-", "#", "@")):
             return None
+        if token.startswith(".git/"):
+            return None  # git's own files, never the repo's; in a worktree `.git` is a file
         token = re.sub(r":\d+(-\d+)?$", "", token)  # path:123
         if ".md#" in token:
             token = token.split("#", 1)[0]

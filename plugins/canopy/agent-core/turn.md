@@ -225,7 +225,7 @@ unless a turn already holds it (`live-turns.sh --ref <uuid>` shows `OTHERS>=1`: 
 Triage each as a normal Step 2 item: read it with `canopy email thread <uuid>`, act or draft, then
 `canopy email mark-read <uuid>` (handled, keep) or `canopy email archive <uuid>` (handled or not
 actionable: a verification code, a welcome mail, a receipt). A read thread under `--all` is
-**HANDLED**: archive it, don't answer it late.
+**HANDLED**: archive it (`--no-reply "<why>"`), don't answer it late.
 
 Report what the sweep finds in your closeout, even when it finds nothing.
 
@@ -245,8 +245,8 @@ unreachable the thread falls back to NEEDS ATTENTION.
 A turn is synchronous (mail arrives, you fire, the session concludes), so a thread you *read* and
 closed without replying was **decided**: the exchange finished, moved to Slack or a call, or a human
 ended it. Answering it now reopens what someone deliberately closed. Archive it (`canopy email
-archive` — reversible, own mailbox only) and name the count in your closeout. The failure the sweep
-catches is the opposite one: a thread **nothing ever looked at**.
+archive --no-reply "<why>"` — reversible, own mailbox only) and name the count in your closeout. The
+failure the sweep catches is the opposite one: a thread **nothing ever looked at**.
 
 **Read-state is a proxy** for "a turn disposed of this": a human reading the mailbox, or a bulk
 mark-all-read, mutes a genuine miss. It is still the best signal available (agents keep no
@@ -562,8 +562,9 @@ that part; non-empty means read it before you decide the action.
 **When an item is fully handled, mark its thread read** (`canopy email mark-read --repo .
 <thread_id>`) so the poller won't re-surface it (a genuinely new reply re-triggers); if it needs no
 action, mark it read anyway. To take it out of the inbox, `canopy email archive --repo .
-<thread_id>` (INBOX + UNREAD in one call). Use the CLI, not a hand-rolled `gog gmail thread modify`
-(its flag is `--remove`, not `--remove-label`).
+<thread_id>` (INBOX + UNREAD in one call). Both refuse a thread whose newest message is a person's
+rather than yours: reply first, or record why none is owed with `--no-reply "<why>"`. Use the CLI,
+not a hand-rolled `gog gmail thread modify` (its flag is `--remove`, not `--remove-label`).
 
 **But NOT while a reply is parked at the approval gate: there, UNREAD is load-bearing STATE.** In
 manual mode a turn often ends with a reviewed, receipted reply waiting on a human. `canopy email
@@ -589,9 +590,9 @@ better than suppressing them with a read-mark (an unrecoverable one).
 
 **Not actionable → archive it** (don't leave it unread). A thread with nothing to Reply / File /
 Remember / Escalate is handled: `canopy email archive --repo . <thread_id>` takes it off your OWN
-inbox. This is housekeeping (own mailbox, reversible, nothing leaves), so do it **without waiting
-for approval** and **name it in the closeout** ("archived `<subject>` — not actionable"). Sanctioned
-path only: `canopy email mark-read` / `archive` on your own box; NEVER a sibling mailbox, NEVER raw
+inbox (with `--no-reply "<why>"` when a person wrote last). This is housekeeping (own mailbox,
+reversible, nothing leaves), so do it **without waiting for approval** and **name it in the
+closeout** ("archived `<subject>` — not actionable"). Sanctioned path only: `canopy email mark-read` / `archive` on your own box; NEVER a sibling mailbox, NEVER raw
 send.
 
 ### Review, reply quality and sending
@@ -657,9 +658,9 @@ there is **another recipient** (reply-all, a cc'd teammate, an external counterp
 must **live on the thread** as the durable record; or the human is **not present** (an
 async/cron-triggered turn). The test is the recipient list and the channel, never the content.
 **An answer given in chat disposes of the thread, so mark it read in the same turn** (`canopy email
-mark-read --repo . <thread_id>`). No reply on the thread leaves it unread, and the Step 2.0 sweep
-then reports it as NEEDS ATTENTION "[never replied]". A later unattended turn cannot see the chat
-(a laptop session keeps no transcript on canopy-web), so it answers the thread cold, days late.
+mark-read --repo . --no-reply "answered in chat" <thread_id>`). No reply on the thread leaves it
+unread, and the Step 2.0 sweep then reports it as NEEDS ATTENTION "[never replied]". A later
+unattended turn cannot see the chat (a laptop session keeps no transcript on canopy-web), so it answers the thread cold, days late.
 
 ### Step 2.9 — Choosing the board work: leverage, not list order
 When the inbound is drained and the board is what's left, "first actionable task" is not a choice.

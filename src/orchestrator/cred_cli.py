@@ -674,9 +674,16 @@ def exec_env(slug: str, *, refs: Optional[list] = None) -> tuple[dict, str]:
     verdict = decide(slug, local_env_counts=False)
     if not verdict.allowed:
         raise CredError(verdict.message, EXIT_REFUSED)
-    values, _ = env_values(fetch_canopy_web_values(slug, refs=refs))
+    values, unusable = env_values(fetch_canopy_web_values(slug, refs=refs))
     how = "canopy-web"
     if refs:
+        multiline = [r for r in refs if r in unusable and _ENV_NAME_RE.match(r)]
+        if multiline:
+            raise CredError(
+                f"'{slug}' has {', '.join(multiline)} in {how}, but the value has line breaks and "
+                "is not JSON (a PEM key, say), so it cannot be an environment variable. Storing it "
+                "again will not help: store it on one line (base64, say) and decode it where it "
+                "is used.")
         missing = [r for r in refs if r not in values]
         if missing:
             raise CredError(f"'{slug}' has no {', '.join(missing)} in {how}{_SHUT_NOTE.get(slug, '')}")

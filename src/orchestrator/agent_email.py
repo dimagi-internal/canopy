@@ -3248,40 +3248,86 @@ def email_review_receipt(repo, agent, account, client, body_file, caught, verdic
     }, indent=2))
 
 
+def _awaiting_reply(ident: EmailIdentity, ses: dict | None, thread_id: str) -> str:
+    """Why this thread may not be marked read or archived without a reason, or "".
+
+    A read thread is what the owed-reply sweep calls HANDLED, so clearing one whose newest
+    message is someone else's hides an unanswered message. Machine mail waits on nobody.
+    A thread that cannot be read is refused too: nothing was checked."""
+    try:
+        if ses:
+            msgs = ses_read_thread(ses, thread_id).get("messages") or []
+        else:
+            msgs = read_thread(ident, thread_id).get("messages") or []
+    except (AgentEmailError, subprocess.SubprocessError, OSError) as e:
+        return f"could not read the thread to see whose message is newest: {e}"
+    if not msgs:
+        return ""
+    last = msgs[-1]
+    sender = last.get("from") or last.get("from_addr") or ""
+    if (last.get("direction") == "out" or _is_self(sender, ident)
+            or last.get("is_automated") or _NOREPLY_FROM.search(sender)):
+        return ""
+    return (f"refused: the newest message is from {sender or 'an unknown sender'}, not you. "
+            "Reply first, or say why none is owed: --no-reply \"<why>\"")
+
+
 def _set_state_by_thread(repo, agent, account, client, thread_ids: list[str], state: dict,
-                         gmail_fn) -> tuple[EmailIdentity, list[dict]]:
+                         gmail_fn, no_reply: str = "") -> tuple[EmailIdentity, list[dict]]:
     """mark-read / archive with each thread routed by its own ref: SES UUIDs through
     canopy-web (whatever the primary address is), everything else through the primary's
-    backend. Results come back in the order the ids were given."""
+    backend. Without a `no_reply` reason, a thread still waiting on the agent's answer is
+    left as it is (`_awaiting_reply`). Results come back in the order the ids were given."""
     by_tid: dict[str, dict] = {}
     ident = None
+
+    def clear(ident, ses, tids: list[str]) -> None:
+        for tid in tids:
+            why = "" if no_reply.strip() else _awaiting_reply(ident, ses, tid)
+            if why:
+                by_tid[tid] = {"thread_id": tid, "ok": False, "error": why}
+        todo = [t for t in tids if t not in by_tid]
+        if todo:
+            got = ses_set_state(ses, todo, state) if ses else gmail_fn(ident, todo)
+            by_tid.update({r["thread_id"]: r for r in got})
+
     uuids = [t for t in thread_ids if _is_uuid(t)]
     others = [t for t in thread_ids if not _is_uuid(t)]
     for tid in uuids:
         ident, ses = _route_for(repo, agent, account, client, thread_id=tid)
-        by_tid.update({r["thread_id"]: r for r in ses_set_state(ses, [tid], state)})
+        clear(ident, ses, [tid])
     if others:
         ident, ses = _route_for(repo, agent, account, client)
-        got = ses_set_state(ses, others, state) if ses else gmail_fn(ident, others)
-        by_tid.update({r["thread_id"]: r for r in got})
+        clear(ident, ses, others)
     return ident, [by_tid[t] for t in thread_ids if t in by_tid]
+
+
+_no_reply_option = click.option(
+    "--no-reply", default="", metavar="WHY",
+    help="Why no reply is owed. Needed when a thread's newest message is a person's, not yours.")
 
 
 @email_group.command("mark-read")
 @_with_identity_options
+@_no_reply_option
 @click.argument("thread_ids", nargs=-1, required=True)
-def email_mark_read(repo, agent, account, client, thread_ids):
-    """Remove the UNREAD label from THREAD_IDS (gog thread modify; API reads don't clear it)."""
+def email_mark_read(repo, agent, account, client, no_reply, thread_ids):
+    """Remove the UNREAD label from THREAD_IDS (gog thread modify; API reads don't clear it).
+
+    Refuses a thread whose newest message is a person's, not yours, unless --no-reply says
+    why none is owed."""
     ident = None
     try:
         ident, results = _set_state_by_thread(
-            repo, agent, account, client, list(thread_ids), {"unread": False}, mark_read)
+            repo, agent, account, client, list(thread_ids), {"unread": False}, mark_read,
+            no_reply)
     except AgentEmailError as e:
         raise click.ClickException(str(e) + _fallback_note(account or _acct(ident)))
     failed = 0
     for res in results:
         if res["ok"]:
-            click.echo(f"{res['thread_id']} -> read")
+            click.echo(f"{res['thread_id']} -> read"
+                       + (f" (no reply: {no_reply.strip()})" if no_reply.strip() else ""))
         else:
             failed += 1
             click.echo(f"{res['thread_id']} -> ERROR {res['error']}"
@@ -3292,24 +3338,28 @@ def email_mark_read(repo, agent, account, client, thread_ids):
 
 @email_group.command("archive")
 @_with_identity_options
+@_no_reply_option
 @click.argument("thread_ids", nargs=-1, required=True)
-def email_archive(repo, agent, account, client, thread_ids):
+def email_archive(repo, agent, account, client, no_reply, thread_ids):
     """Archive THREAD_IDS out of the agent's OWN inbox (removes INBOX + UNREAD).
 
     Turn housekeeping for a handled or not-actionable thread — own mailbox only,
-    reversible, so it needs no approval gate. Name it in the turn closeout.
+    reversible, so it needs no approval gate. Name it in the turn closeout. Refuses a
+    thread whose newest message is a person's, not yours, unless --no-reply says why none
+    is owed.
     """
     ident = None
     try:
         ident, results = _set_state_by_thread(
             repo, agent, account, client, list(thread_ids),
-            {"archived": True, "unread": False}, archive)
+            {"archived": True, "unread": False}, archive, no_reply)
     except AgentEmailError as e:
         raise click.ClickException(str(e) + _fallback_note(account or _acct(ident)))
     failed = 0
     for res in results:
         if res["ok"]:
-            click.echo(f"{res['thread_id']} -> archived")
+            click.echo(f"{res['thread_id']} -> archived"
+                       + (f" (no reply: {no_reply.strip()})" if no_reply.strip() else ""))
         else:
             failed += 1
             click.echo(f"{res['thread_id']} -> ERROR {res['error']}"
@@ -3430,7 +3480,8 @@ def _run_dangling(repo, agent, account, client, days, limit, stale_after, older_
                    "reopens what someone closed.\n  Archive them (reversible, own "
                    "mailbox only):\n")
         click.echo("    canopy email archive "
-                   + " ".join(o["thread_id"] for o in handled) + " --repo <agent repo>\n")
+                   + " ".join(o["thread_id"] for o in handled)
+                   + " --repo <agent repo> --no-reply \"<why>\"\n")
         click.echo("  Override only if you know the work is still live — and then it is "
                    "the WORK you\n  restart, on its own channel, not this thread you "
                    "answer.")

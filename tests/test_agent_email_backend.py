@@ -397,7 +397,8 @@ def test_ses_reply_to_message_id_without_thread_id_refused(web, no_gog, tmp_path
 @pytest.mark.parametrize("verb,label", [("mark-read", "UNREAD"), ("archive", "INBOX,UNREAD")])
 def test_404_resolve_keeps_gog_path_for_state_verbs(monkeypatch, verb, label, gog_guard):
     monkeypatch.setattr(canopy_web, "call", FakeWeb(resolve=_not_found()))
-    r = _run(verb, "--account", GMAIL_ADDR, "--agent", "hal", "--client", "canopy", "t1")
+    r = _run(verb, "--account", GMAIL_ADDR, "--agent", "hal", "--client", "canopy",
+             "--no-reply", "a receipt", "t1")
     assert r.exit_code == 0, r.output
     assert gog_guard.calls == [["gog", "gmail", "thread", "modify", "t1", "--remove", label,
                                 "--account", GMAIL_ADDR, "--client", "canopy"]]
@@ -408,7 +409,8 @@ def test_gmail_failure_after_failed_lookup_mentions_it(monkeypatch, gog_guard):
                         FakeWeb(resolve=OSError("network unreachable")))
     monkeypatch.setattr(agent_email, "mark_read", lambda ident, ids, **k: [
         {"thread_id": i, "ok": False, "error": "gog: not found"} for i in ids])
-    r = _run("mark-read", "--account", SES_ADDR, "--agent", "ada", "--client", "canopy", "t1")
+    r = _run("mark-read", "--account", SES_ADDR, "--agent", "ada", "--client", "canopy",
+             "--no-reply", "a receipt", "t1")
     assert r.exit_code == 1
     assert "gog: not found" in r.output
     assert "mail backend lookup failed earlier: network unreachable" in r.output
@@ -419,7 +421,8 @@ def test_gmail_failure_after_404_has_no_note(monkeypatch, gog_guard):
     monkeypatch.setattr(canopy_web, "call", FakeWeb(resolve=_not_found()))
     monkeypatch.setattr(agent_email, "archive", lambda ident, ids, **k: [
         {"thread_id": i, "ok": False, "error": "gog: boom"} for i in ids])
-    r = _run("archive", "--account", GMAIL_ADDR, "--agent", "hal", "--client", "canopy", "t1")
+    r = _run("archive", "--account", GMAIL_ADDR, "--agent", "hal", "--client", "canopy",
+             "--no-reply", "a receipt", "t1")
     assert "gog: boom" in r.output and "lookup failed" not in r.output
 
 
@@ -458,3 +461,52 @@ def test_ses_send_success_never_resolves_identity(web, no_gog, monkeypatch, tmp_
              "--subject", "Hi", "--body-file", _body(tmp_path))
     assert r.exit_code == 0, r.output
     assert [c[1] for c in web.calls if c[0] == "POST"] == ["/api/mail/send/marshellis"]
+
+
+# ---- a thread still waiting on the agent's answer ------------------------------------
+
+def _newest(frm, **kw):
+    return lambda ident, tid, **_: {"messages": [{"from": f"Hal <{GMAIL_ADDR}>"},
+                                                 {"from": frm, **kw}]}
+
+
+@pytest.mark.parametrize("verb", ["mark-read", "archive"])
+def test_a_persons_unanswered_message_is_not_cleared(monkeypatch, gog_guard, verb):
+    monkeypatch.setattr(canopy_web, "call", FakeWeb(resolve=_not_found()))
+    monkeypatch.setattr(agent_email, "read_thread", _newest("Bob <bob@example.com>"))
+    args = (verb, "--account", GMAIL_ADDR, "--agent", "hal", "--client", "canopy", "t1")
+    r = _run(*args)
+    assert r.exit_code == 1 and gog_guard.calls == []
+    assert "bob@example.com" in r.output and "--no-reply" in r.output
+    r = _run(*args, "--no-reply", "settled on a call")
+    assert r.exit_code == 0, r.output
+    assert len(gog_guard.calls) == 1 and "no reply: settled on a call" in r.output
+
+
+@pytest.mark.parametrize("read", [
+    _newest(f"Hal <{GMAIL_ADDR}>"),
+    _newest("Billing <bills@example.com>", is_automated=True),
+])
+def test_an_answered_thread_or_machine_mail_needs_no_reason(monkeypatch, gog_guard, read):
+    monkeypatch.setattr(canopy_web, "call", FakeWeb(resolve=_not_found()))
+    monkeypatch.setattr(agent_email, "read_thread", read)
+    r = _run("mark-read", "--account", GMAIL_ADDR, "--agent", "hal", "--client", "canopy", "t1")
+    assert r.exit_code == 0, r.output
+
+
+def test_a_thread_that_cannot_be_read_is_not_cleared(monkeypatch, gog_guard):
+    def unreadable(*a, **k):
+        raise agent_email.AgentEmailError("read: no token")
+
+    monkeypatch.setattr(canopy_web, "call", FakeWeb(resolve=_not_found()))
+    monkeypatch.setattr(agent_email, "read_thread", unreadable)
+    r = _run("mark-read", "--account", GMAIL_ADDR, "--agent", "hal", "--client", "canopy", "t1")
+    assert r.exit_code == 1 and "no token" in r.output and gog_guard.calls == []
+
+
+def test_a_hosted_thread_waiting_on_us_is_not_cleared(monkeypatch, no_gog):
+    web = FakeWeb(thread={**THREAD, "messages": THREAD["messages"][:1]})
+    monkeypatch.setattr(canopy_web, "call", web)
+    r = _run("archive", "--account", SES_ADDR, UUID)
+    assert r.exit_code == 1 and "bob@example.com" in r.output
+    assert not [c for c in web.calls if c[0] == "POST"]

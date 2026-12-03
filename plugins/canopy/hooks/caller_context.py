@@ -40,7 +40,8 @@ at claim, and only governs whether a send waits for approval. Presence changes m
 an emailed turn the owner then joins in chat — and the unattended rules (never ask, record
 instead of pause, end on a status line) stop applying the moment they do (once the person talks to the
 agent in the session directly, the unattended ruleset stops fitting). `status_line_guard.py` reads this file at Stop. A prompt with no
-envelope in a session that already has a record is the owner at the keyboard: present.
+envelope in a session that already has a record is the owner at the keyboard: present. A prompt
+Claude Code wrote itself (a finished background task, a wakeup) is nobody, and changes nothing.
 
 **No pointer, no output.** A human typing at the keyboard is the machine's owner and
 needs no introduction, and every non-canopy session pays one `stat` for this hook.
@@ -247,6 +248,14 @@ def record_parent(task: str, env: dict, turn_id: str, claude_session_id: str, *,
             os.unlink(tmp)
         except OSError:
             pass
+
+
+#: How a prompt Claude Code submits itself begins; nobody typed it.
+_MACHINE_PROMPTS = ("<task-notification", "<system-reminder", "<<autonomous-loop")
+
+
+def is_machine_prompt(prompt) -> bool:
+    return isinstance(prompt, str) and prompt.lstrip().startswith(_MACHINE_PROMPTS)
 
 
 def is_present(origin: str) -> bool:
@@ -901,7 +910,8 @@ def main() -> int:
         sid = str(data.get("session_id") or "")
         if not path:
             # A canopy session the owner has now typed into directly: present.
-            if sid and _NAME.match(sid) and os.path.isfile(presence_path(sid)):
+            if (sid and _NAME.match(sid) and os.path.isfile(presence_path(sid))
+                    and not is_machine_prompt(data.get("prompt"))):
                 record_presence(sid, "keyboard")
             return 0
         with open(path, encoding="utf-8") as fh:

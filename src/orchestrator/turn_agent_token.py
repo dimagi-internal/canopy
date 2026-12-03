@@ -44,6 +44,9 @@ REFUSED_TTL = 900
 #: How long a TURN-scoped login is reused before asking again (it may be revoked soon).
 TURN_LOGIN_CACHE_SECONDS = 120
 _ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
+#: Per agent, why the last `resolve` in this process gave no login: (reason, whether
+#: canopy-web answered and refused).
+_MISS: "dict[str, tuple[str, bool]]" = {}
 
 
 def _expires(value) -> float:
@@ -93,13 +96,31 @@ def resolve(slug: str, *, base_url: Optional[str] = None, transport=None,
     headers helper connects once per session).
 
     Never raises: "" means "use what you used before" (the stored PAT)."""
+    _MISS.pop(slug, None)
     if not slug or os.environ.get("CANOPY_TURN_AGENT_TOKEN", "1").strip() == "0":
         return ""
     try:
         return _resolve(slug, base_url=base_url, transport=transport, now=now(),
                         session_only=session_only)
-    except Exception:  # noqa: BLE001 — identity lookup must never crash a call
-        return ""
+    except Exception as e:  # noqa: BLE001 — identity lookup must never crash a call
+        return _missed(slug, f"asking for this turn's login failed ({type(e).__name__})")
+
+
+def _missed(slug: str, reason: str, refused: bool = False) -> str:
+    _MISS[slug] = (reason, refused)
+    return ""
+
+
+def _refused(slug: str, turn_id: str, status) -> str:
+    answer = (f"HTTP {status}" if not str(status).startswith("2")
+              else f"HTTP {status}, with no login for '{slug}'")
+    return _missed(slug, f"canopy-web refused this turn's login (turn {turn_id}, {answer})", True)
+
+
+def miss(slug: str) -> "tuple[str, bool]":
+    """Why the last `resolve` for ``slug`` in this process gave no login, and whether that
+    was canopy-web refusing it; ("", False) when there is nothing to say."""
+    return _MISS.get(slug, ("", False))
 
 
 def refusal(slug: str, *, base_url: Optional[str] = None, now=time.time) -> str:
@@ -146,20 +167,26 @@ def _resolve(slug: str, *, base_url, transport, now: float, session_only: bool =
 
     turn_id = provenance.resolve_parent().get("turn_id") or ""
     if not _ID.match(turn_id):
-        return ""
+        return _missed(slug, "no canopy turn is recorded for this session")
     runner_id = (device_key.runner_id_from_config()
                  or str(device_key.read_status().get("runner") or "").strip())
     if not runner_id:
-        return ""  # no runner on this machine: nothing holds the turn here
+        # nothing holds the turn here
+        return _missed(slug, "this machine is not set up as a canopy runner")
     base = canopy_web.resolve_base_url(base_url)
     key = f"{turn_id}.session" if session_only else turn_id
     cached = _read_cache(key, slug, base, now)
-    if cached is not None:
+    if cached:
         return cached
+    if cached is not None:
+        status = json.loads(_cache_path(key).read_text(encoding="utf-8")).get("status")
+        return _refused(slug, turn_id, status)
     transport = transport or canopy_web.urllib_transport
     rtok = runner_session.token(base, transport=transport)
     if not rtok:
-        return ""  # no approved device key: not remembered, it may be approved soon
+        # not remembered: the key may be approved soon
+        return _missed(slug, "this runner got no session of its own from canopy-web (no "
+                             "approved device key, or no answer)")
     status, body = _ask(transport, base, runner_id, turn_id, rtok, "session")
     why = str(body.get("detail") or "") if status == 409 else ""
     if not body.get("token") and not session_only and status != 401:
@@ -176,7 +203,7 @@ def _resolve(slug: str, *, base_url, transport, now: float, session_only: bool =
         if why:
             doc["why"] = why[:500]
         _write_cache(key, doc)
-        return ""
+        return _refused(slug, turn_id, status)
     exp = _expires(body.get("expires_at"))
     if not body.get("session_id"):
         # A TURN login dies when the turn ends, which on a laptop is minutes away: keep it

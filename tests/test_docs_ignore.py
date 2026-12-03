@@ -80,6 +80,14 @@ def test_both_scripts_read_the_ignore_file(tmp_path):
     assert _run("find_history.py", "--no-ignore", "--root", str(tmp_path), str(doc)).returncode == 1
 
 
+def test_gits_own_files_are_not_references_in_a_worktree(tmp_path):
+    (tmp_path / ".git").write_text("gitdir: /elsewhere\n")     # what a worktree has
+    doc = tmp_path / "a.md"
+    doc.write_text("Never put a token in `.git/config`.\n")
+    r = _run("check_refs.py", "--root", str(tmp_path), str(doc))
+    assert r.returncode == 0, r.stdout
+
+
 def test_dated_slug_of_a_file_is_not_history(tmp_path):
     doc = tmp_path / "a.md"
     doc.write_text("The run is `docs/runs/2026-10-06-caller-brain` and 2026-10-06-caller-brain.md.\n")

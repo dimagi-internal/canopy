@@ -271,12 +271,41 @@ def test_a_confined_refusal_is_explained_not_answered_with_set_a_pat(box, monkey
     assert "Set CANOPY_WEB_PAT" not in msg
 
 
-def test_a_plain_404_still_says_set_a_pat(box, monkeypatch, tmp_path):
+def test_a_refused_login_names_the_turn_and_status_not_a_pat(box, monkeypatch, tmp_path):
     monkeypatch.setenv("CANOPY_AGENT", "hal")
     monkeypatch.setattr(cw, "TOKEN_FILE", tmp_path / "no-workbench-token")
     monkeypatch.setattr(cw, "_slug_env_pat", lambda slug: "")
     monkeypatch.setattr(cw, "_agent_env_pat", lambda: "")
+    for _ in range(2):       # asked, then remembered: the same answer
+        with pytest.raises(cw.AgentIdentityError) as exc:
+            cw.resolve_token(None)
+        assert TID in str(exc.value) and "HTTP 404" in str(exc.value)
+        assert "CANOPY_WEB_PAT" not in str(exc.value)
+    assert turn_agent_token.refusal("hal") == ""
+
+
+@pytest.mark.parametrize("why,expect", [
+    ("no turn", "no canopy turn is recorded"),
+    ("no runner", "not set up as a canopy runner"),
+    ("no device key", "no approved device key"),
+    ("no answer", "CanopyNetworkError"),
+])
+def test_a_login_never_asked_for_says_why_beside_the_pat_advice(box, monkeypatch, tmp_path, why, expect):
+    monkeypatch.setenv("CANOPY_AGENT", "hal")
+    monkeypatch.setattr(cw, "TOKEN_FILE", tmp_path / "no-workbench-token")
+    monkeypatch.setattr(cw, "_slug_env_pat", lambda slug: "")
+    monkeypatch.setattr(cw, "_agent_env_pat", lambda: "")
+    if why == "no turn":
+        monkeypatch.delenv("CANOPY_TURN_ID")
+    elif why == "no runner":
+        monkeypatch.setattr(device_key, "runner_id_from_config", lambda path=None: "")
+        monkeypatch.setattr(device_key, "read_status", lambda: {})
+    elif why == "no device key":
+        monkeypatch.setattr(runner_session, "token", lambda base, transport=None: "")
+    else:
+        def down(*a):
+            raise cw.CanopyNetworkError("no answer")
+        monkeypatch.setattr(cw, "urllib_transport", down)
     with pytest.raises(cw.AgentIdentityError) as exc:
         cw.resolve_token(None)
-    assert "Set CANOPY_WEB_PAT" in str(exc.value)
-    assert turn_agent_token.refusal("hal") == ""
+    assert expect in str(exc.value) and "Set CANOPY_WEB_PAT" in str(exc.value)
