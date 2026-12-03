@@ -55,6 +55,13 @@ FIX = ("run the work in the FOREGROUND — split long runs into chunks under 10 
        "timeout cap is 600000 ms) and loop; never end the turn with work outstanding. To WAIT "
        "for something (CI, a merge, a deploy, another turn), use " + ONE_SHOT_POLL)
 
+#: What to do instead of a background or forked sub-agent: the split itself is fine.
+FOREGROUND_AGENTS = (" Sub-agents still work here, and still in parallel: use one that is not a "
+                     "fork (subagent_type: general-purpose, with the context it needs in its "
+                     "prompt) and run_in_background: false. Several in one message run at the "
+                     "same time and all return before you go on. The same refusal meets every "
+                     "fork in this turn, so change them all.")
+
 #: Tools whose whole job is to resume the session later. Never useful in a one-shot turn.
 _WAIT_TOOLS = {"Monitor", "ScheduleWakeup", "CronCreate"}
 _SUBAGENT_TOOLS = {"Agent", "Task"}
@@ -98,11 +105,13 @@ def main() -> int:
         data = json.load(sys.stdin)
     except ValueError:
         return 0
-    what = decide(data.get("tool_name", ""), data.get("tool_input") or {})
+    tool = data.get("tool_name", "")
+    what = decide(tool, data.get("tool_input") or {})
     if what:
         print(f"canopy: blocked {what}. This is a one-shot runner turn: when you end your "
               f"turn the session ends, and a background task's notification can never "
-              f"resume it — the work would be silently dropped. Instead, {FIX}.",
+              f"resume it — the work would be silently dropped. Instead, {FIX}."
+              + (FOREGROUND_AGENTS if tool in _SUBAGENT_TOOLS else ""),
               file=sys.stderr)
         return 2
     return 0

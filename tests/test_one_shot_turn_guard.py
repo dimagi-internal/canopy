@@ -78,6 +78,15 @@ def test_foreground_work_is_allowed_in_a_runner_turn(monkeypatch, capsys, runner
     assert _run(monkeypatch, capsys, tool, tool_input) == (0, "")
 
 
+def test_a_refused_fork_is_told_foreground_agents_run_in_parallel(monkeypatch, capsys, runner_turn):
+    _, err = _run(monkeypatch, capsys, "Agent", {"prompt": "x", "subagent_type": "fork"})
+    assert "general-purpose" in err and "run_in_background: false" in err
+    allowed = {"prompt": "x", "subagent_type": "general-purpose", "run_in_background": False}
+    assert _run(monkeypatch, capsys, "Agent", allowed)[0] == 0
+    _, err = _run(monkeypatch, capsys, "Bash", {"command": "x", "run_in_background": True})
+    assert "general-purpose" not in err
+
+
 def test_the_explicit_flag_wins_both_ways(monkeypatch, interactive):
     monkeypatch.setenv("CANOPY_ONE_SHOT_TURN", "1")
     assert g.one_shot_turn()
