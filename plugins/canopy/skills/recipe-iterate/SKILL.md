@@ -27,6 +27,12 @@ version; nothing a run produces goes outward without them.
   get zero searches. For anything search-heavy, run each
   unit as its **own canopy turn** (`create_session` + `enqueue_turn`, parent = this turn, ownership
   `managed`), or run units in sequence and give each its share of the budget in the prompt.
+- **Unit runs are managed, never handed off**, even when they outlast this turn: nobody has to
+  act in them, and a handoff puts each one in the owner's session list. Dispatch with
+  `canopy agent dispatch ... --managed --title "<recipe> v<N>: <unit>"` (the title names the
+  session), at most 8 per turn (the managed cap); more units go in a later turn's batch. Each run
+  writes its output to a named place (a Drive folder, `runs/<version>/`), and your close says
+  which later turn collects and scores them.
 - If the recipe has stages, give each stage its own budget in the prompt and run them in sequence
   inside the unit's turn.
 - Keep every run's raw output (`runs/<version>/<unit>.*`) and the run's own report.

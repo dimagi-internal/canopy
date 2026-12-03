@@ -2040,7 +2040,8 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
 @agent.command("dispatch")
 @click.option("--slug", required=True, help="Agent to send, by slug (e.g. eva, bailey).")
 @click.option("--title", default="",
-              help="Board-task title — what the work IS, one line. Max 300 chars.")
+              help="What the work IS, one line, max 300 chars. Titles the board task and "
+                   "names the session (also with --no-task).")
 @click.option("--prompt", default="", help="The brief the agent receives. Omit for a board drain.")
 @click.option("--prompt-file", type=click.Path(exists=True, dir_okay=False), default=None,
               help="Read the brief from a file (for briefs too long to quote on a shell line).")
@@ -2126,9 +2127,11 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     rules, then its own switch). auto is for the agent's owner/admins only.
 
     --managed | --handoff is REQUIRED: who owns the session this starts. managed — you
-    read its result and close it (`canopy sessions close <id>`) before your turn ends.
-    handoff — a person takes it over (--handoff-reason says why them; --handoff-to,
-    default the person your turn runs for). `canopy sessions children` lists them.
+    read its result and close it (`canopy sessions close <id>`); a run still going when
+    your turn ends stays managed and is left running (unattended background runs are
+    managed). handoff — only when a person must act in it (--handoff-reason says what;
+    --handoff-to, default the person your turn runs for); it becomes their session.
+    `canopy sessions children` lists them.
     """
     import datetime as _dt
 
@@ -2140,6 +2143,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         TURNS_PATH,
         build_turn_payload,
         check_runner_pin,
+        titled_prompt,
         derive_idempotency_key,
         pin_verdict,
         github_links_in,
@@ -2160,6 +2164,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     # Validate the card's fields before dispatching: a rejected board write after the
     # runner was triggered would leave a live turn with no task to find.
     title = check_task_field("title", title)
+    if no_task:  # no board card to name the session: the title rides the brief's first line
+        prompt = titled_prompt(title, prompt)
     next_action = check_task_field("next_action", next_action or "Work this dispatch")
     task_links = parse_task_links(links)
     task_links += github_links_in(prompt, task_links)
@@ -2291,8 +2297,9 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     else:
         click.echo("Mode:   (not requested — the agent's rules decide at claim)")
     if owned["ownership"] == "managed":
-        click.echo("Owner:  managed — yours to close (`canopy sessions close <id>`) or hand off "
-                   "before your turn ends; `canopy sessions children` lists it")
+        click.echo("Owner:  managed — yours to close (`canopy sessions close <id>`) once you "
+                   "have its result; if still running when your turn ends, leave it running. "
+                   "`canopy sessions children` lists it")
     else:
         click.echo(f"Owner:  handoff → {owner_out['handoff_to'] or 'the person this turn runs for'}"
                    f" — {owned['handoff_reason']}")
