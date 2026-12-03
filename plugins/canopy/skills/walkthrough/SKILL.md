@@ -211,6 +211,11 @@ capture:                        # optional
                                 # refuses to upload a render with one. Maps, charts, video
                                 # and image-only frames already pass; list only frames meant
                                 # to be empty of text AND media.
+  geolocation: {latitude: 12.0022, longitude: 8.5920, accuracy: 15}  # optional: the fixed
+                                # location navigator.geolocation reports, with the permission
+                                # granted (recorded, prewarm and preflight contexts alike).
+                                # lat -90..90, lon -180..180, accuracy metres > 0 (default 20).
+                                # Unset, a page asking for location is denied.
 
 # Review mode (optional, DDD-only) — autonomous (default) | human. Human mode
 # routes PRODUCT judge findings to the product_findings review gate instead of

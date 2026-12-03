@@ -388,6 +388,11 @@ def preflight(
         context_kwargs: dict[str, Any] = {"viewport": {"width": 1440, "height": 900}}
         if storage_state:
             context_kwargs["storage_state"] = str(storage_state)
+        # The recorder's `capture.geolocation`, through the recorder's own helper,
+        # so a page that asks for the device location answers here as on film.
+        from scripts.walkthrough._lib.geolocation import geolocation_context_kwargs
+
+        context_kwargs.update(geolocation_context_kwargs(getattr(spec, "capture", None)))
         context = browser.new_context(**context_kwargs)
         if cookies_data:
             context.add_cookies(cookies_data)

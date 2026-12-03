@@ -619,6 +619,12 @@ narrative first (Step 3) so the two stay in lockstep.
   `capture: {allow_blank_frames: ["*/app-bundles/*/empty.html"]}` (globs or
   substrings of the frame URL); the walkthrough SKILL spec reference has the rule.
 
+  **A page that asks for the device location.** A field app that stamps GPS at
+  submit (`navigator.geolocation`) is denied in a default recorder context and
+  films its "no location" state. Set `capture: {geolocation: {latitude: 12.0022,
+  longitude: 8.5920, accuracy: 15}}` (accuracy in metres, default 20) to grant the
+  permission and report that fixed location while recording, pre-warming and preflighting.
+
   **Per-scene viewport override.** Most specs render at one viewport (the
   spec-level `video_viewport_width` / `video_viewport_height`, defaults
   1280×720). When one scene needs a wider canvas (a dense plan-review page
