@@ -23,6 +23,10 @@ adds agent-specifics (send path, paired reviewers); the general discipline lives
 3. **For each ask, confirm the draft does EXACTLY that** — not a near-miss. Read any source/link
    they cited (open it; don't reconstruct from memory); never substitute your own summary for the
    thing they asked for (the classic: linking your scan when they asked for the report).
+3a. **List what you ADDED that nobody asked for** — every default, switch, limit, rule, message or
+   access in the change that the request does not name. For each: drop it, or ask about it in one
+   line before it ships. What stays is said in the reply or PR ("Added beyond the request: …"). A
+   control the owner finds later is work to undo, however sensible it looked.
 4. **Rate it, tough** — faithfulness-to-each-ask / source-verification / completeness / clarity,
    1–5 each, default 3. Anything under 5 on faithfulness → fix before sending.
 
@@ -50,6 +54,14 @@ adds agent-specifics (send path, paired reviewers); the general discipline lives
    is not that. If something IS still draining, say what it is and what its result would change;
    that is a complete answer, and it is not the same as "done". "Done, nothing outstanding" while
    background tasks still drain is true of the foreground work and false of the session.
+
+5c. **A cause, and a "can't", are claims too — name what shows them.** "It failed because X", "there
+   is no Y", "Z refused it" needs the read that shows it: the log line, the code, the query. Without
+   one, write "likely" and say which check you did not run. A 401 or 403 has no known cause until a
+   fresh login was tried. "I can't" or "I don't have access" names the paths you tried (the agent's
+   own login, `canopy aws request`, a credential or vault request, acting as the person while they
+   are here); if you tried none, try them before handing the work over. This holds for an answer in
+   chat as much as for an email: that is where most confident wrong causes are given.
 
 6. **Vague coordination verbs about a PERSON are the red flag** — "sync with / coordinate with /
    loop in / check with / align with / run it by <someone>". They almost always hide a human
@@ -113,6 +125,10 @@ adds agent-specifics (send path, paired reviewers); the general discipline lives
     drift check in as report-only — it exits clean against prod today, so it blocks nothing. Say
     if you'd rather it hard-gate."* The failure is fleet-wide: a turn that surfaces a diagnosed
     problem and asks instead of deciding gets the same correction from the human every time.
+7c. **Every line earns its place: something they must do, something that changed for them, or cut.**
+    Effects on things nobody plans to use again, and how you found out, are cut. When you point at a
+    page, setting, PR or file, give its full https link, built from the configured address and opened,
+    never from memory.
 8. **Enumerate multiple asks**, one line each, showing how each was handled (✓ done / link / status).
 9. **Substantial artifacts go in a shared doc the reply links** — never a wall of pasted text,
    never a loose local file; present the reply body itself inline for approval. **The final body
