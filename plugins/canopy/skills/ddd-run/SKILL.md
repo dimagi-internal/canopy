@@ -395,7 +395,9 @@ In order, it:
    rendered blank (no text and no canvas / image / video / svg, still so on a
    re-read) is exit 1 too: it is a failed load, not a finding. A frame meant to be
    empty goes in the spec's `capture.allow_blank_frames` (walkthrough SKILL spec
-   reference); maps, charts, video and image frames need no entry. The verdict is stamped
+   reference); maps, charts, video and image frames need no entry. A page that films a
+   "no location" warning because the recorder's browser denied `navigator.geolocation`
+   is a spec gap, not a product finding: set `capture.geolocation` (ddd-spec SKILL). The verdict is stamped
    on `state.steps.render_check`; `ddd-upload` refuses to package an iteration
    whose render failed.
 2. **Generates `iter<N>_deck.html`** (scene anchors `id="scene-<N>"` for deep links).
