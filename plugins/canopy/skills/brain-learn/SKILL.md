@@ -33,7 +33,8 @@ Call `who_is_asking` with the `turn_id` the Turn Context at the top of the conve
 - `run`, `learner`, `learner_name`, `purpose_class`, `purpose`, `entry`, `output_kinds`: what is learning, and the
   kinds `brain_emit` accepts for it.
 - `subject_type`, `subject`, `scope`: what the run is about and the workspace whose subtree it reads.
-- `target`: `{id, kind (workspace | project), workspace, project, schedule_id}`. Write about the target only.
+- `target`: `{id, kind (workspace | project), workspace, project, includes, schedule_id}`. Write about the target only.
+  When `includes` names other projects, this is a **joint run** (§4, Project lens).
 - `accountable`: `{email, name}`, the person the run answers to. Your outbound work under §5 is on their behalf, under
   the agent's turn mode: anything that needs their approval on an ordinary turn needs it here.
 - `sessions_due` and `source_ids_due`: how many sources this run may still read, and their ids, best first. Ids only;
@@ -63,7 +64,7 @@ gives:
   They must agree with the run prompt. Pick your lens from them now (§4).
 - `sources`: each with `source` (its id: the id you cite), `kind`, `workspace`, `title`, `started_at`,
   `messages` (each `index`, `role`, `text`, and `author` or `tool` when set), `truncated`,
-  `next_index`, `triage` (its `{score, reason}`: why it was served when it was) and `directives`.
+  `next_index`, `projects` (in a joint run, which of its projects the session is tied to), `triage` (its `{score, reason}`: why it was served when it was) and `directives`.
 - `next_after`, `next_index`, `done`, `revoked` and `budget` (what the run may still read and write; `stopped:
   "sources"` when its budget of sessions ended the reading).
 
@@ -264,6 +265,17 @@ reads these outputs.
   came from, as the source names them", "proof"}`. A task says what "done" looks like.
 - **Don't emit when:** it is already done in a later source, or it is the run's own speculation with
   no quote behind it.
+
+**Joint run (`target.includes` is not empty).** The run reads the sessions of several projects to find what spans them.
+Its findings belong to `target.project`, and each project's own run already covers that project alone.
+
+- **Emit only what rests on two or more projects**, with evidence from at least one source of each (`projects` on the
+  source says which). Put their handles in the body as `"projects": ["…", "…"]` and say what each one shows.
+- Worth emitting: the same need, workaround or defect met separately; one team's working answer another still lacks;
+  one shared piece of work that serves both (a `task`, with who would use it and what "done" looks like for each);
+  two projects about to build the same thing, or to pull a shared tool in opposite directions (a `risk`).
+- **Don't emit** one project's own work, a topic they merely both mention, or a comparison of the teams or the people.
+- Finding nothing that spans them is a good result. Say so and finish.
 
 **Project link (purpose `judge`).** Each source is served as its title and opening lines, with the
 project's `outcome` and `open_tasks` beside them. Emit one `link` per source you can judge, citing

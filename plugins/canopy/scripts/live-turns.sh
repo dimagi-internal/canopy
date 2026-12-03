@@ -187,7 +187,9 @@ proc_cwd_rows() {
   local now pid age cwd
   now="$(date +%s)"
   for pid in $(pgrep -x claude 2>/dev/null); do
-    age="$(ps -o etimes= -p "$pid" 2>/dev/null | tr -d ' ')"
+    # `etime` ([[dd-]hh:]mm:ss), not `etimes`: BSD ps (macOS) has no `etimes`.
+    age="$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ' |
+      awk -F'[-:]' 'NF>=2 {s=$NF+60*$(NF-1); if (NF>2) s+=3600*$(NF-2); if (NF>3) s+=86400*$(NF-3); print s}')"
     [ -n "$age" ] || continue
     cwd=""
     if [ -L "/proc/$pid/cwd" ]; then
