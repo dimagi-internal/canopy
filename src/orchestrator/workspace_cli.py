@@ -159,6 +159,23 @@ def marketplace_entry(url: str, helper_cmd: str) -> dict:
             "autoUpdate": True}
 
 
+def catalog_declared(name: str = AGENTS_MARKETPLACE_NAME,
+                     settings: Optional[Path] = None) -> bool:
+    """Is `name` declared in USER settings with a `headersHelper`? That declaration is the only
+    place Claude Code runs the helper from. A catalog it knows WITHOUT one (a bare
+    `claude plugin marketplace add <url>`, or settings rewritten since `canopy agents connect`)
+    is fetched with no Authorization header and fails `Request failed with status code 401`,
+    while the helper run by hand still gets a 200. Reproduced on Claude Code 2.1.335. An
+    unreadable settings file counts as not declared."""
+    path = settings or (config_dir() / "settings.json")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        src = data["extraKnownMarketplaces"][name]["source"]
+        return isinstance(src, dict) and bool(str(src.get("headersHelper") or "").strip())
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+
+
 def _legacy_names(known: dict) -> list[str]:
     """Entries pointing at a retired per-workspace catalog (`/w/<ws>/marketplace.json`)."""
     out = []

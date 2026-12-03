@@ -35,6 +35,7 @@ class World:
         self.holders = {"has_key": True, "people": [], "keepers": []}
         self.installed = {"eva", "canopy"}
         self.known = {"canopy-agents", "canopy"}
+        self.declared = True
         self.install_result = (True, "installed")
         self.installs = []
         self.agent_set = []
@@ -105,6 +106,7 @@ class World:
             machine_runner_id=lambda: self.runner_id, enroll_device=enroll,
             refresh_device=lambda rid: dict(self.device), zk_status=zk_status,
             installed_plugins=lambda: self.installed, known_marketplaces=lambda: self.known,
+            catalog_declared=lambda: self.declared,
             install_plugin=install, set_session_agent=set_agent, sync_env=sync,
             sealed_skipped=lambda slug: list(self.skipped),
             google_check=lambda slug: dict(self.google), google_login=google_login)
@@ -408,6 +410,17 @@ def test_no_catalog_says_run_setup_first(w, tmp_path):
     w.installed, w.known = set(), set()
     s = _step(_run(w, tmp_path), "plugin")
     assert s.status == au.NEEDS and s.fix.startswith("run /canopy:setup") and w.installs == []
+
+
+def test_a_catalog_known_without_its_helper_says_run_agents_connect(w, tmp_path):
+    # Claude Code knows canopy-agents by name, but user settings has no declaration with
+    # the headersHelper: every fetch goes out with no token and 401s. Installed or not.
+    w.declared = False
+    for installed in (set(), {"eva"}):
+        w.installed, w.installs = installed, []
+        s = _step(_run(w, tmp_path), "plugin")
+        assert s.status == au.NEEDS and "401" in s.detail
+        assert s.fix.startswith("run `canopy agents connect`") and w.installs == []
 
 
 def test_the_plugin_name_comes_from_the_agent_record(w, tmp_path):

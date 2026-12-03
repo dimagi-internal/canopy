@@ -204,3 +204,21 @@ def test_list_workspaces(monkeypatch):
                         lambda m, p, **kw: [{"slug": "family", "name": "Family"}, {"name": "x"}])
     r = CliRunner().invoke(ws.workspace_group, ["list", "--json"])
     assert json.loads(r.output) == [{"slug": "family", "name": "Family"}]
+
+
+# ── catalog_declared: the user-settings declaration is what runs the helper ─────
+
+def test_catalog_declared_needs_the_helper_in_user_settings(tmp_path):
+    from orchestrator import workspace_cli as wc
+    p = tmp_path / "settings.json"
+    assert wc.catalog_declared(settings=p) is False                 # no file
+    p.write_text("not json")
+    assert wc.catalog_declared(settings=p) is False
+    p.write_text(json.dumps({"extraKnownMarketplaces": {}}))
+    assert wc.catalog_declared(settings=p) is False                 # known by `add` only
+    entry = wc.marketplace_entry("https://x/plugins/marketplace.json", "node h.js --archive")
+    p.write_text(json.dumps({"extraKnownMarketplaces": {"canopy-agents": entry}}))
+    assert wc.catalog_declared(settings=p) is True
+    entry["source"].pop("headersHelper")
+    p.write_text(json.dumps({"extraKnownMarketplaces": {"canopy-agents": entry}}))
+    assert wc.catalog_declared(settings=p) is False
