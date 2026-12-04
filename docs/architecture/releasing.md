@@ -139,18 +139,21 @@ each one pulls the marketplace clone, builds the new version in `~/.claude/plugi
   command, with the gating guard blocking a raw send. Guards fail closed, so one that cannot start would
   block every tool call. Detection is **SHA-driven** (installed `gitCommitSha` vs the channel ref), so it
   self-heals when a version bump was forgotten. The version bump is for label honesty, not for delivery.
-- **Windows exec form** (`windows_exec_form`, canopy only): after the mirror and runtime sync, before
-  preflight (and in `--sync-cache`, which `/canopy:update` runs), the staged `hooks/hooks.json` is rewritten
-  from `sh python.sh …` to `<System32 cmd.exe> /d /c <python> ~/.claude/canopy/hook_launch.py [--guard] <script> [args]`
-  (the committed sh form is kept beside it as `hooks.json.sh`, the source for reruns). The line has no quote
-  and no space (components that need it use 8.3 names), because quotes inside an exec-form argv reach Python
-  intact and split the path, which blocks every tool call. `hook_launch.py` keeps python.sh's rules: a guard
-  that crashes exits 2, a missing script is skipped. The interpreter is `py -3`, then `python3`, then
-  `python`, from the registry PATH (no venvs, no WindowsApps stubs). Every guard is spawned through cmd.exe
-  against the staged files first; any failure leaves that version on `sh`. On a box where `sh` does not run,
-  the session-start updater cannot run either, so from PowerShell run
-  `py -3 "<installPath>\hooks\fleet_session_start_update.py" --exec-form` (or `--sync-cache` when the installed
-  version predates it); `canopy doctor`'s Hook launch check prints the exact command.
+- **Windows exec form** (`windows_exec_form`, canopy only, and only where `sh` does not run): after the
+  mirror and runtime sync, before preflight (and in `--sync-cache`, which `/canopy:update` runs), the staged
+  `hooks/hooks.json` is rewritten from `sh python.sh …` to
+  `<System32 cmd.exe> /d /c if exist <launcher> <python> <launcher> [--guard] <script> [args]`, where the
+  launcher is the version's own `hooks/hook_launch.py` (the sh form is kept beside it as `hooks.json.sh`, the
+  source for reruns until a fresh sync brings a new one). No token has a quote or a space (components that
+  need it use 8.3 names), because quotes inside an exec-form argv reach Python intact and split the path,
+  which blocks every tool call. `hook_launch.py` keeps python.sh's rules; `if exist` lets a session that
+  outlives its version dir exit 0. The interpreter is `py -3`, then `python3`, then `python`, from the
+  registry PATH (no venvs, no WindowsApps stubs). Every guard is spawned through cmd.exe against the staged
+  files first. If that fails, the version is not swapped in: hooks left on an `sh` that does not run would
+  include the updater itself. A box whose hooks are still on sh cannot run the session-start updater, so
+  from PowerShell run `py -3 '<installPath>\hooks\fleet_session_start_update.py' --exec-form` (or the
+  marketplace's `--sync-cache` when the installed version predates it); `canopy doctor`'s Hook launch check
+  prints the exact command.
 - **High blast radius, so built to be inert:** `async` (never blocks startup), non-blocking locks,
   timeout-bounded subprocesses, all errors swallowed, one line per run to
   `~/.claude/canopy/fleet-update.log`, nothing on stdout.

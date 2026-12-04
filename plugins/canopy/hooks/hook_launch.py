@@ -3,23 +3,20 @@
 
     <python> hook_launch.py [--guard] <script.py> [args...]
 
-The fleet updater installs hooks.json in `cmd.exe` exec form on Windows (see
-fleet_session_start_update.py, "Windows: hooks.json in exec form") and copies this file to
-a stable path outside any version dir (~/.claude/canopy/hook_launch.py), so every hook line
-names it rather than its script directly. That matters for one exit code: Python answers a
-script it cannot open with exit 2, which Claude Code reads as BLOCK. A session that outlives
-its version dir would then be refused every tool call. Here a missing script is skipped
-(exit 0), as `sh` failing to find python.sh (exit 127) was non-blocking.
+On a Windows box where `sh` does not run, the fleet updater installs hooks.json in `cmd.exe`
+exec form (see fleet_session_start_update.py, "Windows: hooks.json in exec form"), each line
+`if exist <this file> <python> <this file> [--guard] <script> [args]`. The `if exist` makes a
+session that outlives its version dir exit 0, as `sh` failing to find python.sh did; so when
+this file runs, its version dir is there.
 
---guard: the guard must answer 0 (allow) or 2 (block); any other exit, or a guard that
-cannot be started, becomes 2 with the reason — python.sh's fail-closed rule. Without
---guard the hook's own exit code passes through, as python.sh's `exec` did.
+--guard: the guard must answer 0 (allow) or 2 (block); any other exit, a guard that cannot be
+started, or a guard script missing from a version dir that exists, becomes 2 with the reason —
+python.sh's fail-closed rule. Without --guard a missing script is skipped and the hook's own
+exit code passes through, as python.sh's `exec` did.
 
 If the interpreter running THIS file is missing, cmd.exe fails with a non-2 exit, which is
 non-blocking: rails off, never a lockout. `canopy doctor`'s Hook launch check reports it.
-
-Keep the interface ([--guard] script [args]) stable: hooks.json files of every installed
-version point at the one copy. stdlib only.
+stdlib only.
 """
 from __future__ import annotations
 
@@ -27,7 +24,7 @@ import os
 import subprocess
 import sys
 
-BLOCK_HINT = ("Run /canopy:canopy-doctor; if it persists, report the guard's error above.")
+BLOCK_HINT = "Run /canopy:canopy-doctor; if it persists, report the guard's error above."
 
 
 def main(argv: list[str]) -> int:
@@ -39,8 +36,12 @@ def main(argv: list[str]) -> int:
         return 2 if guard else 0
     script = argv[0]
     if not os.path.isfile(script):
-        print(f"canopy: hook {script} not found (its plugin version was removed?) — skipped",
-              file=sys.stderr)
+        if guard:
+            print(f"canopy: the guard {script} is missing from its plugin version, so it did not "
+                  f"check this tool call — blocking it rather than running unguarded. {BLOCK_HINT}",
+                  file=sys.stderr)
+            return 2
+        print(f"canopy: hook {script} not found — skipped", file=sys.stderr)
         return 0
     try:
         rc = subprocess.run([sys.executable, *argv]).returncode

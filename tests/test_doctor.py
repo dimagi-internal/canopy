@@ -461,7 +461,7 @@ def _installed_hooks(home: Path, hooks: list[dict]) -> None:
     (install / "hooks").mkdir(parents=True, exist_ok=True)
     (install / "hooks" / "hooks.json").write_text(
         json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": hooks}]}}))
-    (install / "hooks" / "fleet_session_start_update.py").write_text('if "--exec-form" in argv: ...\n')
+    (install / "hooks" / "fleet_session_start_update.py").write_text("def _exec_form_from_argv(argv): ...\n")
     (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
         {"plugins": {"canopy@canopy": [{"installPath": str(install), "version": "0.2.953"}]}}))
 
@@ -483,7 +483,7 @@ class TestCheckHookLaunch:
         return doctor.check_hook_launch(home=tmp_path, platform="win32",
                                         sh_works=lambda: sh, runs=lambda argv: runs)
 
-    EXEC = {"type": "command", "command": "cmd.exe", "args": ["/d", "/c", "py.exe -3 hook_launch.py --guard g.py --pre"]}
+    EXEC = {"type": "command", "command": "cmd.exe", "args": ["/d", "/c", "if exist hook_launch.py py.exe -3 hook_launch.py --guard g.py --pre"]}
 
     def test_not_windows_passes(self, tmp_path):
         assert doctor.check_hook_launch(home=tmp_path, platform="linux").ok
@@ -496,15 +496,28 @@ class TestCheckHookLaunch:
     def test_an_install_older_than_exec_form_gets_the_marketplace_sync_cache(self, tmp_path, monkeypatch):
         _installed_hooks(tmp_path, [SH_HOOK])
         install = tmp_path / ".claude" / "plugins" / "cache" / "canopy" / "canopy" / "0.2.953"
-        (install / "hooks" / "fleet_session_start_update.py").write_text("# no such flag here\n")
+        (install / "hooks" / "fleet_session_start_update.py").write_text("# mentions --exec-form in a comment but has no such entry point\n")
         clone = tmp_path / "market"
         clone.mkdir()
         (clone / "VERSION").write_text("0.2.960\n")
         monkeypatch.setattr(doctor, "_marketplace_clone", lambda home: clone)
         r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
         assert r.ok is False
-        assert "--sync-cache" in r.detail and f'--clone "{clone}"' in r.detail and "--version 0.2.960" in r.detail
+        assert "--sync-cache" in r.detail and f"--clone '{clone}'" in r.detail and "--version 0.2.960" in r.detail
         assert str(clone / "plugins" / "canopy" / "hooks" / "fleet_session_start_update.py") in r.detail
+
+    def test_parse_exec_line(self):
+        assert doctor._parse_exec_line("if exist L.py P.exe -3 L.py --guard g.py --pre") == (["P.exe", "-3"], ["L.py", "L.py", "g.py"])
+        assert doctor._parse_exec_line("if exist L.py P.exe L.py x.py") == (["P.exe"], ["L.py", "L.py", "x.py"])
+        assert doctor._parse_exec_line("P.exe -3 L.py g.py") is None
+
+    def test_a_line_canopy_did_not_write_fails(self, tmp_path):
+        odd = {"type": "command", "command": "cmd.exe", "args": ["/d", "/c", "py.exe g.py"]}
+        r = self._check(tmp_path, [odd])
+        assert r.ok is False and "not one canopy writes" in r.detail
+
+    def test_fix_command_is_safe_to_paste_into_powershell(self, tmp_path):
+        assert doctor._ps_quote(Path("C:/a $b/it's")) == "'" + str(Path("C:/a $b/it's")).replace("'", "''") + "'"
 
     def test_sh_hooks_with_working_sh_pass(self, tmp_path):
         assert self._check(tmp_path, [SH_HOOK]).ok
