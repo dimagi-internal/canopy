@@ -104,7 +104,7 @@ def test_a_pr_the_queue_dropped_names_the_job_that_failed_there(gh):
     code, out = wait("pr", "5", "--merged")
     assert code == 1 and "dropped it at 2026-01-02T03:04:05Z: failed_checks" in out
     assert "FAILURE in the queue: pytest (2/3)  https://x/job/9" in out and "lint" not in out
-    # Back in the queue, an earlier drop is old news; a drop GitHub no longer has checks for still says why.
+    # A PR in the queue is not told of a drop. A drop with no checks to show still gives its reason.
     gh["answers"] = [pull(isInMergeQueue=True, timelineItems={"nodes": [event]})]
     assert "dropped" not in wait("pr", "5", "--merged", "--seconds", "0")[1]
     gh["answers"] = [pull(timelineItems={"nodes": [{"createdAt": "t", "reason": "manual", "beforeCommit": None}]})]
