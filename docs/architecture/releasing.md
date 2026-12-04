@@ -139,6 +139,13 @@ each one pulls the marketplace clone, builds the new version in `~/.claude/plugi
   command, with the gating guard blocking a raw send. Guards fail closed, so one that cannot start would
   block every tool call. Detection is **SHA-driven** (installed `gitCommitSha` vs the channel ref), so it
   self-heals when a version bump was forgotten. The version bump is for label honesty, not for delivery.
+- **Windows exec form** (`windows_exec_form`, canopy only): after the mirror and runtime sync, before
+  preflight (and in `--sync-cache`, which `/canopy:update` runs), the staged `hooks/hooks.json` is rewritten
+  from `sh python.sh …` to `cmd.exe /d /c <python> [hooks/guard_exec.py] <script> [args]`. The line has no
+  quote and no space (8.3 short names), because quotes inside an exec-form argv reach Python intact and split
+  the path, which blocks every tool call. Each guard is then spawned through cmd.exe against the staged files,
+  and every script path must exist; any failure leaves that version on `sh`. On a box where `sh` does not run,
+  the session-start updater cannot run either, so the first exec-form install there is `/canopy:update`.
 - **High blast radius, so built to be inert:** `async` (never blocks startup), non-blocking locks,
   timeout-bounded subprocesses, all errors swallowed, one line per run to
   `~/.claude/canopy/fleet-update.log`, nothing on stdout.

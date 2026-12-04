@@ -64,15 +64,17 @@ no `orchestrator` package on sys.path from a plugin-cache hook).
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 # ── paths & config ──────────────────────────────────────────────────────────
 
@@ -751,19 +753,29 @@ def _link_node_modules(src: Path, dest: Path) -> str:
 # hooks.json launches every hook as `sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" …`. A Windows box
 # with no working `sh` (none on PATH, or Git's MSYS bash unable to fork under an EDR agent) runs
 # none of them: each exits 127, which Claude Code reads as non-blocking, so every rail is off.
-# The committed hooks.json must keep that form for POSIX, and any local edit to the clone is
-# undone by the hard reset above, so the version being installed is rewritten here, on Windows
-# only, after the reset and before it goes live.
+# The committed hooks.json keeps that form for POSIX, and any local edit to the clone is undone by
+# `_update_behind`'s `git reset --hard`, so the version being installed is rewritten instead — on
+# Windows, for canopy, after the mirror and runtime sync and before it goes live (build_and_swap,
+# and sync_cache for /canopy:update).
 #
-# Exec form spawns `cmd.exe` with an argv array. Quotes inside that array do NOT survive the trip
+# Exec form spawns cmd.exe with an argv array. Quotes inside that array do NOT survive the trip
 # (Python was seen receiving `"C:\Users\Mathew` — quote kept, split at the space — and exiting 2,
-# which for a PreToolUse guard means BLOCK every tool call). So the emitted command line has no
-# quote character and no path with a space in it; a hook whose path cannot be made space-free is
-# left on `sh`, where failing is non-blocking.
+# which for a PreToolUse guard means BLOCK every tool call). So the emitted line has no quote and
+# no path with a space: a component with a space is replaced by its 8.3 short name, and a hook
+# that cannot be made safe is left on `sh`. That is a degraded state (on such a box its rails stay
+# off), but a non-blocking one; /canopy:canopy-doctor reports it.
+#
+# Guards keep python.sh's `--guard` contract through guard_exec.py: a guard that crashes blocks.
+# The interpreter is chosen once, at install: `py -3` first, which survives Python upgrades, then
+# python3/python. If it later disappears cmd exits 9009, which is non-blocking (never a lockout);
+# doctor flags it and /canopy:update re-chooses.
 
 _PY_LAUNCHER = re.compile(r'^sh\s+"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/python\.sh"\s')
 _ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}/"
-_CMD_UNSAFE = set(" \t\"'&|<>^%()")
+#: Characters cmd.exe gives meaning to (`%` and `!` expand variables, `^` escapes), plus
+#: whitespace and quotes, which would split or survive into an argv. None may appear in a token.
+_CMD_UNSAFE = set(" \t\r\n\"'&|<>^%!()")
+_GUARD_EXEC = "hooks/guard_exec.py"
 
 
 def _cmd_safe(token: str) -> bool:
@@ -771,10 +783,11 @@ def _cmd_safe(token: str) -> bool:
 
 
 def _short_path(path: str) -> str:
-    """`path` with no space in it, via 8.3 short names. "" when that cannot be done.
+    """`path` with every component that is not cmd-safe replaced by its 8.3 short name.
 
-    GetShortPathNameW only answers for a path that exists, so the longest existing ancestor
-    is shortened and the rest (e.g. a version dir not yet renamed into place) appended as-is."""
+    Only the unsafe components are shortened: a version dir like `0.2.953` keeps its long name,
+    because its short name can change when a staged dir is renamed into its place. A trailing
+    part that does not exist yet must itself be safe. "" when it cannot be made safe."""
     if _cmd_safe(path):
         return path
     if sys.platform != "win32":
@@ -782,53 +795,70 @@ def _short_path(path: str) -> str:
     import ctypes
 
     p = Path(path)
-    rest: list[str] = []
-    while not p.exists():
-        if p.parent == p:
+    parts = list(p.parts)
+    out = [parts[0]]
+    for i, part in enumerate(parts[1:], start=1):
+        if _cmd_safe(part):
+            out.append(part)
+            continue
+        prefix = Path(*parts[: i + 1])
+        if not prefix.exists():
             return ""
-        rest.insert(0, p.name)
-        p = p.parent
-    buf = ctypes.create_unicode_buffer(32768)
-    if not ctypes.windll.kernel32.GetShortPathNameW(str(p), buf, len(buf)):
-        return ""
-    short = str(Path(buf.value, *rest))
-    return short if _cmd_safe(short) else ""
+        buf = ctypes.create_unicode_buffer(32768)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(prefix), buf, len(buf)):
+            return ""
+        short = Path(buf.value).name
+        if not _cmd_safe(short):
+            return ""
+        out.append(short)
+    result = str(Path(*out))
+    return result if _cmd_safe(result) else ""
+
+
+def _in_venv(exe: Path) -> bool:
+    return any((d / "pyvenv.cfg").is_file() for d in (exe.parent, exe.parent.parent))
 
 
 def windows_interpreter(path_env: str | None = None) -> list[str]:
-    """The Python `python.sh` would choose, as space-free argv. [] when there is none.
+    """A system Python 3 as space-free argv, frozen into hooks.json. [] when there is none.
 
-    Same order: `python3`, then `python`, skipping the WindowsApps Store stub, then `py -3`.
-    Every PATH entry is tried, not just the first hit, since the stub usually comes first."""
-    dirs = [d for d in (path_env if path_env is not None else os.environ.get("PATH", "")).split(os.pathsep) if d]
-    for cand, extra in (("python3", []), ("python", []), ("py", ["-3"])):
+    `py -3` first, because the launcher outlives any one Python install; then `python3`, then
+    `python`, skipping the WindowsApps Store stub as python.sh does. Only absolute PATH entries
+    count (a relative one would resolve against each session's cwd), and a venv's python is
+    skipped (it would follow one project into every session)."""
+    raw = path_env if path_env is not None else os.environ.get("PATH", "")
+    dirs = [Path(d) for d in raw.split(os.pathsep) if d and os.path.isabs(d)]
+    for cand, extra in (("py", ["-3"]), ("python3", []), ("python", [])):
         for d in dirs:
-            exe = Path(d) / f"{cand}.exe"
-            if cand != "py" and "windowsapps" in str(exe).lower():
+            exe = d / f"{cand}.exe"
+            if "windowsapps" in str(exe).lower() or not exe.is_file() or _in_venv(exe):
                 continue
-            if exe.is_file():
-                short = _short_path(str(exe))
-                if short:
-                    return [short, *extra]
+            short = _short_path(str(exe.resolve()))
+            if short:
+                return [short, *extra]
     return []
 
 
-def to_exec_form(doc: dict, plugin_root: str, interpreter: list[str]) -> tuple[dict, int]:
-    """Rewrite `sh python.sh [--guard] <script> [args]` hooks as `cmd.exe /d /c <py> <script> [args]`.
+def _cmd_exe() -> str:
+    spec = os.environ.get("ComSpec", "")
+    return spec if os.path.isabs(spec) and _cmd_safe(spec) else "cmd.exe"
 
-    Pure: returns (new doc, number rewritten). `--guard` is dropped, as python.sh drops it;
-    trailing arguments and every other field (timeout, async, the group's matcher) are kept.
-    A hook already in exec form, not launched through python.sh, or that would need a quote or
-    a space in its command line is left exactly as it was."""
-    import copy
-    import shlex
 
+def to_exec_form(doc: dict, plugin_root: str, interpreter: list[str],
+                 cmd_exe: str = "cmd.exe") -> tuple[dict, list[dict]]:
+    """Rewrite `sh python.sh [--guard] <script> [args]` hooks as `cmd.exe /d /c <py> … [args]`.
+
+    Pure. Returns (new doc, one record per rewritten hook: event, script, args, guard, argv).
+    A `--guard` hook runs through guard_exec.py, which keeps python.sh's fail-closed contract;
+    other hooks run the script directly. Trailing arguments and every other field (timeout,
+    async, the group's matcher) are kept. A hook already in exec form, not launched through
+    python.sh, or that would need a quote or a space in its line is left exactly as it was."""
     out = copy.deepcopy(doc)
+    done: list[dict] = []
     if not (_cmd_safe(plugin_root) and interpreter and all(_cmd_safe(t) for t in interpreter)):
-        return out, 0
-    sep = "\\" if "\\" in plugin_root else "/"
-    rewritten = 0
-    for groups in (out.get("hooks") or {}).values():
+        return out, done
+    root = PureWindowsPath(plugin_root)
+    for event, groups in (out.get("hooks") or {}).items():
         for group in groups if isinstance(groups, list) else []:
             hooks = group.get("hooks") if isinstance(group, dict) else None
             for hook in hooks if isinstance(hooks, list) else []:
@@ -839,93 +869,127 @@ def to_exec_form(doc: dict, plugin_root: str, interpreter: list[str]) -> tuple[d
                     tokens = shlex.split(cmd)[2:]
                 except ValueError:
                     continue
-                if tokens[:1] == ["--guard"]:
+                guard = tokens[:1] == ["--guard"]
+                if guard:
                     tokens = tokens[1:]
                 if not tokens or not tokens[0].startswith(_ROOT_VAR):
                     continue
-                script = plugin_root.rstrip("\\/") + sep + tokens[0][len(_ROOT_VAR):].replace("/", sep)
-                argv = [*interpreter, script, *tokens[1:]]
+                rel = tokens[0][len(_ROOT_VAR):]
+                launch = [str(root / _GUARD_EXEC)] if guard else []
+                argv = [*interpreter, *launch, str(root / rel), *tokens[1:]]
                 if not all(_cmd_safe(t) for t in argv):
                     continue
-                hook["command"] = "cmd.exe"
+                hook["command"] = cmd_exe
                 hook["args"] = ["/d", "/c", " ".join(argv)]
-                rewritten += 1
-    return out, rewritten
+                done.append({"event": event, "script": rel, "args": tokens[1:],
+                             "guard": guard, "argv": argv})
+    return out, done
 
 
-#: PreToolUse guards that match broadly and must allow a plain command: if one of these cannot
-#: start under its rewritten command line, every tool call in every session is refused.
-_EXEC_FORM_CHECKS = (
-    ("gating_guard.py", "git status", 0),
-    ("gating_guard.py", "gog gmail send --to a@b.c --subject s --body b", 2),
-    ("profile_guard.py", "git status", 0),
-    ("one_shot_turn_guard.py", "git status", 0),
-    ("credential_guard.py", "git status", 0),
+# ── guard checks, shared by preflight and the exec-form verification ────────
+
+#: (script, args, command, expected exit). Each broad PreToolUse guard must allow a plain
+#: command; the gating guard must also block a raw send. If one cannot start, every tool call in
+#: every session is refused.
+GUARD_CHECKS = (
+    ("agent-core/gating_guard.py", ("--session",), "git status", 0),
+    ("agent-core/gating_guard.py", ("--session",), "gog gmail send --to a@b.c --subject s --body b", 2),
+    ("hooks/profile_guard.py", (), "git status", 0),
+    ("hooks/one_shot_turn_guard.py", (), "git status", 0),
+    ("hooks/credential_guard.py", ("--pre",), "git status", 0),
 )
 
 
-def _verify_exec_form(doc: dict, live_root: str, staged: Path) -> str:
-    """Spawn each rewritten guard the way Claude Code will, against the staged files. "" if fine."""
-    staged_root = _short_path(str(staged))
-    if not staged_root:
-        return f"no space-free path for {staged}"
-    agent = _staging_root() / f"exec-form-agent-{os.getpid()}"
+def _run_guard_checks(staged: Path, launch) -> str:
+    """Run GUARD_CHECKS against `staged`. `launch(script, args)` gives the argv, or None to skip.
+
+    "" when every check answered as expected, else why not."""
+    agent = _staging_root() / f"guard-check-agent-{os.getpid()}"
     try:
         (agent / "config").mkdir(parents=True, exist_ok=True)
         (agent / "config" / "gating.json").write_text(
-            json.dumps({"slug": "preflight", "channels": ["email"], "deny": [], "approve": []}),
+            json.dumps({"slug": "guard-check", "channels": ["email"], "deny": [], "approve": []}),
             encoding="utf-8")
         env = {**os.environ, "CANOPY_PLUGIN_DIR": str(staged)}
         for var in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG", "CLAUDE_PROJECT_DIR"):
             env.pop(var, None)
-        lines = []
-        for group in (doc.get("hooks") or {}).get("PreToolUse") or []:
-            for hook in group.get("hooks") or []:
-                if hook.get("command") == "cmd.exe" and len(hook.get("args") or []) == 3:
-                    lines.append(hook["args"][2].replace(live_root, staged_root, 1))
-        for script, cmd, want in _EXEC_FORM_CHECKS:
-            for line in (ln for ln in lines if f"{script} " in f"{ln} "):
-                payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
-                                      "cwd": str(agent)})
-                try:
-                    proc = subprocess.run(["cmd.exe", "/d", "/c", line], input=payload, env=env,
-                                          cwd=str(agent), capture_output=True, encoding="utf-8",
-                                          errors="replace", timeout=30)
-                except (OSError, subprocess.SubprocessError) as exc:
-                    return f"{script} did not run: {exc}"
-                if proc.returncode != want:
-                    tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-                    return f"{script} exited {proc.returncode} (want {want}): {tail[0][:200]}"
+        for script, args, cmd, want in GUARD_CHECKS:
+            if not (staged / script).exists():
+                continue
+            argv = launch(script, args)
+            if argv is None:
+                continue
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
+                                  "cwd": str(agent)})
+            try:
+                proc = subprocess.run(argv, input=payload, env=env, cwd=str(agent),
+                                      capture_output=True, encoding="utf-8", errors="replace",
+                                      timeout=30)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return f"{script} did not run: {exc}"
+            if proc.returncode != want:
+                tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
+                return (f"{script} exited {proc.returncode} on `{cmd.split()[0]} …` "
+                        f"(want {want}) under {argv[0]}: {tail[0][:200]}")
         return ""
     finally:
         shutil.rmtree(agent, ignore_errors=True)
 
 
-def windows_exec_form(staged: Path, live_root: Path) -> str:
-    """On Windows, put `staged`'s hooks.json in exec form for its final home `live_root`.
+def _verify_exec_form(done: list[dict], staged_doc_done: list[dict], staged: Path, cmd_exe: str) -> str:
+    """Check rewritten hooks the way Claude Code will run them, against the staged files.
 
-    Writes only when every rewritten guard was spawned through cmd.exe and answered as it should;
-    otherwise hooks.json stays on `sh` (non-blocking when it fails). Returns a one-line note for
-    the log, "" when there is nothing to say. Never raises."""
-    if sys.platform != "win32":
+    Every rewritten hook: its interpreter and every path in its line must exist (a missing script
+    makes Python exit 2, which blocks). Every guard in GUARD_CHECKS: spawned through cmd.exe and
+    must answer as expected; a rewritten guard with no check fails verification."""
+    for rec in staged_doc_done:
+        if not Path(rec["argv"][0]).is_file():
+            return f"interpreter {rec['argv'][0]} not found"
+        for tok in rec["argv"][1:]:
+            if tok.endswith(".py") and not Path(tok).is_file():
+                return f"{tok} not found"
+    lines = {(r["script"], tuple(r["args"])): " ".join(r["argv"]) for r in staged_doc_done}
+    checked = {(s, a) for s, a, _c, _w in GUARD_CHECKS}
+    unchecked = [r["script"] for r in done if r["guard"] and (r["script"], tuple(r["args"])) not in checked]
+    if unchecked:
+        return f"no guard check for {', '.join(unchecked)}"
+    return _run_guard_checks(
+        staged, lambda script, args: ([cmd_exe, "/d", "/c", lines[(script, tuple(args))]]
+                                      if (script, tuple(args)) in lines else None))
+
+
+def _write_json_atomic(path: Path, data: dict) -> None:
+    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def windows_exec_form(name: str, staged: Path, live_root: Path) -> str:
+    """On Windows, put canopy's staged hooks.json in exec form for its final home `live_root`.
+
+    Writes only when every check in _verify_exec_form passes; otherwise hooks.json stays on `sh`.
+    Returns a one-line note for the log ("" when there is nothing to say). Never raises."""
+    if sys.platform != "win32" or name != "canopy":
         return ""
     try:
         path = staged / "hooks" / "hooks.json"
         doc = load_json(path)
         if not isinstance(doc, dict):
             return ""
-        root = _short_path(str(live_root))
-        interp = windows_interpreter()
-        if not root or not interp:
-            return f"exec-form: skipped (root={root or '?'} python={' '.join(interp) or '?'})"
-        new, n = to_exec_form(doc, root, interp)
-        if not n:
+        root, staged_root = _short_path(str(live_root)), _short_path(str(staged))
+        interp, cmd_exe = windows_interpreter(), _cmd_exe()
+        if not (root and staged_root and interp):
+            return (f"exec-form: left on sh — no space-free path or python "
+                    f"(root={root or '?'} python={' '.join(interp) or '?'})")
+        new, done = to_exec_form(doc, root, interp, cmd_exe)
+        if not done:
             return ""
-        err = _verify_exec_form(new, root, staged)
+        _staged_doc, staged_done = to_exec_form(doc, staged_root, interp, cmd_exe)
+        err = _verify_exec_form(done, staged_done, staged, cmd_exe)
         if err:
             return f"exec-form: left on sh — {err}"
-        path.write_text(json.dumps(new, indent=2) + "\n", encoding="utf-8")
-        return f"exec-form: {n} hooks via {interp[0]}"
+        _write_json_atomic(path, new)
+        return f"exec-form: {len(done)} hooks via {' '.join(interp)}"
     except Exception as exc:  # noqa: BLE001 — leaving hooks.json as it was is always safe
         return f"exec-form: left on sh — {exc}"
 
@@ -944,44 +1008,8 @@ def preflight(name: str, staged: Path) -> str:
             return f"preflight: {rel} is not a JSON object"
     if name != "canopy":
         return ""
-    agent = _staging_root() / f"preflight-agent-{os.getpid()}"
-    try:
-        (agent / "config").mkdir(parents=True, exist_ok=True)
-        (agent / "config" / "gating.json").write_text(
-            json.dumps({"slug": "preflight", "channels": ["email"], "deny": [], "approve": []}),
-            encoding="utf-8")
-        env = {**os.environ, "CANOPY_PLUGIN_DIR": str(staged)}
-        for var in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG", "CLAUDE_PROJECT_DIR"):
-            env.pop(var, None)
-        def payload(cmd):
-            return json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
-                               "cwd": str(agent)})
-        checks = [
-            (["agent-core/gating_guard.py", "--session"], "git status", 0),
-            (["agent-core/gating_guard.py", "--session"],
-             "gog gmail send --to a@b.c --subject s --body b", 2),
-            (["hooks/profile_guard.py"], "git status", 0),
-            (["hooks/one_shot_turn_guard.py"], "git status", 0),
-            (["hooks/credential_guard.py", "--pre"], "git status", 0),
-        ]
-        for argv, cmd, want in checks:
-            script = staged / argv[0]
-            if not script.exists():
-                continue
-            try:
-                proc = subprocess.run([sys.executable, str(script), *argv[1:]],
-                                      input=payload(cmd), env=env, cwd=str(agent),
-                                      capture_output=True, encoding="utf-8", errors="replace",
-                                      timeout=30)
-            except (OSError, subprocess.SubprocessError) as exc:
-                return f"preflight: {argv[0]} did not run: {exc}"
-            if proc.returncode != want:
-                tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-                return (f"preflight: {argv[0]} exited {proc.returncode} on `{cmd.split()[0]} …` "
-                        f"(want {want}) under {sys.executable}: {tail[0][:200]}")
-        return ""
-    finally:
-        shutil.rmtree(agent, ignore_errors=True)
+    err = _run_guard_checks(staged, lambda script, args: [sys.executable, str(staged / script), *args])
+    return f"preflight: {err}" if err else ""
 
 
 def _clean_retired(now: float | None = None) -> None:
@@ -1032,7 +1060,7 @@ def build_and_swap(name: str, plugin_dir: Path, clone: str, cache_dir: Path) -> 
         if manifest:
             err = sync_runtime(clone, manifest, staged)
     if not err:
-        note = windows_exec_form(staged, cache_dir)
+        note = windows_exec_form(name, staged, cache_dir)
         if note:
             print(f"{name}: {note}", file=sys.stderr)
         err = preflight(name, staged)
@@ -1494,9 +1522,6 @@ def sync_cache(clone: str, version: str, name: str = "canopy", marketplace: str 
         print(f"SYNC FAILED: plugin mirror: {err}", file=sys.stderr)
         return 1
     print(f"PLUGIN CACHE: synced -> {cache_dir}")
-    note = windows_exec_form(cache_dir, cache_dir)
-    if note:
-        print(f"HOOKS: {note}")
 
     manifest = _runtime_manifest(plugin_dir)
     if manifest:
@@ -1505,6 +1530,10 @@ def sync_cache(clone: str, version: str, name: str = "canopy", marketplace: str 
             print(f"SYNC FAILED: runtime bundle: {err}", file=sys.stderr)
             return 1
         print("RUNTIME BUNDLE: synced")
+
+    note = windows_exec_form(name, cache_dir, cache_dir)
+    if note:
+        print(f"{name}: {note}", file=sys.stderr)
 
     if (cache_dir / "package.json").exists():
         if shutil.which("npm"):

@@ -334,7 +334,7 @@ class TestCheckCliInstallSource:
         r = doctor.check_cli_install_source(home=tmp_path)
         assert r.ok is False
         assert str(dev) in r.detail
-        assert "drifts with whatever branch" in r.detail
+        assert "drifts from the plugin" in r.detail
         assert doctor.CLI_REMEDY in r.detail
 
     def test_malformed_receipt_fails_gracefully(self, tmp_path):
@@ -439,11 +439,64 @@ class TestDirectoryMarketplace:
         )
         assert doctor._marketplace_clone(tmp_path) == checkout
 
-    def test_malformed_known_marketplaces_falls_back(self, tmp_path):
+    @pytest.mark.parametrize("body", ["not json", "[]", '{"canopy": "x"}'])
+    def test_malformed_known_marketplaces_falls_back(self, tmp_path, body):
         plugins = tmp_path / ".claude" / "plugins"
         plugins.mkdir(parents=True)
-        (plugins / "known_marketplaces.json").write_text("not json")
+        (plugins / "known_marketplaces.json").write_text(body)
         assert doctor._marketplace_clone(tmp_path) == plugins / "marketplaces" / "canopy"
+
+    def test_github_marketplace_recorded_at_default_keeps_the_usual_remedy(self, tmp_path):
+        default = tmp_path / ".claude" / "plugins" / "marketplaces" / "canopy"
+        default.mkdir(parents=True)
+        (tmp_path / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps(
+            {"canopy": {"source": {"source": "github", "repo": "dimagi/canopy"},
+                        "installLocation": str(default)}}))
+        assert doctor._marketplace_clone(tmp_path) == default
+        assert doctor._cli_remedy(tmp_path, default) == doctor.CLI_REMEDY
+
+
+def _installed_hooks(home: Path, hooks: list[dict]) -> None:
+    install = home / ".claude" / "plugins" / "cache" / "canopy" / "canopy" / "0.2.953"
+    (install / "hooks").mkdir(parents=True, exist_ok=True)
+    (install / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": hooks}]}}))
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"plugins": {"canopy@canopy": [{"installPath": str(install), "version": "0.2.953"}]}}))
+
+
+SH_HOOK = {"type": "command", "command": 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" x.py'}
+
+
+class TestCheckHookLaunch:
+    def test_not_windows_passes(self, tmp_path):
+        assert doctor.check_hook_launch(home=tmp_path, platform="linux").ok
+
+    def test_sh_hooks_without_working_sh_fail(self, tmp_path):
+        _installed_hooks(tmp_path, [SH_HOOK])
+        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
+        assert r.ok is False
+        assert "/canopy:update" in r.detail
+
+    def test_sh_hooks_with_working_sh_pass(self, tmp_path):
+        _installed_hooks(tmp_path, [SH_HOOK])
+        assert doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: True).ok
+
+    def test_exec_form_with_live_interpreter_passes(self, tmp_path):
+        py = tmp_path / "py.exe"
+        py.write_text("")
+        _installed_hooks(tmp_path, [{"type": "command", "command": "cmd.exe",
+                                     "args": ["/d", "/c", f"{py} -3 g.py"]}])
+        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
+        assert r.ok, r.detail
+
+    def test_exec_form_with_vanished_interpreter_fails(self, tmp_path):
+        gone = tmp_path / "Python312" / "python.exe"
+        _installed_hooks(tmp_path, [{"type": "command", "command": "cmd.exe",
+                                     "args": ["/d", "/c", f"{gone} g.py"]}])
+        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: True)
+        assert r.ok is False
+        assert str(gone) in r.detail and "/canopy:update" in r.detail
 
 
 class TestExternalTools:
