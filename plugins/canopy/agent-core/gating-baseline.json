@@ -101,6 +101,14 @@
     },
     {
       "tool": "Bash",
+      "agent_only": true,
+      "_agent_only_doc": "A person's own session is not bound by the agent credential rails.",
+      "_pattern_doc": "Printing this turn's OWN environment. An agent's credentials are in it, so `env`, `printenv`, `export -p` and `declare -x` print them into the transcript, and filtering by name does not help: a loose `grep` also matches inside other values (`env | grep PG` matches the base64 of a private key). Passes when a later command in the pipe keeps only names or a count (cut -d= -f1, sed 's/=.*//', awk -F= '{print $1}', grep -c/-q, wc), and when env runs a command (`env A=b cmd`). Whole-string, because `per_statement` splits the pipe. `printenv NAME` and a dump inside $(...) are gaps this rail accepts.",
+      "pattern": "(?:^|[\\n;]|&&|\\|\\||\\b(?:then|do|else)\\s)\\s*(?:sudo\\s+)?(?:env|printenv|export\\s+-p|declare\\s+-[a-z]*[xp][a-z]*)(?:\\s+-0)?[ \\t]*(?:2>\\S+[ \\t]*)?(?=$|[\\n;|]|&&)(?![^\\n;]*\\|\\s*(?:cut\\s+(?:-d\\s*['\\\"]?=['\\\"]?\\s+-f\\s*1(?![\\d,-])|-f\\s*1\\s+-d\\s*['\\\"]?=)|sed\\s+(?:-E\\s+)?['\\\"]?s/=\\.\\*//|awk\\s+-F\\s*['\\\"]?=['\\\"]?\\s+'\\{\\s*print \\$1\\s*\\}|grep\\s+-[a-zA-Z]*[cq]|wc\\b))",
+      "message": "BLOCKED: this prints {slug}'s environment, credentials included, into the transcript (a printed key has to be rotated). A `grep` does not make it safe: it also matches inside other values. Names only: `env | cut -d= -f1 | grep -i <name>`. Is one set: `[ -n \"$NAME\" ] && echo set`. One value you know is not secret: `echo \"$NAME\"`."
+    },
+    {
+      "tool": "Bash",
       "per_statement": true,
       "agent_only": true,
       "_agent_only_doc": "A human's own session is not bound by the agent consent rule; this is about what an AGENT may read.",

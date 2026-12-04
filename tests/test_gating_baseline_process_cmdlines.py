@@ -79,3 +79,43 @@ def test_no_fleet_procedure_tells_an_agent_to_run_what_this_rail_blocks(call):
             elif in_fence and "other processes" in call(line)[2]:
                 offenders.append(f"{doc.name}:{number}: {line.strip()}")
     assert not offenders, "\n".join(offenders)
+
+
+@pytest.mark.parametrize("cmd", [
+    "env",
+    "env | grep PG",                          # matches inside a key's base64 too
+    "env | grep -iE '^(WORK_DIR|AGENT_ROOT)' | sort",
+    "cd /tmp; env | sort",
+    "ls && printenv | grep -i proxy",
+    "env 2>/dev/null | grep X",
+    "export -p",
+    "declare -x | head",
+    "env | cut -d= -f1,2",
+    "env | cut -d= -f1-",
+    "env | grep PG\nls | wc -l",
+])
+def test_printing_the_turns_own_environment_is_blocked(call, cmd):
+    code, _, err = call(cmd)
+    assert code == 2, cmd
+    assert "cut -d= -f1" in err
+
+
+@pytest.mark.parametrize("cmd", [
+    "env | cut -d= -f1 | grep -i pg",
+    "env | grep -i pg | cut -d'=' -f1",
+    "env | sed 's/=.*//' | sort",
+    "env | awk -F= '{print $1}'",
+    "env | grep -c PG",
+    "env FOO=bar python3 x.py",
+    "env -u CLAUDECODE claude --version",
+    "printenv HOME",
+    "export FOO=bar",
+    "grep -rnE 'export|env|printenv' docs/",
+    "echo 'never run env | grep KEY'",
+    "ls env",
+    "cat .env.example | head",
+    "python3 -m venv env && ls",
+    "declare -a names",
+])
+def test_environment_names_and_running_under_env_pass(call, cmd):
+    assert call(cmd)[0] == 0, cmd
