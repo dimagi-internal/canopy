@@ -2,16 +2,18 @@
 
 The committed hooks.json launches every hook as `sh python.sh …`; a Windows box with no working
 `sh` runs none of them (exit 127, non-blocking, every rail off). The updater rewrites the version
-it installs into `cmd.exe /d /c <python> [guard_exec.py] <script> [args]`, with no quote and no
-space in that line, because quotes inside an exec-form argv do not survive and a guard that
-cannot start blocks every tool call. These pin the rewrite, the spawn it relies on, the
-fail-closed guard launcher, and the repo settings that locked sessions out the same way.
+it installs into `cmd.exe /d /c <python> hook_launch.py [--guard] <script> [args]`, with no quote
+and no space in that line, because quotes inside an exec-form argv do not survive and a hook that
+exits 2 because it cannot start blocks every tool call. These pin the rewrite, its verification
+(on any OS, through a stand-in for cmd.exe), the launcher, the real cmd.exe spawn on Windows, and
+the repo settings that locked sessions out the same way.
 """
 from __future__ import annotations
 
 import copy
 import importlib.util
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -22,14 +24,17 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "canopy"
+HOOKS_DIR = PLUGIN / "hooks"
 _spec = importlib.util.spec_from_file_location(
-    "fleet_update_exec_form", PLUGIN / "hooks" / "fleet_session_start_update.py")
+    "fleet_update_exec_form", HOOKS_DIR / "fleet_session_start_update.py")
 flu = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(flu)
 
-HOOKS = json.loads((PLUGIN / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-ROOT_DIR = r"C:\Users\MATHEW~1\CLAUDE~1\plugins\cache\canopy\canopy\0.2.953"
-PY = [r"C:\Users\MATHEW~1\AppData\Local\Programs\Python\Launcher\py.exe", "-3"]
+HOOKS = json.loads((HOOKS_DIR / "hooks.json").read_text(encoding="utf-8"))
+ROOT_DIR = r"C:\U\P\plugins\cache\canopy\canopy\0.2.953"
+LAUNCHER = r"C:\U\P\canopy\hook_launch.py"
+CMD = r"C:\WINDOWS\system32\cmd.exe"
+PY = [r"C:\U\P\Python\Launcher\py.exe", "-3"]
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="spawns cmd.exe")
 
 
@@ -44,51 +49,49 @@ def _sh_hooks(doc):
     return [h for _e, _g, h in _hooks(doc) if h["command"].startswith("sh ")]
 
 
-def _guard_scripts(doc):
-    return {re.search(r'--guard "\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', h["command"]).group(1)
-            for _e, _g, h in _hooks(doc) if "--guard" in h["command"]}
+def _rewrite(doc=HOOKS, root=ROOT_DIR, interp=PY, launcher=LAUNCHER, cmd=CMD):
+    return flu.to_exec_form(doc, root, interp, launcher, cmd)
 
 
-# ── the transformation ──────────────────────────────────────────────────────
+# ── the transformation (pure) ───────────────────────────────────────────────
 
 def test_every_python_sh_hook_is_rewritten():
-    new, done = flu.to_exec_form(HOOKS, ROOT_DIR, PY)
+    new, done = _rewrite()
     assert len(done) == len(_sh_hooks(HOOKS)) > 0
     assert not _sh_hooks(new)
     for _e, _g, hook in _hooks(new):
-        assert hook["command"] == "cmd.exe"
+        assert hook["command"] == CMD
         assert hook["args"][:2] == ["/d", "/c"]
 
 
 def test_command_line_has_no_quote_and_no_spaced_token():
-    new, _ = flu.to_exec_form(HOOKS, ROOT_DIR, PY)
+    new, _ = _rewrite()
     for _e, _g, hook in _hooks(new):
         line = hook["args"][2]
         assert not set(line) & set("\"'%!^&|<>()\r\n\t")
         assert "${" not in line
         tokens = line.split(" ")
         assert all(tokens), line                       # no doubled or stray spaces
-        assert tokens[:2] == PY
-        assert tokens[2].startswith(ROOT_DIR + "\\") and tokens[2].endswith(".py")
+        assert tokens[:3] == [*PY, LAUNCHER]
 
 
-def test_guards_run_through_guard_exec_and_keep_their_args():
-    new, done = flu.to_exec_form(HOOKS, ROOT_DIR, PY)
-    lines = [h["args"][2] for _e, _g, h in _hooks(new)]
-    assert not any("--guard" in ln for ln in lines)
-    launcher = ROOT_DIR + r"\hooks\guard_exec.py"
-    assert f"{launcher} {ROOT_DIR}\\agent-core\\gating_guard.py --session" in lines[0:0] + [
-        ln.split(" ", 2)[2] for ln in lines]
-    assert {r["script"] for r in done if r["guard"]} == _guard_scripts(HOOKS)
-    for rec in done:
-        line = " ".join(rec["argv"])
-        assert (launcher in line) == rec["guard"], line
-    cred_pre = next(" ".join(r["argv"]) for r in done if r["script"] == "hooks/credential_guard.py" and r["guard"])
-    assert cred_pre.endswith(r"\hooks\credential_guard.py --pre")
+def test_guards_keep_their_flag_for_the_launcher_and_their_args():
+    _new, done = _rewrite()
+    lines = {(h.rel, h.args, h.guard): flu.exec_line(PY, LAUNCHER, ROOT_DIR, h) for h in done}
+    gating = lines[("agent-core/gating_guard.py", ("--session",), True)]
+    # the script path is joined natively (backslashes on Windows, where this runs for real)
+    gating_path = Path(ROOT_DIR) / "agent-core" / "gating_guard.py"
+    assert gating.endswith(f"{LAUNCHER} --guard {gating_path} --session")
+    cred_pre = lines[("hooks/credential_guard.py", ("--pre",), True)]
+    assert cred_pre.endswith(f"{Path(ROOT_DIR) / 'hooks' / 'credential_guard.py'} --pre")
+    assert lines[("hooks/credential_guard.py", (), False)].split(" ")[3] != "--guard"
+    committed_guards = {re.search(r'--guard "\$\{CLAUDE_PLUGIN_ROOT\}/([^"]+)"', h["command"]).group(1)
+                        for _e, _g, h in _hooks(HOOKS) if "--guard" in h["command"]}
+    assert {h.rel for h in done if h.guard} == committed_guards
 
 
 def test_other_fields_and_matchers_kept():
-    new, _ = flu.to_exec_form(HOOKS, ROOT_DIR, PY)
+    new, _ = _rewrite()
     old, rewritten = list(_hooks(HOOKS)), list(_hooks(new))
     assert len(old) == len(rewritten)
     for (e0, g0, h0), (e1, g1, h1) in zip(old, rewritten):
@@ -98,32 +101,25 @@ def test_other_fields_and_matchers_kept():
             assert h1[key] == h0[key], key
 
 
-def test_cmd_exe_path_is_used_when_given():
-    new, _ = flu.to_exec_form(HOOKS, ROOT_DIR, PY, r"C:\WINDOWS\system32\cmd.exe")
-    assert {h["command"] for _e, _g, h in _hooks(new)} == {r"C:\WINDOWS\system32\cmd.exe"}
-
-
-def test_idempotent():
-    once, d1 = flu.to_exec_form(HOOKS, ROOT_DIR, PY)
-    twice, d2 = flu.to_exec_form(once, ROOT_DIR, PY)
-    assert d1 and not d2 and twice == once
-
-
-def test_input_not_mutated():
+def test_idempotent_and_input_not_mutated():
     before = copy.deepcopy(HOOKS)
-    flu.to_exec_form(HOOKS, ROOT_DIR, PY)
+    once, d1 = _rewrite()
+    twice, d2 = _rewrite(once)
+    assert d1 and not d2 and twice == once
     assert HOOKS == before
 
 
-@pytest.mark.parametrize("root, interp", [
-    (r"C:\Users\Mathew Theis\.claude\plugins\cache\canopy\canopy\0.2.953", PY),
-    (ROOT_DIR, [r"C:\Program Files\Python\python.exe"]),
-    (ROOT_DIR, ['"C:\\py.exe"']),
-    (ROOT_DIR, [r"C:\py!x!\python.exe"]),
-    (ROOT_DIR, []),
+@pytest.mark.parametrize("kw", [
+    {"root": r"C:\Users\Mathew Theis\.claude\plugins\cache\canopy\canopy\0.2.953"},
+    {"interp": [r"C:\Program Files\Python\python.exe"]},
+    {"interp": ['"C:\\py.exe"']},
+    {"interp": [r"C:\py!x!\python.exe"]},
+    {"interp": []},
+    {"launcher": r"C:\Users\Mathew Theis\hook_launch.py"},
+    {"cmd": "cmd exe"},
 ])
-def test_left_alone_when_a_space_or_quote_cannot_be_avoided(root, interp):
-    new, done = flu.to_exec_form(HOOKS, root, interp)
+def test_nothing_rewritten_when_a_quote_or_space_cannot_be_avoided(kw):
+    new, done = _rewrite(**kw)
     assert not done and new == HOOKS
 
 
@@ -131,28 +127,9 @@ def test_unrecognised_hooks_left_alone():
     doc = {"hooks": {"Stop": [{"hooks": [
         {"type": "command", "command": "node ${CLAUDE_PLUGIN_ROOT}/x.js"},
         {"type": "command", "command": "cmd.exe", "args": ["/d", "/c", "echo hi"]},
-        {"type": "command", "command": 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" "/abs/x.py"'},
     ]}]}}
-    new, done = flu.to_exec_form(doc, ROOT_DIR, PY)
+    new, done = _rewrite(doc)
     assert not done and new == doc
-
-
-def test_posix_untouched(tmp_path, monkeypatch):
-    monkeypatch.setattr(flu.sys, "platform", "linux")
-    (tmp_path / "hooks").mkdir()
-    src = (PLUGIN / "hooks" / "hooks.json").read_bytes()
-    (tmp_path / "hooks" / "hooks.json").write_bytes(src)
-    assert flu.windows_exec_form("canopy", tmp_path, tmp_path) == ""
-    assert (tmp_path / "hooks" / "hooks.json").read_bytes() == src
-
-
-def test_other_plugins_untouched(tmp_path, monkeypatch):
-    monkeypatch.setattr(flu.sys, "platform", "win32")
-    (tmp_path / "hooks").mkdir()
-    src = (PLUGIN / "hooks" / "hooks.json").read_bytes()
-    (tmp_path / "hooks" / "hooks.json").write_bytes(src)
-    assert flu.windows_exec_form("eva", tmp_path, tmp_path) == ""
-    assert (tmp_path / "hooks" / "hooks.json").read_bytes() == src
 
 
 def test_committed_hooks_json_stays_on_sh():
@@ -162,10 +139,21 @@ def test_committed_hooks_json_stays_on_sh():
 
 
 def test_every_guard_has_a_check():
-    """A guard with no entry in GUARD_CHECKS would fail exec-form verification (left on sh)."""
+    """A guard with no GUARD_CHECKS entry makes the exec-form verification refuse (left on sh)."""
     checked = {(s, a) for s, a, _c, _w in flu.GUARD_CHECKS}
-    _new, done = flu.to_exec_form(HOOKS, ROOT_DIR, PY)
-    assert {(r["script"], tuple(r["args"])) for r in done if r["guard"]} <= checked
+    _new, done = _rewrite()
+    assert {(h.rel, h.args) for h in done if h.guard} <= checked
+
+
+def test_posix_and_other_plugins_untouched(tmp_path, monkeypatch):
+    (tmp_path / "hooks").mkdir()
+    src = (HOOKS_DIR / "hooks.json").read_bytes()
+    (tmp_path / "hooks" / "hooks.json").write_bytes(src)
+    monkeypatch.setattr(flu.sys, "platform", "linux")
+    assert flu.windows_exec_form("canopy", tmp_path, tmp_path) == ""
+    monkeypatch.setattr(flu.sys, "platform", "win32")
+    assert flu.windows_exec_form("eva", tmp_path, tmp_path) == ""
+    assert (tmp_path / "hooks" / "hooks.json").read_bytes() == src
 
 
 # ── choosing the interpreter ────────────────────────────────────────────────
@@ -175,57 +163,203 @@ def _exe(d: Path, name: str) -> None:
     (d / name).write_text("")
 
 
-def _need_safe(tmp_path):
+@pytest.fixture
+def safe_tmp(tmp_path, monkeypatch):
     if not flu._short_path(str(tmp_path)):
         pytest.skip("tmp path has a space and no short name here")
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    (tmp_path / "cwd").mkdir()
+    monkeypatch.chdir(tmp_path / "cwd")
+    return tmp_path
 
 
-def test_interpreter_prefers_py_launcher(tmp_path):
-    _need_safe(tmp_path)
-    _exe(tmp_path / "Python", "python3.exe")
-    _exe(tmp_path / "Launcher", "py.exe")
-    interp = flu.windows_interpreter(f"{tmp_path / 'Python'}{flu.os.pathsep}{tmp_path / 'Launcher'}")
+def test_interpreter_prefers_py_launcher(safe_tmp):
+    _exe(safe_tmp / "Python", "python3.exe")
+    _exe(safe_tmp / "Launcher", "py.exe")
+    interp = flu.windows_interpreter(f"{safe_tmp / 'Python'}{os.pathsep}{safe_tmp / 'Launcher'}")
     assert interp[1:] == ["-3"] and interp[0].endswith("py.exe")
 
 
-def test_interpreter_skips_store_stub(tmp_path):
-    _need_safe(tmp_path)
-    _exe(tmp_path / "WindowsApps", "python3.exe")
-    _exe(tmp_path / "WindowsApps", "py.exe")
-    _exe(tmp_path / "Python", "python.exe")
-    interp = flu.windows_interpreter(f"{tmp_path / 'WindowsApps'}{flu.os.pathsep}{tmp_path / 'Python'}")
+def test_interpreter_skips_store_stub(safe_tmp):
+    _exe(safe_tmp / "WindowsApps", "py.exe")
+    _exe(safe_tmp / "WindowsApps", "python3.exe")
+    _exe(safe_tmp / "Python", "python.exe")
+    interp = flu.windows_interpreter(f"{safe_tmp / 'WindowsApps'}{os.pathsep}{safe_tmp / 'Python'}")
     assert len(interp) == 1 and interp[0].endswith("python.exe")
-    assert "windowsapps" not in interp[0].lower()
 
 
-def test_interpreter_skips_relative_path_entries(tmp_path, monkeypatch):
-    _need_safe(tmp_path)
-    _exe(tmp_path / "bin", "python3.exe")
-    monkeypatch.chdir(tmp_path)
-    assert flu.windows_interpreter("bin") == []
-
-
-def test_interpreter_skips_a_venv(tmp_path):
-    _need_safe(tmp_path)
-    venv = tmp_path / ".venv"
+def test_interpreter_skips_relative_entries_venvs_and_the_project(safe_tmp, monkeypatch):
+    _exe(safe_tmp / "bin", "python3.exe")
+    venv = safe_tmp / ".venv"
     _exe(venv / "Scripts", "python.exe")
     (venv / "pyvenv.cfg").write_text("home = x\n")
-    assert flu.windows_interpreter(str(venv / "Scripts")) == []
+    proj = safe_tmp / "proj"
+    _exe(proj / "tools", "py.exe")
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(proj))
+    monkeypatch.chdir(safe_tmp)
+    assert flu.windows_interpreter(os.pathsep.join(["bin", str(venv / "Scripts"), str(proj / "tools")])) == []
 
 
-def test_short_path_leaves_safe_components_alone():
+def test_short_path_leaves_safe_paths_alone():
     assert flu._short_path(ROOT_DIR) == ROOT_DIR
 
 
-@windows_only
-def test_short_path_shortens_only_the_spaced_component(tmp_path):
-    leaf = tmp_path / "with space" / "0.2.953"
-    leaf.mkdir(parents=True)
-    short = flu._short_path(str(leaf))
-    if not short:
-        pytest.skip("no 8.3 short names on this volume")
-    assert short.endswith("\\0.2.953") and " " not in short
-    assert Path(short).resolve() == leaf.resolve()
+# ── verification and writing, on any OS (cmd.exe stood in by a shim) ────────
+
+SHIM = """#!{py}
+import shlex, subprocess, sys
+assert sys.argv[1:3] == ["/d", "/c"], sys.argv
+sys.exit(subprocess.run(shlex.split(sys.argv[3])).returncode)
+"""
+
+
+@pytest.fixture
+def exec_env(tmp_path, monkeypatch):
+    """A staged canopy, a canopy dir and a stand-in cmd.exe, with exec form forced on."""
+    staged = tmp_path / "plugins" / "staged"
+    shutil.copytree(PLUGIN, staged, ignore=shutil.ignore_patterns("node_modules", ".git", "__pycache__"))
+    monkeypatch.setattr(flu, "PLUGINS_DIR", tmp_path / "plugins")
+    monkeypatch.setattr(flu, "CANOPY_DIR", tmp_path / "canopy")
+    if sys.platform == "win32":
+        cmd = flu._cmd_exe()
+        interp = [flu._short_path(sys.executable)]
+        if not cmd or not interp[0] or not flu._short_path(str(staged)):
+            pytest.skip("no cmd-safe paths here")
+    else:
+        if " " in str(tmp_path) or " " in sys.executable:
+            pytest.skip("tmp path has a space")
+        shim = tmp_path / "cmd"
+        shim.write_text(SHIM.format(py=sys.executable))
+        shim.chmod(0o755)
+        cmd, interp = str(shim), [sys.executable]
+        monkeypatch.setattr(flu.sys, "platform", "win32")
+    monkeypatch.setattr(flu, "_cmd_exe", lambda: cmd)
+    monkeypatch.setattr(flu, "windows_interpreter", lambda path_env=None: interp)
+    return staged
+
+
+def _doc(staged):
+    return json.loads((staged / "hooks" / "hooks.json").read_text(encoding="utf-8"))
+
+
+def test_rewrite_verifies_and_writes(exec_env, tmp_path):
+    staged = exec_env
+    live = tmp_path / "plugins" / "cache" / "canopy" / "canopy" / "9.9.9"
+    note = flu.windows_exec_form("canopy", staged, live)
+    assert note.startswith("exec-form: ") and "left on sh" not in note, note
+    doc = _doc(staged)
+    assert not _sh_hooks(doc)
+    live_root = flu._short_path(str(live))
+    launcher = flu._short_path(str(tmp_path / "canopy" / flu.HOOK_LAUNCH))
+    for _e, _g, hook in _hooks(doc):
+        assert f" {launcher} " in hook["args"][2]
+        assert f" {live_root}{os.sep}" in hook["args"][2], hook["args"][2]
+    assert (tmp_path / "canopy" / flu.HOOK_LAUNCH).read_bytes() == (HOOKS_DIR / flu.HOOK_LAUNCH).read_bytes()
+    assert json.loads((staged / "hooks" / flu.SH_FORM_COPY).read_text(encoding="utf-8")) == HOOKS
+
+
+def test_rerun_rewrites_from_the_sh_copy(exec_env):
+    staged = exec_env
+    assert "left on sh" not in flu.windows_exec_form("canopy", staged, staged)
+    first = _doc(staged)
+    assert "left on sh" not in flu.windows_exec_form("canopy", staged, staged)
+    assert _doc(staged) == first
+
+
+def test_left_on_sh_when_a_guard_fails(exec_env):
+    staged = exec_env
+    (staged / "hooks" / "profile_guard.py").write_text("raise SystemExit(2)\n")
+    before = (staged / "hooks" / "hooks.json").read_bytes()
+    note = flu.windows_exec_form("canopy", staged, staged)
+    assert "left on sh" in note and "profile_guard.py" in note, note
+    assert (staged / "hooks" / "hooks.json").read_bytes() == before
+    assert not (staged / "hooks" / flu.SH_FORM_COPY).exists()
+
+
+def test_left_on_sh_when_a_guard_has_no_check(exec_env, monkeypatch):
+    monkeypatch.setattr(flu, "GUARD_CHECKS", tuple(c for c in flu.GUARD_CHECKS if "profile" not in c[0]))
+    note = flu.windows_exec_form("canopy", exec_env, exec_env)
+    assert "no GUARD_CHECKS entry for hooks/profile_guard.py" in note, note
+
+
+def test_left_on_sh_when_a_script_is_missing(exec_env):
+    (exec_env / "hooks" / "status_line_guard.py").unlink()
+    note = flu.windows_exec_form("canopy", exec_env, exec_env)
+    assert "left on sh" in note and "status_line_guard.py not found" in note, note
+
+
+def test_left_on_sh_when_the_interpreter_does_not_run(exec_env, monkeypatch, tmp_path):
+    # space-free on purpose: tmp_path has a space on Windows, which would stop the rewrite earlier
+    nope = r"C:\canopy-test-no-such\py.exe" if sys.platform == "win32" else "/canopy-test-no-such/py"
+    monkeypatch.setattr(flu, "windows_interpreter", lambda path_env=None: [nope])
+    note = flu.windows_exec_form("canopy", exec_env, exec_env)
+    assert "left on sh" in note and "does not run" in note, note
+
+
+def test_nothing_to_rewrite_is_not_a_failure(exec_env, monkeypatch):
+    """No hooks.json, or none launched through python.sh: no note, so sync_cache reports success."""
+    hooks_json = exec_env / "hooks" / "hooks.json"
+    hooks_json.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "echo hi"}]}]}}))
+    assert flu.windows_exec_form("canopy", exec_env, exec_env) == ""
+    hooks_json.unlink()
+    assert flu.windows_exec_form("canopy", exec_env, exec_env) == ""
+    monkeypatch.setattr(flu, "_sh_works", lambda: False)
+    assert flu._report_exec_form("canopy", exec_env) == 0
+
+
+def test_sync_stage_fails_only_when_sh_cannot_run(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(flu, "windows_exec_form", lambda n, s, l: "exec-form: left on sh — x")
+    monkeypatch.setattr(flu, "_sh_works", lambda: False)
+    assert flu._report_exec_form("canopy", tmp_path) == 1
+    assert "HOOK LAUNCH: exec-form: left on sh" in capsys.readouterr().out
+    monkeypatch.setattr(flu, "_sh_works", lambda: True)
+    assert flu._report_exec_form("canopy", tmp_path) == 0
+    monkeypatch.setattr(flu, "windows_exec_form", lambda n, s, l: "")
+    assert flu._report_exec_form("canopy", tmp_path) == 0
+
+
+def test_exec_form_cli(exec_env, monkeypatch, capsys):
+    monkeypatch.setattr(flu, "_installed_canopy_dir", lambda: exec_env)
+    assert flu._exec_form_from_argv(["--exec-form"]) == 0
+    assert "HOOK LAUNCH: exec-form:" in capsys.readouterr().out
+    assert not _sh_hooks(_doc(exec_env))
+
+
+# ── hook_launch.py ──────────────────────────────────────────────────────────
+
+LAUNCH = HOOKS_DIR / flu.HOOK_LAUNCH
+
+
+def _launch(tmp_path, body, *flags, script=None):
+    target = tmp_path / "hook.py"
+    target.write_text(body)
+    return subprocess.run([sys.executable, str(LAUNCH), *flags, str(script or target), "--x"],
+                          input='{"a": 1}', capture_output=True, text=True, timeout=30)
+
+
+ECHO_AND_EXIT = "import sys; sys.stdout.write(sys.stdin.read() + ' ' + ' '.join(sys.argv[1:])); sys.exit({})\n"
+
+
+@pytest.mark.parametrize("code, want", [(0, 0), (2, 2), (1, 2), (3, 2)])
+def test_launcher_guard_fails_closed(tmp_path, code, want):
+    proc = _launch(tmp_path, ECHO_AND_EXIT.format(code), "--guard")
+    assert proc.returncode == want, proc.stderr
+    assert proc.stdout == '{"a": 1} --x'
+
+
+@pytest.mark.parametrize("code", [0, 1, 2, 3])
+def test_launcher_passes_an_advisory_exit_through(tmp_path, code):
+    proc = _launch(tmp_path, ECHO_AND_EXIT.format(code))
+    assert proc.returncode == code
+    assert proc.stdout == '{"a": 1} --x'
+
+
+@pytest.mark.parametrize("flags", [(), ("--guard",)])
+def test_launcher_skips_a_missing_script(tmp_path, flags):
+    """Python's own answer to a missing script is exit 2 — a block. The launcher's is 0."""
+    proc = _launch(tmp_path, "", *flags, script=tmp_path / "gone" / "hook.py")
+    assert proc.returncode == 0
+    assert "not found" in proc.stderr
 
 
 # ── what a Windows spawn of cmd.exe with an argv array delivers ─────────────
@@ -234,13 +368,10 @@ def test_short_path_shortens_only_the_spaced_component(tmp_path):
 # convention Node/libuv use for an argv spawn (an element with a space is wrapped in quotes, an
 # embedded quote becomes \"). cmd.exe does not understand \" — that mismatch is the lockout.
 
-ECHO = "import json, sys; print(json.dumps(sys.argv[1:]))\n"
-
-
 def _spaced_echo(tmp_path: Path) -> Path:
     d = tmp_path / "with space"
     d.mkdir()
-    (d / "echo.py").write_text(ECHO)
+    (d / "echo.py").write_text("import json, sys; print(json.dumps(sys.argv[1:]))\n")
     return d / "echo.py"
 
 
@@ -253,76 +384,42 @@ def _short_or_skip(path) -> str:
 
 @windows_only
 def test_spawn_delivers_exact_argv_for_space_free_line(tmp_path):
-    script = _short_or_skip(_spaced_echo(tmp_path))
-    py = _short_or_skip(sys.executable)
-    proc = subprocess.run(["cmd.exe", "/d", "/c", f"{py} {script} --session"],
-                          capture_output=True, text=True, timeout=30)
+    line = f"{_short_or_skip(sys.executable)} {_short_or_skip(_spaced_echo(tmp_path))} --session"
+    proc = subprocess.run([flu._cmd_exe(), "/d", "/c", line], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, proc.stderr
     assert json.loads(proc.stdout) == ["--session"]
 
 
 @windows_only
 def test_spawn_breaks_a_quoted_spaced_path(tmp_path):
-    """The trap: a quoted path inside the /c element does not reach Python intact."""
-    script = _spaced_echo(tmp_path)
-    py = _short_or_skip(sys.executable)
-    proc = subprocess.run(["cmd.exe", "/d", "/c", f'{py} "{script}" --session'],
-                          capture_output=True, text=True, timeout=30)
+    """The trap: a quoted path inside the /c element does not reach Python intact, and exits 2."""
+    line = f'{_short_or_skip(sys.executable)} "{_spaced_echo(tmp_path)}" --session'
+    proc = subprocess.run([flu._cmd_exe(), "/d", "/c", line], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
     assert "can't open file" in proc.stderr
 
 
 @windows_only
-@pytest.mark.parametrize("code, want", [(0, 0), (2, 2), (1, 2), (3, 2)])
-def test_guard_exec_fails_closed_through_cmd(tmp_path, code, want):
-    py = _short_or_skip(sys.executable)
-    launcher = _short_or_skip(PLUGIN / "hooks" / "guard_exec.py")
-    guard = tmp_path / "guard.py"
-    guard.write_text(f"import sys; sys.stdin.read(); sys.exit({code})\n")
-    proc = subprocess.run(["cmd.exe", "/d", "/c", f"{py} {launcher} {_short_or_skip(guard)}"],
-                          input="{}", capture_output=True, text=True, timeout=30)
-    assert proc.returncode == want, proc.stderr
-
-
-@windows_only
 def test_missing_interpreter_is_not_blocking(tmp_path):
     """A frozen interpreter that later disappears must turn rails off, never lock every call out."""
-    proc = subprocess.run(["cmd.exe", "/d", "/c", f"{_short_or_skip(tmp_path)}\\gone\\python.exe x.py"],
+    proc = subprocess.run([flu._cmd_exe(), "/d", "/c", f"{_short_or_skip(tmp_path)}\\gone\\python.exe x.py"],
                           capture_output=True, timeout=30)
     assert proc.returncode not in (0, 2)
 
 
 @windows_only
-def test_end_to_end_rewrite_runs_the_real_guards(tmp_path, monkeypatch):
-    """Rewrite a staged copy of the plugin; every guard must answer through cmd.exe."""
-    monkeypatch.setattr(flu, "PLUGINS_DIR", tmp_path / "plugins")
-    staged = tmp_path / "plugins" / "staged"
-    shutil.copytree(PLUGIN, staged, ignore=shutil.ignore_patterns("node_modules", ".git"))
-    live = tmp_path / "plugins" / "cache" / "canopy" / "canopy" / "9.9.9"
-    note = flu.windows_exec_form("canopy", staged, live)
-    if "no space-free path or python" in note:
-        pytest.skip(note)
-    assert note.startswith("exec-form: ") and "left on sh" not in note, note
-    doc = json.loads((staged / "hooks" / "hooks.json").read_text(encoding="utf-8"))
-    assert not _sh_hooks(doc)
-    live_root = flu._short_path(str(live))
-    for _e, _g, hook in _hooks(doc):
-        assert hook["args"][2].split(" ")[-1] == "--session" or live_root in hook["args"][2]
-        assert str(staged) not in hook["args"][2]
+def test_short_path_shortens_only_the_spaced_component(tmp_path):
+    leaf = tmp_path / "with space" / "0.2.953"
+    leaf.mkdir(parents=True)
+    short = _short_or_skip(leaf)
+    assert short.endswith("\\0.2.953") and " " not in short
+    assert Path(short).resolve() == leaf.resolve()
 
 
 @windows_only
-def test_end_to_end_leaves_sh_when_a_guard_fails(tmp_path, monkeypatch):
-    monkeypatch.setattr(flu, "PLUGINS_DIR", tmp_path / "plugins")
-    staged = tmp_path / "plugins" / "staged"
-    shutil.copytree(PLUGIN, staged, ignore=shutil.ignore_patterns("node_modules", ".git"))
-    (staged / "hooks" / "profile_guard.py").write_text("raise SystemExit(2)\n")
-    before = (staged / "hooks" / "hooks.json").read_bytes()
-    note = flu.windows_exec_form("canopy", staged, staged)
-    if "no space-free path or python" in note:
-        pytest.skip(note)
-    assert "left on sh" in note and "profile_guard.py" in note, note
-    assert (staged / "hooks" / "hooks.json").read_bytes() == before
+def test_cmd_exe_is_system32():
+    cmd = flu._cmd_exe()
+    assert cmd.lower().endswith("\\system32\\cmd.exe") and Path(cmd).is_file()
 
 
 # ── the repo's own settings.json ────────────────────────────────────────────

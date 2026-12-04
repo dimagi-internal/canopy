@@ -461,6 +461,7 @@ def _installed_hooks(home: Path, hooks: list[dict]) -> None:
     (install / "hooks").mkdir(parents=True, exist_ok=True)
     (install / "hooks" / "hooks.json").write_text(
         json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": hooks}]}}))
+    (install / "hooks" / "fleet_session_start_update.py").write_text('if "--exec-form" in argv: ...\n')
     (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
         {"plugins": {"canopy@canopy": [{"installPath": str(install), "version": "0.2.953"}]}}))
 
@@ -469,34 +470,77 @@ SH_HOOK = {"type": "command", "command": 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/python
 
 
 class TestCheckHookLaunch:
+    """Windows: every installed canopy hook needs a way to start. Lines are relative (cwd = tmp)."""
+
+    @pytest.fixture(autouse=True)
+    def _cwd(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        for f in ("cmd.exe", "py.exe", "hook_launch.py", "g.py"):
+            (tmp_path / f).write_text("")
+
+    def _check(self, tmp_path, hooks, sh=True, runs=True):
+        _installed_hooks(tmp_path, hooks)
+        return doctor.check_hook_launch(home=tmp_path, platform="win32",
+                                        sh_works=lambda: sh, runs=lambda argv: runs)
+
+    EXEC = {"type": "command", "command": "cmd.exe", "args": ["/d", "/c", "py.exe -3 hook_launch.py --guard g.py --pre"]}
+
     def test_not_windows_passes(self, tmp_path):
         assert doctor.check_hook_launch(home=tmp_path, platform="linux").ok
 
-    def test_sh_hooks_without_working_sh_fail(self, tmp_path):
+    def test_sh_hooks_without_working_sh_fail_with_a_powershell_fix(self, tmp_path):
+        r = self._check(tmp_path, [SH_HOOK], sh=False)
+        assert r.ok is False
+        assert "no canopy hook runs" in r.detail and "--exec-form" in r.detail and "py -3" in r.detail
+
+    def test_an_install_older_than_exec_form_gets_the_marketplace_sync_cache(self, tmp_path, monkeypatch):
         _installed_hooks(tmp_path, [SH_HOOK])
+        install = tmp_path / ".claude" / "plugins" / "cache" / "canopy" / "canopy" / "0.2.953"
+        (install / "hooks" / "fleet_session_start_update.py").write_text("# no such flag here\n")
+        clone = tmp_path / "market"
+        clone.mkdir()
+        (clone / "VERSION").write_text("0.2.960\n")
+        monkeypatch.setattr(doctor, "_marketplace_clone", lambda home: clone)
         r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
         assert r.ok is False
-        assert "/canopy:update" in r.detail
+        assert "--sync-cache" in r.detail and f'--clone "{clone}"' in r.detail and "--version 0.2.960" in r.detail
+        assert str(clone / "plugins" / "canopy" / "hooks" / "fleet_session_start_update.py") in r.detail
 
     def test_sh_hooks_with_working_sh_pass(self, tmp_path):
-        _installed_hooks(tmp_path, [SH_HOOK])
+        assert self._check(tmp_path, [SH_HOOK]).ok
+
+    def test_exec_form_passes(self, tmp_path):
+        r = self._check(tmp_path, [self.EXEC], sh=False)
+        assert r.ok, r.detail
+        assert "py.exe -3" in r.detail
+
+    def test_mixed_fails_when_sh_does_not_run(self, tmp_path):
+        r = self._check(tmp_path, [self.EXEC, SH_HOOK], sh=False)
+        assert r.ok is False and "1 hooks do not run" in r.detail
+
+    def test_interpreter_that_does_not_run_fails(self, tmp_path):
+        r = self._check(tmp_path, [self.EXEC], runs=False)
+        assert r.ok is False and "py.exe -3" in r.detail and "--exec-form" in r.detail
+
+    @pytest.mark.parametrize("gone", ["g.py", "hook_launch.py", "cmd.exe"])
+    def test_missing_script_launcher_or_cmd_fails(self, tmp_path, gone):
+        (tmp_path / gone).unlink()
+        r = self._check(tmp_path, [self.EXEC])
+        assert r.ok is False and gone in r.detail
+
+    def test_malformed_hooks_do_not_raise(self, tmp_path):
+        install = tmp_path / ".claude" / "plugins" / "cache" / "canopy" / "canopy" / "0.2.953"
+        _installed_hooks(tmp_path, [])
+        (install / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"Stop": ["x", {"hooks": "y"}], "A": 3}}))
         assert doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: True).ok
 
-    def test_exec_form_with_live_interpreter_passes(self, tmp_path):
-        py = tmp_path / "py.exe"
-        py.write_text("")
-        _installed_hooks(tmp_path, [{"type": "command", "command": "cmd.exe",
-                                     "args": ["/d", "/c", f"{py} -3 g.py"]}])
-        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
-        assert r.ok, r.detail
-
-    def test_exec_form_with_vanished_interpreter_fails(self, tmp_path):
-        gone = tmp_path / "Python312" / "python.exe"
-        _installed_hooks(tmp_path, [{"type": "command", "command": "cmd.exe",
-                                     "args": ["/d", "/c", f"{gone} g.py"]}])
-        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: True)
-        assert r.ok is False
-        assert str(gone) in r.detail and "/canopy:update" in r.detail
+    def test_reads_canopy_not_canopy_web(self, tmp_path):
+        _installed_hooks(tmp_path, [self.EXEC])
+        reg = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+        data = json.loads(reg.read_text())
+        data["plugins"] = {"canopy-web@canopy": [{"installPath": str(tmp_path / "nowhere")}], **data["plugins"]}
+        reg.write_text(json.dumps(data))
+        assert self._check.__func__ and doctor._installed_plugin_dir(tmp_path).name == "0.2.953"
 
 
 class TestExternalTools:

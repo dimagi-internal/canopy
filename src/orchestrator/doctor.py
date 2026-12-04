@@ -7,17 +7,19 @@ them all and reports an overall pass/fail.
 
 Ported from the documented checks in
 ``plugins/canopy/skills/canopy-doctor/SKILL.md``: hook registration, repo
-map, workbench token (presence + permissions), and plugin version.
-Network-dependent checks (live workbench API connectivity, auth-preflight)
-are intentionally left to the skill launcher so ``canopy doctor`` stays fast,
-offline, and CI-gateable. The one external-tool check reads Homebrew's cached
-data under a timeout and can only ever warn, so that contract holds.
+map, workbench token (presence + permissions), plugin version, the CLI's
+install source and version against the canopy marketplace, and on Windows
+whether hooks can launch. Network-dependent checks (live workbench API
+connectivity, auth-preflight) are intentionally left to the skill launcher so
+``canopy doctor`` stays fast, offline, and CI-gateable. The subprocesses it
+does run (Homebrew's cached data; on Windows `sh -c "exit 0"` and the hook
+interpreter's `-c "import sys"`) are local and under a timeout.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
+import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
@@ -73,7 +75,7 @@ def _installed_plugin_dir(home: Path) -> Path | None:
     except (json.JSONDecodeError, OSError):
         return None
     for key, val in data.get("plugins", {}).items():
-        if "canopy" in key:
+        if key.split("@")[0] == "canopy":   # not canopy-web@canopy
             entries = val if isinstance(val, list) else [val]
             if entries and isinstance(entries[0], dict):
                 path = entries[0].get("installPath")
@@ -358,14 +360,15 @@ def _receipt_source_dir(home: Path) -> tuple[Path | None, str | None]:
 
 
 def check_cli_install_source(home: Path | None = None) -> CheckResult:
-    """The `canopy` CLI must be installed from the marketplace clone.
+    """The `canopy` CLI must be installed from the canopy marketplace.
 
     canopy is dual-surface: the plugin ships via the marketplace cache, but the
-    CLI is a separate `uv tool install`. Installing it from a dev checkout
-    couples the CLI to whatever branch happens to be checked out there — it then
-    silently serves stale or in-progress code to every agent. `skills/update`
-    documents "NEVER an editable install of ~/emdash-projects/canopy"; prose
-    alone does not hold, so this check is the enforcement.
+    CLI is a separate `uv tool install`. Installing it from anywhere else (say a
+    dev checkout) couples the CLI to whatever branch happens to be checked out
+    there, so it serves code the plugin was not built from. The marketplace is
+    the GitHub clone, or the registered directory of a directory marketplace —
+    which is a checkout by design, and then the plugin itself is served from it,
+    so the two stay in step. Prose alone did not hold; this check enforces it.
     """
     home = home or Path.home()
     name = "CLI install source"
@@ -390,7 +393,7 @@ def check_cli_install_source(home: Path | None = None) -> CheckResult:
 
 
 def check_cli_version_sync(home: Path | None = None) -> CheckResult:
-    """The installed CLI version must match the marketplace clone's VERSION.
+    """The installed CLI version must match the canopy marketplace's VERSION.
 
     Catches the other half of the same failure: installed from the right place,
     but never re-installed after the clone was pulled, so `canopy <verb>` runs
@@ -429,55 +432,101 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
 
 
 def _sh_works() -> bool:
+    sh = shutil.which("sh")   # an absolute path: never an sh.exe in the cwd
+    if not sh:
+        return False
     try:
-        return subprocess.run(["sh", "-c", "exit 0"], capture_output=True, timeout=10).returncode == 0
+        return subprocess.run([sh, "-c", "exit 0"], capture_output=True, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
 
 
+def _runs(argv: list[str]) -> bool:
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _hook_entries(data: dict) -> list[dict]:
+    out = []
+    for groups in (data.get("hooks") or {}).values() if isinstance(data.get("hooks"), dict) else []:
+        for group in groups if isinstance(groups, list) else []:
+            hooks = group.get("hooks") if isinstance(group, dict) else None
+            out += [h for h in (hooks if isinstance(hooks, list) else []) if isinstance(h, dict)]
+    return out
+
+
+def _exec_form_fix(home: Path, plugin: Path) -> str:
+    """The sh-free fix, run from PowerShell: rewrite the installed version's hooks to exec form.
+
+    An installed version older than ``--exec-form`` cannot do that itself; then the fix is the
+    marketplace's own ``--sync-cache``, which installs the marketplace version and rewrites it."""
+    script = plugin / "hooks" / "fleet_session_start_update.py"
+    try:
+        current = "--exec-form" in script.read_text(encoding="utf-8")
+    except OSError:
+        current = False
+    if current:
+        return f'py -3 "{script}" --exec-form'
+    clone = _marketplace_clone(home)
+    try:
+        version = (clone / "VERSION").read_text(encoding="utf-8").strip() or "<version>"
+    except OSError:
+        version = "<version>"
+    newer = clone / "plugins" / "canopy" / "hooks" / "fleet_session_start_update.py"
+    return (f'py -3 "{newer}" --sync-cache --clone "{clone}" --version {version} '
+            "(the installed version predates --exec-form; pull the canopy marketplace first)")
+
+
 def check_hook_launch(home: Path | None = None, platform: str | None = None,
-                      sh_works=None) -> CheckResult:
-    """On Windows, the installed hooks must have a way to start.
+                      sh_works=None, runs=None) -> CheckResult:
+    """On Windows, every installed canopy hook must have a way to start.
 
     hooks.json launches hooks through ``sh``; a box without a working ``sh`` runs
     none of them, silently. There the fleet updater installs hooks.json in
-    ``cmd.exe`` exec form with an interpreter path chosen once; this check fails
-    when hooks are on ``sh`` and ``sh`` does not run, or when that frozen
-    interpreter has since disappeared (cmd exits 9009, non-blocking: rails off).
+    ``cmd.exe`` exec form (see fleet_session_start_update.py) with an interpreter
+    chosen once. This fails when hooks are on an ``sh`` that does not run (all or
+    some of them); when the exec-form interpreter no longer runs (cmd then fails
+    non-blocking: every rail off); or when a script or launcher a hook names is
+    gone (Python answers that with exit 2, which blocks).
     """
     home = home or Path.home()
     name = "Hook launch"
     if (platform or sys.platform) != "win32":
         return CheckResult(name, True, "not Windows — hooks launch through sh")
+    sh_works, runs = sh_works or _sh_works, runs or _runs
     plugin = _installed_plugin_dir(home)
     try:
         data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8")) if plugin else None
     except (OSError, ValueError):
         data = None
     if not isinstance(data, dict):
-        return CheckResult(name, False, "installed hooks.json not found or unreadable — run /canopy:update")
-    hooks = [h for groups in (data.get("hooks") or {}).values() for g in groups
-             for h in g.get("hooks", []) if isinstance(h, dict)]
-    exec_form = [h for h in hooks if h.get("args")]
-    if exec_form:
-        line_exe = re.compile(r"^.*?\.exe", re.IGNORECASE)
-        interpreters = {(m.group(0) if (m := line_exe.match(str(h["args"][-1]))) else str(h["args"][-1]))
-                        for h in exec_form}
-        missing = sorted(i for i in interpreters if not Path(i).is_file())
-        if missing:
-            return CheckResult(
-                name, False,
-                f"hooks run {', '.join(missing)}, which no longer exists, so they do not run — "
-                f"run /canopy:update to choose a Python again")
-        on_sh = len(hooks) - len(exec_form)
-        tail = f"; {on_sh} still on sh" if on_sh else ""
-        return CheckResult(name, True, f"{len(exec_form)} hooks in exec form via {', '.join(sorted(interpreters))}{tail}")
-    if (sh_works or _sh_works)():
+        return CheckResult(name, False, "installed canopy hooks.json not found or unreadable — run /canopy:update")
+    fix = _exec_form_fix(home, plugin)
+    hooks = _hook_entries(data)
+    exec_form = [h for h in hooks if isinstance(h.get("args"), list) and h["args"]]
+    on_sh = len(hooks) - len(exec_form)
+    if on_sh and not sh_works():
+        some = "no canopy hook runs (every rail is off)" if not exec_form else f"{on_sh} hooks do not run"
+        return CheckResult(name, False, f"hooks launch through sh, which does not run here, so {some} — fix from PowerShell: {fix}")
+    if not exec_form:
         return CheckResult(name, True, "hooks launch through sh, which runs here")
-    return CheckResult(
-        name, False,
-        "hooks launch through sh, which does not run on this machine, so no canopy hook runs "
-        "(every rail is off) — run /canopy:update to install them in exec form")
+    # An exec-form line is space-free by construction: interpreter [-3], launcher, [--guard], script, args.
+    interpreters, missing = set(), set()
+    for h in exec_form:
+        tokens = str(h["args"][-1]).split(" ")
+        interp = tokens[:2] if tokens[1:2] == ["-3"] else tokens[:1]
+        interpreters.add(tuple(interp))
+        if not Path(str(h.get("command", ""))).is_file():
+            missing.add(str(h.get("command")))
+        missing.update(t for t in tokens if t.lower().endswith(".py") and not Path(t).is_file())
+    dead = sorted(" ".join(i) for i in interpreters if not runs([*i, "-c", "import sys"]))
+    if dead:
+        return CheckResult(name, False, f"hooks run {', '.join(dead)}, which does not run, so no canopy hook runs — fix from PowerShell: {fix}")
+    if missing:
+        return CheckResult(name, False, f"hooks name {', '.join(sorted(missing))}, which is gone (a missing script blocks every tool call) — fix from PowerShell: {fix}")
+    return CheckResult(name, True, f"{len(exec_form)} hooks in exec form via {', '.join(sorted(' '.join(i) for i in interpreters))}")
 
 
 # Third-party CLIs canopy shells out to, by Homebrew formula name. Drift here
