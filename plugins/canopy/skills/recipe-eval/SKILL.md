@@ -52,4 +52,20 @@ Defaults fit the outreach-list shape (`Name`, `Tab`, `Website`, `Email or contac
 
 Per run: a table of the four metrics by group, the five most suspicious rows (name_absent with an
 email, or email_unseen), and one line on what the numbers say about the recipe rather than the run.
-`recipe-iterate` writes the numbers into the recipe's `versions` log.
+
+When the run is a recipe run on canopy, write each metric as a **verdict on the run**:
+`recipes_run_update` (`mcp__plugin_canopy_canopy-web__recipes_run_update`, the run's `ext_id`) with a
+step for the eval (`steps: [{key: "eval", title, status: "complete"}]`) and one entry per metric in
+`verdicts`:
+
+- `step_key: "eval"`, `kind: "qa"` (a scripted check; `judge` is for a model's judgment).
+- `score`: the overall number (recall, grounded rate, provenance rate), or null for the universe
+  estimate.
+- `criteria`: `{metric: <the recipe's metric key>, by_group: {...}, by_unit: {...}}`, plus the
+  reference's own figure where you measured it.
+- `rationale`: one line with the counts behind the score ("761 of 863 rows' pages name them; the
+  reference scores 0.78 on the same check").
+
+Verdicts are added, never replaced: write each metric once per eval. Put the outputs you scored
+(the CSVs, the verdict files) in `artifacts` on the same step when they have a link. The recipe's
+page on canopy shows them beside the run.
