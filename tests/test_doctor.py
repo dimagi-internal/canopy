@@ -507,8 +507,8 @@ class TestCheckHookLaunch:
         assert str(clone / "plugins" / "canopy" / "hooks" / "fleet_session_start_update.py") in r.detail
 
     def test_parse_exec_line(self):
-        assert doctor._parse_exec_line("if exist L.py P.exe -3 L.py --guard g.py --pre") == (["P.exe", "-3"], ["L.py", "L.py", "g.py"])
-        assert doctor._parse_exec_line("if exist L.py P.exe L.py x.py") == (["P.exe"], ["L.py", "L.py", "x.py"])
+        assert doctor._parse_exec_line("if exist L.py P.exe -3 L.py --guard g.py --pre") == (["P.exe", "-3"], ["L.py", "g.py"])
+        assert doctor._parse_exec_line("if exist L.py P.exe L.py x.py") == (["P.exe"], ["L.py", "x.py"])
         assert doctor._parse_exec_line("P.exe -3 L.py g.py") is None
 
     def test_a_line_canopy_did_not_write_fails(self, tmp_path):

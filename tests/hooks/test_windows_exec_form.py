@@ -153,6 +153,7 @@ def test_posix_other_plugins_and_working_sh_untouched(tmp_path, monkeypatch):
     (tmp_path / "hooks").mkdir()
     src = (HOOKS_DIR / "hooks.json").read_bytes()
     (tmp_path / "hooks" / "hooks.json").write_bytes(src)
+    monkeypatch.setattr(flu, "EXEC_FORM_MARKER", tmp_path / "no-marker")
     monkeypatch.setattr(flu.sys, "platform", "linux")
     assert flu.windows_exec_form("canopy", tmp_path, tmp_path) == (True, "")
     monkeypatch.setattr(flu.sys, "platform", "win32")
@@ -242,6 +243,7 @@ def exec_env(tmp_path, monkeypatch):
     staged = tmp_path / "plugins" / "staged"
     shutil.copytree(PLUGIN, staged, ignore=shutil.ignore_patterns("node_modules", ".git", "__pycache__"))
     monkeypatch.setattr(flu, "PLUGINS_DIR", tmp_path / "plugins")
+    monkeypatch.setattr(flu, "EXEC_FORM_MARKER", tmp_path / "canopy" / "hooks-exec-form")
     monkeypatch.setattr(flu, "_sh_works", lambda: False)
     if sys.platform == "win32":
         cmd = flu._cmd_exe()
@@ -284,6 +286,41 @@ def test_rerun_rewrites_from_the_sh_copy(exec_env):
     first = _doc(staged)
     assert flu.windows_exec_form("canopy", staged, staged)[0]
     assert _doc(staged) == first
+
+
+def test_exec_form_is_sticky_once_a_box_needed_it(exec_env, monkeypatch):
+    """After one rewrite, a later install stays in exec form even if the sh probe passes once."""
+    staged = exec_env
+    pristine = (staged / "hooks" / "hooks.json").read_bytes()
+    assert flu.windows_exec_form("canopy", staged, staged)[0]
+    assert flu.EXEC_FORM_MARKER.is_file()
+    (staged / "hooks" / "hooks.json").write_bytes(pristine)          # the next version, fresh
+    (staged / "hooks" / flu.SH_FORM_COPY).unlink()
+    monkeypatch.setattr(flu, "_sh_works", lambda: True)
+    ok, note = flu.windows_exec_form("canopy", staged, staged)
+    assert ok and note.startswith("exec-form: ") and not _sh_hooks(_doc(staged)), note
+
+
+def test_a_corrupt_sh_copy_does_not_report_running_hooks_as_dead(exec_env):
+    staged = exec_env
+    assert flu.windows_exec_form("canopy", staged, staged)[0]
+    (staged / "hooks" / flu.SH_FORM_COPY).write_text("{broken")
+    ok, note = flu.windows_exec_form("canopy", staged, staged)
+    assert not ok and flu.SH_FORM_COPY in note and "left on sh" not in note
+    assert not _sh_hooks(_doc(staged))                               # still the working exec form
+
+
+def test_sh_probe_needs_a_fork():
+    """MSYS sh can start yet fail every fork; the probe must make sh start a child process."""
+    sh = shutil.which("sh")
+    if not sh:
+        pytest.skip("no sh here")
+    proc = subprocess.run([sh, "-c", "exit 0"], capture_output=True, timeout=20)
+    if proc.returncode:
+        pytest.skip("sh does not start here")
+    forks = subprocess.run([sh, "-c", '"$1" -c "" && echo ok', "sh", sys.executable],
+                           capture_output=True, text=True, timeout=20)
+    assert flu._sh_works() == doctor._sh_works() == ("ok" in forks.stdout)
 
 
 def test_a_fresh_sh_hooks_json_wins_over_a_stale_sh_copy(exec_env):
@@ -366,7 +403,12 @@ def test_doctor_reads_back_what_the_updater_writes(exec_env, tmp_path):
     r = doctor.check_hook_launch(home=home, platform="win32", sh_works=lambda: False,
                                  runs=lambda argv: probed.append(argv) or True)
     assert r.ok, r.detail
+    assert f"{len(_sh_hooks(HOOKS))} hooks in exec form" in r.detail
     assert probed == [[*flu.windows_interpreter(), "-c", "import sys"]]
+
+
+def test_doctor_recognises_an_updater_that_has_exec_form():
+    assert doctor.EXEC_FORM_MARKER in (HOOKS_DIR / "fleet_session_start_update.py").read_text(encoding="utf-8")
 
 
 # ── hook_launch.py ──────────────────────────────────────────────────────────
@@ -398,13 +440,14 @@ def test_launcher_passes_an_advisory_exit_through(tmp_path, code):
     assert proc.stdout == '{"a": 1} --x'
 
 
-@pytest.mark.parametrize("flags, want", [((), 0), (("--guard",), 2)])
-def test_launcher_missing_script(tmp_path, flags, want):
+@pytest.mark.parametrize("flags, want, says", [((), 0, "skipped"),
+                                               (("--guard",), 2, "is missing from its plugin version")])
+def test_launcher_missing_script(tmp_path, flags, want, says):
     """The launcher runs from a live version dir, so a guard missing from it fails closed;
     an advisory hook is skipped."""
     proc = _launch(tmp_path, "", *flags, script=tmp_path / "gone" / "hook.py")
     assert proc.returncode == want
-    assert "missing" in proc.stderr or "not found" in proc.stderr
+    assert says in proc.stderr
 
 
 # ── what a Windows spawn of cmd.exe with an argv array delivers ─────────────

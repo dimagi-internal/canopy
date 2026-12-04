@@ -139,7 +139,9 @@ each one pulls the marketplace clone, builds the new version in `~/.claude/plugi
   command, with the gating guard blocking a raw send. Guards fail closed, so one that cannot start would
   block every tool call. Detection is **SHA-driven** (installed `gitCommitSha` vs the channel ref), so it
   self-heals when a version bump was forgotten. The version bump is for label honesty, not for delivery.
-- **Windows exec form** (`windows_exec_form`, canopy only, and only where `sh` does not run): after the
+- **Windows exec form** (`windows_exec_form`, canopy only, and only where `sh` cannot start a child
+  process — the probe forks, because MSYS sh can start and still fail every fork; once a box needed it,
+  `~/.claude/canopy/hooks-exec-form` keeps every later install in exec form): after the
   mirror and runtime sync, before preflight (and in `--sync-cache`, which `/canopy:update` runs), the staged
   `hooks/hooks.json` is rewritten from `sh python.sh …` to
   `<System32 cmd.exe> /d /c if exist <launcher> <python> <launcher> [--guard] <script> [args]`, where the

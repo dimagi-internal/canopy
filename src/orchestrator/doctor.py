@@ -435,15 +435,22 @@ def _sh_works() -> bool:
     """Whether `sh` starts here. Mirror of fleet_session_start_update.py's; keep them in step.
 
     Searches absolute PATH entries only: on Windows a bare which() also finds an sh.exe planted
-    in the current directory."""
+    in the current directory. `sh` must start a child process, as python.sh does: an MSYS sh
+    can start yet fail every fork (0xC0000142). A timeout is retried once before it counts."""
     path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d))
     sh = shutil.which("sh", path=path)
     if not sh:
         return False
-    try:
-        return subprocess.run([sh, "-c", "exit 0"], capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+    probe = [sh, "-c", '"$1" -c "" && echo canopy-sh-ok', "sh", sys.executable]
+    for _ in range(2):
+        try:
+            proc = subprocess.run(probe, capture_output=True, text=True, timeout=10)
+            return proc.returncode == 0 and "canopy-sh-ok" in proc.stdout
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
 
 
 def _runs(argv: list[str]) -> bool:
@@ -467,6 +474,11 @@ def _ps_quote(path: Path) -> str:
     return "'" + str(path).replace("'", "''") + "'"
 
 
+#: Present in an installed fleet_session_start_update.py that has `--exec-form`
+#: (pinned by tests/hooks/test_windows_exec_form.py).
+EXEC_FORM_MARKER = "def _exec_form_from_argv("
+
+
 def _exec_form_fix(home: Path, plugin: Path) -> str:
     """The sh-free fix, run from PowerShell: rewrite the installed version's hooks to exec form.
 
@@ -474,7 +486,7 @@ def _exec_form_fix(home: Path, plugin: Path) -> str:
     marketplace's own ``--sync-cache``, which installs the marketplace version and rewrites it."""
     script = plugin / "hooks" / "fleet_session_start_update.py"
     try:
-        current = "def _exec_form_from_argv(" in script.read_text(encoding="utf-8")
+        current = EXEC_FORM_MARKER in script.read_text(encoding="utf-8")
     except OSError:
         current = False
     if current:
@@ -502,7 +514,9 @@ def _parse_exec_line(line: str) -> tuple[list[str], list[str]] | None:
     if launcher not in rest:
         return None
     interp = rest[: rest.index(launcher)]
-    return interp, [t for t in tokens[2:] if t.lower().endswith(".py")]
+    if not interp:
+        return None
+    return interp, [t for t in tokens[3:] if t.lower().endswith(".py")]
 
 
 def check_hook_launch(home: Path | None = None, platform: str | None = None,

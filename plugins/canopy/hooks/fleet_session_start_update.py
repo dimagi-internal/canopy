@@ -766,8 +766,10 @@ def _link_node_modules(src: Path, dest: Path) -> str:
 # (Python receives `"C:\Users\First` for `C:\Users\First Last\…`: quote kept, split at the space)
 # and Python exits 2, which for a PreToolUse guard means BLOCK every tool call. So the emitted line
 # has no quote and no space inside a token: a path component that is not cmd-safe is replaced by
-# its 8.3 short name. If any hook cannot be made safe, or any check below fails, the version stays
-# on `sh` — rails off, but non-blocking; `canopy doctor`'s Hook launch check reports it.
+# its 8.3 short name. If any hook cannot be made safe, or any check below fails, nothing is
+# written: build_and_swap refuses the update and keeps the installed version (logged, retried
+# each session); sync_cache and `--exec-form` leave hooks.json on `sh` and exit non-zero.
+# `canopy doctor`'s Hook launch check reports hooks that cannot start.
 #
 # The line is `if exist <launcher> <python> <launcher> [--guard] <script> [args]`, with
 # hook_launch.py inside the same version dir. A session that outlives its version dir finds no
@@ -786,6 +788,8 @@ _CMD_UNSAFE = set(" \t\r\n\"'&|<>^%!(),;=")
 _MAX_PATH_CHARS = 32768
 HOOK_LAUNCH = "hook_launch.py"
 SH_FORM_COPY = "hooks.json.sh"   # the committed sh form, kept beside an exec-form hooks.json
+#: Written once this box's hooks go to exec form; from then on every install stays in exec form.
+EXEC_FORM_MARKER = CANOPY_DIR / "hooks-exec-form"
 
 
 class ExecHook(NamedTuple):
@@ -939,10 +943,10 @@ def to_exec_form(doc: dict, root: str, interpreter: list[str], launcher: str,
     (timeout, async, the group's matcher) are kept. A hook already in exec form, or not launched
     through python.sh, is left as it was. If any python.sh hook cannot be expressed without a
     quote or a space, nothing is rewritten: (`doc` itself, [])."""
-    out = copy.deepcopy(doc)
-    done: list[ExecHook] = []
     if not (_cmd_safe(cmd_exe) and _cmd_safe(launcher) and interpreter):
         return doc, []
+    out = copy.deepcopy(doc)
+    done: list[ExecHook] = []
     for groups in (out.get("hooks") or {}).values():
         for group in groups if isinstance(groups, list) else []:
             hooks = group.get("hooks") if isinstance(group, dict) else None
@@ -1023,9 +1027,9 @@ def _verify_exec_form(hooks: list[ExecHook], staged: Path, staged_root: str, int
                       launcher: str, cmd_exe: str) -> str:
     """Check the rewrite the way Claude Code will run it, against the staged files. "" if fine.
 
-    The interpreter must start; every hook's script must exist (Python exits 2 — a block — on a
-    script it cannot open); every guard must have a GUARD_CHECKS entry, and each check is spawned
-    through cmd.exe and hook_launch.py and must answer as expected."""
+    The interpreter must start; every hook's script must exist (hook_launch.py blocks on a missing
+    guard and skips a missing advisory hook); every guard must have a GUARD_CHECKS entry, and each
+    check is spawned through cmd.exe and hook_launch.py and must answer as expected."""
     try:
         if subprocess.run([*interpreter, "-c", "import sys"], capture_output=True, timeout=30).returncode:
             return f"{' '.join(interpreter)} does not run"
@@ -1073,12 +1077,18 @@ def windows_exec_form(name: str, staged: Path, live_root: Path) -> tuple[bool, s
         doc = load_json(live) if live.exists() else None
         fresh = isinstance(doc, dict) and _has_sh_hooks(doc)
         if not fresh and sh_copy.is_file():
-            doc = load_json(sh_copy)
+            kept = load_json(sh_copy)
+            if isinstance(kept, dict):
+                doc = kept
+            elif isinstance(doc, dict):
+                return False, f"exec-form: {SH_FORM_COPY} unreadable, so the interpreter cannot be re-chosen"
         if doc is None and not live.exists():
             return True, ""              # no hooks to launch, so nothing to rewrite
         if isinstance(doc, dict) and not _has_sh_hooks(doc):
             return True, ""              # nothing launches through sh
-        if _sh_works():
+        # Sticky: once this box needed exec form, keep it, so one lucky probe cannot put the
+        # updater back on an sh that fails again later (nothing would re-check then).
+        if not EXEC_FORM_MARKER.is_file() and _sh_works():
             return True, ""              # sh runs here: python.sh stays, with its stricter rules
         if not isinstance(doc, dict):
             return False, "exec-form: left on sh — hooks.json unreadable"
@@ -1100,9 +1110,12 @@ def windows_exec_form(name: str, staged: Path, live_root: Path) -> tuple[bool, s
         if fresh or not sh_copy.is_file():
             _write_atomic(sh_copy, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
         _write_atomic(live, (json.dumps(new, indent=2) + "\n").encode("utf-8"))
+        EXEC_FORM_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        EXEC_FORM_MARKER.write_text(f"{' '.join(interp)}\n", encoding="utf-8")
         return True, f"exec-form: {len(hooks)} hooks via {' '.join(interp)}"
     except Exception as exc:  # noqa: BLE001 — leaving hooks.json as it was is always safe
-        return False, f"exec-form: left on sh — {exc}"
+        # Not a failure where sh runs: those hooks still start.
+        return _sh_works(), f"exec-form: left on sh — {exc}"
 
 
 def preflight(name: str, staged: Path) -> str:
@@ -1669,15 +1682,22 @@ def _sh_works() -> bool:
     """Whether `sh` starts here. Mirrored in src/orchestrator/doctor.py; keep the two in step.
 
     Searches absolute PATH entries only: on Windows a bare which() also finds an sh.exe planted
-    in the current directory."""
+    in the current directory. `sh` must start a child process, as python.sh does: an MSYS sh
+    can start yet fail every fork (0xC0000142). A timeout is retried once before it counts."""
     path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d))
     sh = shutil.which("sh", path=path)
     if not sh:
         return False
-    try:
-        return subprocess.run([sh, "-c", "exit 0"], capture_output=True, timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+    probe = [sh, "-c", '"$1" -c "" && echo canopy-sh-ok', "sh", sys.executable]
+    for _ in range(2):
+        try:
+            proc = subprocess.run(probe, capture_output=True, text=True, timeout=10)
+            return proc.returncode == 0 and "canopy-sh-ok" in proc.stdout
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
 
 
 def _report_exec_form(name: str, plugin_dir: Path) -> int:

@@ -31,6 +31,7 @@ def plugins(tmp_path, monkeypatch):
     d.mkdir()
     monkeypatch.setattr(flu, "PLUGINS_DIR", d)
     monkeypatch.setattr(flu, "install_node_deps", lambda name, cache: None)
+    monkeypatch.setattr(flu, "EXEC_FORM_MARKER", tmp_path / "canopy" / "hooks-exec-form")
     return d
 
 
