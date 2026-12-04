@@ -21,6 +21,8 @@ from click.testing import CliRunner
 
 from orchestrator import act_as_cli
 
+#: The real one; the `env` fixture replaces it.
+AGENT_LOGIN = act_as_cli.agent_login
 SECRET = "cat_SECRET-person-token-xyz"
 BASE = "https://canopy.test"
 ROOT = Path(__file__).parent.parent
@@ -300,11 +302,53 @@ def test_agent_login_refuses_a_local_turn(monkeypatch):
         act_as_cli.agent_login()
 
 
-def test_agent_login_refuses_a_person_session(monkeypatch):
+@pytest.fixture()
+def no_agent(monkeypatch):
+    """A session with no agent; returns the setter for its conversation's caller token."""
     monkeypatch.delenv("CANOPY_LOCAL_TURN", raising=False)
     monkeypatch.setattr(act_as_cli.canopy_web, "agent_context_slug", lambda *a, **k: "")
-    with pytest.raises(Exception, match="belongs to no agent"):
+
+    def caller(scoped, token):
+        monkeypatch.setattr(act_as_cli.canopy_web, "scoped_caller_token", lambda *a, **k: (scoped, token))
+    return caller
+
+
+def test_agent_login_refuses_a_person_session(no_agent):
+    no_agent(False, "")
+    with pytest.raises(Exception, match="belongs to neither"):
         act_as_cli.agent_login()
+
+
+def test_a_scoped_chat_whose_token_is_missing_asks_with_nothing_else(no_agent):
+    no_agent(True, "")
+    with pytest.raises(Exception, match="caller token is missing"):
+        act_as_cli.agent_login()
+
+
+def test_an_agents_session_never_asks_with_the_caller_token(no_agent, monkeypatch):
+    no_agent(True, "cct_chat")
+    monkeypatch.setattr(act_as_cli.canopy_web, "agent_context_slug", lambda *a, **k: "ada")
+    monkeypatch.setattr(act_as_cli.canopy_web, "resolve_token", lambda *a, **k: "ada-login")
+    assert act_as_cli.agent_login() == "ada-login"
+
+
+def test_a_chat_with_no_agent_asks_with_its_caller_token_and_still_waits_for_the_person(
+        env, no_agent, monkeypatch):
+    """The caller token asks and reads the status. Until the person approves with their passkey
+    canopy-web returns no credential, so nothing is stored and `get` has nothing to use."""
+    monkeypatch.setattr(act_as_cli, "agent_login", AGENT_LOGIN)
+    no_agent(True, "cct_chat")
+    grant = {"id": "g1", "status": "pending", "scope": None, "token": None, "person": "jj@dimagi.com",
+             "expires_at": _iso(env.clock.t + 600), "approve_url": BASE + "/approve/g1"}
+    srv = env({("POST", act_as_cli.API): (201, grant), ("GET", act_as_cli.API + "g1"): (200, grant)})
+    r = CliRunner().invoke(act_as_cli.act_as_group, ["request", "--reason", "publish my drafts",
+                                                     "--scope", "write", "--no-wait"])
+    assert r.exit_code == 0, r.output
+    assert {auth for _, _, auth, _ in srv.calls} == {"Bearer cct_chat"}
+    sent = len(srv.calls)
+    got = CliRunner().invoke(act_as_cli.act_as_group, ["get", "/api/me/"])
+    assert got.exit_code != 0
+    assert all(path != "/api/me/" for _, path, _, _ in srv.calls[sent:])
 
 
 # --- SessionEnd cleanup -------------------------------------------------------

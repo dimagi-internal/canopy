@@ -28,7 +28,9 @@ unlocks nothing a general permission cannot reach. A canopy-web that does not ec
 actions back would have granted a GENERAL permission instead, so the request is stopped at once
 and the command fails (``EXIT_NO_BOUND_API``) — it never silently asks for more.
 The request, status and stop calls go out with the TURN's own agent login
-(:func:`canopy_web.resolve_token`, agent-strict — never a person's PAT, never the box's).
+(:func:`canopy_web.resolve_token`, agent-strict — never a person's PAT, never the box's). A
+canopy-web chat with no agent asks with its conversation's caller token instead. Either login
+can only ASK: the credential exists once the person approves that request with their passkey.
 
 **The credential is explicit-only.** It is kept at ``~/.canopy/act-as/<claude session>.token``
 (0600, dir 0700) and used ONLY by ``canopy act-as get|call``; ``canopy_web.resolve_token``,
@@ -141,16 +143,25 @@ def grant_key() -> str:
 
 
 def agent_login() -> str:
-    """The turn's own agent login. Refuses a person's session and a local turn: those
-    already act as the person, so there is nothing to ask for."""
+    """The login this turn asks with: its own agent login, or in a canopy-web chat with no
+    agent that conversation's caller token (canopy-web takes it only while the person is
+    present in the chat). Refuses a person's session and a local turn: those already act as
+    the person, so there is nothing to ask for."""
     from orchestrator import private_runner_session
 
     if private_runner_session.in_local_turn():
         raise click.ClickException(
             "this is a local turn, which already acts as you — act-as is for an agent's turn.")
     if not canopy_web.agent_context_slug():
+        scoped, caller = canopy_web.scoped_caller_token()
+        if caller:
+            return caller
+        if scoped:
+            raise click.ClickException(
+                "this conversation's caller token is missing, so it cannot ask. It is written when "
+                "a message starts a turn: ask the person to send another message, then try again.")
         raise click.ClickException(
-            "act-as is for an agent's turn; this session belongs to no agent "
+            "act-as is for an agent's turn or a canopy-web chat; this session belongs to neither "
             "(set CANOPY_AGENT or run from the agent's repo).")
     try:
         return canopy_web.resolve_token(None, agent_strict=True)
