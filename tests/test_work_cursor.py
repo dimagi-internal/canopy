@@ -243,6 +243,31 @@ def test_drive_store_surfaces_gog_failure(tmp_path, monkeypatch):
         store.read("hal/ace-review")
 
 
+@pytest.mark.parametrize("said", [
+    "Google API error (403 cannotDownloadFile): This file cannot be downloaded by the user.",
+    "403 cannotExportFile"])
+def test_a_locked_folder_is_named_with_the_setting_to_change(tmp_path, monkeypatch, said):
+    import subprocess as sp
+
+    from orchestrator import work_cursor as wc
+
+    class FakeIdentity:
+        account, client, root_folder, slug = "hal@dimagi-ai.com", "canopy", "ROOT", "hal"
+
+    monkeypatch.setattr("orchestrator.agent_gdoc.resolve_gdoc_identity", lambda r: FakeIdentity())
+    monkeypatch.setattr("orchestrator.agent_gdoc.resolve_subfolder", lambda *a, **k: "STATEFOLDER")
+
+    def run(cmd, **kw):
+        if cmd[1:3] == ["drive", "download"]:
+            return sp.CompletedProcess(cmd, 1, stdout="", stderr=said)
+        found = '[{"id": "f1"}]' if cmd[1] == "drive" else "{}"
+        return sp.CompletedProcess(cmd, 0, stdout=found, stderr="")
+
+    with pytest.raises(CursorError) as e:
+        wc.DriveCursorStore(tmp_path, runner=run).read("hal/ace-review")
+    assert "folders/STATEFOLDER" in str(e.value) and "Share > Settings" in str(e.value)
+
+
 # --- CLI ---------------------------------------------------------------------
 
 def _cli():

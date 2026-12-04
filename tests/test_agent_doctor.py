@@ -204,7 +204,7 @@ def test_run_agent_doctor_all_green(tmp_path):
         client_factory=_client_factory(),
         registry_path=str(_plugin_registry(tmp_path)))
     assert ok
-    assert [r.ok for r in results] == [True] * 15
+    assert [r.ok for r in results] == [True] * 16
 
 
 def test_run_agent_doctor_hosted_only_agent_skips_gog_and_stays_green(tmp_path, monkeypatch):
@@ -220,7 +220,7 @@ def test_run_agent_doctor_hosted_only_agent_skips_gog_and_stays_green(tmp_path, 
         registry_path=str(_plugin_registry(tmp_path)))
     by_name = {r.name: r for r in results}
     assert ok, [r for r in results if not r.ok]
-    assert len(results) == 15
+    assert len(results) == 16
     assert "google_account" in by_name["Email auth (gog)"].detail
     for name in ("Auth client", "Auth services", "Gog keychain trust"):
         assert by_name[name].detail.startswith("skipped — hosted mailbox")
@@ -255,6 +255,7 @@ def test_cli_agent_doctor_json_and_exit_code(tmp_path, monkeypatch):
     assert names == ["Identity", "Plugin install", "Required plugins", "Gating rails",
                      "Hook wiring", "canopy-web token source", "Secrets materialized",
                      "Secrets backend", "Rails enforced", "Email auth (gog)", "Auth client", "Auth services",
+                     "State files (Drive)",
                      "canopy-web setup", "Dependency upgrades", "Gog keychain trust"]
 
 
@@ -1084,3 +1085,58 @@ def test_token_source_counts_reads_not_mentions_of_the_pat(tmp_path):
         d = tmp_path / name.replace("/", "_")
         _script(d, name, body)
         assert not check_token_source(d).ok, name
+
+
+# --------------------------------------------------------------------------------------
+# State files: a folder that lists but does not download
+# --------------------------------------------------------------------------------------
+
+def _state_runner(download):
+    """gog over a Drive holding a Doc and one cursor file in `Process State`."""
+    import subprocess
+
+    def run(cmd, **kw):
+        out, code, err = "{}", 0, ""
+        if cmd[1:3] == ["drive", "ls"] and "ROOT-HAL" in cmd:
+            out = json.dumps({"files": [{"id": "STATE", "name": "Process State",
+                                         "mimeType": "application/vnd.google-apps.folder"}]})
+        elif cmd[1:3] == ["drive", "ls"] and "STATE" in cmd:
+            out = json.dumps([
+                {"id": "doc", "name": "Notes", "mimeType": "application/vnd.google-apps.document"},
+                {"id": "cur", "name": "hal--x.cursor.json", "mimeType": "application/json"}])
+        elif cmd[1:3] == ["drive", "download"]:
+            assert cmd[3] == "cur"
+            out, code, err = download
+        elif cmd[1:3] == ["drive", "mkdir"]:
+            pytest.fail("a doctor creates nothing")
+        return subprocess.CompletedProcess(cmd, code, out, err)
+    return run
+
+
+def _state_check(tmp_path, monkeypatch, runner, env="GDRIVE_ROOT_FOLDER=ROOT-HAL\n", gog_ok=True):
+    from orchestrator.agent_doctor import check_state_readable
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    # Under --all this process carries another agent's root: it must not be the one read.
+    monkeypatch.setenv("GDRIVE_ROOT_FOLDER", "ROOT-OTHER")
+    (tmp_path / "home" / ".hal").mkdir(parents=True)
+    (tmp_path / "home" / ".hal" / ".env").write_text(env)
+    repo = _agent_repo(tmp_path)
+    _, ident = check_identity(repo)
+    return check_state_readable(repo, ident, gog_ok=gog_ok, runner=runner)
+
+
+def test_state_check_downloads_one_of_the_agents_own_files(tmp_path, monkeypatch):
+    r = _state_check(tmp_path, monkeypatch, _state_runner(("{}", 0, "")))
+    assert r.ok and r.detail == "read hal--x.cursor.json"
+
+
+def test_state_check_names_the_folder_and_the_setting_when_downloading_is_off(tmp_path, monkeypatch):
+    r = _state_check(tmp_path, monkeypatch, _state_runner(
+        ("", 1, "Google API error (403 cannotDownloadFile): This file cannot be downloaded by the user.")))
+    assert not r.ok
+    assert "drive.google.com/drive/folders/STATE" in r.detail and "Share > Settings" in r.detail
+
+
+def test_state_check_skips_what_other_checks_own(tmp_path, monkeypatch):
+    r = _state_check(tmp_path, monkeypatch, lambda *a, **k: pytest.fail("no call"), gog_ok=False)
+    assert r.ok and r.detail.startswith("skipped")

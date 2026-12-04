@@ -197,6 +197,11 @@ class LocalCursorStore:
         return sorted(p.name for p in self.root.glob("*.cursor.json"))
 
 
+#: Drive's refusal when downloading is switched off for a file, its folder or its shared
+#: drive: the `reason` it returns, or the sentence that goes with it.
+_DOWNLOAD_OFF = re.compile(r"cannot(?:Download|Export)File|cannot be (?:downloaded|exported)", re.I)
+
+
 class DriveCursorStore:
     """The agent's own Drive `Process State` folder, via `agent_gdoc`'s identity.
 
@@ -205,10 +210,14 @@ class DriveCursorStore:
     two places a cursor most needs to be readable are exactly the two a local file isn't.
     """
 
-    def __init__(self, repo: Path, runner=subprocess.run):
+    def __init__(self, repo: Path, runner=subprocess.run, root: str = ""):
+        """``root``: the agent's Drive root, for a caller whose environment is another
+        agent's. Default: `resolve_gdoc_identity`'s."""
         from orchestrator.agent_email import reconcile_client
         from orchestrator.agent_gdoc import resolve_gdoc_identity
         self.identity = resolve_gdoc_identity(Path(repo))
+        if root:
+            self.identity.root_folder = root
         # The client rule every gog caller follows: the declared client if this
         # machine holds a token under it, else the fleet client it does hold — so
         # a mailbox signed in through canopy-web (`canopy-web`) works here too.
@@ -221,8 +230,17 @@ class DriveCursorStore:
                "--client", self.identity.client, "-j", "--results-only"]
         r = self.runner(cmd, capture_output=True, text=True)
         if r.returncode != 0:
-            raise CursorError(f"`{' '.join(cmd[:3])}` failed: "
-                              f"{(r.stderr or r.stdout or '').strip()[:300]}")
+            said = (r.stderr or r.stdout or "").strip()
+            if _DOWNLOAD_OFF.search(said):
+                raise CursorError(
+                    f"Drive does not let {self.identity.account} download files in the "
+                    f"{STATE_AREA!r} folder (https://drive.google.com/drive/folders/{self._folder}), "
+                    "so this agent cannot read its own state. It is a sharing setting, not a login: "
+                    "the folder's owner opens Share > Settings (the gear) and allows downloading, "
+                    "printing and copying for viewers, commenters and editors. If it is on there, "
+                    "look at the same setting on the folders above it and on the shared drive. "
+                    f"Google said: {said[:200]}")
+            raise CursorError(f"`{' '.join(cmd[:3])}` failed: {said[:300]}")
         out = (r.stdout or "").strip()
         try:
             return json.loads(out) if out else None
@@ -266,6 +284,24 @@ class DriveCursorStore:
             else:
                 self._gog("drive", "upload", out, "--name", name,
                           "--parent", self.folder_id())
+
+    def read_one_file(self) -> str:
+        """Download one plain file from the state folder and return its name, or "" when there
+        is nothing to read. Creates nothing; raises `CursorError` when the read fails."""
+        from orchestrator.agent_gdoc import resolve_subfolder
+        self._folder = resolve_subfolder(self.identity, area=STATE_AREA, runner=self.runner,
+                                         create=False)
+        if not self._folder:
+            return ""
+        rows = self._gog("drive", "ls", "--parent", self._folder, "--query", "trashed = false") or []
+        plain = [r for r in rows
+                 if not str(r.get("mimeType") or "").startswith("application/vnd.google-apps")]
+        plain.sort(key=lambda r: not str(r.get("name", "")).endswith(".cursor.json"))
+        if not plain:
+            return ""
+        with tempfile.TemporaryDirectory() as d:
+            self._gog("drive", "download", plain[0]["id"], "--out", os.path.join(d, "state"))
+        return str(plain[0].get("name") or plain[0]["id"])
 
     def list_keys(self) -> list[str]:
         rows = self._gog("drive", "ls", "--parent", self.folder_id(),
