@@ -42,7 +42,11 @@ import tempfile
 #: Blocks per session before the guard lets a stop through regardless.
 MAX_BLOCKS = 12
 _ID = r"[A-Za-z0-9_-]{4,64}"
-_BG_TEXT = re.compile(r"(?:moved to the background \(ID: |running in background with ID: )(" + _ID + r")")
+#: Claude Code's own result line for a backgrounded call. ANCHORED at the start of the result:
+#: a result that merely quotes such a line (another session's transcript, a `brain_read` page)
+#: is not backgrounded, and must never hold the turn for a task it does not own.
+_BG_TEXT = re.compile(r"\s*Command (?:did not complete within its \S+ timeout and was moved to the background \(ID: "
+                      r"|running in background with ID: )(" + _ID + r")")
 _NOTICE = re.compile(r"<task-id>(" + _ID + r")</task-id>")
 _STOP_TOOLS = {"TaskStop", "KillShell", "KillBash"}
 
@@ -77,23 +81,23 @@ def backgrounded_id(tool_response) -> str:
             aid = tool_response.get("agentId")
             if isinstance(aid, str) and re.fullmatch(_ID, aid):
                 return aid
-        text = json.dumps(tool_response)
-    else:
-        text = str(tool_response or "")
-    m = _BG_TEXT.search(text)
+        return ""  # structured: its fields are the whole answer, never words in its output
+    m = _BG_TEXT.match(str(tool_response or ""))
     return m.group(1) if m else ""
 
 
 def _results(rec: dict):
-    """The tool results (and their structured `toolUseResult`) one transcript record carries."""
+    """What one transcript record says a tool call came back as: its structured
+    `toolUseResult` when it has one (authoritative), else its tool_result text."""
     tur = rec.get("toolUseResult")
-    if tur is not None:
+    if isinstance(tur, dict):
         yield tur
+        return
     msg = rec.get("message")
     content = msg.get("content") if isinstance(msg, dict) else None
     if isinstance(content, list):
         for part in content:
-            if isinstance(part, dict) and part.get("type") == "tool_result":
+            if isinstance(part, dict) and part.get("type") == "tool_result" and isinstance(part.get("content"), str):
                 yield part.get("content")
 
 

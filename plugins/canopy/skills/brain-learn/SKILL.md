@@ -107,10 +107,11 @@ Carry on with the next call. They were not acknowledged, so they are due again.
 
 **Report what stops your own work with `brain_report`**, not a finding: a finding must quote a session you read, so
 it cannot carry trouble with the reading itself. Call it once per problem, as it happens: `kind` is `read` (an
-answer did not reach you, a read was refused), `tool` (a tool or rail was in your way), `budget` or `other`;
+answer did not reach you, a read was refused), `tool` (a tool or rail was in your way) or `other`;
 `detail` is one line about the run (what happened, where), never what a session said; `sources` the ids it
 concerns. It is kept on the run, shown on the target's scorecard, and tells the run's accountable person. Say it in
-your closing message too.
+your closing message too. Stopping because the turn or the run's budget is running low, with sessions still due, is
+§6 working as meant, not trouble: say it in the closing message only.
 
 ## 3. Qualify, then emit
 
@@ -341,7 +342,8 @@ The record of what was learned is the `brain_emit` output. A finding nobody acts
 step of each finding you routed `act`**, most severe first, as far as the turn allows: check on main that it is not
 already fixed, then ship the fix as a pull request where it belongs, or, when it is more than a small change, file one
 task on the board of the agent that owns that repo. Then emit the same output once more with `link` set in
-its judgment: that adds the link and counts no sighting. One that turns out to be fixed already gets that PR as its
+its judgment (a full `https://` address, never a path): that adds the link and counts no sighting. Send the same
+title and body, not a shorter one. One that turns out to be fixed already gets that PR as its
 link. Never act on `owner`, `hold` or
 `digest`. Other kinds may call for more too (a project update, a draft). Act only when all of these hold:
 

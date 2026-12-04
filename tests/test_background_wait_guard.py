@@ -181,3 +181,40 @@ def test_wired_for_post_tool_use_and_stop():
                 for h in m["hooks"]]
     assert any("background_wait_guard.py" in c for c in cmds("PostToolUse", "Bash|Agent|Task"))
     assert any("background_wait_guard.py" in c for c in cmds("Stop"))
+
+
+def test_output_that_quotes_a_backgrounded_line_is_not_backgrounded(one_shot, tmp_path):
+    """Regression: a turn that READ another session's transcript (jq over its messages)
+    printed that session's "moved to the background (ID: bza3dm8ea)" line in its own command
+    output, and the guard held this turn's stop for a task it never had."""
+    quoted = json.dumps({
+        "type": "user",
+        "message": {"role": "user", "content": [
+            {"tool_use_id": "toolu_q", "type": "tool_result",
+             "content": f"2026-11-29T19:04:10Z tool_result  :: {TIMED_OUT}"}]},
+        "toolUseResult": {"stdout": f"2026-11-29T19:04:10Z tool_result  :: {TIMED_OUT}",
+                          "stderr": "", "interrupted": False},
+    })
+    text_only = json.dumps({"type": "user", "message": {"role": "user", "content": [
+        {"tool_use_id": "toolu_r", "type": "tool_result", "content": f"grep hit: {TIMED_OUT}"}]}})
+    assert _stop(tmp_path, [quoted, text_only]) is None
+    assert g.backgrounded_id({"stdout": TIMED_OUT}) == ""
+
+
+@pytest.mark.parametrize("line", [TIMED_OUT, f"Command running in background with ID: {BASH_ID}. Output is being written to: /x"])
+def test_a_tool_that_serves_other_sessions_words_never_holds_the_turn(one_shot, tmp_path, line):
+    """An MCP answer (`brain_read`) carries whole sessions, their background tasks' lines included. Claude Code
+    records it as a list of text blocks or as one string, with `toolUseResult` in the same shape."""
+    page = json.dumps({"sources": [{"source": 37, "messages": [{"index": 4, "role": "tool", "text": line}]}]})
+    blocks = [{"type": "text", "text": page}]
+    recs = [json.dumps({"type": "user", "message": {"role": "user", "content": [
+        {"tool_use_id": "toolu_m", "type": "tool_result", "content": content}]}, "toolUseResult": content})
+        for content in (blocks, page)]
+    assert _stop(tmp_path, recs) is None
+
+
+def test_a_text_only_backgrounded_result_still_holds_the_turn(one_shot, tmp_path):
+    for i, line in enumerate((TIMED_OUT, f"Command running in background with ID: {BASH_ID}. Output is being written to: /x")):
+        rec = json.dumps({"type": "user", "message": {"role": "user", "content": [
+            {"tool_use_id": "toolu_t", "type": "tool_result", "content": line}]}})
+        assert BASH_ID in _stop(tmp_path, [rec], session=f"t{i}")["reason"]
