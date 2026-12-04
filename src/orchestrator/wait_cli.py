@@ -1,0 +1,161 @@
+"""`canopy wait pr|run` — one bounded wait on GitHub: the state table and a verdict.
+
+An agent waits for CI in steps the prompt cache survives (`plugins/canopy/hooks/sleep_cap_guard.py`):
+one foreground call of at most 270 s, then another if it is not done. This is that call, so nobody
+writes the polling loop by hand. It reads, never merges.
+
+    canopy wait pr 42             until every check has finished
+    canopy wait pr 42 --merged    until the PR is merged, or nothing will merge it
+    canopy wait run 1234567       until a workflow run has finished
+
+Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
+merge queue, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
+A PR with no checks at all is 3, never 0: no checks is also what a dropped event looks like
+(agent-core/shipping.md Step 0).
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from typing import Callable, Optional
+
+import click
+
+DEFAULT_WAIT = 240
+MAX_WAIT = 270
+INTERVAL = 15
+BAD, NOT_YET, UNREADABLE = 1, 3, 4
+#: What `gh pr checks` says when the PR has none; it exits 1 with no JSON.
+_NO_CHECKS = "no checks reported"
+_MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+                "{pullRequest(number:$number){state isDraft isInMergeQueue autoMergeRequest{enabledAt}}}}")
+
+#: (verdict or None while it is unsettled, the text to print)
+Reading = tuple[Optional[int], str]
+
+
+class Unreadable(Exception):
+    """GitHub did not answer the question."""
+
+
+def gh_json(args: list, timeout: float = 30):
+    try:
+        r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Unreadable(str(exc)) from exc
+    # `gh pr checks` exits 1 (failed) and 8 (pending) with the JSON still on stdout.
+    try:
+        return json.loads(r.stdout)
+    except ValueError:
+        raise Unreadable((r.stderr or r.stdout).strip()[:300] or f"gh exited {r.returncode}") from None
+
+
+def read_checks(number: int, repo: str) -> Reading:
+    args = ["pr", "checks", str(number), "--json", "name,state,bucket"]
+    try:
+        rows = gh_json(args + (["--repo", repo] if repo else []))
+    except Unreadable as exc:
+        if _NO_CHECKS not in str(exc):
+            raise
+        rows = []
+    if not rows:
+        return None, f"PR #{number}: no checks reported (none here, or a dropped event: shipping.md Step 0)"
+    by_state: dict = {}
+    for row in rows:
+        by_state.setdefault(row["state"], []).append(row["name"])
+    table = [f"{state}: {len(names)}" + ("" if state in ("SUCCESS", "SKIPPED") else f"  ({', '.join(sorted(names))})")
+             for state, names in sorted(by_state.items())]
+    buckets = {row["bucket"] for row in rows}
+    verdict = None if "pending" in buckets else BAD if buckets & {"fail", "cancel"} else 0
+    return verdict, "\n".join([f"PR #{number} checks", *table])
+
+
+def read_merge(number: int, repo: str) -> Reading:
+    owner, _, name = repo.partition("/")
+    doc = gh_json(["api", "graphql", "-f", f"query={_MERGE_QUERY}", "-F", f"number={number}",
+                   "-F", f"owner={owner or '{owner}'}", "-F", f"name={name or '{repo}'}"])
+    pr = ((doc.get("data") or {}).get("repository") or {}).get("pullRequest")
+    if not pr:
+        raise Unreadable(f"PR #{number} not found")
+    if pr["state"] != "OPEN":
+        return (0 if pr["state"] == "MERGED" else BAD), f"PR #{number}: {pr['state']}"
+    if pr["isInMergeQueue"]:
+        return None, f"PR #{number}: OPEN, in the merge queue"
+    if pr["autoMergeRequest"]:
+        return None, f"PR #{number}: OPEN, auto-merge on"
+    return BAD, f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
+
+
+def read_run(run_id: int, repo: str) -> Reading:
+    doc = gh_json(["run", "view", str(run_id), "--json", "status,conclusion,workflowName,jobs",
+                   *(["--repo", repo] if repo else [])])
+    head = f"run {run_id} ({doc['workflowName']}): {doc['conclusion'] or doc['status']}"
+    jobs = [f"{j['conclusion'] or j['status']}: {j['name']}" for j in doc.get("jobs") or []]
+    if doc["status"] != "completed":
+        return None, "\n".join([head, *jobs])
+    return (0 if doc["conclusion"] in ("success", "skipped", "neutral") else BAD), "\n".join([head, *jobs])
+
+
+def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False,
+               sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
+    """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
+    read repeats it (a PR moving from auto-merge into the queue is briefly in neither).
+    The first read failing ends the wait; a later one is a blip, retried until the time is up."""
+    deadline = clock() + seconds
+    text, last_bad = "", False
+    while True:
+        error = ""
+        try:
+            verdict, text = read()
+        except Unreadable as exc:
+            if not text:
+                return UNREADABLE, f"could not read GitHub: {exc}"
+            verdict, error = None, f"\n(the last read failed: {exc})"
+        if verdict == 0 or (verdict == BAD and (last_bad or not confirm)):
+            return verdict, text
+        last_bad = verdict == BAD
+        if clock() + INTERVAL > deadline:
+            return (UNREADABLE if error else NOT_YET), text + error
+        sleep(INTERVAL)
+
+
+def _finish(code: int, text: str) -> None:
+    click.echo(text)
+    click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: "not settled yet: run this again",
+                UNREADABLE: "GitHub could not be read"}[code])
+    raise SystemExit(code)
+
+
+_seconds = click.option("--seconds", type=click.IntRange(0, MAX_WAIT), default=DEFAULT_WAIT, show_default=True,
+                        help="Longest this call waits. 0 reads once.")
+_repo = click.option("--repo", default="", metavar="OWNER/REPO", help="Default: the current directory's repo.")
+
+
+@click.group("wait")
+def wait_group():
+    """Wait for a PR's checks, its merge, or a workflow run: at most 270 s a call.
+
+    Exit 0 settled and good, 1 settled and not good, 3 not yet (run it again), 4 unreadable.
+    Give the Bash call a timeout of 270000 so it is not moved to the background.
+    """
+
+
+@wait_group.command("pr")
+@click.argument("number", type=int)
+@click.option("--merged", is_flag=True, help="Wait for the merge instead of the checks.")
+@_repo
+@_seconds
+def wait_pr(number: int, merged: bool, repo: str, seconds: int):
+    """Wait until PR NUMBER's checks have finished, or it is merged."""
+    read = read_merge if merged else read_checks
+    _finish(*wait_until(lambda: read(number, repo), seconds, confirm=merged and seconds >= INTERVAL))
+
+
+@wait_group.command("run")
+@click.argument("run_id", type=int)
+@_repo
+@_seconds
+def wait_run(run_id: int, repo: str, seconds: int):
+    """Wait until workflow run RUN_ID has finished."""
+    _finish(*wait_until(lambda: read_run(run_id, repo), seconds))

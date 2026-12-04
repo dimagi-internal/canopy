@@ -1,0 +1,107 @@
+"""`canopy wait`: one bounded call, a state table, and an exit code that says settled or not."""
+import json
+import subprocess
+
+import pytest
+from click.testing import CliRunner
+
+from orchestrator import wait_cli
+from orchestrator.cli import main
+
+
+@pytest.fixture
+def gh(monkeypatch):
+    """Answer `gh` from a list (the last answer repeats); time passes only in sleep."""
+    state = {"answers": [], "calls": [], "now": 0.0}
+
+    def run(cmd, **kw):
+        state["calls"].append(cmd)
+        out = state["answers"].pop(0) if len(state["answers"]) > 1 else state["answers"][0]
+        if isinstance(out, str):
+            return subprocess.CompletedProcess(cmd, 1, "", out)
+        return subprocess.CompletedProcess(cmd, 8, json.dumps(out), "")
+
+    def sleep(seconds):
+        state["now"] += seconds
+
+    monkeypatch.setattr(wait_cli.subprocess, "run", run)
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__",
+                        {"confirm": False, "sleep": sleep, "clock": lambda: state["now"]})
+    return state
+
+
+def wait(*args):
+    r = CliRunner().invoke(main, ["wait", *args])
+    return r.exit_code, r.output
+
+
+def check(name, state, bucket):
+    return {"name": name, "state": state, "bucket": bucket}
+
+
+def pull(**over):
+    pr = {"state": "OPEN", "isDraft": False, "isInMergeQueue": False, "autoMergeRequest": None, **over}
+    return {"data": {"repository": {"pullRequest": pr}}}
+
+
+def test_waits_for_the_last_check_then_says_good(gh):
+    gh["answers"] = [[check("a", "SUCCESS", "pass"), check("b", "IN_PROGRESS", "pending")],
+                     [check("a", "SUCCESS", "pass"), check("b", "SUCCESS", "pass")]]
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 0 and "SUCCESS: 2" in out
+    assert gh["calls"][0][-2:] == ["--repo", "o/r"] and gh["now"] == wait_cli.INTERVAL
+
+
+def test_a_failure_while_others_run_is_not_settled_and_is_named_at_the_end(gh):
+    gh["answers"] = [[check("a", "FAILURE", "fail"), check("b", "IN_PROGRESS", "pending")],
+                     [check("a", "FAILURE", "fail"), check("b", "SUCCESS", "pass")]]
+    code, out = wait("pr", "5")
+    assert code == 1 and "FAILURE: 1  (a)" in out and gh["now"] > 0
+
+
+def test_still_running_stops_inside_the_limit_with_exit_3(gh):
+    gh["answers"] = [[check("b", "IN_PROGRESS", "pending")]]
+    code, out = wait("pr", "5")
+    assert code == 3 and "run this again" in out and gh["now"] <= wait_cli.DEFAULT_WAIT
+    assert wait("pr", "5", "--seconds", "271")[0] == 2
+
+
+def test_no_checks_is_never_good(gh):
+    gh["answers"] = ["no checks reported on the 'x' branch"]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 3 and "no checks reported" in out
+
+
+def test_unreadable_is_its_own_answer_and_a_blip_is_retried(gh):
+    gh["answers"] = ["GraphQL: Resource not accessible by personal access token"]
+    code, out = wait("pr", "5")
+    assert code == 4 and "Resource not accessible" in out and gh["now"] == 0
+    gh["answers"] = [[check("b", "IN_PROGRESS", "pending")], "HTTP 503", [check("b", "SUCCESS", "pass")]]
+    assert wait("pr", "5")[0] == 0
+
+
+def test_merged_waits_through_the_queue(gh):
+    gh["answers"] = [pull(autoMergeRequest={"enabledAt": "x"}), pull(), pull(isInMergeQueue=True),
+                     pull(state="MERGED")]
+    code, out = wait("pr", "5", "--merged", "--repo", "o/r")
+    assert code == 0 and "MERGED" in out
+    assert "owner=o" in gh["calls"][0] and "name=r" in gh["calls"][0]
+
+
+def test_merged_stops_when_nothing_will_merge_it(gh):
+    gh["answers"] = [pull()]
+    code, out = wait("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out and gh["now"] == wait_cli.INTERVAL
+    gh["answers"] = [pull(state="CLOSED")]
+    assert wait("pr", "5", "--merged")[0] == 1
+
+
+def test_run(gh):
+    def run(status, conclusion):
+        return {"status": status, "conclusion": conclusion, "workflowName": "deploy",
+                "jobs": [{"name": "ship", "status": status, "conclusion": conclusion}]}
+    gh["answers"] = [run("in_progress", ""), run("completed", "success")]
+    assert wait("run", "99")[0] == 0
+    gh["answers"] = [run("completed", "failure")]
+    code, out = wait("run", "99")
+    assert code == 1 and "failure: ship" in out

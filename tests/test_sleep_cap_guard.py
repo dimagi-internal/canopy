@@ -54,7 +54,7 @@ DENIED = [
 def test_long_foreground_waits_are_denied(cmd):
     reason = g.decide("Bash", _bash(cmd), env={})
     assert reason and "prompt cache" in reason
-    assert "run_in_background" in reason and "gh pr checks" in reason and "270" in reason
+    assert "run_in_background" in reason and "canopy wait pr" in reason and "270" in reason
 
 
 ALLOWED = [

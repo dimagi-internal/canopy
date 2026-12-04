@@ -94,89 +94,47 @@ longer than the merge costs more than the thing it waits on.
 - **New or wider access is the owner's yes, before merge or deploy**: an IAM role or policy, a credential,
   a grant, a wider route. Say who gains what. A dispatch brief is not that approval.
 
-## Step 1 — the wait: never a foreground polling loop
-
-**"Resource not accessible by personal access token" from `gh pr checks` is not "no checks".** Your token
-cannot read check status. Read the runs instead, and merge only when every one succeeded:
-`gh run list --commit "$(gh pr view <n> --json headRefOid -q .headRefOid)" --json name,status,conclusion`.
-
-**A foreground `sleep` as the wait is blocked by the harness Bash contract.** This is not a
-gating rail and no config can exempt it — no `sleep` rule exists in `gating-baseline.json` or in
-any agent's `config/gating.json`. It is the tool contract:
-
-```
-$ sleep 30; echo "survived"
-Blocked: sleep 30 followed by: echo "survived". To wait for a condition, use Monitor
-with an until-loop (e.g. `until <check>; do sleep 2; done`). To wait for a command you
-started, use run_in_background: true. Do not chain shorter sleeps to work around this
-block.
-```
-
-Short sleeps pass (`sleep 3; gh pr view …` runs fine), which is why this keeps being rediscovered
-the expensive way. **Do not chain shorter sleeps to get under the threshold** — the block message
-names that workaround specifically, and what follows the block is the real cost: the blocked
-command dies, the fallback runs in the foreground anyway, and the turn eats the full 10-minute
-Bash timeout as `Exit code 143 Command timed out`.
-
-**The correct wait is one backgrounded command that EXITS on the condition.** `gh` already blocks
-correctly; the job is to run it where it doesn't block *you*:
+## Step 1 — the wait: `canopy wait`
 
 ```bash
-gh pr checks <n> --watch; gh pr checks <n> --repo <owner>/<repo> \
-  --json name,state --jq 'group_by(.state)[] | "\(.[0].state): \(length)"'
+canopy wait pr <n> --repo <owner>/<repo>            # until every check has finished
+canopy wait pr <n> --repo <owner>/<repo> --merged   # until it is merged, or nothing will merge it
+canopy wait run <run-id> --repo <owner>/<repo>      # until a workflow run (a deploy) has finished
 ```
 
-run via **`Bash` with `run_in_background: true`** — one background task, one notification when it
-settles, and the turn keeps working meanwhile. Don't schedule a wakeup to poll it either; the
-harness re-invokes you when it exits.
+Run it in the FOREGROUND with the Bash call's `timeout: 270000`, in any kind of turn. Each call waits
+at most 240 s, so the prompt cache stays warm, prints the state table, and its exit code is the answer:
 
-**Read the STATE TABLE, never `--watch`'s exit code — and do not add `--fail-fast`, and do not pipe
-the result through `tail`.** Three things conspire, each individually reasonable:
+| exit | means | do |
+|---|---|---|
+| 0 | settled and good | go on |
+| 1 | settled and not good: a check failed, the PR closed, or it left the merge queue unmerged | read the table, fix |
+| 3 | not settled | run the same command again |
+| 4 | GitHub could not be read | see below |
 
-- **`--fail-fast` returns as soon as it decides, so it can exit while checks are still running** —
-  and a still-`IN_PROGRESS` check is not a passing one.
-- **`tail -5` is an arbitrary window on an unordered list.** The failures simply are not in the
-  last five rows, and five green lines read as "green".
-- **Exit 0 from `gh pr checks` is not "all checks passed."** It is also what you get from *"no
-  checks reported"* — the case § Dropped events is about.
+A PR with no checks at all is exit 3, never 0: go back to Step 0. If it stays at 3 far past the repo's
+usual time, look at the run itself instead of waiting on.
 
-So the wait tells you *when to look*; it never tells you *what you found*. Group by state and read
-the counts — `IN_PROGRESS` means look again, not merge. **If you cannot point at a state table, you
+With other work to do meanwhile, a laptop or interactive session may run the same command with
+`run_in_background: true`. A one-shot cloud-runner turn may not
+(`plugins/canopy/hooks/one_shot_turn_guard.py`): the session ends with the turn, so the notification
+never arrives.
+
+**Don't write the polling loop by hand.** Claude Code refuses a leading `sleep 30; <check>`,
+`plugins/canopy/hooks/sleep_cap_guard.py` refuses a foreground wait over 270 s, and `gh pr checks
+--watch` misleads: with `--fail-fast` it returns while checks still run, its exit 0 does not mean every
+check passed, and a `tail` after it drops the failing rows. **If you cannot point at a state table, you
 have not verified CI; you have verified that a command exited.**
+
+**"Resource not accessible by personal access token" (exit 4) is not "no checks".** Your token
+cannot read check status. Read the runs instead, and merge only when every one succeeded:
+`gh run list --commit "$(gh pr view <n> --json headRefOid -q .headRefOid)" --json name,status,conclusion`.
 
 **The same trap catches any gate you run through a pipe, not just `gh`.** A backgrounded
 `make test … 2>&1 | tail -25` reports the *pipeline's* status, which is `tail`'s, so a gate that
 never ran (say `pytest -n auto` copied from CI into a venv without `pytest-xdist`:
 `unrecognized arguments`) comes back as exit 0. **Confirm the gate printed its OWN success output
 — a pass count, an `ok`, a named verdict — before believing it.**
-
-A bounded loop is fine *inside* a backgrounded command, and is what you want when the terminal
-state is a merge rather than a check result:
-
-```bash
-for i in $(seq 1 40); do
-  s=$(gh pr view <n> --json state --jq .state 2>/dev/null)
-  case "$s" in MERGED|CLOSED) break;; esac
-  sleep 15
-done
-gh pr view <n> --json number,state,mergedAt,mergeStateStatus \
-  --jq '"PR #\(.number) state=\(.state) mergedAt=\(.mergedAt // "null") mergeState=\(.mergeStateStatus)"'
-```
-
-The `sleep` inside is fine — the block is on *foreground* sleeps. **Always bound it** so a stuck PR
-surfaces as a *result* instead of a hang.
-
-**In a one-shot cloud-runner turn, wait in the FOREGROUND instead.** There the backgrounded
-wait above is DENIED by `plugins/canopy/hooks/one_shot_turn_guard.py` (see `turn.md`): the session
-ends with the turn, so the notification would never arrive. Run the same bounded wait as a
-foreground `Bash` call, keep each call under the 5-minute prompt-cache window (`timeout 270 gh pr
-checks <n> --watch` — `gh` blocks for you, no `sleep` needed), read the state table, and re-issue
-until it settles. A foreground wait longer than that wakes into a cold cache and re-writes the
-whole context; `plugins/canopy/hooks/sleep_cap_guard.py` refuses foreground *sleeps* over 270 s
-(`DEFAULT_CAP_S`) for that reason. Laptop (emdash) and interactive turns keep the backgrounded recipe.
-
-**`run_in_background`, not `Monitor`.** `Monitor` is for one notification *per occurrence*; a
-merge-wait wants exactly one at the end. Reach for `Monitor` only if you want running commentary.
 
 ## Step 1b — a `gh` command that ERRORS may still have DONE the thing
 
