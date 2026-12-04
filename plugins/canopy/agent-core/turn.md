@@ -42,6 +42,12 @@ whole command (`no matches found`). Quote globs you pass to a program and URLs c
 `pkill -x <name>` or `pkill -f '[R]idgeRally'`, never a bare `pkill -f <pattern>` (it matches your
 own shell's command line and kills the call).
 
+**Other sessions run on your machine, as your user.** Stop only what you started: keep its PID
+(`cmd & echo $! > "$WD/pid"`) and kill that. A name (`pkill -x postgres`) or a PID you found with
+`ps` may be another session's. Scratch files, databases and their start scripts go in
+`WD=$(mktemp -d)` on a port you checked is free, never a fixed `/tmp/<name>`. Tell a sub-agent you
+start the same.
+
 ## Turn mode — manual (default) vs auto
 Every access word used here (roles `owner` / `admin` / `member` / `contact` / `system`, access
 `full` / `confined` / `refused`, permissions, read mode, host sites, turn mode) is defined, with
