@@ -585,7 +585,19 @@ Then wait for `MERGED` per Step 1 (bound it — the queue's own check timeout is
 *acting on the false negative* — re-pushing, force-merging, or opening a duplicate PR on top of a
 merge already in flight.
 
+**Dropped from the queue?** The queue tests your PR merged with main, so the failure is not on the
+PR's own checks. `canopy wait pr <n> --merged` names the job that failed there, with its link. Read
+that job before you re-queue, and never call it a GitHub hiccup without having read it.
+
 **Never report "shipped" on a merge-queue repo without `state=MERGED`.**
+
+## An urgent operational change
+
+A resize or a config value that production needs now does not wait for the queue. If the change has
+its own command and you already hold the approval that command needs, apply it first and open the PR
+that keeps it in the same turn, so the next deploy does not undo it. This gives you no approval you did not have.
+If it can only go through the queue, tell the person at the start how long that takes (read the last
+few queue runs), not when they ask.
 
 ## Also check the org
 
