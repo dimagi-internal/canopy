@@ -23,6 +23,7 @@ from orchestrator.huddle_cli import huddle_group
 from orchestrator.checkin_cli import checkin_group
 from orchestrator.thread_cli import thread_group
 from orchestrator.turn_cli import turn_group
+from orchestrator.wait_cli import wait_group
 from orchestrator.people_cli import people_group
 from orchestrator.act_as_cli import act_as_group
 from orchestrator.coach_cli import coach_group
@@ -135,6 +136,7 @@ main.add_command(huddle_group)
 main.add_command(checkin_group)
 main.add_command(thread_group)
 main.add_command(turn_group)
+main.add_command(wait_group)
 main.add_command(people_group)
 main.add_command(act_as_group)
 main.add_command(coach_group)

@@ -51,6 +51,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -463,6 +464,28 @@ def _fresh(path: Path) -> bool:
 
 
 def _env_line(name: str, value: str) -> str:
+    """``NAME=value``, quoted only when a shell would not read the bare value back.
+
+    These files are both sourced by shells and parsed by small readers that take one
+    matching outer quote pair off and keep the rest (every agent's ``bin/_env.py``,
+    `agent_env_file.read_env_value`, npm dotenv). So only one plain pair is ever written,
+    never `shlex.quote`'s ``'"'"'`` form. A value that no plain pair can hold for both
+    (an apostrophe together with ``"``, ``$``, a backtick, ``\\`` or ``!``; a trailing
+    backslash, which dotenv takes as escaping the quote) is written bare: parsers read it.
+    """
+    if not value or (shlex.quote(value) == value and not value.startswith("=")):
+        return f"{name}={value}"
+    if "'" in value and value[0] in "{[":
+        try:
+            json.loads(value)
+        except ValueError:
+            pass
+        else:
+            value = value.replace("'", "\\u0027")  # the same JSON, with no apostrophe in it
+    if "'" not in value:
+        return f"{name}={value}" if value.endswith("\\") else f"{name}='{value}'"
+    if not any(c in value for c in '"$`\\!'):
+        return f'{name}="{value}"'
     return f"{name}={value}"
 
 

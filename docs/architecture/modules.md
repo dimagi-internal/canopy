@@ -44,5 +44,6 @@ Naming does most of the work; start from the CLI command (`docs/architecture/cli
 - `hooks/python.sh` picks a working Python 3 (`python3`, `python`, then the Windows `py -3` launcher, skipping the Microsoft Store stub).
 - `caller_context.py` (UserPromptSubmit) injects who is asking from `~/.canopy/caller/<turn_id>.json` and leaves the `by-task/<task>.json` parent record `provenance.py` reads.
 - `profile_guard.py` confines a CALLER's session to what its agent's read mode or host site allows; owner and admin sessions are untouched.
+- `open_pr_guard.py` (Stop, in a canopy turn) holds the stop once for each PR the session opened with `gh pr create` that is still open, not a draft and not in the merge queue.
 - Decide-guard is a per-person opt-in (`canopy decide-guard stamp --user`), never plugin-wide or in an agent repo.
 - The repo-local guards in `hooks/` (`pre_tool_use_*.py`, wired by `.claude/settings.json`) guard canopy's own development: main-branch, plugin cache, PR merge, version bump.

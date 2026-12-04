@@ -1004,6 +1004,30 @@ def _gog_checks(identity, *, gog_dir, runner) -> tuple[CheckResult, ...]:
             check_gog_keychain_trust(identity, runner=runner, gog_used=email_result.ok))
 
 
+def check_state_readable(repo: Path, identity: EmailIdentity | None, *, gog_ok: bool,
+                         runner=subprocess.run) -> CheckResult:
+    """One file in the agent's Drive state folder really downloads.
+
+    A folder can be listed and written while downloading is switched off for it, and the agent
+    then finds out in the middle of a cycle, reading its cursor. Only a real download shows it.
+    The Drive root comes from the AGENT's own env file, not this process's: under `--all` the
+    environment is the current directory's agent."""
+    name = "State files (Drive)"
+    if identity is None or not gog_ok or hosted_only(identity):
+        return CheckResult(name, True, "skipped — no working Google login (see Email auth)")
+    from orchestrator.agent_env_file import read_env_value
+    from orchestrator.agent_gdoc import GDRIVE_ROOT_ENV, AgentGdocError
+    from orchestrator.work_cursor import CursorError, DriveCursorStore
+    root = read_env_value(identity.slug, GDRIVE_ROOT_ENV)
+    if not root:
+        return CheckResult(name, True, f"skipped — no {GDRIVE_ROOT_ENV} in the agent's env file")
+    try:
+        read = DriveCursorStore(repo, runner=runner, root=root).read_one_file()
+    except (CursorError, AgentGdocError) as e:
+        return CheckResult(name, False, str(e))
+    return CheckResult(name, True, f"read {read}" if read else "no state files yet")
+
+
 def run_agent_doctor(
     repo: Path,
     *,
@@ -1035,6 +1059,7 @@ def run_agent_doctor(
         email_result,
         auth_client,
         auth_services,
+        check_state_readable(repo, identity, gog_ok=email_result.ok, runner=runner),
         check_setup(identity, client_factory=client_factory),
         check_dependency_upgrades(runner=runner),
         keychain_trust,

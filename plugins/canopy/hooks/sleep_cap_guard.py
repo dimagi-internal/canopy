@@ -27,9 +27,8 @@ wait actually runs:
 Only waits are judged. A 10-minute test suite has no sleep in it and is never touched;
 `run_in_background: true` commands are allowed (they don't hold the session).
 
-The right patterns, named in the refusal: run the work in the background and wait on
-its completion notification; poll in steps of <= 270 s; `gh pr checks <n> --watch` as a
-background command.
+The right patterns, named in the refusal: `canopy wait pr|run` for GitHub; run the work in the
+background and wait on its completion notification; poll in steps of <= 270 s.
 
 In a ONE-SHOT runner turn (see one_shot_turn_guard.py) background is not available, and
 every layer has to agree on ONE wait shape (`ONE_SHOT_POLL`): a single foreground call of
@@ -61,6 +60,9 @@ SHELL_TOOLS = {"Bash", "PowerShell"}
 #: The one wait shape a one-shot runner turn may use — the same words as one_shot_turn_guard.py,
 #: background_wait_guard.py and agent-core/turn.md (tests/test_one_shot_wait_shape.py pins it).
 ONE_SHOT_POLL = (
+    "`canopy wait pr <n>` (its checks; `--merged` for its merge) or `canopy wait run <id>`, with the "
+    "Bash call's `timeout: 270000`: it waits at most 240 s, prints the states, and exits 0 good, "
+    "1 not good, 3 not yet (run it again). For anything else, "
     "a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, "
     "with the call's `timeout` set to cover the loop: "
     "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with timeout: 270000 — then "
@@ -294,6 +296,16 @@ class _Walk:
         return INF if (cond or body) else 0.0
 
 
+def _canopy_wait_seconds(args) -> float:
+    """`canopy wait` polls by itself (src/orchestrator/wait_cli.py): `--seconds`, default 240."""
+    for i, a in enumerate(args):
+        value = a[len("--seconds="):] if a.startswith("--seconds=") else (
+            args[i + 1] if a == "--seconds" and i + 1 < len(args) else "")
+        if value:
+            return _duration(value) or 0.0
+    return 0.0 if "--help" in args else 240.0
+
+
 def _simple(words) -> float:
     """Seconds one simple command can wait."""
     while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
@@ -304,6 +316,8 @@ def _simple(words) -> float:
     args = words[1:]
     if cmd in ("sleep", "gsleep"):
         return _sleep_operands(args)
+    if cmd == "canopy" and args[:1] == ["wait"]:
+        return _canopy_wait_seconds(args)
     if cmd in ("timeout", "gtimeout"):
         rest = list(args)
         while rest and rest[0].startswith("-"):
@@ -411,9 +425,11 @@ def decide(tool: str, tool_input: dict, env=None):
                 f"lost. The sanctioned wait here is {ONE_SHOT_POLL}.")
     if effective <= cap:
         return None
-    fix = ("run the work itself with run_in_background: true and wait for its completion "
-           "notification (no sleep at all); or `gh pr checks <n> --watch` as a background "
-           f"command; or, if you must poll, poll in steps of at most {int(cap)} s per Bash call")
+    fix = ("for a PR or a workflow run, `canopy wait pr <n>` (or `--merged`) or `canopy wait run "
+           "<id>`, which waits at most 240 s and says whether it is settled; for other work, "
+           "run the work itself with run_in_background: true and wait for its completion "
+           "notification (no sleep at all); or, if you must poll, poll in "
+           f"steps of at most {int(cap)} s per Bash call")
     return (f"canopy: blocked a foreground wait of {shown} (counted to {int(effective)} s "
             f"against the Bash timeout). The prompt cache expires after 5 minutes idle, so a "
             f"wait over {int(cap)} s wakes into a cold cache and re-writes the whole context "

@@ -32,12 +32,16 @@ EMPTY, and an empty token falls through to whatever PAT the session held
 (the agent's), which owns no runner: canopy-web answers 404 "runner not found"
 for a runner that is online, so that case is handled first.
 
-When no device was reached (push not enabled, no runner on this box, canopy-web
-unreachable) it prints the link so the caller can deliver it another way. It
-still waits, because the link works from any browser.
+It always prints the link too, pushed or not: a push can land on a phone nobody is
+looking at, and the link works from any browser, so the caller puts it in front of
+the person in the chat as well. A timeout names the last step reached. Whether a
+pushed link was opened is not visible from here.
 
 It blocks for up to `--timeout` seconds (default 600, AWS's own code lifetime).
-From an agent's Bash tool, run it with a 10-minute timeout or in the background.
+From an agent's Bash tool, run it in the background and pass the link on as soon as it
+prints: a foreground call shows its output only when it ends. A one-shot runner turn has
+no background, so there it is a foreground call with a 10-minute timeout, and the push
+and the feed carry the link.
 """
 from __future__ import annotations
 
@@ -272,22 +276,25 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 
                 runner_session.forget()  # refused early: the next call buys a fresh one
             why = explain_push_error(exc, cfg)
+    feed = " It is on the owner's supervisor feed." if request_id else ""
     if sent:
-        feed = " and listed on their supervisor feed" if request_id else ""
-        click.echo(f"aws/{profile}: approval pushed to the runner owner's phone "
-                   f"({sent} device{'s' if sent != 1 else ''}){feed}. Waiting up to {timeout}s…")
+        reached = (f"the approval was pushed to the runner owner's phone "
+                   f"({sent} device{'s' if sent != 1 else ''})")
     else:
-        feed = "; it is on the owner's supervisor feed" if request_id else ""
-        click.echo(f"aws/{profile}: could not push the approval ({why or 'no device has notifications on'}){feed}.\n"
-                   f"Deliver this link to the person who signs in. It works from any browser:\n  {url}\n"
-                   f"Waiting up to {timeout}s…")
+        reached = f"the approval could not be pushed ({why or 'no device has notifications on'})"
+    click.echo(f"aws/{profile}: {reached}.{feed}\n"
+               f"Give this link to the person who signs in, in the chat too. It works from any browser:\n"
+               f"  {url}\n"
+               f"Waiting up to {timeout}s…")
 
     try:
         rc = proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()
         report_sign_in_result(cfg, request_id, "expired")
-        raise click.ClickException(f"aws/{profile}: not approved within {timeout}s. The link has expired.")
+        raise click.ClickException(f"aws/{profile}: not approved within {timeout}s. The link has expired. "
+                                   f"Last step reached: {reached}; nobody finished the AWS page. "
+                                   "Before asking again, check the person is there to open it.")
     arn = caller_identity(profile) if rc == 0 else ""
     if not arn:
         report_sign_in_result(cfg, request_id, "failed")

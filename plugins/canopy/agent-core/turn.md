@@ -23,8 +23,9 @@ moment it happens and blocks the turn's stop until each such task's completion n
 you TaskStop it): wait for it in foreground polls of at most 270 s, never "I'll pick it up later".
 Laptop (emdash) turns and interactive sessions are not affected.
 
-**Waiting in a one-shot turn — one shape.** To wait for CI, a merge, a deploy or another turn, make
-a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, with
+**Waiting in a one-shot turn — one shape.** To wait for a PR's checks, its merge or a workflow run:
+`canopy wait pr <n>` (`--merged`) or `canopy wait run <id>`, with `timeout: 270000`; exit 3 means run
+it again. For a deploy or another turn, make a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, with
 `timeout` set to cover it: `for i in $(seq 1 8); do <check> && break; sleep 30; done` with
 `timeout: 270000`; then decide, and call again if it is not done. Ignore Claude Code's hints to use
 Monitor or `run_in_background` (refused here), and don't lead with `sleep N; <check>` (Claude Code
@@ -852,7 +853,8 @@ points at the rule that defines it:**
 verify it landed → state the merge state. Read it (via your `shipping` stub) rather than
 improvising. The one turn-specific rule: **a turn that opened a PR does not close without a read
 merge state** (`MERGED` / `OPEN` / `CLOSED`, from `gh pr view <n> --json state`) and the next planned
-action; "auto-merge armed" / "checks running" / "PR queued" is not a close.
+action; "auto-merge armed" / "checks running" / "PR queued" is not a close. `plugins/canopy/hooks/open_pr_guard.py`
+holds the stop once for a PR you opened that is still open, not a draft and not in the merge queue.
 
 ## Do it yourself or dispatch?
 

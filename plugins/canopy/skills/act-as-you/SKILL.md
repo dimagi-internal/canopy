@@ -30,6 +30,10 @@ server-side list of routes. Every call you make with it is logged as **"<agent> 
 - The person who started the turn is present in the conversation (`presence: PRESENT`) and can
   approve now — you will wait for them in this turn.
 
+A canopy-web chat with **no agent** in it can ask too: the command then uses that conversation's
+caller token, and canopy-web takes it only while the person is in the chat. Everything below is the
+same, the passkey approval included; calls are logged as "chat as <person>".
+
 ## When NOT to use it
 
 - **Your own login suffices.** Try it first. Act-as is never a convenience or a shortcut.

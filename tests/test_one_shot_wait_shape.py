@@ -93,3 +93,28 @@ def test_every_layer_names_the_same_shape():
         assert "270000" in text
     assert "sleep 240;" not in bg_wait.WAIT             # a leading sleep: Claude Code refuses it
     assert "stop: true" in turn                          # cancel a wakeup whose job is done
+
+
+def test_canopy_wait_is_the_first_recipe_everywhere_and_passes_the_guards(monkeypatch, capsys):
+    call = {"command": "canopy wait pr 42 --repo o/r", "timeout": 270_000}
+    assert sleep_cap.decide("Bash", call, env=ONE_SHOT_ENV) is None
+    assert sleep_cap.decide("Bash", call, env={}) is None
+    assert _one_shot_main(monkeypatch, capsys, "Bash", call) == (0, "")
+    # Under the default 120 s timeout a one-shot turn would lose it to the background.
+    reason = sleep_cap.decide("Bash", {"command": call["command"]}, env=ONE_SHOT_ENV)
+    assert reason and "timeout: 270000" in reason
+    assert sleep_cap.decide("Bash", {"command": "canopy wait pr 42 --seconds 60"}, env=ONE_SHOT_ENV) is None
+
+    laptop = sleep_cap.decide("Bash", {"command": "sleep 500", "timeout": 600_000}, env={})
+    shipping = (ROOT / "plugins/canopy/agent-core/shipping.md").read_text()
+    step1 = shipping[shipping.index("## Step 1 "):]
+    for text in (sleep_cap.ONE_SHOT_POLL, laptop, step1):
+        first = text.index("canopy wait pr")
+        assert all(first < text.find(other) for other in ("run_in_background", "for i in $(seq")
+                   if other in text)
+
+
+def test_the_guard_counts_the_wait_the_cli_makes():
+    from orchestrator import wait_cli
+    assert sleep_cap.wait_seconds("canopy wait pr 1") == wait_cli.DEFAULT_WAIT
+    assert wait_cli.MAX_WAIT == sleep_cap.DEFAULT_CAP_S

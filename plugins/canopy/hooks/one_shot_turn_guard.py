@@ -43,6 +43,9 @@ import sys
 #: The one wait shape a one-shot turn may use — the same words as sleep_cap_guard.ONE_SHOT_POLL
 #: (tests/test_one_shot_wait_shape.py pins the two, background_wait_guard.py and turn.md together).
 ONE_SHOT_POLL = (
+    "`canopy wait pr <n>` (its checks; `--merged` for its merge) or `canopy wait run <id>`, with the "
+    "Bash call's `timeout: 270000`: it waits at most 240 s, prints the states, and exits 0 good, "
+    "1 not good, 3 not yet (run it again). For anything else, "
     "a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, "
     "with the call's `timeout` set to cover the loop: "
     "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with timeout: 270000 — then "

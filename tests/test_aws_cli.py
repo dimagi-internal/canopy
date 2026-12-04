@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 
+import pytest
 from click.testing import CliRunner
 
 from orchestrator import aws_cli, canopy_web
@@ -251,7 +252,7 @@ def test_pushed_then_approved_reports_the_identity(monkeypatch):
     r = CliRunner().invoke(aws_cli.aws_group, LOGIN)
     assert r.exit_code == 0, r.output
     assert "pushed to the runner owner's phone (1 device)" in r.output
-    assert "user_code" not in r.output, "a delivered push should not also spray the link"
+    assert "?user_code=ABCD-EFGH" in r.output, "a push may land on a phone nobody looks at"
     assert "signed in as arn:aws:sts::1:assumed-role/x/jj" in r.output
 
 
@@ -260,7 +261,7 @@ def test_zero_devices_falls_back_to_printing_the_link(monkeypatch):
            cfg=CFG, sent=0)
     r = CliRunner().invoke(aws_cli.aws_group, LOGIN)
     assert r.exit_code == 0, r.output
-    assert "could not push" in r.output
+    assert "could not be pushed (no device has notifications on)" in r.output
     assert "?user_code=ABCD-EFGH" in r.output
 
 
@@ -333,7 +334,7 @@ def test_each_outcome_is_reported_so_the_feed_stops_offering_the_link(monkeypatc
                          cfg=CFG, sent=1)
     r = CliRunner().invoke(aws_cli.aws_group, LOGIN)
     assert r.exit_code == 0, r.output
-    assert "listed on their supervisor feed" in r.output
+    assert "on the owner's supervisor feed" in r.output
     assert reported == [("/api/harness/runners/r/sign-in-requests/req-1/result", "approved")]
 
 
@@ -344,16 +345,19 @@ def test_a_failed_login_is_reported_as_failed(monkeypatch):
     assert [o for _, o in reported] == ["failed"]
 
 
-def test_a_timed_out_login_is_reported_as_expired(monkeypatch):
+@pytest.mark.parametrize("sent,step", [(1, "was pushed to the runner owner's phone (1 device)"),
+                                       (0, "could not be pushed")])
+def test_a_timed_out_login_is_reported_as_expired_with_the_last_step(monkeypatch, sent, step):
     import subprocess
 
     class Slow(_FakeProc):
         def wait(self, timeout=None):
             raise subprocess.TimeoutExpired("aws", timeout)
 
-    _, reported = _patch(monkeypatch, identities=[""], proc=Slow(AWS_OUTPUT), cfg=CFG, sent=1)
+    _, reported = _patch(monkeypatch, identities=[""], proc=Slow(AWS_OUTPUT), cfg=CFG, sent=sent)
     r = CliRunner().invoke(aws_cli.aws_group, LOGIN)
     assert "has expired" in r.output
+    assert step in r.output.split("Last step reached:")[1]
     assert [o for _, o in reported] == ["expired"]
 
 
