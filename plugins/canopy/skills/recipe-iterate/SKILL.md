@@ -31,14 +31,18 @@ fields from the tool schema before calling.
 
 - `version`: a number, or `latest`. `agent`: omit for the recipe's own.
 - `inputs`: the values for the prompt's `{{placeholders}}` (and anything else a re-run needs).
-- `request_as_sent`: the request as the person sent it, or would have; omitted, canopy renders the
-  version's `request_template` with `inputs`. `request_as_sent_by`: who asked, e.g.
-  "Jonathan Jackson (via ACE)".
+- `title`: what this run is, in a few words ("v3 · Blind recreation, 12 countries"); it is the
+  run's heading on canopy.
+- `request_as_sent`: the person's REAL message that started this run, verbatim, with
+  `request_as_sent_by` (who) and `request_source` (where and when: "Slack DM to ACE, 3 Dec 2026").
+  Never a paraphrase or the version's template: when no person asked for this run (you started the
+  next iteration yourself), leave it empty and say so in `request_source`.
 - `start`: `fresh` or `builds_on` (with `builds_on`, the earlier runs' ids; see § Running again).
 - `delete_after`: when the owner wants the run gone after sharing it.
 
 It returns the run's `ext_id` (`<slug>-YYYY-MM-DD-NNN`) and the composed `prompt`: give each unit
-that prompt, rendered for the unit.
+that prompt, rendered for the unit. What a unit's agent receives is what canopy must show: record it
+exactly (next step), wrapper message included.
 
 ### 2. Run one-shot, one unit per turn
 
@@ -69,6 +73,9 @@ replaced, not merged). Each unit:
   call by name, and the tools that did the work (`WebSearch` with its count of successful calls). A
   refused call is not a use. canopy sums the chips into the run's skills line.
 - `note`: one line a person can read ("84 rows; grounded 99%; email on 40% of rows").
+- `prompt`: the EXACT text that unit's agent received, byte for byte: the dispatch message and any
+  brief file it was told to read. When every unit got the same text, set the run's `prompt` instead
+  (setting it marks the run's prompt as exact).
 
 Record steps and outputs on the same call: `steps` (`key`, `title`, `status`; e.g. `run`, `eval`),
 then `artifacts` on a step (`step_key`, `name`, `url`, `role`, e.g. the combined Sheet and each
