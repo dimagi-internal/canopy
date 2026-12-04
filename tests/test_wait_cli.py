@@ -96,6 +96,21 @@ def test_merged_stops_when_nothing_will_merge_it(gh):
     assert wait("pr", "5", "--merged")[0] == 1
 
 
+def test_a_pr_the_queue_dropped_names_the_job_that_failed_there(gh):
+    event = {"createdAt": "2026-01-02T03:04:05Z", "reason": "failed_checks", "beforeCommit": {"statusCheckRollup": {
+        "contexts": {"nodes": [{"name": "lint", "conclusion": "SUCCESS", "detailsUrl": "u1"}, {},
+                               {"name": "pytest (2/3)", "conclusion": "FAILURE", "detailsUrl": "https://x/job/9"}]}}}}
+    gh["answers"] = [pull(timelineItems={"nodes": [event]})]
+    code, out = wait("pr", "5", "--merged")
+    assert code == 1 and "dropped it at 2026-01-02T03:04:05Z: failed_checks" in out
+    assert "FAILURE in the queue: pytest (2/3)  https://x/job/9" in out and "lint" not in out
+    # Back in the queue, an earlier drop is old news; a drop GitHub no longer has checks for still says why.
+    gh["answers"] = [pull(isInMergeQueue=True, timelineItems={"nodes": [event]})]
+    assert "dropped" not in wait("pr", "5", "--merged", "--seconds", "0")[1]
+    gh["answers"] = [pull(timelineItems={"nodes": [{"createdAt": "t", "reason": "manual", "beforeCommit": None}]})]
+    assert "dropped it at t: manual" in wait("pr", "5", "--merged")[1]
+
+
 def test_run(gh):
     def run(status, conclusion):
         return {"status": status, "conclusion": conclusion, "workflowName": "deploy",

@@ -28,8 +28,12 @@ INTERVAL = 15
 BAD, NOT_YET, UNREADABLE = 1, 3, 4
 #: What `gh pr checks` says when the PR has none; it exits 1 with no JSON.
 _NO_CHECKS = "no checks reported"
+_FAILED = {"FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                "{pullRequest(number:$number){state isDraft isInMergeQueue autoMergeRequest{enabledAt}}}}")
+                "{pullRequest(number:$number){state isDraft isInMergeQueue autoMergeRequest{enabledAt} "
+                "timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{"
+                "...on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){"
+                "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}}}")
 
 #: (verdict or None while it is unsettled, the text to print)
 Reading = tuple[Optional[int], str]
@@ -71,6 +75,20 @@ def read_checks(number: int, repo: str) -> Reading:
     return verdict, "\n".join([f"PR #{number} checks", *table])
 
 
+def _ejection(pr: dict) -> str:
+    """Why the merge queue last dropped this PR, with the jobs that failed there; "" if it never did.
+    The queue tests the PR merged with main, so its failures are not on the PR's own checks."""
+    event = next(iter(((pr.get("timelineItems") or {}).get("nodes")) or []), None)
+    if not event:
+        return ""
+    rollup = (event.get("beforeCommit") or {}).get("statusCheckRollup") or {}
+    failed = [c for c in (rollup.get("contexts") or {}).get("nodes") or []
+              if (c or {}).get("conclusion") in _FAILED]
+    lines = [f"the merge queue dropped it at {event.get('createdAt')}: {event.get('reason') or 'no reason given'}"]
+    lines += [f"  {c['conclusion']} in the queue: {c.get('name')}  {c.get('detailsUrl') or ''}".rstrip() for c in failed]
+    return "\n".join(lines)
+
+
 def read_merge(number: int, repo: str) -> Reading:
     owner, _, name = repo.partition("/")
     doc = gh_json(["api", "graphql", "-f", f"query={_MERGE_QUERY}", "-F", f"number={number}",
@@ -84,7 +102,9 @@ def read_merge(number: int, repo: str) -> Reading:
         return None, f"PR #{number}: OPEN, in the merge queue"
     if pr["autoMergeRequest"]:
         return None, f"PR #{number}: OPEN, auto-merge on"
-    return BAD, f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
+    why = _ejection(pr)
+    return BAD, (f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
+                 + (f"\n{why}" if why else ""))
 
 
 def read_run(run_id: int, repo: str) -> Reading:
