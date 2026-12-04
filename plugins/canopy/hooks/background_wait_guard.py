@@ -43,11 +43,10 @@ import tempfile
 MAX_BLOCKS = 12
 _ID = r"[A-Za-z0-9_-]{4,64}"
 #: Claude Code's own result line for a backgrounded call. ANCHORED at the start of the result:
-#: a command whose OUTPUT merely quotes such a line (reading another session's transcript, say)
+#: a result that merely quotes such a line (another session's transcript, a `brain_read` page)
 #: is not backgrounded, and must never hold the turn for a task it does not own.
-_BG_TEXT = re.compile(r"\s*Command (?:did not complete within its \d+s timeout and was moved to the background "
-                      r"|was moved to the background |running in background with ID: )[^\n]*?(?:ID: )?\(?(?:ID: )?("
-                      + _ID + r")\)?[.\s]")
+_BG_TEXT = re.compile(r"\s*Command (?:did not complete within its \S+ timeout and was moved to the background \(ID: "
+                      r"|running in background with ID: )(" + _ID + r")")
 _NOTICE = re.compile(r"<task-id>(" + _ID + r")</task-id>")
 _STOP_TOOLS = {"TaskStop", "KillShell", "KillBash"}
 
