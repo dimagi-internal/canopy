@@ -297,12 +297,39 @@ def _canopy_dist_infos(home: Path) -> list[Path]:
 
 
 def _marketplace_clone(home: Path) -> Path:
-    return _claude_dir(home) / "plugins" / "marketplaces" / "canopy"
+    """Where the canopy marketplace lives, as Claude Code recorded it.
+
+    A GitHub marketplace is cloned to ``~/.claude/plugins/marketplaces/canopy``,
+    but a directory marketplace (``claude plugin marketplace add <dir>``) is
+    served from that directory, and nothing exists at the default path. Read
+    ``known_marketplaces.json`` first; fall back to the default clone path.
+    """
+    default = _claude_dir(home) / "plugins" / "marketplaces" / "canopy"
+    known = _claude_dir(home) / "plugins" / "known_marketplaces.json"
+    try:
+        entry = json.loads(known.read_text(encoding="utf-8")).get("canopy")
+    except (OSError, ValueError, AttributeError):
+        return default
+    if isinstance(entry, dict):
+        location = entry.get("installLocation")
+        if not location and isinstance(entry.get("source"), dict):
+            location = entry["source"].get("path")
+        if isinstance(location, str) and location:
+            return Path(location).expanduser()
+    return default
 
 
 CLI_REMEDY = (
     "uv tool install --reinstall --force ~/.claude/plugins/marketplaces/canopy"
 )
+
+
+def _cli_remedy(home: Path) -> str:
+    """The reinstall command, pointed at wherever the marketplace really lives."""
+    clone = _marketplace_clone(home)
+    if clone == _claude_dir(home) / "plugins" / "marketplaces" / "canopy":
+        return CLI_REMEDY
+    return f'uv tool install --reinstall --force "{clone}"'
 
 
 def _receipt_source_dir(home: Path) -> tuple[Path | None, str | None]:
@@ -334,9 +361,10 @@ def check_cli_install_source(home: Path | None = None) -> CheckResult:
     """
     home = home or Path.home()
     name = "CLI install source"
+    remedy = _cli_remedy(home)
     source, err = _receipt_source_dir(home)
     if err is not None:
-        return CheckResult(name, False, f"{err} — run: {CLI_REMEDY}")
+        return CheckResult(name, False, f"{err} — run: {remedy}")
 
     expected = _marketplace_clone(home)
     try:
@@ -349,7 +377,7 @@ def check_cli_install_source(home: Path | None = None) -> CheckResult:
             False,
             f"canopy CLI installed from {source}, not the marketplace clone "
             f"({expected}). A dev checkout drifts with whatever branch is "
-            f"checked out. Fix: {CLI_REMEDY}",
+            f"checked out. Fix: {remedy}",
         )
     return CheckResult(name, True, f"installed from {expected}")
 
@@ -363,6 +391,7 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
     """
     home = home or Path.home()
     name = "CLI version sync"
+    remedy = _cli_remedy(home)
 
     clone_version_file = _marketplace_clone(home) / "VERSION"
     if not clone_version_file.is_file():
@@ -376,7 +405,7 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
     dist_infos = _canopy_dist_infos(home)
     if not dist_infos:
         return CheckResult(
-            name, False, f"no installed canopy dist-info under {tool_lib} — run: {CLI_REMEDY}"
+            name, False, f"no installed canopy dist-info under {tool_lib} — run: {remedy}"
         )
     # canopy-0.2.342.dist-info -> 0.2.342
     installed = dist_infos[-1].name[len("canopy-"):-len(".dist-info")]
@@ -386,7 +415,7 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
             name,
             False,
             f"CLI is {installed} but the marketplace clone is {clone_version} — "
-            f"the plugin calls a CLI older than itself. Fix: {CLI_REMEDY}",
+            f"the plugin calls a CLI older than itself. Fix: {remedy}",
         )
     return CheckResult(name, True, f"CLI {installed} matches marketplace clone")
 

@@ -379,6 +379,73 @@ class TestCheckCliVersionSync:
         assert doctor.CLI_REMEDY in r.detail
 
 
+def _make_directory_marketplace(home: Path, version: str, *, record: dict | None = None) -> Path:
+    """A canopy directory marketplace (a local checkout) with the CLI installed from it."""
+    checkout = home / "Documents" / "Canopy"
+    checkout.mkdir(parents=True, exist_ok=True)
+    (checkout / "VERSION").write_text(version + "\n")
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    entry = record if record is not None else {
+        "source": {"source": "directory", "path": str(checkout)},
+        "installLocation": str(checkout),
+    }
+    (plugins / "known_marketplaces.json").write_text(json.dumps({"canopy": entry}))
+
+    receipt = home / ".local/share/uv/tools/canopy/uv-receipt.toml"
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text(
+        "[tool]\n"
+        f"requirements = [{{ name = \"canopy\", directory = '{checkout}' }}]\n"
+    )
+    site = home / ".local/share/uv/tools/canopy/lib/python3.14/site-packages"
+    site.mkdir(parents=True, exist_ok=True)
+    (site / f"canopy-{version}.dist-info").mkdir(exist_ok=True)
+    return checkout
+
+
+class TestDirectoryMarketplace:
+    """A directory marketplace is served from its own path, not marketplaces/canopy."""
+
+    @pytest.fixture(autouse=True)
+    def _posix_uv_layout(self, monkeypatch):
+        monkeypatch.delenv("UV_TOOL_DIR", raising=False)
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+
+    def test_install_source_passes(self, tmp_path):
+        checkout = _make_directory_marketplace(tmp_path, "0.2.949")
+        r = doctor.check_cli_install_source(home=tmp_path)
+        assert r.ok is True, r.detail
+        assert str(checkout) in r.detail
+
+    def test_version_sync_passes(self, tmp_path):
+        _make_directory_marketplace(tmp_path, "0.2.949")
+        r = doctor.check_cli_version_sync(home=tmp_path)
+        assert r.ok is True, r.detail
+
+    def test_version_drift_names_the_checkout(self, tmp_path):
+        checkout = _make_directory_marketplace(tmp_path, "0.2.948")
+        (checkout / "VERSION").write_text("0.2.949\n")
+        r = doctor.check_cli_version_sync(home=tmp_path)
+        assert r.ok is False
+        assert str(checkout) in r.detail
+        assert "marketplaces/canopy" not in r.detail
+
+    def test_source_path_used_without_install_location(self, tmp_path):
+        checkout = tmp_path / "Documents" / "Canopy"
+        _make_directory_marketplace(
+            tmp_path, "0.2.949", record={"source": {"source": "directory", "path": str(checkout)}}
+        )
+        assert doctor._marketplace_clone(tmp_path) == checkout
+
+    def test_malformed_known_marketplaces_falls_back(self, tmp_path):
+        plugins = tmp_path / ".claude" / "plugins"
+        plugins.mkdir(parents=True)
+        (plugins / "known_marketplaces.json").write_text("not json")
+        assert doctor._marketplace_clone(tmp_path) == plugins / "marketplaces" / "canopy"
+
+
 class TestExternalTools:
     """Warn-only version drift check for third-party CLIs canopy shells out to."""
 
