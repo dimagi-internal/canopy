@@ -48,6 +48,8 @@ Call `who_is_asking` with the `turn_id` the Turn Context at the top of the conve
 - `dismissed_findings` (and `dismissed_findings_total`): findings people dismissed lately, each `{id, kind, key, title,
   dismissed_at}`. **Don't raise them again unless something changed**: a repeat of one folds in as a sighting and
   stays dismissed. (The prompt lists both lists too.)
+- `predictions_due`: claims earlier findings here made whose day has come, each `{id, title, status, claim, check_by}`.
+  Mark them before you end (§3, Judgment).
 - `budget`: `max_sources_per_run`, `max_outputs_per_run`, `sources_left`, `outputs_left`. The run stops at it (§6).
 
 If `brain_run` is missing or the envelope cannot be read, carry on from the prompt's lines: `brain_read` still names
@@ -101,8 +103,14 @@ A run that reads nothing (`done` on the first call with no sources) emits nothin
 
 **If an answer does not reach you** (the client says it was too large and saved it to a file), do not open,
 copy or parse that file: it is a transcript of other people's sessions on disk, and canopy's rail blocks it.
-Carry on with the next call, and say in your closing message which sources you could not read: they were not
-acknowledged, so they are due again.
+Carry on with the next call. They were not acknowledged, so they are due again.
+
+**Report what stops your own work with `brain_report`**, not a finding: a finding must quote a session you read, so
+it cannot carry trouble with the reading itself. Call it once per problem, as it happens: `kind` is `read` (an
+answer did not reach you, a read was refused), `tool` (a tool or rail was in your way), `budget` or `other`;
+`detail` is one line about the run (what happened, where), never what a session said; `sources` the ids it
+concerns. It is kept on the run, shown on the target's scorecard, and tells the run's accountable person. Say it in
+your closing message too.
 
 ## 3. Qualify, then emit
 
@@ -156,6 +164,36 @@ Then call `brain_emit` once per output:
   more without it.
 - `same_as` (optional): the `id` of the open (or recently dismissed) finding this one repeats. It folds there whatever
   the `key`. Refused (422) if that id is neither: then send it with a key instead.
+
+**Judgment.** A `finding` also carries `judgment` (its own argument, beside `body`); one without it is refused:
+
+```json
+{
+  "confidence": 0.8,
+  "basis": "what it rests on: seen how often, what is proven, what you inferred",
+  "stakes": "low | high",
+  "route": "act | digest | hold | owner",
+  "question": "with owner: the one decision, answerable yes or no, with what you recommend",
+  "prediction": {"claim": "plainly true or false by that day", "check_by": "YYYY-MM-DD"},
+  "link": "the PR or task on it, once there is one"
+}
+```
+
+- **Confidence** is how likely it is that the finding is real and worth acting on. It is checked: of what you call
+  0.9, nine in ten should hold. Seen once with an inferred cause is 0.5 or less; the same failure proven in several
+  sessions is 0.8 or more. Not knowing whether it is already fixed lowers it.
+- **Stakes** are `high` when it touches security, who may see or do what, money, sending outside, or is hard to undo.
+- **Route** is the next step, one of: `act`, an agent can ship the fix in a fleet repo and undo it (never with high
+  stakes); `owner`, only a person can decide it; `digest`, worth telling people, nothing to ship; `hold`, not enough to
+  act on until it is seen again. A one-off you are unsure of is `hold`. Use `owner` only for a real decision, never
+  because a fix is work.
+- **Prediction**: what a later run could check in sessions, code or logs, e.g. "no cloud session hits the sleep cap on
+  a merge wait". Make it able to fail. Two to four weeks is usual; 90 days is the most.
+
+**Mark the predictions due** (`predictions_due`) before you end, with `brain_mark_prediction`: `output`, `held`, and
+`why`, what showed it. Check each where it can be checked: the code on main, or what this run's sessions show. The
+absence of a failure counts only if the sessions had the chance to show it. Leave one you cannot check. Never mark one
+held to be kind to it: the scorecard is how people know whether this learner's confidence means anything.
 
 **When to emit.** When reading is done. In a long run, emit qualified outputs earlier rather than
 risk losing them to the budget, and don't emit one again (the same output twice counts once, but a
@@ -232,7 +270,6 @@ or the "failure" was the system correctly refusing something it should refuse.
   "fix_belongs": {"repo": "e.g. canopy, canopy-web, or the agent's repo", "skill": "skill or module, if known", "agent": "agent slug, if one agent"},
   "what_happened": "two or three sentences: what failed, for whom, what it cost",
   "evidence": [{"source": 1234, "index": 57, "quote": "verbatim, short"}],
-  "proof": "proven | inferred",
   "suggested_fix": "the change that stops it recurring: a rail, a code or skill change, a clearer error. Not a reminder.",
   "success_measure": "how the next run can tell it is fixed",
   "not_checked": "what this run could not check, e.g. whether it is already fixed on main"
@@ -298,11 +335,15 @@ exactly that one source. Its body is
 are", "evidence": ["up to five short strings"]}`. If you are unsure, use a low confidence. Don't
 force a tier.
 
-## 5. Then act, within the agent's rails (optional)
+## 5. Then act, within the agent's rails
 
-The default record of what was learned is the `brain_emit` output. Some findings call for more, and this turn has the
-agent's whole profile, so it may do it: file a task where the fix belongs, open a pull request for a skill or doc
-fix, draft a project update, draft an email to the accountable person. Do it only when all of these hold:
+The record of what was learned is the `brain_emit` output. A finding nobody acts on teaches nothing, so **do the next
+step of each finding you routed `act`**, most severe first, as far as the turn allows: check on main that it is not
+already fixed, then ship the fix as a pull request where it belongs, or, when it is more than a small change, file one
+task on the board of the agent that owns that repo. Then emit the same output once more with `link` set in
+its judgment: that adds the link and counts no sighting. One that turns out to be fixed already gets that PR as its
+link. Never act on `owner`, `hold` or
+`digest`. Other kinds may call for more too (a project update, a draft). Act only when all of these hold:
 
 - **The finding is emitted first** and qualified (§3). The action follows from it and cites it by title; it never
   stands on its own reading.
