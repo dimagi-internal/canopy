@@ -78,6 +78,9 @@ def test_the_rail_exists():
     "echo -n ======",
     "echo -e ====",
     "printf ====",
+    # quoted text around a real separator does not hide it
+    "grep -n 'a|b' f.txt; echo =====; cat g.txt",
+    'for f in "$@"; do echo ====; head -3 "$f"; done',
 ])
 def test_bare_equals_word_is_blocked(cmd):
     assert blocks(cmd), cmd
@@ -125,6 +128,10 @@ def test_the_message_names_the_remedy_and_the_cause():
     "echo '=== ACE'\\''s claims about solicitations being PUBLIC ==='",
     "echo \"cards=$(grep -c \"nScope === 'programme'\" $F) scroll=$(grep -c 'scroll' $F)\"",
     'canopy agent dispatch --slug ada --title "canopy: rail for zsh EQUALS expansion (echo ===)"',
+    # the separator only inside quoted text: the quoted `|` / `;` is not a statement break
+    "git grep -n 'zsh-EQUALS\\|echo =====' -- plugins",
+    "grep -rn 'x; echo ====' docs",
+    "ssh host 'ls; echo ====='",
 ])
 def test_legitimate_equals_is_allowed(cmd):
     assert not blocks(cmd), cmd
