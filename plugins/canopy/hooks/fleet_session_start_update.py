@@ -64,15 +64,18 @@ no `orchestrator` package on sys.path from a plugin-cache hook).
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import NamedTuple
 
 # ── paths & config ──────────────────────────────────────────────────────────
 
@@ -746,13 +749,383 @@ def _link_node_modules(src: Path, dest: Path) -> str:
     return ""
 
 
+# ── Windows: hooks.json in exec form ─────────────────────────────────────────
+#
+# hooks.json launches every hook as `sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" …`. A Windows box
+# with no working `sh` (none on PATH, or Git's MSYS bash unable to fork under an EDR agent) runs
+# none of them: each exits 127, which Claude Code reads as non-blocking, so every rail is off.
+# Only there is hooks.json rewritten: where `sh` runs, python.sh stays, with its stricter rules.
+# The committed hooks.json keeps the sh form for POSIX, and any local edit to the clone is undone
+# by `_update_behind`'s `git reset --hard`, so the version being installed is rewritten instead —
+# after the mirror and runtime sync and before it goes live (build_and_swap, which keeps the old
+# version rather than swap in one whose hooks cannot start; sync_cache for /canopy:update; and
+# `--exec-form`, which redoes the installed version in place and is the one entry point that
+# needs no `sh`).
+#
+# Exec form spawns cmd.exe with an argv array. Quotes inside that array do NOT survive the trip
+# (Python receives `"C:\Users\First` for `C:\Users\First Last\…`: quote kept, split at the space)
+# and Python exits 2, which for a PreToolUse guard means BLOCK every tool call. So the emitted line
+# has no quote and no space inside a token: a path component that is not cmd-safe is replaced by
+# its 8.3 short name. If any hook cannot be made safe, or any check below fails, nothing is
+# written: build_and_swap refuses the update and keeps the installed version (logged, retried
+# each session); sync_cache and `--exec-form` leave hooks.json on `sh` and exit non-zero.
+# `canopy doctor`'s Hook launch check reports hooks that cannot start.
+#
+# The line is `if exist <launcher> <python> <launcher> [--guard] <script> [args]`, with
+# hook_launch.py inside the same version dir. A session that outlives its version dir finds no
+# launcher, and cmd exits 0 — as `sh` failing to find python.sh did — where Python's own "can't
+# open file" would be exit 2, a block. hook_launch.py keeps python.sh's `--guard` contract. The
+# interpreter is chosen once, from the registry PATH rather than one session's environment:
+# `py -3` first, which survives Python upgrades, then python3/python. If it later disappears, cmd
+# fails with a non-2 exit: non-blocking, never a lockout.
+
+_PY_LAUNCHER = re.compile(r'^sh\s+"\$\{CLAUDE_PLUGIN_ROOT\}/hooks/python\.sh"\s+')
+_ROOT_VAR = "${CLAUDE_PLUGIN_ROOT}/"
+#: Characters cmd.exe gives meaning to (`%` and `!` expand variables, `^` escapes, `,;=` split a
+#: command name), plus whitespace and quotes, which would split or survive into an argv. None may
+#: appear in a token.
+_CMD_UNSAFE = set(" \t\r\n\"'&|<>^%!(),;=")
+_MAX_PATH_CHARS = 32768
+HOOK_LAUNCH = "hook_launch.py"
+SH_FORM_COPY = "hooks.json.sh"   # the committed sh form, kept beside an exec-form hooks.json
+#: Written once this box's hooks go to exec form; from then on every install stays in exec form.
+EXEC_FORM_MARKER = CANOPY_DIR / "hooks-exec-form"
+
+
+class ExecHook(NamedTuple):
+    """One hook rewritten to exec form: its script (relative to the plugin root), args, guard flag."""
+    rel: str
+    args: tuple[str, ...]
+    guard: bool
+
+
+def _cmd_safe(token: str) -> bool:
+    return bool(token) and not (set(token) & _CMD_UNSAFE)
+
+
+def _short_path(path: str) -> str:
+    """`path` with every component that is not cmd-safe replaced by its 8.3 short name.
+
+    Only the unsafe components are shortened: a version dir (digits and dots) keeps its long name,
+    because its short name can change when a staged dir is renamed into its place. A trailing
+    part that does not exist yet must itself be safe. "" when it cannot be made safe."""
+    if _cmd_safe(path):
+        return path
+    if sys.platform != "win32":
+        return ""
+    import ctypes  # Windows-only: GetShortPathNameW
+
+    parts = list(Path(path).parts)
+    out = [parts[0]]
+    for i, part in enumerate(parts[1:], start=1):
+        if _cmd_safe(part):
+            out.append(part)
+            continue
+        prefix = Path(*parts[: i + 1])
+        if not prefix.exists():
+            return ""
+        buf = ctypes.create_unicode_buffer(_MAX_PATH_CHARS)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(prefix), buf, len(buf)):
+            return ""
+        short = Path(buf.value).name
+        if not _cmd_safe(short):
+            return ""
+        out.append(short)
+    result = str(Path(*out))
+    return result if _cmd_safe(result) else ""
+
+
+def _registry_path() -> str | None:
+    """The machine + user PATH as the registry holds it, not as this process inherited it.
+
+    A project's settings can put its own dirs on a session's PATH; the interpreter frozen into
+    hooks.json runs in every session, so it is chosen from the persistent PATH only."""
+    try:
+        import winreg
+    except ImportError:
+        return None
+    parts = []
+    for hive, key in ((winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\Session Manager\Environment"),
+                      (winreg.HKEY_CURRENT_USER, "Environment")):
+        try:
+            with winreg.OpenKey(hive, key) as k:
+                parts.append(winreg.ExpandEnvironmentStrings(winreg.QueryValueEx(k, "Path")[0]))
+        except OSError:
+            continue
+    return os.pathsep.join(parts) if parts else None
+
+
+def _in_venv(exe: Path) -> bool:
+    return any((d / "pyvenv.cfg").is_file() for d in (exe.parent, exe.parent.parent))
+
+
+def _under(path: Path, root: str | None) -> bool:
+    """Whether `path` lies in the project dir `root`. A root that is the home dir or above it is
+    no project: per-user Pythons (%LOCALAPPDATA%\\Programs\\Python) live there."""
+    if not root:
+        return False
+    try:
+        base = Path(root).resolve()
+        if Path.home().resolve().is_relative_to(base):
+            return False
+        return path.resolve().is_relative_to(base)
+    except (OSError, ValueError):
+        return False
+
+
+def windows_interpreter(path_env: str | None = None) -> list[str]:
+    """A system Python 3 as space-free argv, frozen into hooks.json. [] when there is none.
+
+    `py -3` first, because the launcher outlives any one Python install; then `python3`, then
+    `python`, skipping the WindowsApps Store stub as python.sh does. Only absolute PATH entries
+    count, and an interpreter in a venv, the session's project or its cwd is skipped: any of
+    those would follow one project into every session."""
+    raw = path_env if path_env is not None else (_registry_path() or os.environ.get("PATH", ""))
+    dirs = [Path(d) for d in raw.split(os.pathsep) if d and os.path.isabs(d)]
+    for cand, extra in (("py", ["-3"]), ("python3", []), ("python", [])):
+        for d in dirs:
+            exe = d / f"{cand}.exe"
+            if ("windowsapps" in str(exe).lower() or not exe.is_file() or _in_venv(exe)
+                    or _under(exe, os.environ.get("CLAUDE_PROJECT_DIR")) or _under(exe, os.getcwd())):
+                continue
+            short = _short_path(str(exe.resolve()))
+            if short:
+                return [short, *extra]
+    return []
+
+
+def _cmd_exe() -> str:
+    """System32's cmd.exe as an absolute, cmd-safe path. "" when there is none.
+
+    Never a bare `cmd.exe` (resolved against each session's cwd first) nor %ComSpec% (a
+    session's environment can set it)."""
+    if sys.platform != "win32":
+        return ""
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(_MAX_PATH_CHARS)
+    if not ctypes.windll.kernel32.GetSystemDirectoryW(buf, len(buf)):
+        return ""
+    exe = Path(buf.value) / "cmd.exe"
+    return _short_path(str(exe)) if exe.is_file() else ""
+
+
+def exec_line(interpreter: list[str], launcher: str, root: str, hook: ExecHook) -> str:
+    """The cmd.exe /c line for `hook` under plugin `root`, or "" if a token is not cmd-safe.
+
+    `if exist <launcher> <interpreter…> <launcher> [--guard] <script> [args]` — canopy doctor's
+    Hook launch check parses this shape back (src/orchestrator/doctor.py, _parse_exec_line)."""
+    argv = [*interpreter, launcher, *(["--guard"] if hook.guard else []),
+            str(Path(root) / hook.rel), *hook.args]
+    if not all(_cmd_safe(t) for t in argv):
+        return ""
+    return " ".join(["if", "exist", launcher, *argv])
+
+
+def _has_sh_hooks(doc: dict) -> bool:
+    """Whether `doc` launches any hook through python.sh (the only kind to_exec_form rewrites)."""
+    events = doc.get("hooks")
+    for groups in events.values() if isinstance(events, dict) else []:
+        for group in groups if isinstance(groups, list) else []:
+            hooks = group.get("hooks") if isinstance(group, dict) else None
+            for hook in hooks if isinstance(hooks, list) else []:
+                cmd = hook.get("command") if isinstance(hook, dict) else None
+                if isinstance(cmd, str) and "args" not in hook and _PY_LAUNCHER.match(cmd):
+                    return True
+    return False
+
+
+def to_exec_form(doc: dict, root: str, interpreter: list[str], launcher: str,
+                 cmd_exe: str) -> tuple[dict, list[ExecHook]]:
+    """Rewrite `sh python.sh [--guard] <script> [args]` hooks as `<cmd_exe> /d /c <exec_line>`.
+
+    Pure. Returns (new doc, the hooks rewritten). Trailing arguments and every other field
+    (timeout, async, the group's matcher) are kept. A hook already in exec form, or not launched
+    through python.sh, is left as it was. If any python.sh hook cannot be expressed without a
+    quote or a space, nothing is rewritten: (`doc` itself, [])."""
+    if not (_cmd_safe(cmd_exe) and _cmd_safe(launcher) and interpreter):
+        return doc, []
+    out = copy.deepcopy(doc)
+    done: list[ExecHook] = []
+    for groups in (out.get("hooks") or {}).values():
+        for group in groups if isinstance(groups, list) else []:
+            hooks = group.get("hooks") if isinstance(group, dict) else None
+            for hook in hooks if isinstance(hooks, list) else []:
+                cmd = hook.get("command") if isinstance(hook, dict) else None
+                if not isinstance(cmd, str) or "args" in hook or not _PY_LAUNCHER.match(cmd):
+                    continue
+                try:
+                    tokens = shlex.split(_PY_LAUNCHER.sub("", cmd, count=1))
+                except ValueError:
+                    return doc, []
+                guard = tokens[:1] == ["--guard"]
+                if guard:
+                    tokens = tokens[1:]
+                if not tokens or not tokens[0].startswith(_ROOT_VAR):
+                    return doc, []
+                rec = ExecHook(tokens[0][len(_ROOT_VAR):], tuple(tokens[1:]), guard)
+                line = exec_line(interpreter, launcher, root, rec)
+                if not line:
+                    return doc, []
+                hook["command"] = cmd_exe
+                hook["args"] = ["/d", "/c", line]
+                done.append(rec)
+    return out, done
+
+
+# ── guard checks, shared by preflight and the exec-form verification ────────
+
+#: (script, args, command, expected exit). Each broad PreToolUse guard must allow a plain
+#: command; the gating guard must also block a raw send. Every `--guard` hook in hooks.json needs
+#: an entry here, or Windows exec form is refused (tests/hooks/test_windows_exec_form.py pins it).
+GUARD_CHECKS = (
+    ("agent-core/gating_guard.py", ("--session",), "git status", 0),
+    ("agent-core/gating_guard.py", ("--session",), "gog gmail send --to a@b.c --subject s --body b", 2),
+    ("hooks/profile_guard.py", (), "git status", 0),
+    ("hooks/one_shot_turn_guard.py", (), "git status", 0),
+    ("hooks/credential_guard.py", ("--pre",), "git status", 0),
+)
+
+
+def _run_guard_checks(staged: Path, launch) -> str:
+    """Run GUARD_CHECKS against `staged`. `launch(script, args)` gives the argv, or None to skip.
+
+    "" when every check answered as expected, else why not."""
+    agent = _staging_root() / f"guard-check-agent-{os.getpid()}"
+    try:
+        (agent / "config").mkdir(parents=True, exist_ok=True)
+        (agent / "config" / "gating.json").write_text(
+            json.dumps({"slug": "guard-check", "channels": ["email"], "deny": [], "approve": []}),
+            encoding="utf-8")
+        env = {**os.environ, "CANOPY_PLUGIN_DIR": str(staged)}
+        for var in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG", "CLAUDE_PROJECT_DIR"):
+            env.pop(var, None)
+        for script, args, cmd, want in GUARD_CHECKS:
+            if not (staged / script).exists():
+                continue
+            argv = launch(script, args)
+            if argv is None:
+                continue
+            payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
+                                  "cwd": str(agent)})
+            try:
+                proc = subprocess.run(argv, input=payload, env=env, cwd=str(agent),
+                                      capture_output=True, encoding="utf-8", errors="replace",
+                                      timeout=30)
+            except (OSError, subprocess.SubprocessError) as exc:
+                return f"{script} did not run: {exc}"
+            if proc.returncode != want:
+                tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
+                return (f"{script} exited {proc.returncode} on `{cmd.split()[0]} …` "
+                        f"(want {want}) via `{' '.join(argv)[:160]}`: {tail[0][:200]}")
+        return ""
+    finally:
+        shutil.rmtree(agent, ignore_errors=True)
+
+
+def _verify_exec_form(hooks: list[ExecHook], staged: Path, staged_root: str, interpreter: list[str],
+                      launcher: str, cmd_exe: str) -> str:
+    """Check the rewrite the way Claude Code will run it, against the staged files. "" if fine.
+
+    The interpreter must start; every hook's script must exist (hook_launch.py blocks on a missing
+    guard and skips a missing advisory hook); every guard must have a GUARD_CHECKS entry, and each
+    check is spawned through cmd.exe and hook_launch.py and must answer as expected."""
+    try:
+        if subprocess.run([*interpreter, "-c", "import sys"], capture_output=True, timeout=30).returncode:
+            return f"{' '.join(interpreter)} does not run"
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"{' '.join(interpreter)} does not run: {exc}"
+    for hook in hooks:
+        if not (staged / hook.rel).is_file():
+            return f"{hook.rel} not found"
+    checked = {(s, a) for s, a, _c, _w in GUARD_CHECKS}
+    unchecked = sorted({h.rel for h in hooks if h.guard and (h.rel, h.args) not in checked})
+    if unchecked:
+        return f"no GUARD_CHECKS entry for {', '.join(unchecked)} — add one"
+    by_check = {(h.rel, h.args): h for h in hooks if h.guard}
+
+    def launch(script, args):
+        hook = by_check.get((script, tuple(args)))
+        return [cmd_exe, "/d", "/c", exec_line(interpreter, launcher, staged_root, hook)] if hook else None
+
+    return _run_guard_checks(staged, launch)
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    tmp = path.with_name(path.name + f".tmp-{os.getpid()}")
+    tmp.write_bytes(data)
+    os.replace(tmp, path)
+
+
+def windows_exec_form(name: str, staged: Path, live_root: Path) -> tuple[bool, str]:
+    """On a Windows box where `sh` does not run, put canopy's hooks.json under `staged` in exec
+    form for its final home `live_root`.
+
+    `staged` is a build dir being swapped into `live_root` (build_and_swap), or `live_root` itself
+    (sync_cache and `--exec-form` rewrite the installed version in place). Works from the sh form:
+    hooks.json while it still launches through sh (a fresh sync), else the copy kept beside it once
+    rewritten, so a rerun re-chooses the interpreter. Writes only when _verify_exec_form passes.
+
+    Returns (ok, note). ok is False only when hooks that need rewriting stay on sh, which here
+    means none of them runs. note is "" when there was nothing to do (not Windows, another plugin,
+    `sh` runs, no python.sh hooks). Never raises."""
+    if sys.platform != "win32" or name != "canopy":
+        return True, ""
+    try:
+        hooks_dir = staged / "hooks"
+        sh_copy, live = hooks_dir / SH_FORM_COPY, hooks_dir / "hooks.json"
+        doc = load_json(live) if live.exists() else None
+        fresh = isinstance(doc, dict) and _has_sh_hooks(doc)
+        if not fresh and sh_copy.is_file():
+            kept = load_json(sh_copy)
+            if isinstance(kept, dict):
+                doc = kept
+            elif isinstance(doc, dict):
+                return False, f"exec-form: {SH_FORM_COPY} unreadable, so the interpreter cannot be re-chosen"
+        if doc is None and not live.exists():
+            return True, ""              # no hooks to launch, so nothing to rewrite
+        if isinstance(doc, dict) and not _has_sh_hooks(doc):
+            return True, ""              # nothing launches through sh
+        # Sticky: once this box needed exec form, keep it, so one lucky probe cannot put the
+        # updater back on an sh that fails again later (nothing would re-check then).
+        if not EXEC_FORM_MARKER.is_file() and _sh_works():
+            return True, ""              # sh runs here: python.sh stays, with its stricter rules
+        if not isinstance(doc, dict):
+            return False, "exec-form: left on sh — hooks.json unreadable"
+        root, staged_root = _short_path(str(live_root)), _short_path(str(staged))
+        launcher = str(Path(root) / "hooks" / HOOK_LAUNCH) if root else ""
+        staged_launcher = str(Path(staged_root) / "hooks" / HOOK_LAUNCH) if staged_root else ""
+        interp, cmd_exe = windows_interpreter(), _cmd_exe()
+        missing = [what for what, val in (("plugin path", root and staged_root),
+                                          ("hook_launch.py", (hooks_dir / HOOK_LAUNCH).is_file()),
+                                          ("python", interp), ("cmd.exe", cmd_exe)) if not val]
+        if missing:
+            return False, f"exec-form: left on sh — no cmd-safe {', '.join(missing)}"
+        new, hooks = to_exec_form(doc, root, interp, launcher, cmd_exe)
+        if not hooks:
+            return False, "exec-form: left on sh — a hook cannot be written without a quote or space"
+        err = _verify_exec_form(hooks, staged, staged_root, interp, staged_launcher, cmd_exe)
+        if err:
+            return False, f"exec-form: left on sh — {err}"
+        if fresh or not sh_copy.is_file():
+            _write_atomic(sh_copy, (json.dumps(doc, indent=2) + "\n").encode("utf-8"))
+        _write_atomic(live, (json.dumps(new, indent=2) + "\n").encode("utf-8"))
+        EXEC_FORM_MARKER.parent.mkdir(parents=True, exist_ok=True)
+        EXEC_FORM_MARKER.write_text(f"{' '.join(interp)}\n", encoding="utf-8")
+        return True, f"exec-form: {len(hooks)} hooks via {' '.join(interp)}"
+    except Exception as exc:  # noqa: BLE001 — leaving hooks.json as it was is always safe
+        # Not a failure where sh runs: those hooks still start.
+        return _sh_works(), f"exec-form: left on sh — {exc}"
+
+
 def preflight(name: str, staged: Path) -> str:
     """Check a staged version before it goes live. "" when it may, else why not.
 
     Every plugin: the JSON its hooks read must parse. canopy: each PreToolUse guard must run
-    under this python (the one the hook launcher found) — allow a plain command, and the gating
-    guard must block a raw send. Guards fail closed, so a guard that cannot start would block
-    every tool call in every session on this machine."""
+    under this python — allow a plain command, and the gating guard must block a raw send. Guards
+    fail closed, so a guard that cannot start would block every tool call in every session on this
+    machine. (On Windows exec form, _verify_exec_form has run the same checks under the frozen
+    interpreter through cmd.exe.)"""
     for rel in ("hooks/hooks.json", ".claude-plugin/plugin.json", "config/gating.json",
                 "agent-core/gating-baseline.json"):
         p = staged / rel
@@ -760,44 +1133,8 @@ def preflight(name: str, staged: Path) -> str:
             return f"preflight: {rel} is not a JSON object"
     if name != "canopy":
         return ""
-    agent = _staging_root() / f"preflight-agent-{os.getpid()}"
-    try:
-        (agent / "config").mkdir(parents=True, exist_ok=True)
-        (agent / "config" / "gating.json").write_text(
-            json.dumps({"slug": "preflight", "channels": ["email"], "deny": [], "approve": []}),
-            encoding="utf-8")
-        env = {**os.environ, "CANOPY_PLUGIN_DIR": str(staged)}
-        for var in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG", "CLAUDE_PROJECT_DIR"):
-            env.pop(var, None)
-        def payload(cmd):
-            return json.dumps({"tool_name": "Bash", "tool_input": {"command": cmd},
-                               "cwd": str(agent)})
-        checks = [
-            (["agent-core/gating_guard.py", "--session"], "git status", 0),
-            (["agent-core/gating_guard.py", "--session"],
-             "gog gmail send --to a@b.c --subject s --body b", 2),
-            (["hooks/profile_guard.py"], "git status", 0),
-            (["hooks/one_shot_turn_guard.py"], "git status", 0),
-            (["hooks/credential_guard.py", "--pre"], "git status", 0),
-        ]
-        for argv, cmd, want in checks:
-            script = staged / argv[0]
-            if not script.exists():
-                continue
-            try:
-                proc = subprocess.run([sys.executable, str(script), *argv[1:]],
-                                      input=payload(cmd), env=env, cwd=str(agent),
-                                      capture_output=True, encoding="utf-8", errors="replace",
-                                      timeout=30)
-            except (OSError, subprocess.SubprocessError) as exc:
-                return f"preflight: {argv[0]} did not run: {exc}"
-            if proc.returncode != want:
-                tail = (proc.stderr or "").strip().splitlines()[-1:] or [""]
-                return (f"preflight: {argv[0]} exited {proc.returncode} on `{cmd.split()[0]} …` "
-                        f"(want {want}) under {sys.executable}: {tail[0][:200]}")
-        return ""
-    finally:
-        shutil.rmtree(agent, ignore_errors=True)
+    err = _run_guard_checks(staged, lambda script, args: [sys.executable, str(staged / script), *args])
+    return f"preflight: {err}" if err else ""
 
 
 def _clean_retired(now: float | None = None) -> None:
@@ -848,7 +1185,12 @@ def build_and_swap(name: str, plugin_dir: Path, clone: str, cache_dir: Path) -> 
         if manifest:
             err = sync_runtime(clone, manifest, staged)
     if not err:
-        err = preflight(name, staged)
+        ok, note = windows_exec_form(name, staged, cache_dir)
+        if note:
+            print(f"{name}: {note}", file=sys.stderr)
+        # Hooks left on an sh that does not run would include this updater: swapping that version
+        # in would stop every rail AND every later update. Keep the installed version instead.
+        err = preflight(name, staged) if ok else f"preflight: {note} (installed version kept)"
     if err:
         shutil.rmtree(staged, ignore_errors=True)
         return err if err.startswith("preflight") else f"sync: {err}"
@@ -1282,7 +1624,8 @@ def sync_cache(clone: str, version: str, name: str = "canopy", marketplace: str 
     """Mirror <clone>/plugins/<name> into the versioned cache, sync runtime, patch the registry.
 
     Prints one line per stage and returns 0 only when ALL of them succeeded — the skill chains on
-    that exit code, so a partial sync must never look like a whole one.
+    that exit code, so a partial sync must never look like a whole one. On Windows the last stage
+    (HOOK LAUNCH) puts hooks in exec form; it fails only when they stay on a `sh` that does not run.
     """
     clone_path = Path(clone).expanduser()
     plugin_dir = clone_path / _plugin_source_subdir(str(clone_path), name)
@@ -1332,7 +1675,75 @@ def sync_cache(clone: str, version: str, name: str = "canopy", marketplace: str 
         print("SYNC FAILED: registry patch failed", file=sys.stderr)
         return 1
     print(f"VERIFIED: v{version} installed and registered (sha {sha[:8]})")
+    return _report_exec_form(name, cache_dir)
+
+
+def _sh_works() -> bool:
+    """Whether `sh` starts here. Mirrored in src/orchestrator/doctor.py; keep the two in step.
+
+    Searches absolute PATH entries only: on Windows a bare which() also finds an sh.exe planted
+    in the current directory. `sh` must start a child process, as python.sh does: an MSYS sh
+    can start yet fail every fork (0xC0000142). A timeout is retried once before it counts."""
+    path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d))
+    sh = shutil.which("sh", path=path)
+    if not sh:
+        return False
+    probe = [sh, "-c", '"$1" -c "" && echo canopy-sh-ok', "sh", sys.executable]
+    for _ in range(2):
+        try:
+            proc = subprocess.run(probe, capture_output=True, text=True, timeout=10)
+            return proc.returncode == 0 and "canopy-sh-ok" in proc.stdout
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
+
+
+def _report_exec_form(name: str, plugin_dir: Path) -> int:
+    """Rewrite the installed `plugin_dir` to exec form where `sh` does not run, and print the
+    stage line. Non-zero when hooks stay on that `sh`: then no hook runs at all, and a caller
+    that reports success would hide it."""
+    ok, note = windows_exec_form(name, plugin_dir, plugin_dir)
+    if note:
+        print(f"HOOK LAUNCH: {note}")
+    if not ok:
+        print("HOOK LAUNCH FAILED: hooks stay on sh, which does not run on this machine, "
+              "so no canopy hook runs", file=sys.stderr)
+        return 1
     return 0
+
+
+def _installed_canopy_dir() -> Path | None:
+    """Mirror of doctor.py's _installed_plugin_dir (this file cannot import orchestrator)."""
+    for key, val in ((load_json(REGISTRY) or {}).get("plugins") or {}).items():
+        if key.split("@")[0] == "canopy":
+            entries = val if isinstance(val, list) else [val]
+            if entries and isinstance(entries[0], dict) and entries[0].get("installPath"):
+                return Path(entries[0]["installPath"])
+    return None
+
+
+def _exec_form_from_argv(argv: list[str]) -> int:
+    """`--exec-form [--plugin-dir DIR]`: put the installed canopy version's hooks in exec form now.
+
+    The one fix that needs no `sh`: run it from PowerShell with any Python, e.g.
+    `py -3 <installPath>\\hooks\\fleet_session_start_update.py --exec-form`. Idempotent; reruns
+    re-choose the interpreter (canopy doctor's Hook launch check gives the exact command)."""
+    import argparse
+
+    ap = argparse.ArgumentParser(prog="fleet_session_start_update.py --exec-form")
+    ap.add_argument("--exec-form", action="store_true")
+    ap.add_argument("--plugin-dir", help="installed canopy version dir (default: from installed_plugins.json)")
+    args = ap.parse_args(argv)
+    if sys.platform != "win32":
+        print("HOOK LAUNCH: not Windows — hooks launch through sh")
+        return 0
+    plugin_dir = Path(args.plugin_dir) if args.plugin_dir else _installed_canopy_dir()
+    if not plugin_dir or not (plugin_dir / "hooks" / "hooks.json").is_file():
+        print(f"HOOK LAUNCH FAILED: no installed canopy hooks.json ({plugin_dir})", file=sys.stderr)
+        return 1
+    return _report_exec_form("canopy", plugin_dir)
 
 
 def _sync_cache_from_argv(argv: list[str]) -> int:
@@ -1356,6 +1767,8 @@ if __name__ == "__main__":
         sys.exit(_sync_cache_from_argv(sys.argv[1:]))
     if "--refresh" in sys.argv[1:]:
         sys.exit(_refresh_from_argv(sys.argv[1:]))
+    if "--exec-form" in sys.argv[1:]:
+        sys.exit(_exec_form_from_argv(sys.argv[1:]))
     try:
         sys.exit(main())
     except Exception:  # noqa: BLE001 — a session-start hook must NEVER fail loudly

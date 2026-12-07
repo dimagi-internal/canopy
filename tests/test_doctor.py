@@ -334,7 +334,7 @@ class TestCheckCliInstallSource:
         r = doctor.check_cli_install_source(home=tmp_path)
         assert r.ok is False
         assert str(dev) in r.detail
-        assert "drifts with whatever branch" in r.detail
+        assert "drifts from the plugin" in r.detail
         assert doctor.CLI_REMEDY in r.detail
 
     def test_malformed_receipt_fails_gracefully(self, tmp_path):
@@ -377,6 +377,223 @@ class TestCheckCliVersionSync:
         r = doctor.check_cli_version_sync(home=tmp_path)
         assert r.ok is False
         assert doctor.CLI_REMEDY in r.detail
+
+
+def _make_directory_marketplace(home: Path, version: str, *, record: dict | None = None) -> Path:
+    """A canopy directory marketplace (a local checkout) with the CLI installed from it."""
+    checkout = home / "Documents" / "Canopy"
+    checkout.mkdir(parents=True, exist_ok=True)
+    (checkout / "VERSION").write_text(version + "\n")
+    plugins = home / ".claude" / "plugins"
+    plugins.mkdir(parents=True, exist_ok=True)
+    entry = record if record is not None else {
+        "source": {"source": "directory", "path": str(checkout)},
+        "installLocation": str(checkout),
+    }
+    (plugins / "known_marketplaces.json").write_text(json.dumps({"canopy": entry}))
+
+    receipt = home / ".local/share/uv/tools/canopy/uv-receipt.toml"
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text(
+        "[tool]\n"
+        f"requirements = [{{ name = \"canopy\", directory = '{checkout}' }}]\n"
+    )
+    site = home / ".local/share/uv/tools/canopy/lib/python3.14/site-packages"
+    site.mkdir(parents=True, exist_ok=True)
+    (site / f"canopy-{version}.dist-info").mkdir(exist_ok=True)
+    return checkout
+
+
+class TestDirectoryMarketplace:
+    """A directory marketplace is served from its own path, not marketplaces/canopy."""
+
+    @pytest.fixture(autouse=True)
+    def _posix_uv_layout(self, monkeypatch):
+        monkeypatch.delenv("UV_TOOL_DIR", raising=False)
+        monkeypatch.delenv("XDG_DATA_HOME", raising=False)
+        monkeypatch.setattr(doctor.sys, "platform", "linux")
+
+    def test_install_source_passes(self, tmp_path):
+        checkout = _make_directory_marketplace(tmp_path, "0.2.949")
+        r = doctor.check_cli_install_source(home=tmp_path)
+        assert r.ok is True, r.detail
+        assert str(checkout) in r.detail
+
+    def test_version_sync_passes(self, tmp_path):
+        _make_directory_marketplace(tmp_path, "0.2.949")
+        r = doctor.check_cli_version_sync(home=tmp_path)
+        assert r.ok is True, r.detail
+
+    def test_version_drift_names_the_checkout(self, tmp_path):
+        checkout = _make_directory_marketplace(tmp_path, "0.2.948")
+        (checkout / "VERSION").write_text("0.2.949\n")
+        r = doctor.check_cli_version_sync(home=tmp_path)
+        assert r.ok is False
+        assert str(checkout) in r.detail
+        assert "marketplaces/canopy" not in r.detail
+
+    def test_source_path_used_without_install_location(self, tmp_path):
+        checkout = tmp_path / "Documents" / "Canopy"
+        _make_directory_marketplace(
+            tmp_path, "0.2.949", record={"source": {"source": "directory", "path": str(checkout)}}
+        )
+        assert doctor._marketplace_clone(tmp_path) == checkout
+
+    @pytest.mark.parametrize("body", ["not json", "[]", '{"canopy": "x"}'])
+    def test_malformed_known_marketplaces_falls_back(self, tmp_path, body):
+        plugins = tmp_path / ".claude" / "plugins"
+        plugins.mkdir(parents=True)
+        (plugins / "known_marketplaces.json").write_text(body)
+        assert doctor._marketplace_clone(tmp_path) == plugins / "marketplaces" / "canopy"
+
+    def test_github_marketplace_recorded_at_default_keeps_the_usual_remedy(self, tmp_path):
+        default = tmp_path / ".claude" / "plugins" / "marketplaces" / "canopy"
+        default.mkdir(parents=True)
+        (tmp_path / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps(
+            {"canopy": {"source": {"source": "github", "repo": "dimagi/canopy"},
+                        "installLocation": str(default)}}))
+        assert doctor._marketplace_clone(tmp_path) == default
+        assert doctor._cli_remedy(tmp_path, default) == doctor.CLI_REMEDY
+
+
+def _installed_hooks(home: Path, hooks: list[dict]) -> None:
+    install = home / ".claude" / "plugins" / "cache" / "canopy" / "canopy" / "0.2.953"
+    (install / "hooks").mkdir(parents=True, exist_ok=True)
+    (install / "hooks" / "hooks.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": hooks}]}}))
+    (install / "hooks" / "fleet_session_start_update.py").write_text("def _exec_form_from_argv(argv): ...\n")
+    (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(
+        {"plugins": {"canopy@canopy": [{"installPath": str(install), "version": "0.2.953"}]}}))
+
+
+SH_HOOK = {"type": "command", "command": 'sh "${CLAUDE_PLUGIN_ROOT}/hooks/python.sh" x.py'}
+
+
+class TestCheckHookLaunch:
+    """Windows: every installed canopy hook needs a way to start. Lines are relative (cwd = tmp)."""
+
+    @pytest.fixture(autouse=True)
+    def _cwd(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        for f in ("cmd.exe", "py.exe", "hook_launch.py", "g.py"):
+            (tmp_path / f).write_text("")
+
+    def _check(self, tmp_path, hooks, sh=True, runs=True):
+        _installed_hooks(tmp_path, hooks)
+        return doctor.check_hook_launch(home=tmp_path, platform="win32",
+                                        sh_works=lambda: sh, runs=lambda argv: runs)
+
+    EXEC = {"type": "command", "command": "cmd.exe", "args": ["/d", "/c", "if exist hook_launch.py py.exe -3 hook_launch.py --guard g.py --pre"]}
+
+    def test_not_windows_passes(self, tmp_path):
+        assert doctor.check_hook_launch(home=tmp_path, platform="linux").ok
+
+    def test_sh_hooks_without_working_sh_fail_with_a_powershell_fix(self, tmp_path):
+        r = self._check(tmp_path, [SH_HOOK], sh=False)
+        assert r.ok is False
+        assert "no canopy hook runs" in r.detail and "--exec-form" in r.detail and "py -3" in r.detail
+
+    def test_an_install_older_than_exec_form_gets_the_marketplace_sync_cache(self, tmp_path, monkeypatch):
+        _installed_hooks(tmp_path, [SH_HOOK])
+        install = tmp_path / ".claude" / "plugins" / "cache" / "canopy" / "canopy" / "0.2.953"
+        (install / "hooks" / "fleet_session_start_update.py").write_text("# mentions --exec-form in a comment but has no such entry point\n")
+        clone = tmp_path / "market"
+        clone.mkdir()
+        (clone / "VERSION").write_text("0.2.960\n")
+        monkeypatch.setattr(doctor, "_marketplace_clone", lambda home: clone)
+        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
+        assert r.ok is False
+        assert "--sync-cache" in r.detail and f"--clone '{clone}'" in r.detail and "--version 0.2.960" in r.detail
+        assert str(clone / "plugins" / "canopy" / "hooks" / "fleet_session_start_update.py") in r.detail
+
+    def test_parse_exec_line(self):
+        assert doctor._parse_exec_line("if exist L.py P.exe -3 L.py --guard g.py --pre") == (["P.exe", "-3"], ["L.py", "g.py"])
+        assert doctor._parse_exec_line("if exist L.py P.exe L.py x.py") == (["P.exe"], ["L.py", "x.py"])
+        assert doctor._parse_exec_line("P.exe -3 L.py g.py") is None
+
+    def test_a_line_canopy_did_not_write_fails(self, tmp_path):
+        odd = {"type": "command", "command": "cmd.exe", "args": ["/d", "/c", "py.exe g.py"]}
+        r = self._check(tmp_path, [odd])
+        assert r.ok is False and "not one canopy writes" in r.detail
+
+    def test_fix_command_is_safe_to_paste_into_powershell(self, tmp_path):
+        assert doctor._ps_quote(Path("C:/a $b/it's")) == "'" + str(Path("C:/a $b/it's")).replace("'", "''") + "'"
+
+    def test_sh_hooks_with_working_sh_pass(self, tmp_path):
+        assert self._check(tmp_path, [SH_HOOK]).ok
+
+    def test_exec_form_passes(self, tmp_path):
+        r = self._check(tmp_path, [self.EXEC], sh=False)
+        assert r.ok, r.detail
+        assert "py.exe -3" in r.detail
+
+    def test_mixed_fails_when_sh_does_not_run(self, tmp_path):
+        r = self._check(tmp_path, [self.EXEC, SH_HOOK], sh=False)
+        assert r.ok is False and "1 hooks do not run" in r.detail
+
+    def test_interpreter_that_does_not_run_fails(self, tmp_path):
+        r = self._check(tmp_path, [self.EXEC], runs=False)
+        assert r.ok is False and "py.exe -3" in r.detail and "--exec-form" in r.detail
+
+    @pytest.mark.parametrize("gone", ["g.py", "hook_launch.py", "cmd.exe"])
+    def test_missing_script_launcher_or_cmd_fails(self, tmp_path, gone):
+        (tmp_path / gone).unlink()
+        r = self._check(tmp_path, [self.EXEC])
+        assert r.ok is False and gone in r.detail
+
+    def test_malformed_hooks_do_not_raise(self, tmp_path):
+        install = tmp_path / ".claude" / "plugins" / "cache" / "canopy" / "canopy" / "0.2.953"
+        _installed_hooks(tmp_path, [])
+        (install / "hooks" / "hooks.json").write_text(json.dumps({"hooks": {"Stop": ["x", {"hooks": "y"}], "A": 3}}))
+        assert doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: True).ok
+
+    def test_reads_canopy_not_canopy_web(self, tmp_path):
+        _installed_hooks(tmp_path, [self.EXEC])
+        reg = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+        data = json.loads(reg.read_text())
+        data["plugins"] = {"canopy-web@canopy": [{"installPath": str(tmp_path / "nowhere")}], **data["plugins"]}
+        reg.write_text(json.dumps(data))
+        assert self._check.__func__ and doctor._installed_plugin_dir(tmp_path).name == "0.2.953"
+
+    def _in_place(self, tmp_path, hooks, source="./plugins/canopy"):
+        """A directory marketplace listing canopy by `source`; the cache copy is exec form."""
+        _installed_hooks(tmp_path, [self.EXEC])
+        checkout = _make_directory_marketplace(tmp_path, "0.2.962")
+        (checkout / ".claude-plugin").mkdir()
+        (checkout / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+            {"name": "canopy", "plugins": [{"name": "canopy-web", "source": "./plugins/canopy-web"},
+                                           {"name": "canopy", "source": source}]}))
+        live = checkout / "plugins" / "canopy" / "hooks"
+        live.mkdir(parents=True)
+        (live / "hooks.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": hooks}]}}))
+        return checkout
+
+    def test_an_in_place_plugin_is_checked_in_the_checkout_not_the_cache(self, tmp_path):
+        checkout = self._in_place(tmp_path, [SH_HOOK])
+        assert doctor._in_place_plugin_dir(tmp_path) == checkout / "plugins" / "canopy"
+        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
+        assert r.ok is False
+        assert "loads in place" in r.detail and "GitHub marketplace" in r.detail
+        assert "--exec-form" not in r.detail and "--sync-cache" not in r.detail
+
+    def test_an_in_place_plugin_on_working_sh_passes(self, tmp_path):
+        self._in_place(tmp_path, [SH_HOOK])
+        assert doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: True).ok
+
+    def test_a_copied_plugin_in_a_directory_marketplace_reads_the_cache(self, tmp_path):
+        self._in_place(tmp_path, [SH_HOOK], source={"source": "github", "repo": "dimagi/canopy"})
+        assert doctor._in_place_plugin_dir(tmp_path) is None
+        assert self._check(tmp_path, [self.EXEC], sh=False).ok
+
+    def test_a_github_marketplace_is_not_in_place(self, tmp_path):
+        default = tmp_path / ".claude" / "plugins" / "marketplaces" / "canopy"
+        (default / ".claude-plugin").mkdir(parents=True)
+        (default / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+            {"plugins": [{"name": "canopy", "source": "./plugins/canopy"}]}))
+        (tmp_path / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps(
+            {"canopy": {"source": {"source": "github", "repo": "dimagi/canopy"},
+                        "installLocation": str(default)}}))
+        assert doctor._in_place_plugin_dir(tmp_path) is None
 
 
 class TestExternalTools:

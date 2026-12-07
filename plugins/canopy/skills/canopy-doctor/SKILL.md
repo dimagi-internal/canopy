@@ -24,8 +24,12 @@ uv run --project "$CANOPY_ROOT" canopy doctor
 This runs read-only checks for hook registration (the plugin registers the
 repo-map SessionStart hook; a leftover `~/.claude/settings.json` entry for the
 retired PostToolUse capture hook warns — `/canopy:setup` removes it), repo map,
-workbench token (presence, non-empty, mode 600), and the installed plugin
-version. It exits 0 when everything passes and non-zero if any check fails,
+workbench token (presence, non-empty, mode 600), the installed plugin
+version, the CLI's install source and version against the canopy marketplace
+(read from `known_marketplaces.json`, so a directory marketplace counts), and,
+on Windows, whether hooks can launch at all (no working `sh`, or an exec-form
+interpreter that has since vanished; the check prints the PowerShell command that fixes
+both, `py -3 '<installPath>\hooks\fleet_session_start_update.py' --exec-form`). It exits 0 when everything passes and non-zero if any check fails,
 so it is safe to gate on in scripts/CI.
 
 For machine-readable output (one object with `ok` and a `checks[]` array of

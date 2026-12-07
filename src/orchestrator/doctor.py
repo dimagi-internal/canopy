@@ -7,16 +7,19 @@ them all and reports an overall pass/fail.
 
 Ported from the documented checks in
 ``plugins/canopy/skills/canopy-doctor/SKILL.md``: hook registration, repo
-map, workbench token (presence + permissions), and plugin version.
-Network-dependent checks (live workbench API connectivity, auth-preflight)
-are intentionally left to the skill launcher so ``canopy doctor`` stays fast,
-offline, and CI-gateable. The one external-tool check reads Homebrew's cached
-data under a timeout and can only ever warn, so that contract holds.
+map, workbench token (presence + permissions), plugin version, the CLI's
+install source and version against the canopy marketplace, and on Windows
+whether hooks can launch. Network-dependent checks (live workbench API
+connectivity, auth-preflight) are intentionally left to the skill launcher so
+``canopy doctor`` stays fast, offline, and CI-gateable. The subprocesses it
+does run (Homebrew's cached data; on Windows `sh -c "exit 0"` and the hook
+interpreter's `-c "import sys"`) are local and under a timeout.
 """
 from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from dataclasses import asdict, dataclass
@@ -72,7 +75,7 @@ def _installed_plugin_dir(home: Path) -> Path | None:
     except (json.JSONDecodeError, OSError):
         return None
     for key, val in data.get("plugins", {}).items():
-        if "canopy" in key:
+        if key.split("@")[0] == "canopy":   # not canopy-web@canopy
             entries = val if isinstance(val, list) else [val]
             if entries and isinstance(entries[0], dict):
                 path = entries[0].get("installPath")
@@ -296,13 +299,74 @@ def _canopy_dist_infos(home: Path) -> list[Path]:
     return sorted({p.resolve(): p for p in found}.values())
 
 
+MARKETPLACE = "canopy"
+
+
+def _default_marketplace_clone(home: Path) -> Path:
+    return _claude_dir(home) / "plugins" / "marketplaces" / MARKETPLACE
+
+
 def _marketplace_clone(home: Path) -> Path:
-    return _claude_dir(home) / "plugins" / "marketplaces" / "canopy"
+    """Where the canopy marketplace lives, as Claude Code recorded it.
+
+    A GitHub marketplace is cloned to ``~/.claude/plugins/marketplaces/canopy``,
+    but a directory marketplace (``claude plugin marketplace add <dir>``) is
+    served from that directory, and nothing exists at the default path. Read
+    ``known_marketplaces.json`` first; fall back to the default clone path.
+    """
+    default = _default_marketplace_clone(home)
+    known = _claude_dir(home) / "plugins" / "known_marketplaces.json"
+    try:
+        data = json.loads(known.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return default
+    entry = data.get(MARKETPLACE) if isinstance(data, dict) else None
+    if isinstance(entry, dict):
+        location = entry.get("installLocation")
+        if not location and isinstance(entry.get("source"), dict):
+            location = entry["source"].get("path")
+        if isinstance(location, str) and location:
+            return Path(location).expanduser()
+    return default
+
+
+def _in_place_plugin_dir(home: Path) -> Path | None:
+    """The canopy plugin's directory when Claude Code loads it in place, else None.
+
+    A relative-path plugin in a directory marketplace is not copied to the cache: Claude Code
+    loads it from the marketplace folder, whatever ``installPath`` says, so its hooks.json is
+    the tracked file in that checkout."""
+    known = _claude_dir(home) / "plugins" / "known_marketplaces.json"
+    try:
+        entry = json.loads(known.read_text(encoding="utf-8")).get(MARKETPLACE)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not (isinstance(entry, dict) and isinstance(entry.get("source"), dict)
+            and entry["source"].get("source") == "directory"):
+        return None
+    clone = _marketplace_clone(home)
+    try:
+        manifest = json.loads((clone / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for plugin in manifest.get("plugins", []) if isinstance(manifest, dict) else []:
+        if isinstance(plugin, dict) and plugin.get("name") == "canopy":
+            source = plugin.get("source")
+            if isinstance(source, str) and source.startswith("./"):
+                return clone / source[2:]
+    return None
 
 
 CLI_REMEDY = (
     "uv tool install --reinstall --force ~/.claude/plugins/marketplaces/canopy"
 )
+
+
+def _cli_remedy(home: Path, marketplace: Path) -> str:
+    """The reinstall command, pointed at wherever the marketplace really lives."""
+    if marketplace == _default_marketplace_clone(home):
+        return CLI_REMEDY
+    return f'uv tool install --reinstall --force "{marketplace}"'
 
 
 def _receipt_source_dir(home: Path) -> tuple[Path | None, str | None]:
@@ -323,22 +387,24 @@ def _receipt_source_dir(home: Path) -> tuple[Path | None, str | None]:
 
 
 def check_cli_install_source(home: Path | None = None) -> CheckResult:
-    """The `canopy` CLI must be installed from the marketplace clone.
+    """The `canopy` CLI must be installed from the canopy marketplace.
 
     canopy is dual-surface: the plugin ships via the marketplace cache, but the
-    CLI is a separate `uv tool install`. Installing it from a dev checkout
-    couples the CLI to whatever branch happens to be checked out there — it then
-    silently serves stale or in-progress code to every agent. `skills/update`
-    documents "NEVER an editable install of ~/emdash-projects/canopy"; prose
-    alone does not hold, so this check is the enforcement.
+    CLI is a separate `uv tool install`. Installing it from anywhere else (say a
+    dev checkout) couples the CLI to whatever branch happens to be checked out
+    there, so it serves code the plugin was not built from. The marketplace is
+    the GitHub clone, or the registered directory of a directory marketplace —
+    which is a checkout by design, and then the plugin itself is served from it,
+    so the two stay in step.
     """
     home = home or Path.home()
     name = "CLI install source"
+    expected = _marketplace_clone(home)
+    remedy = _cli_remedy(home, expected)
     source, err = _receipt_source_dir(home)
     if err is not None:
-        return CheckResult(name, False, f"{err} — run: {CLI_REMEDY}")
+        return CheckResult(name, False, f"{err} — run: {remedy}")
 
-    expected = _marketplace_clone(home)
     try:
         matches = source.resolve() == expected.resolve()
     except OSError:
@@ -347,15 +413,14 @@ def check_cli_install_source(home: Path | None = None) -> CheckResult:
         return CheckResult(
             name,
             False,
-            f"canopy CLI installed from {source}, not the marketplace clone "
-            f"({expected}). A dev checkout drifts with whatever branch is "
-            f"checked out. Fix: {CLI_REMEDY}",
+            f"canopy CLI installed from {source}, not the canopy marketplace "
+            f"({expected}), so it drifts from the plugin it serves. Fix: {remedy}",
         )
     return CheckResult(name, True, f"installed from {expected}")
 
 
 def check_cli_version_sync(home: Path | None = None) -> CheckResult:
-    """The installed CLI version must match the marketplace clone's VERSION.
+    """The installed CLI version must match the canopy marketplace's VERSION.
 
     Catches the other half of the same failure: installed from the right place,
     but never re-installed after the clone was pulled, so `canopy <verb>` runs
@@ -363,8 +428,10 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
     """
     home = home or Path.home()
     name = "CLI version sync"
+    marketplace = _marketplace_clone(home)
+    remedy = _cli_remedy(home, marketplace)
 
-    clone_version_file = _marketplace_clone(home) / "VERSION"
+    clone_version_file = marketplace / "VERSION"
     if not clone_version_file.is_file():
         return CheckResult(name, False, f"{clone_version_file} not found — run /canopy:setup")
     try:
@@ -376,7 +443,7 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
     dist_infos = _canopy_dist_infos(home)
     if not dist_infos:
         return CheckResult(
-            name, False, f"no installed canopy dist-info under {tool_lib} — run: {CLI_REMEDY}"
+            name, False, f"no installed canopy dist-info under {tool_lib} — run: {remedy}"
         )
     # canopy-0.2.342.dist-info -> 0.2.342
     installed = dist_infos[-1].name[len("canopy-"):-len(".dist-info")]
@@ -385,10 +452,156 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
         return CheckResult(
             name,
             False,
-            f"CLI is {installed} but the marketplace clone is {clone_version} — "
-            f"the plugin calls a CLI older than itself. Fix: {CLI_REMEDY}",
+            f"CLI is {installed} but the marketplace ({marketplace}) is {clone_version} — "
+            f"the plugin calls a CLI older than itself. Fix: {remedy}",
         )
-    return CheckResult(name, True, f"CLI {installed} matches marketplace clone")
+    return CheckResult(name, True, f"CLI {installed} matches the marketplace ({marketplace})")
+
+
+def _sh_works() -> bool:
+    """Whether `sh` starts here. Mirror of fleet_session_start_update.py's; keep them in step.
+
+    Searches absolute PATH entries only: on Windows a bare which() also finds an sh.exe planted
+    in the current directory. `sh` must start a child process, as python.sh does: an MSYS sh
+    can start yet fail every fork (0xC0000142). A timeout is retried once before it counts."""
+    path = os.pathsep.join(d for d in os.environ.get("PATH", "").split(os.pathsep) if os.path.isabs(d))
+    sh = shutil.which("sh", path=path)
+    if not sh:
+        return False
+    probe = [sh, "-c", '"$1" -c "" && echo canopy-sh-ok', "sh", sys.executable]
+    for _ in range(2):
+        try:
+            proc = subprocess.run(probe, capture_output=True, text=True, timeout=10)
+            return proc.returncode == 0 and "canopy-sh-ok" in proc.stdout
+        except subprocess.TimeoutExpired:
+            continue
+        except (OSError, subprocess.SubprocessError):
+            return False
+    return False
+
+
+def _runs(argv: list[str]) -> bool:
+    try:
+        return subprocess.run(argv, capture_output=True, timeout=20).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _hook_entries(data: dict) -> list[dict]:
+    out = []
+    for groups in (data.get("hooks") or {}).values() if isinstance(data.get("hooks"), dict) else []:
+        for group in groups if isinstance(groups, list) else []:
+            hooks = group.get("hooks") if isinstance(group, dict) else None
+            out += [h for h in (hooks if isinstance(hooks, list) else []) if isinstance(h, dict)]
+    return out
+
+
+def _ps_quote(path: Path) -> str:
+    """A PowerShell single-quoted literal: nothing in it ($, `) expands when pasted."""
+    return "'" + str(path).replace("'", "''") + "'"
+
+
+#: Present in an installed fleet_session_start_update.py that has `--exec-form`
+#: (pinned by tests/hooks/test_windows_exec_form.py).
+EXEC_FORM_MARKER = "def _exec_form_from_argv("
+
+
+def _exec_form_fix(home: Path, plugin: Path) -> str:
+    """The sh-free fix, run from PowerShell: rewrite the installed version's hooks to exec form.
+
+    An installed version older than ``--exec-form`` cannot do that itself; then the fix is the
+    marketplace's own ``--sync-cache``, which installs the marketplace version and rewrites it."""
+    script = plugin / "hooks" / "fleet_session_start_update.py"
+    try:
+        current = EXEC_FORM_MARKER in script.read_text(encoding="utf-8")
+    except OSError:
+        current = False
+    if current:
+        return f"fix from PowerShell: py -3 {_ps_quote(script)} --exec-form"
+    clone = _marketplace_clone(home)
+    try:
+        version = (clone / "VERSION").read_text(encoding="utf-8").strip() or "<version>"
+    except OSError:
+        version = "<version>"
+    newer = clone / "plugins" / "canopy" / "hooks" / "fleet_session_start_update.py"
+    return ("the installed version predates --exec-form, so pull the canopy marketplace, then fix "
+            f"from PowerShell: py -3 {_ps_quote(newer)} --sync-cache --clone {_ps_quote(clone)} "
+            f"--version {version}")
+
+
+def _parse_exec_line(line: str) -> tuple[list[str], list[str]] | None:
+    """(interpreter argv, the .py paths) from an exec-form line, or None if it is not one.
+
+    Reads back what fleet_session_start_update.py's exec_line writes:
+    ``if exist <launcher> <interpreter> [-3] <launcher> [--guard] <script> [args]``."""
+    tokens = line.split(" ")
+    if tokens[:2] != ["if", "exist"] or len(tokens) < 5:
+        return None
+    launcher, rest = tokens[2], tokens[3:]
+    if launcher not in rest:
+        return None
+    interp = rest[: rest.index(launcher)]
+    if not interp:
+        return None
+    return interp, [t for t in tokens[3:] if t.lower().endswith(".py")]
+
+
+def check_hook_launch(home: Path | None = None, platform: str | None = None,
+                      sh_works=None, runs=None) -> CheckResult:
+    """On Windows, every installed canopy hook must have a way to start.
+
+    hooks.json launches hooks through ``sh``; a box without a working ``sh`` runs
+    none of them, silently. There the fleet updater installs hooks.json in
+    ``cmd.exe`` exec form (see fleet_session_start_update.py) with an interpreter
+    chosen once. This fails when hooks are on an ``sh`` that does not run (all or
+    some of them); when the exec-form interpreter does not run, or the launcher
+    is gone (cmd then exits non-blocking: every rail off); or when a script a hook
+    names is gone (a missing guard blocks every tool call).
+    """
+    home = home or Path.home()
+    name = "Hook launch"
+    if (platform or sys.platform) != "win32":
+        return CheckResult(name, True, "not Windows — hooks launch through sh")
+    sh_works, runs = sh_works or _sh_works, runs or _runs
+    in_place = _in_place_plugin_dir(home)
+    plugin = in_place or _installed_plugin_dir(home)
+    try:
+        data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8")) if plugin else None
+    except (OSError, ValueError):
+        data = None
+    if not isinstance(data, dict):
+        return CheckResult(name, False, f"canopy hooks.json not found or unreadable under {plugin} — run /canopy:update")
+    # The updater rewrites the cached copy, which an in-place plugin never reads, and leaves the
+    # checkout's tracked hooks.json alone: there the fix is an install Claude Code copies.
+    fix = (f"canopy loads in place from {in_place} (a directory marketplace), so Claude Code reads "
+           "that checkout's tracked hooks.json, which the updater does not rewrite: install canopy "
+           "from its GitHub marketplace, which Claude Code copies to the plugin cache"
+           ) if in_place else _exec_form_fix(home, plugin)
+    hooks = _hook_entries(data)
+    exec_form = [h for h in hooks if isinstance(h.get("args"), list) and h["args"][:2] == ["/d", "/c"]]
+    on_sh = len(hooks) - len(exec_form)
+    if on_sh and not sh_works():
+        some = "no canopy hook runs (every rail is off)" if not exec_form else f"{on_sh} hooks do not run"
+        return CheckResult(name, False, f"hooks launch through sh, which does not run here, so {some} — {fix}")
+    if not exec_form:
+        return CheckResult(name, True, "hooks launch through sh, which runs here")
+    interpreters, missing = set(), set()
+    for h in exec_form:
+        parsed = _parse_exec_line(str(h["args"][-1]))
+        if parsed is None:
+            return CheckResult(name, False, f"a hook's exec-form line is not one canopy writes: {h['args'][-1]} — {fix}")
+        interp, scripts = parsed
+        interpreters.add(tuple(interp))
+        if not Path(str(h.get("command", ""))).is_file():
+            missing.add(str(h.get("command")))
+        missing.update(s for s in scripts if not Path(s).is_file())
+    found = ", ".join(sorted(" ".join(i) for i in interpreters))
+    dead = sorted(" ".join(i) for i in interpreters if not i or not runs([*i, "-c", "import sys"]))
+    if dead:
+        return CheckResult(name, False, f"hooks run {', '.join(dead)}, which does not run, so no canopy hook runs — {fix}")
+    if missing:
+        return CheckResult(name, False, f"hooks name {', '.join(sorted(missing))}, which is gone, so those hooks do not run (or, for a guard, block every tool call) — {fix}")
+    return CheckResult(name, True, f"{len(exec_form)} hooks in exec form via {found}")
 
 
 # Third-party CLIs canopy shells out to, by Homebrew formula name. Drift here
@@ -471,6 +684,7 @@ _CHECKS = (
     check_plugin_version,
     check_cli_install_source,
     check_cli_version_sync,
+    check_hook_launch,
     check_external_tools,
 )
 
@@ -493,6 +707,7 @@ def run_doctor(
         check_plugin_version(home=home),
         check_cli_install_source(home=home),
         check_cli_version_sync(home=home),
+        check_hook_launch(home=home),
         check_external_tools(),
     ]
     overall_ok = all(r.ok for r in results)

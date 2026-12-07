@@ -31,6 +31,7 @@ def plugins(tmp_path, monkeypatch):
     d.mkdir()
     monkeypatch.setattr(flu, "PLUGINS_DIR", d)
     monkeypatch.setattr(flu, "install_node_deps", lambda name, cache: None)
+    monkeypatch.setattr(flu, "EXEC_FORM_MARKER", tmp_path / "canopy" / "hooks-exec-form")
     return d
 
 
@@ -91,6 +92,18 @@ def test_unparseable_hooks_json_never_goes_live(plugins, tmp_path):
     src = _plugin_src(tmp_path / "src", {"hooks/hooks.json": "{broken", "skills/s.md": "new"})
     err = flu.build_and_swap("eva", src, str(tmp_path), cache)
     assert err.startswith("preflight") and "hooks.json" in err
+    assert (cache / "skills" / "s.md").read_text() == "old"
+    assert not [p for p in (plugins / flu.STAGING_DIR).iterdir() if p.name.startswith("build-")]
+
+
+def test_a_version_whose_hooks_cannot_start_is_not_swapped_in(plugins, tmp_path, monkeypatch):
+    """Where sh does not run, hooks left on sh include this updater: keep the running version."""
+    cache = plugins / "cache" / "canopy" / "canopy" / "0.1.0"
+    _plugin_src(cache, {"skills/s.md": "old"})
+    src = _plugin_src(tmp_path / "src", {"skills/s.md": "new"})
+    monkeypatch.setattr(flu, "windows_exec_form", lambda n, s, l: (False, "exec-form: left on sh — x"))
+    err = flu.build_and_swap("canopy", src, str(tmp_path), cache)
+    assert err.startswith("preflight") and "left on sh" in err and "installed version kept" in err
     assert (cache / "skills" / "s.md").read_text() == "old"
     assert not [p for p in (plugins / flu.STAGING_DIR).iterdir() if p.name.startswith("build-")]
 
