@@ -806,7 +806,7 @@ def _cmd_safe(token: str) -> bool:
 def _short_path(path: str) -> str:
     """`path` with every component that is not cmd-safe replaced by its 8.3 short name.
 
-    Only the unsafe components are shortened: a version dir like `0.2.953` keeps its long name,
+    Only the unsafe components are shortened: a version dir (digits and dots) keeps its long name,
     because its short name can change when a staged dir is renamed into its place. A trailing
     part that does not exist yet must itself be safe. "" when it cannot be made safe."""
     if _cmd_safe(path):

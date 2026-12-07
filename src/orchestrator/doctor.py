@@ -527,7 +527,7 @@ def check_hook_launch(home: Path | None = None, platform: str | None = None,
     none of them, silently. There the fleet updater installs hooks.json in
     ``cmd.exe`` exec form (see fleet_session_start_update.py) with an interpreter
     chosen once. This fails when hooks are on an ``sh`` that does not run (all or
-    some of them); when the exec-form interpreter no longer runs, or the launcher
+    some of them); when the exec-form interpreter does not run, or the launcher
     is gone (cmd then exits non-blocking: every rail off); or when a script a hook
     names is gone (a missing guard blocks every tool call).
     """
