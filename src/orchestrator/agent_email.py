@@ -2823,6 +2823,12 @@ def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: s
         payload: dict = {"text": plain, "html": html_body}
         if to:
             payload["to"] = _split_addrs(to)
+        if not to:
+            # canopy-web picks the To of a reply with none (the sender, or a same-domain
+            # Reply-To) but never adds a Cc, so a reply-all would reach only the sender.
+            # Cc the rest of the thread here, as the Gmail path's derive_reply_all does.
+            derived = ses_reply_all_cc(identity, route, thread_id)
+            cc = ", ".join(x for x in (derived, cc) if x) or None
         if cc:
             payload["cc"] = _split_addrs(cc)
     else:
@@ -2859,6 +2865,25 @@ def ses_set_state(route: dict, thread_ids: list[str], state: dict) -> list[dict]
         except Exception as e:  # noqa: BLE001
             out.append({"thread_id": tid, "ok": False, "error": str(e)[:400]})
     return out
+
+
+def ses_reply_all_cc(identity: EmailIdentity, route: dict, thread_id: str) -> str:
+    """The Cc of a reply-all on a hosted thread: every participant of the WHOLE thread
+    (each message's From/To/Cc) except the agent's own addresses and the person replied
+    to (the latest non-self sender, whom canopy-web puts on To). Same rule as the Gmail
+    path (`_reply_all_of`), from the hosted thread's messages."""
+    thread = ses_read_thread(route, thread_id)
+    msgs = []
+    for m in thread.get("messages") or []:
+        heads = [{"name": "from", "value": m.get("from_addr") or ""},
+                 {"name": "to", "value": ", ".join(m.get("to") or [])},
+                 {"name": "cc", "value": ", ".join(m.get("cc") or [])}]
+        msgs.append({"id": str(m.get("id", "")), "payload": {"headers": heads}})
+    selves = set(_own(identity))
+    for a in (thread.get("address"), route.get("address")):
+        if a:
+            selves.add(a.strip().lower())
+    return _reply_all_of(msgs, selves)["cc"]
 
 
 def ses_read_thread(route: dict, thread_id: str) -> dict:
