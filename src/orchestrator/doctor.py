@@ -55,11 +55,12 @@ def _claude_dir(home: Path) -> Path:
 def _registers(data: dict, event: str, script: str) -> bool:
     """True if a hooks mapping registers ``script`` on ``event``.
 
-    ``settings.json`` and a plugin's ``hooks.json`` share this shape.
+    ``settings.json`` and a plugin's ``hooks.json`` share this shape. An exec-form hook
+    names its script in ``args``, not ``command``, so both are searched.
     """
     entries = data.get("hooks", {}).get(event, [])
     return any(
-        script in h.get("command", "")
+        script in " ".join([str(h.get("command", ""))] + [str(a) for a in h.get("args") or []])
         for entry in entries
         if isinstance(entry, dict)
         for h in entry.get("hooks", [])

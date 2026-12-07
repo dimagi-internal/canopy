@@ -92,6 +92,19 @@ class TestCheckHookRegistered:
         assert r.ok is True and r.warn is False
         assert "plugin" in r.detail.lower()
 
+    def test_exec_form_registration_passes(self, tmp_path):
+        """On Windows without sh, the script path sits in `args`; it still counts."""
+        install = _make_plugin_hook_registration(tmp_path, register=False)
+        hooks = install / "hooks"
+        line = (f"if exist {hooks}\\hook_launch.py py.exe -3 {hooks}\\hook_launch.py "
+                f"{hooks}\\repo_map_capture.py")
+        (hooks / "hooks.json").write_text(json.dumps({"hooks": {"SessionStart": [
+            {"matcher": "startup|resume|clear", "hooks": [
+                {"type": "command", "command": "C:\\Windows\\System32\\cmd.exe",
+                 "args": ["/d", "/c", line], "timeout": 5}]}]}}))
+        r = doctor.check_hook_registered(home=tmp_path)
+        assert r.ok is True, r.detail
+
     def test_plugin_installed_but_hook_absent_fails(self, tmp_path):
         _make_plugin_hook_registration(tmp_path, register=False)
         r = doctor.check_hook_registered(home=tmp_path)
