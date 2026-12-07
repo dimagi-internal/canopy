@@ -1050,6 +1050,20 @@ def delegated_google_token(slug: str, account: str, *, now: Optional[float] = No
         staged = json.loads(out.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         staged = None
+    given = [a.strip().lower() for a in os.environ.get("CANOPY_DELEGATED_GOOGLE", "").split(",")
+             if a.strip()]
+    if (not isinstance(staged, dict) or not staged.get("access_token")) \
+            and account.strip().lower() not in given:
+        # An account nobody delegated is the person's choice, not a broken login: the agent
+        # tells the person how to connect it (or works from what is shared with its own
+        # account), so this wording stays clear of credential_guard's CREDENTIAL_FAILURE,
+        # which ends the turn. A delegated account the runner failed to stage (below) does.
+        raise CredError(
+            f"the Google account {account.strip().lower()} is not delegated to '{slug}' for this "
+            f"turn (delegated: {', '.join(given) or 'none'}). Tell its person they can connect it "
+            f"at /w/<workspace>/agents/{slug}/connect/google, or ask them to share the file with "
+            f"'{slug}' itself.",
+            EXIT_REFUSED)
     if not isinstance(staged, dict) or not staged.get("access_token"):
         raise CredError(
             f"no access token for the Google account {account.strip().lower()} delegated to '{slug}' is "
