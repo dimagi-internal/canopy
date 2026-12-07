@@ -770,3 +770,38 @@ def test_connection_token_workspace_is_refused_for_agent_scoped_modes(sf, tmp_pa
 def test_connection_token_refuses_a_workspace_that_is_not_a_slug(sf, bad):
     res = _ct("salesforce", "--workspace", bad)
     assert res.exit_code == cred_cli.EXIT_USAGE and sf["calls"] == []
+
+
+def _delegated_cache(monkeypatch, tmp_path):
+    monkeypatch.setattr(cred_cli, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cred_cli, "_turn_id", lambda: ("", ""))
+    for var in ("CANOPY_TURN_ID", "CANOPY_AGENT_SLUG", "CANOPY_AGENT", "CANOPY_DELEGATED_GOOGLE"):
+        monkeypatch.delenv(var, raising=False)
+
+
+def test_delegated_google_token_says_an_undelegated_account_is_not_delegated(monkeypatch, tmp_path):
+    """Nobody delegated it: the person can connect it, so the refusal names that and does not
+    read as the agent's broken login (credential_guard would end the turn on one)."""
+    _delegated_cache(monkeypatch, tmp_path)
+    with pytest.raises(cred_cli.CredError) as e:
+        cred_cli.delegated_google_token("lex", "Person@Dimagi.com")
+    msg = str(e.value)
+    assert "is not delegated to 'lex'" in msg and "delegated: none" in msg
+    assert "/agents/lex/connect/google" in msg
+    assert "no access token" not in msg
+
+
+def test_delegated_google_token_says_a_delegated_but_unstaged_account_is_not_staged(monkeypatch, tmp_path):
+    _delegated_cache(monkeypatch, tmp_path)
+    monkeypatch.setenv("CANOPY_DELEGATED_GOOGLE", "person@dimagi.com")
+    with pytest.raises(cred_cli.CredError) as e:
+        cred_cli.delegated_google_token("lex", "person@dimagi.com")
+    assert "no access token" in str(e.value)
+
+
+def test_delegated_google_token_returns_a_staged_token(monkeypatch, tmp_path):
+    _delegated_cache(monkeypatch, tmp_path)
+    out = cred_cli.delegated_google_token_path("lex", "person@dimagi.com")
+    out.parent.mkdir(parents=True)
+    out.write_text(json.dumps({"access_token": "x", "expires_at": 10_000.0}))
+    assert cred_cli.delegated_google_token("lex", "person@dimagi.com", now=1000.0) == out

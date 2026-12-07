@@ -393,3 +393,30 @@ def test_a_toolchain_bin_is_not_an_agent_login(command):
 ])
 def test_an_agents_own_logins_are_still_credentialed(command):
     assert g.runs_credentialed(command)
+
+
+def _delegated_google_refusal(env, monkeypatch, tmp_path):
+    """The real refusal `canopy cred google-token --delegated` prints, as a failed Bash call."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+    from orchestrator import cred_cli
+    monkeypatch.setattr(cred_cli, "CACHE_DIR", tmp_path)
+    monkeypatch.setattr(cred_cli, "_turn_id", lambda: ("", ""))
+    for var in ("CANOPY_TURN_ID", "CANOPY_AGENT_SLUG", "CANOPY_AGENT", "CANOPY_DELEGATED_GOOGLE"):
+        monkeypatch.delenv(var, raising=False)
+    if env:
+        monkeypatch.setenv("CANOPY_DELEGATED_GOOGLE", env)
+    with pytest.raises(cred_cli.CredError) as e:
+        cred_cli.delegated_google_token("lex", "person@dimagi.com")
+    return {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "tool_input": {"command": "canopy cred google-token --delegated person@dimagi.com"},
+            "error": f"Exit code 3\nError: {e.value}"}
+
+
+def test_an_account_nobody_delegated_does_not_end_the_turn(monkeypatch, tmp_path):
+    # The person can connect it; the agent says so instead of the turn failing.
+    assert not g.credential_failure(_delegated_google_refusal("", monkeypatch, tmp_path))
+
+
+def test_a_delegated_account_the_runner_did_not_stage_ends_the_turn(monkeypatch, tmp_path):
+    assert g.credential_failure(_delegated_google_refusal("person@dimagi.com", monkeypatch, tmp_path))
