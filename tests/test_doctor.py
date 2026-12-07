@@ -555,6 +555,46 @@ class TestCheckHookLaunch:
         reg.write_text(json.dumps(data))
         assert self._check.__func__ and doctor._installed_plugin_dir(tmp_path).name == "0.2.953"
 
+    def _in_place(self, tmp_path, hooks, source="./plugins/canopy"):
+        """A directory marketplace listing canopy by `source`; the cache copy is exec form."""
+        _installed_hooks(tmp_path, [self.EXEC])
+        checkout = _make_directory_marketplace(tmp_path, "0.2.962")
+        (checkout / ".claude-plugin").mkdir()
+        (checkout / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+            {"name": "canopy", "plugins": [{"name": "canopy-web", "source": "./plugins/canopy-web"},
+                                           {"name": "canopy", "source": source}]}))
+        live = checkout / "plugins" / "canopy" / "hooks"
+        live.mkdir(parents=True)
+        (live / "hooks.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": hooks}]}}))
+        return checkout
+
+    def test_an_in_place_plugin_is_checked_in_the_checkout_not_the_cache(self, tmp_path):
+        checkout = self._in_place(tmp_path, [SH_HOOK])
+        assert doctor._in_place_plugin_dir(tmp_path) == checkout / "plugins" / "canopy"
+        r = doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: False)
+        assert r.ok is False
+        assert "loads in place" in r.detail and "GitHub marketplace" in r.detail
+        assert "--exec-form" not in r.detail and "--sync-cache" not in r.detail
+
+    def test_an_in_place_plugin_on_working_sh_passes(self, tmp_path):
+        self._in_place(tmp_path, [SH_HOOK])
+        assert doctor.check_hook_launch(home=tmp_path, platform="win32", sh_works=lambda: True).ok
+
+    def test_a_copied_plugin_in_a_directory_marketplace_reads_the_cache(self, tmp_path):
+        self._in_place(tmp_path, [SH_HOOK], source={"source": "github", "repo": "dimagi/canopy"})
+        assert doctor._in_place_plugin_dir(tmp_path) is None
+        assert self._check(tmp_path, [self.EXEC], sh=False).ok
+
+    def test_a_github_marketplace_is_not_in_place(self, tmp_path):
+        default = tmp_path / ".claude" / "plugins" / "marketplaces" / "canopy"
+        (default / ".claude-plugin").mkdir(parents=True)
+        (default / ".claude-plugin" / "marketplace.json").write_text(json.dumps(
+            {"plugins": [{"name": "canopy", "source": "./plugins/canopy"}]}))
+        (tmp_path / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps(
+            {"canopy": {"source": {"source": "github", "repo": "dimagi/canopy"},
+                        "installLocation": str(default)}}))
+        assert doctor._in_place_plugin_dir(tmp_path) is None
+
 
 class TestExternalTools:
     """Warn-only version drift check for third-party CLIs canopy shells out to."""

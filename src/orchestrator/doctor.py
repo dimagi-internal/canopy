@@ -330,6 +330,33 @@ def _marketplace_clone(home: Path) -> Path:
     return default
 
 
+def _in_place_plugin_dir(home: Path) -> Path | None:
+    """The canopy plugin's directory when Claude Code loads it in place, else None.
+
+    A relative-path plugin in a directory marketplace is not copied to the cache: Claude Code
+    loads it from the marketplace folder, whatever ``installPath`` says, so its hooks.json is
+    the tracked file in that checkout."""
+    known = _claude_dir(home) / "plugins" / "known_marketplaces.json"
+    try:
+        entry = json.loads(known.read_text(encoding="utf-8")).get(MARKETPLACE)
+    except (OSError, ValueError, AttributeError):
+        return None
+    if not (isinstance(entry, dict) and isinstance(entry.get("source"), dict)
+            and entry["source"].get("source") == "directory"):
+        return None
+    clone = _marketplace_clone(home)
+    try:
+        manifest = json.loads((clone / ".claude-plugin" / "marketplace.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    for plugin in manifest.get("plugins", []) if isinstance(manifest, dict) else []:
+        if isinstance(plugin, dict) and plugin.get("name") == "canopy":
+            source = plugin.get("source")
+            if isinstance(source, str) and source.startswith("./"):
+                return clone / source[2:]
+    return None
+
+
 CLI_REMEDY = (
     "uv tool install --reinstall --force ~/.claude/plugins/marketplaces/canopy"
 )
@@ -536,14 +563,20 @@ def check_hook_launch(home: Path | None = None, platform: str | None = None,
     if (platform or sys.platform) != "win32":
         return CheckResult(name, True, "not Windows — hooks launch through sh")
     sh_works, runs = sh_works or _sh_works, runs or _runs
-    plugin = _installed_plugin_dir(home)
+    in_place = _in_place_plugin_dir(home)
+    plugin = in_place or _installed_plugin_dir(home)
     try:
         data = json.loads((plugin / "hooks" / "hooks.json").read_text(encoding="utf-8")) if plugin else None
     except (OSError, ValueError):
         data = None
     if not isinstance(data, dict):
-        return CheckResult(name, False, "installed canopy hooks.json not found or unreadable — run /canopy:update")
-    fix = _exec_form_fix(home, plugin)
+        return CheckResult(name, False, f"canopy hooks.json not found or unreadable under {plugin} — run /canopy:update")
+    # The updater rewrites the cached copy, which an in-place plugin never reads, and leaves the
+    # checkout's tracked hooks.json alone: there the fix is an install Claude Code copies.
+    fix = (f"canopy loads in place from {in_place} (a directory marketplace), so Claude Code reads "
+           "that checkout's tracked hooks.json, which the updater does not rewrite: install canopy "
+           "from its GitHub marketplace, which Claude Code copies to the plugin cache"
+           ) if in_place else _exec_form_fix(home, plugin)
     hooks = _hook_entries(data)
     exec_form = [h for h in hooks if isinstance(h.get("args"), list) and h["args"][:2] == ["/d", "/c"]]
     on_sh = len(hooks) - len(exec_form)

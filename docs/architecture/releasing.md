@@ -155,7 +155,9 @@ each one pulls the marketplace clone, builds the new version in `~/.claude/plugi
   include the updater itself. A box whose hooks are still on sh cannot run the session-start updater, so
   from PowerShell run `py -3 '<installPath>\hooks\fleet_session_start_update.py' --exec-form` (or the
   marketplace's `--sync-cache` when the installed version predates it); `canopy doctor`'s Hook launch check
-  prints the exact command.
+  prints the exact command. All of this rewrites the cached copy only. A relative-path plugin in a directory
+  marketplace loads in place from that checkout, so its tracked `hooks.json` stays on sh: the doctor checks
+  that file and says to install canopy from its GitHub marketplace instead.
 - **High blast radius, so built to be inert:** `async` (never blocks startup), non-blocking locks,
   timeout-bounded subprocesses, all errors swallowed, one line per run to
   `~/.claude/canopy/fleet-update.log`, nothing on stdout.
