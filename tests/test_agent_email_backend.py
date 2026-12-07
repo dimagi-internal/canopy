@@ -218,8 +218,42 @@ def test_ses_reply_posts_to_rest_and_never_spawns_gog(web, no_gog, tmp_path):
     assert path == f"/api/mail/threads/marshellis/{UUID}/reply"
     assert body["text"].strip() == "Hello there"
     assert "<p>" in body["html"]
-    assert "to" not in body and "cc" not in body  # server derives reply-all
+    assert "to" not in body  # canopy-web picks To (the sender, or a safe Reply-To)
+    assert body["cc"] == ["cc@example.com"]  # the rest of the thread stays on it
     assert no_gog == []
+
+
+def test_ses_reply_all_ccs_whole_thread_minus_self_and_sender(web, no_gog, tmp_path):
+    """A reply-all on a hosted thread keeps everyone: canopy-web adds no Cc itself, so a
+    reply with none reached only the sender and dropped every cc'd person."""
+    web.thread = {**THREAD, "messages": [
+        {"id": 1, "direction": "in", "from_addr": "bob@example.com",
+         "to": [SES_ADDR, "amy@example.com"], "cc": ["Cy <cy@example.com>", "ADA@marshellis.com"]},
+        {"id": 2, "direction": "out", "from_addr": SES_ADDR,
+         "to": ["bob@example.com", "amy@example.com"], "cc": ["cy@example.com"]},
+        {"id": 3, "direction": "in", "from_addr": "amy@example.com",
+         "to": [SES_ADDR], "cc": ["dan@example.com"]},
+    ]}
+    _review()
+    r = _run("send", "--account", SES_ADDR, "--agent", "ada", "--reply-all",
+             "--thread-id", UUID, "--cc", "extra@example.com", "--subject", "Re: x",
+             "--body-file", _body(tmp_path))
+    assert r.exit_code == 0, r.output
+    (_, _, body), = [c for c in web.calls if c[0] == "POST"]
+    assert "to" not in body
+    assert body["cc"] == ["dan@example.com", "bob@example.com", "cy@example.com",
+                          "extra@example.com"]
+
+
+def test_ses_reply_with_explicit_to_keeps_only_given_cc(web, no_gog, tmp_path):
+    _review()
+    r = _run("send", "--account", SES_ADDR, "--agent", "ada", "--reply-all",
+             "--thread-id", UUID, "--to", "bob@example.com", "--subject", "Re: x",
+             "--body-file", _body(tmp_path))
+    assert r.exit_code == 0, r.output
+    (_, _, body), = [c for c in web.calls if c[0] == "POST"]
+    assert body["to"] == ["bob@example.com"]
+    assert "cc" not in body
 
 
 def test_ses_new_thread_send(web, no_gog, tmp_path):
