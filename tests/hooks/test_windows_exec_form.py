@@ -450,10 +450,9 @@ def test_launcher_missing_script(tmp_path, flags, want, says):
     assert says in proc.stderr
 
 
-def test_launcher_runs_the_hook_in_its_own_interpreter(tmp_path):
-    """No second Python per hook: on a Windows box each start costs most of a second, and a
-    second one per hook pushed the 5 s credential guard past its limit (the tool then ran
-    unchecked). The hook still sees what `python <script>` gives it."""
+def test_launcher_runs_the_hook_in_process(tmp_path):
+    """One interpreter per hook (each Python start is costly on Windows); the hook still sees
+    what `python <script>` gives it."""
     (tmp_path / "sibling.py").write_text("VALUE = 'imported'\n")
     target = tmp_path / "hook.py"
     target.write_text(
@@ -489,11 +488,50 @@ def test_launcher_exit_with_a_message(tmp_path, flags, want):
     assert "refused: reason" in proc.stderr
 
 
+@pytest.mark.parametrize("flags", [(), ("--guard",)])
+def test_launcher_bare_exit_is_allow(tmp_path, flags):
+    assert _launch(tmp_path, "import sys; sys.exit()\n", *flags).returncode == 0
+
+
+def test_launcher_blocks_a_guard_that_closed_stderr(tmp_path):
+    """The launcher reports on the process's real stderr, so its verdict survives the hook's."""
+    proc = _launch(tmp_path, "import sys; sys.stderr.close(); sys.exit(1)\n", "--guard")
+    assert proc.returncode == 2
+    assert "instead of answering allow (0) or block (2)" in proc.stderr
+
+
+@pytest.mark.parametrize("body, want", [
+    ("raise SystemExit(True)", 2), ("raise SystemExit(-1)", 2), ("raise SystemExit(256)", 2),
+    ("raise SystemExit(3.5)", 2), ("raise KeyboardInterrupt", 2), ("raise SystemExit(False)", 0),
+    # leftover shutdown work cannot change a guard's verdict
+    ("import atexit, os, sys; atexit.register(lambda: os._exit(0)); sys.exit(1)", 2),
+])
+def test_launcher_guard_contract(tmp_path, body, want):
+    assert _launch(tmp_path, body + "\n", "--guard").returncode == want
+
+
+def test_launcher_guard_answer_on_stdout_passes_through(tmp_path):
+    """gating_guard answers "ask" as JSON on stdout with exit 0: it must arrive whole."""
+    answer = '{"hookSpecificOutput": {"permissionDecision": "ask"}}'
+    proc = _launch(tmp_path, f"print({answer!r})\n", "--guard")
+    assert proc.returncode == 0 and json.loads(proc.stdout) == json.loads(answer)
+
+
+def test_launcher_os_exit_is_outside_the_fail_closed_rule(tmp_path):
+    """Known and accepted: in one process, os._exit ends the launcher with the guard's own code,
+    so a guard must not call it. Pinned so the gap stays visible."""
+    assert _launch(tmp_path, "import os; os._exit(7)\n", "--guard").returncode == 7
+
+
 def test_credential_pre_guard_has_room_on_a_slow_box():
-    """It matches every tool call and fails open on timeout: 5 s was too tight on a Windows box
-    starting several Pythons at once under endpoint scanning."""
-    pre = [h for _e, _g, h in _hooks(HOOKS) if h["command"].endswith('credential_guard.py" --pre')]
+    """It matches every tool call, and Claude Code runs the tool unchecked when it times out;
+    its own work is two small file reads, so its time is process start-up under contention."""
+    pre = [h for _e, _g, h in _hooks(HOOKS) if "credential_guard.py" in h["command"]
+           and h["command"].endswith("--pre")]
     assert len(pre) == 1 and pre[0]["timeout"] >= 15
+    new, _ = _rewrite()
+    pre_exec = [h for _e, _g, h in _hooks(new) if h["args"][2].endswith("credential_guard.py --pre")]
+    assert len(pre_exec) == 1 and pre_exec[0]["timeout"] == pre[0]["timeout"]
 
 
 # ── what a Windows spawn of cmd.exe with an argv array delivers ─────────────
