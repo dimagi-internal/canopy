@@ -958,9 +958,17 @@ def send(
     attachments: Sequence[str] = (),
     dry_run: bool = False,
     review_text: str | None = None,
+    html_override: str | None = None,
     runner=subprocess.run,
 ) -> dict:
     """Send an HTML multipart email as the agent. Returns the normalized JSON result.
+
+    html_override is a PREPARED HTML part (e.g. a sheet-faithful table an agent's own
+    builder rendered) sent instead of the HTML derived from body_text. Plain-text-to-HTML
+    can only make paragraphs and lists, so without it an agent that had built a formatted
+    deliverable could only ever send a flattened copy of it. body_text stays the text/plain
+    alternative AND the text the pre-send review receipt is keyed to, so it must carry the
+    same content as the HTML.
 
     review_text is the part of the body the AGENT wrote, which is what the pre-send review
     receipt is keyed to. It defaults to the whole body; `forward` passes only the note,
@@ -970,7 +978,7 @@ def send(
     same message_id/thread_id keys (empty) as a real send so scripted callers never branch.
     """
     plain = normalize(body_text)
-    html_body = to_html(plain)
+    html_body = html_override if html_override is not None else to_html(plain)
     attachments = [str(p) for p in attachments]
     # Fail before the review rail, not after gog: a missing file is the agent's mistake and
     # the error should name it, rather than surfacing as an opaque gog exit code.
@@ -3120,10 +3128,15 @@ def email_group():
                    "`email`, `google_account` or `addresses`). An SES address sends through "
                    "canopy-web; the Google account sends through Gmail. Replies need none: "
                    "they go from the address the thread arrived at.")
+@click.option("--html-file", type=click.Path(exists=True, dir_okay=False),
+              help="A PREPARED HTML part to send instead of the one derived from "
+                   "--body-file (which stays the text/plain alternative and the text the "
+                   "review receipt is keyed to). For a formatted deliverable an agent's "
+                   "own builder rendered, e.g. tables. Gmail mailboxes only.")
 @click.option("--dry-run", is_flag=True, help="Render plain + HTML bodies without sending.")
 def email_send(repo, agent, account, client, to, cc, subject, body_file,
                reply_to_message_id, thread_id, reply_all, narrow,
-               attach, attach_from_thread, from_address, dry_run):
+               attach, attach_from_thread, from_address, html_file, dry_run):
     """Send an HTML multipart email as the agent (the fleet's ONLY send path).
 
     Emits JSON with message_id + thread_id — record thread_id into the agent's state
@@ -3149,6 +3162,10 @@ def email_send(repo, agent, account, client, to, cc, subject, body_file,
         ident, ses = _route_for(repo, agent, account, client, thread_id=thread_id,
                                 from_address=from_address)
         if ses is not None:
+            if html_file:
+                raise click.ClickException(
+                    "--html-file is supported on Gmail mailboxes only; this one sends "
+                    "through SES.")
             if reply_to_message_id and not thread_id:
                 raise click.ClickException(
                     "SES mailboxes reply by thread: pass --reply-all --thread-id <uuid> "
@@ -3193,6 +3210,8 @@ def email_send(repo, agent, account, client, to, cc, subject, body_file,
             ident, to=to, subject=subject, body_text=Path(body_file).read_text(encoding="utf-8"),
             cc=cc, reply_to_message_id=reply_to_message_id,
             attachments=attachments, dry_run=dry_run,
+            html_override=(Path(html_file).read_text(encoding="utf-8")
+                           if html_file else None),
         )
     except AgentEmailError as e:
         raise click.ClickException(str(e) + _fallback_note(account or _acct(ident)))

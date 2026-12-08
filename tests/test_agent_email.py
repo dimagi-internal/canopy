@@ -369,6 +369,25 @@ def test_send_dry_run_never_invokes_gog():
     assert result["cc"] == ""
 
 
+def test_send_html_override_replaces_derived_html_but_keeps_plain():
+    table = "<html><body><table><tr><th>Goal</th></tr></table></body></html>"
+    result = send(IDENT, to="a@x.com", subject="s", body_text="Goal list\n",
+                  dry_run=True, html_override=table)
+    assert result["html"] == table
+    assert result["plain"] == "Goal list\n"
+
+
+def test_send_html_override_reaches_gog(monkeypatch):
+    monkeypatch.setattr(_rr, "require", lambda *a, **k: None)
+    seen = {}
+    def runner(cmd, **k):
+        seen["cmd"] = cmd
+        return SimpleNamespace(returncode=0, stdout='{"id": "m", "threadId": "t"}', stderr="")
+    send(IDENT, to="a@x.com", subject="s", body_text="x\n",
+         html_override="<table></table>", runner=runner)
+    assert seen["cmd"][seen["cmd"].index("--body-html") + 1] == "<table></table>"
+
+
 def test_send_dry_run_shows_cc():
     result = send(IDENT, to="a@x.com", cc="boss@x.com", subject="s",
                   body_text="hi\n", dry_run=True)
