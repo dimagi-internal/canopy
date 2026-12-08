@@ -1,0 +1,103 @@
+"""The fleet rail on free-form code against the labs production database (gating-baseline `always`).
+
+WHY: a snippet run on labs prod runs with the app's write-capable DB login and every app
+secret. Every agent reaches labs through its MCP tools (ops_* and indicators_* for reads,
+step-up for writes as a person); the only commands an agent may run on labs prod are the
+NAMED data loads through connect-labs' run-labs-command workflow.
+
+The NEGATIVE half matters as much: a named data load, reading the workflow's source, a
+local `manage.py shell`, ECS exec on a non-labs cluster and a human's own session stay free.
+
+Run: uv run pytest tests/test_gating_baseline_labs_prod_code.py
+"""
+import importlib.machinery
+import importlib.util
+import json
+from pathlib import Path
+
+import pytest
+
+PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
+
+# Built at runtime so the literals never sit on a Bash command line the guard scans.
+WF = "run-labs-" + "command"
+DISPATCH = f"gh workflow run {WF}.yml -R dimagi-internal/connect-labs --ref main"
+TOOL = "tools/run_labs_" + "command.py"
+RDS = "labs-jj-db.abc123.us-east-1.rds." + "amazonaws.com"
+
+
+def _guard():
+    loader = importlib.machinery.SourceFileLoader(
+        "gating_guard_labs_prod", str(PLUGIN / "agent-core" / "gating_guard.py"))
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    guard = importlib.util.module_from_spec(spec)
+    loader.exec_module(guard)
+    return guard
+
+
+@pytest.fixture
+def call(monkeypatch, tmp_path):
+    monkeypatch.setenv("CANOPY_PLUGIN_DIR", str(PLUGIN))
+    guard = _guard()
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "gating.json").write_text(
+        json.dumps({"slug": "eva", "channels": [], "deny": [], "approve": []}))
+    return lambda cmd: guard.run(
+        str(tmp_path), {"tool_name": "Bash", "tool_input": {"command": cmd}})
+
+
+@pytest.mark.parametrize("cmd", [
+    DISPATCH + " -f command='shell -c \"from users.models import User; print(User.objects.count())\"'",
+    DISPATCH + ' -f command="run_sealed shell -c print(1)" -f recipient=abc',
+    DISPATCH + " -f command=dumpdata",
+    DISPATCH + " -f command=load_boundariesX",
+    f"gh workflow run {WF} --repo dimagi-internal/connect-labs -F command=clear_sql_cache",
+    f"gh api -X POST repos/dimagi-internal/connect-labs/actions/workflows/{WF}.yml/dispatches "
+    "-f ref=main -f inputs[command]=load_boundaries",
+    f'.venv/bin/python {TOOL} "shell -c print(1)"',
+    f"python {TOOL} dumpdata auth",
+    "bin/hal-labs-prod-" + "read snippet.py",
+    "aws ecs execute-command --cluster labs-jj-cluster --task abc --container web "
+    "--interactive --command 'python manage.py shell'",
+    "AWS_PROFILE=labs aws ecs run-task --cluster labs-jj-cluster --task-definition web "
+    "--overrides '{\"containerOverrides\":[{\"name\":\"web\",\"command\":[\"python\",\"manage.py\",\"dumpdata\"]}]}'",
+    f"psql postgresql://app@{RDS}:5432/labs -c 'select 1'",
+    f"DATABASE_URL=postgres://app@{RDS}/labs python manage.py dbshell",
+])
+def test_free_form_code_on_labs_prod_is_blocked_and_names_the_path(call, cmd):
+    code, _, err = call(cmd)
+    assert code == 2, cmd
+    assert "ops_*" in err and "indicators_*" in err and "canopy act-as" in err
+    assert "load_geopode_from_drive" in err
+
+
+@pytest.mark.parametrize("cmd", [
+    DISPATCH + ' -f command="load_geopode_from_drive --iso NGA"',
+    DISPATCH + " -f command=load_boundaries -f recipient=abc",
+    DISPATCH + " --field command='load_hdx_cod --country KEN'",
+    f'.venv/bin/python {TOOL} "load_indicators --source who"',
+    f"python {TOOL} load_ward_populations",
+    f"gh workflow view {WF}.yml --repo dimagi-internal/connect-labs",
+    f"gh run list --workflow {WF}.yml --repo dimagi-internal/connect-labs",
+    f"grep -n command .github/workflows/{WF}.yml",
+    "python manage.py shell -c 'print(1)'",
+    "uv run python manage.py dbshell",
+    "aws ecs execute-command --cluster dev-cluster --task abc --command bash",
+    "aws ecs describe-services --cluster labs-jj-cluster --services labs-jj-web",
+    "aws logs tail /ecs/labs-jj-web --profile labs-observe --since 10m",
+])
+def test_everything_else_passes(call, cmd):
+    code, _, err = call(cmd)
+    assert code == 0, (cmd, err)
+
+
+def test_a_humans_own_session_is_not_bound(monkeypatch, tmp_path):
+    monkeypatch.setenv("CANOPY_PLUGIN_DIR", str(PLUGIN))
+    for var in ("CANOPY_AGENT_SLUG", "CANOPY_AGENT"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
+    guard = _guard()
+    payload = {"tool_name": "Bash", "cwd": str(tmp_path),
+               "tool_input": {"command": DISPATCH + " -f command=dumpdata"}}
+    code, _, _ = guard.run_session(payload, env={})
+    assert code == 0
