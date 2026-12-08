@@ -450,6 +450,52 @@ def test_launcher_missing_script(tmp_path, flags, want, says):
     assert says in proc.stderr
 
 
+def test_launcher_runs_the_hook_in_its_own_interpreter(tmp_path):
+    """No second Python per hook: on a Windows box each start costs most of a second, and a
+    second one per hook pushed the 5 s credential guard past its limit (the tool then ran
+    unchecked). The hook still sees what `python <script>` gives it."""
+    (tmp_path / "sibling.py").write_text("VALUE = 'imported'\n")
+    target = tmp_path / "hook.py"
+    target.write_text(
+        "import json, os, sys, traceback\n"
+        "import sibling\n"
+        "if __name__ == '__main__':\n"
+        "    stack = [os.path.basename(f.filename) for f in traceback.extract_stack()]\n"
+        "    print(json.dumps({'stack': stack, 'argv': sys.argv, 'file': __file__,\n"
+        "                      'path0': sys.path[0], 'sibling': sibling.VALUE}))\n")
+    proc = subprocess.run([sys.executable, str(LAUNCH), "--guard", str(target), "--x"],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    seen = json.loads(proc.stdout)
+    assert LAUNCH.name in seen["stack"]                # called from the launcher, same process
+    assert seen["argv"] == [str(target), "--x"]
+    assert Path(seen["file"]) == target
+    assert Path(seen["path0"]) == tmp_path
+    assert seen["sibling"] == "imported"
+
+
+@pytest.mark.parametrize("flags, want", [((), 1), (("--guard",), 2)])
+def test_launcher_a_crashing_hook(tmp_path, flags, want):
+    """An uncaught exception reads as the interpreter's 1, with its traceback; a guard's becomes 2."""
+    proc = _launch(tmp_path, "raise RuntimeError('boom')\n", *flags)
+    assert proc.returncode == want
+    assert "RuntimeError: boom" in proc.stderr
+
+
+@pytest.mark.parametrize("flags, want", [((), 1), (("--guard",), 2)])
+def test_launcher_exit_with_a_message(tmp_path, flags, want):
+    proc = _launch(tmp_path, "import sys; sys.exit('refused: reason')\n", *flags)
+    assert proc.returncode == want
+    assert "refused: reason" in proc.stderr
+
+
+def test_credential_pre_guard_has_room_on_a_slow_box():
+    """It matches every tool call and fails open on timeout: 5 s was too tight on a Windows box
+    starting several Pythons at once under endpoint scanning."""
+    pre = [h for _e, _g, h in _hooks(HOOKS) if h["command"].endswith('credential_guard.py" --pre')]
+    assert len(pre) == 1 and pre[0]["timeout"] >= 15
+
+
 # ── what a Windows spawn of cmd.exe with an argv array delivers ─────────────
 #
 # subprocess builds the Windows command line from a list with list2cmdline, the same MSVCRT
