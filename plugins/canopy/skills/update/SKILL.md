@@ -21,9 +21,8 @@ bash "$(sed -n '/"canopy@canopy"/,/\]/{ s/.*"installPath": *"\([^"]*\)".*/\1/p; 
 ```
 
 The comparison is on the **commit SHA**, not the version number — two commits on
-`main` can carry the same version (parallel PRs both bump to N, and GitHub does
-not re-run the loser's version check when the base moves). A SHA can't collide
-that way.
+`main` carry the same version (the merge, and main until the bump that follows it
+lands). A SHA can't collide that way.
 
 **Read the single output line:**
 - `UP_TO_DATE <version>` → Tell the user "Already up to date at **vX.Y.Z**." and **STOP. Do nothing else.**
@@ -91,9 +90,9 @@ checked out).
 
 **`--reinstall` is required, not optional.** `uv tool install --force` alone keys on the package
 version and serves a **cached build** when that version is unchanged — silently shipping stale CLI
-code. `canopy version
-bump` keeps `pyproject.toml` in lockstep with VERSION, but this step is SHA-driven: a commit
-that reached main without a bump reuses the version, and only `--reinstall` rebuilds it from the
+code. The version
+bump keeps `pyproject.toml` in lockstep with VERSION, but this step is SHA-driven: a merge
+commit carries the previous version until the bump after it lands, and only `--reinstall` rebuilds it from the
 freshly-pulled source.
 
 **Keep what was installed beside canopy.** `uv tool install --reinstall --force <clone>` installs

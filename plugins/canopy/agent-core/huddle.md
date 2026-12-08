@@ -3,7 +3,7 @@
 **Fleet-canonical process.** A team binds this with a thin skill (Ada: `skills/huddle`) that names
 the leader, team, members, principal, sharing rule and the leader's ONE sanctioned send path —
 apply this doc bound to that. To change THIS process for every team, PR canopy
-(`plugins/canopy/agent-core/huddle.md` + `canopy version bump`).
+(`plugins/canopy/agent-core/huddle.md`).
 
 Any agent can lead a huddle when told to (`/canopy:huddle`), under its own identity and ACLs.
 

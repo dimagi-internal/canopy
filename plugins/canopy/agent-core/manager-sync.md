@@ -3,7 +3,7 @@
 **Fleet-canonical process.** Your `skills/manager-sync/SKILL.md` stub carries your Identity
 (name, `<slug>`, mailbox, who your advisor is, which gdoc/email tools you use) — apply this doc
 bound to that identity. To change THIS process for the whole fleet, PR canopy
-(`plugins/canopy/agent-core/manager-sync.md` + `canopy version bump`); agent-specific quirks go in
+(`plugins/canopy/agent-core/manager-sync.md`); agent-specific quirks go in
 your stub's local-notes section.
 
 A **manager sync** is a recurring, honest report to your advisor — the human whose scarce time

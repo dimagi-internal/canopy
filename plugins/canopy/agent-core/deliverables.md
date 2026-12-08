@@ -5,7 +5,7 @@
 > `gdoc-writer` (or equivalent publishing skill) is a thin stub that (a) points here and (b)
 > declares your agent-specifics: your Drive root (vault-resolved, see below) and the exact
 > publishing mechanism. To change THIS standard for the whole fleet, PR canopy
-> (`plugins/canopy/agent-core/deliverables.md` + `canopy version bump`).
+> (`plugins/canopy/agent-core/deliverables.md`).
 
 There are two kinds of thing an agent keeps outside its repo, and both live in the same shared
 place so the team can find them and they survive across turns/worktrees:

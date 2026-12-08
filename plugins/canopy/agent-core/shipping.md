@@ -390,13 +390,14 @@ Recover **without losing the race** — disable auto-merge FIRST, or it races yo
 ```bash
 gh pr merge <n> --disable-auto
 git rebase origin/main
-bash scripts/version-bump.sh --rebase-first     # your repo's own bump script (the canopy repo: `canopy version bump`)
+bash scripts/version-bump.sh --rebase-first     # your repo's own bump script
 git push --force-with-lease
 gh pr merge <n> --squash --auto                 # re-arm only after the new VERSION is pushed
 ```
 
 Then **re-run the suite before trusting it**: the rebase pulled in main's new commits, so a
-pre-rebase green is void by the rule above. See `docs/architecture/releasing.md` for canopy's bump.
+pre-rebase green is void by the rule above. The canopy repo has no per-PR bump: a workflow bumps
+its version on main after each merge.
 
 ## Step 1c — never build a markdown PR/issue body inside an inline `python3 -c`
 

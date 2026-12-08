@@ -52,7 +52,7 @@ For each, decide implement / defer / skip. Bias:
 reverse: a block on a legitimate outbound ask) is calibration data for the fleet's
 decide-don't-offer Stop prompt hook. Add the agent's verbatim closing as a labelled example in
 canopy — `canopy decide-guard add-example --closing "…" --handback true|false --why "…"` (it re-renders
-the plugin's `hooks/hooks.json`) — then bump the version and ship; people who opted in re-stamp
+the plugin's `hooks/hooks.json`) — then ship it; people who opted in re-stamp
 with `canopy decide-guard stamp --user`. Don't write a per-agent rule, and never wire it into an
 agent repo — it is a per-person preference (turn bb892462).
 

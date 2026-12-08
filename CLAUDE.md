@@ -36,9 +36,8 @@ gh pr merge <n> --auto        # no strategy flag: the merge queue sets it
 ```
 
 - `main` is protected with `enforce_admins`; `pytest`, `check-version`, `structure-drift` and `hook-compat` are required checks. Never `--admin` past a red one.
-- **Anything under `plugins/canopy/` needs `uv run canopy version bump`** (and any CLI change you want deployed). Guarded on push and merge. → `docs/architecture/releasing.md`
+- **A PR does not bump the version.** `auto-version-bump.yml` bumps it on main after every merge. → `docs/architecture/releasing.md`
 - After merging: `/canopy:update`, then `/reload-plugins`, or this session keeps running the old plugin and CLI.
-- If main moved and `VERSION` conflicts: rebase, re-bump, push; the entry re-queues.
 - Keep PRs scoped and the body honest about what was and wasn't verified.
 - Direct merge to main is the fallback only, for no `gh` or a conflict that needs hand-resolving.
 
