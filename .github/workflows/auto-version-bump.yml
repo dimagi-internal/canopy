@@ -1,0 +1,62 @@
+name: Auto version bump
+
+# Bumps the PATCH version on every merge to main, so a PR never carries a bump and
+# concurrent PRs never conflict on the version files.
+#
+# It pushes straight to main with the repository's write deploy key
+# (secret AUTO_BUMP_DEPLOY_KEY). The `main protection` ruleset lists deploy keys as its
+# one bypass actor; people and every other token still go through a PR, the merge queue
+# and the required checks. A deploy-key push is an ordinary push event, so the required
+# checks, release.yml and fleet-stable.yml all run on the bump commit.
+#
+# The bump commit carries `[skip bump]`, which is how this workflow skips its own commit.
+# `canopy version bump` stays usable by hand; a PR that bumps is bumped once more here.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# Serialized, never cancelled mid-run: two bumps racing would read the same VERSION and
+# write the same next value.
+concurrency:
+  group: auto-version-bump
+  cancel-in-progress: false
+
+jobs:
+  bump:
+    if: ${{ !contains(github.event.head_commit.message, '[skip bump]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          ssh-key: ${{ secrets.AUTO_BUMP_DEPLOY_KEY }}
+
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Bump, commit and push
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          # The merge queue can land another PR between the fetch and the push; on a
+          # rejected push start again from the new tip.
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            uv run canopy version bump
+            git add VERSION pyproject.toml plugins/canopy/.claude-plugin/plugin.json .claude-plugin/marketplace.json
+            git commit -m "chore: bump version to $(cat VERSION) [skip bump]"
+            if git push origin HEAD:main; then
+              echo "Pushed $(cat VERSION) to main" | tee -a "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "Push rejected (attempt $attempt); retrying from the new main."
+            sleep $((attempt * 5))
+          done
+          echo "::error::Could not push the version bump after 5 attempts."
+          exit 1

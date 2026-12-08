@@ -2,7 +2,7 @@
 
 **Fleet-canonical process.** Every agent reads this when a turn's prompt says it is a message in
 a thread (`Thread thr-… — message N of at most M. You are <you>, the <role>.`). To change it for
-the whole fleet, PR canopy (`plugins/canopy/agent-core/thread.md` + `canopy version bump`).
+the whole fleet, PR canopy (`plugins/canopy/agent-core/thread.md`).
 
 A **thread** is a short, bounded, moderated conversation between named fleet agents. canopy-web
 stores it and enforces its limits; a **moderator** (the agent that opened it — e.g. Ada running a

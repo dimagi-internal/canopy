@@ -3,7 +3,7 @@
 > **Fleet-canonical process (canopy agent-core).** Your `skills/turn/SKILL.md` stub carries your
 > Identity block (name, `<slug>`, mailbox) and your agent-local notes — apply this doc bound to
 > that identity. To change THIS process for the whole fleet, PR canopy
-> (`plugins/canopy/agent-core/turn.md` + `canopy version bump`); agent-specific quirks go in your
+> (`plugins/canopy/agent-core/turn.md`); agent-specific quirks go in your
 > stub's local-notes section instead.
 
 **Re-read this doc at the start of every turn and follow it in order.** Running a turn from
@@ -696,7 +696,7 @@ Answer out loud and report:
    it is genuinely one-off).
 3. **Did friction this turn suggest a fix to my own skills?** (A stale checklist step, a wrong command
    in a SKILL.md, a missing rail, a gap in the stack.) Fix it where it lives, this turn.
-   **Fleet-process fixes go to canopy's `agent-core/` (PR + version bump); agent-local fixes go in
+   **Fleet-process fixes go to canopy's `agent-core/` (a PR); agent-local fixes go in
    your own repo.**
 4. **Did a human give behavioral feedback this turn — "always X", "next time Y", "you should have
    Z"?** If it changes how a task a skill governs should be done, it goes in **that skill's

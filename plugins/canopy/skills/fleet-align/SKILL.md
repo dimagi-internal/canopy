@@ -146,8 +146,8 @@ into the **laggard's own repo**, handing it the finding + its `change_brief`. In
   `packages/canopy_agent_factory/canopy_agent_factory/_factory.py` (the factory is its own
   published package). Bump that package's own `[project] version` in
   `packages/canopy_agent_factory/pyproject.toml` (it publishes to PyPI on its own clock, for
-  canopy-web) AND run `canopy version bump` (canopy's runtime bundle carries the package, so
-  installs only pick the change up on a canopy release), then follow the plugin-update flow. Existing agents then adopt it via the
+  canopy-web) (canopy's own version is bumped on main after the merge,
+  and installs pick the change up from that release), then follow the plugin-update flow. Existing agents then adopt it via the
   same distribute path — **never by re-scaffolding.**
 - **RECONCILE / legacy** — never auto-applied; surface for a human to harvest.
 

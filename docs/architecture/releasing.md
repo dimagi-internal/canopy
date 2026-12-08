@@ -24,47 +24,47 @@ when that would strand uncommitted work. If an update looks wrong, check first:
 mismatches and makes bugs hard to diagnose. Use `/canopy:update`. Enforced by
 `hooks/pre_tool_use_plugin_cache_guard.py`.
 
-## Bump VERSION for anything you want deployed
+## The version is bumped after each merge
 
-Any change under `plugins/canopy/` (skills, commands, agents, the plugin.json `description`, anything)
-must bump the version; a change to the CLI/package in `src/orchestrator/` you want deployed bumps it
-too.
+A PR does not touch the version. `.github/workflows/auto-version-bump.yml` runs on every push to
+`main`, runs `uv run canopy version bump` there and pushes `chore: bump version to <v> [skip bump]`
+straight to `main`; the `[skip bump]` marker is how it skips its own commit. Concurrent PRs therefore
+never conflict on the version files.
 
-The updaters compare commit SHAs, so an unbumped change does reach installs, but under a version label
-it shares with older code. The plugin cache is keyed by version, so the sync overwrites that dir in
-place (under any session running from it) and the label can no longer say which code a machine has.
-
-The layers that enforce it:
-
-1. **`uv run canopy version bump`** is the only correct way to advance the version
-   (`src/orchestrator/version_bump.py::bump`): `max(local, origin/main) + patch+1`, written to every
-   version file (`VERSION`, `plugin.json`, `marketplace.json`, `pyproject.toml`). Don't hand-edit a subset.
-2. **`canopy version verify`** confirms they agree (`version_bump.py::verify`); CI fails on a mismatch.
-3. **The Claude Code push guard** (below) stops the push before a PR exists.
-4. **CI `check-version`** (`.github/workflows/version-check.yml`) runs `canopy version verify-bump` on
-   every PR. It is a required status check, so a missing or bad bump blocks the merge. Never `--admin`
-   past a red check.
+- **How it pushes.** With the repository's write deploy key (secret `AUTO_BUMP_DEPLOY_KEY`). The
+  `main protection` ruleset lists deploy keys as its only bypass actor; people and every other token
+  still go through a PR, the merge queue and the required checks. A deploy-key push is an ordinary push
+  event, so the required checks, `release.yml` and `fleet-stable.yml` all run on the bump commit.
+- **Races.** Runs are serialized (concurrency group `auto-version-bump`). When the merge queue lands
+  another PR between the fetch and the push, the push is rejected and the job starts again from the new
+  tip (five attempts). Two merges close together can share one bump.
+- **Between a merge and its bump** `main` carries the previous version. The updaters compare commit
+  SHAs, so that commit still reaches installs; the bump restores the label.
+- **`uv run canopy version bump`** (`src/orchestrator/version_bump.py::bump`) still works by hand:
+  `max(local, origin/main) + patch+1`, written to every version file (`VERSION`, `plugin.json`,
+  `marketplace.json`, `pyproject.toml`). A PR that bumps by hand is bumped once more after it merges.
+  Don't hand-edit a subset of the files.
+- **`canopy version verify`** confirms they agree (`version_bump.py::verify`). CI `check-version`
+  (`.github/workflows/version-check.yml`, a required check) fails when any version file disagrees.
 
 ## Update workflow
 
 1. Change `plugins/canopy/` or `src/orchestrator/`.
-2. `uv run canopy version bump`.
-3. Commit, push, PR, `gh pr merge <n> --auto` (no strategy flag: the merge queue sets it). The
-   maintainer does not review; merge it yourself. If main moved and `VERSION` conflicts, rebase, re-bump
-   and push; the entry re-queues.
-4. **Immediately after merging, run `/canopy:update` in the current session.** It pulls from GitHub,
+2. Commit, push, PR, `gh pr merge <n> --auto` (no strategy flag: the merge queue sets it). The
+   maintainer does not review; merge it yourself.
+3. **Immediately after merging, run `/canopy:update` in the current session.** It pulls from GitHub,
    creates a new cache dir, updates `installed_plugins.json`, and rebuilds the `canopy` CLI from the
    marketplace clone. The CLI is non-editable: never an editable install of a checkout, which couples
    `canopy` to your dev branch; for CLI dev use `uv run` from a worktree. Without this step the session
    runs a stale plugin and a stale CLI.
-5. `/reload-plugins` to activate the new version in the current session. It only reloads skills from the
+4. `/reload-plugins` to activate the new version in the current session. It only reloads skills from the
    existing cache; it does not detect version changes or re-install, which is why `/canopy:update` runs
    first.
 
 New sessions pick up the new version on startup with no manual step.
 
-`.github/workflows/release.yml` publishes a versioned artifact for each merge that bumps `VERSION`;
-"released" means merged to `main` with the version bumped.
+`.github/workflows/release.yml` publishes a versioned artifact for each push to `main` that changes
+`VERSION` (each bump commit); "released" means merged to `main` and bumped.
 
 ## Guards
 
@@ -74,15 +74,6 @@ Canopy commits come through Claude Code, so the reliable guard is a `PreToolUse`
 `.claude/settings.json`: no `git config` step, and it works whatever emdash sets `core.hooksPath` to.
 Each guard's docstring names its override variable.
 
-- `hooks/pre_tool_use_version_bump_guard.py` intercepts `git push` and runs the same
-  `verify_bump_when_plugin_changed` check CI runs; it denies a branch that touched `plugins/canopy/`
-  without advancing VERSION past `origin/main` (forgot to bump, or a parallel worktree claimed your patch
-  number).
-- `hooks/pre_tool_use_pr_merge_guard.py` intercepts `gh pr merge` and re-runs the bump check against a
-  **freshly fetched** `origin/main`. CI checks your branch against main as it was when CI ran, so two PRs
-  from the same base can both bump to N; the second merge's cache dir then already exists holding the
-  first one's code, and the merged fix reaches nobody. It judges only the checked-out branch's PR and
-  fails open on anything it cannot determine.
 - `hooks/pre_tool_use_plugin_cache_guard.py` blocks local-patching of the plugin cache.
 - `hooks/pre_tool_use_main_branch_guard.py` keeps any non-worktree checkout on `main` (it keys off
   `/worktrees/` in the git-dir): it blocks switching to a non-main branch and creating one there. Feature
@@ -91,11 +82,11 @@ Each guard's docstring names its override variable.
 
 ### Git hooks (opt-in; for humans)
 
-`scripts/hooks/` holds `pre-commit` (refuses a half-bump) and `pre-push` (refuses direct pushes to `main`,
-runs `canopy version verify-bump`), inert until `git config core.hooksPath scripts/hooks`. In emdash
+`scripts/hooks/` holds `pre-commit` (refuses a half-bump) and `pre-push` (refuses direct pushes to `main`),
+inert until `git config core.hooksPath scripts/hooks`. In emdash
 worktrees they don't fire, so the guards above are what covers the AI flow. `--no-verify` bypasses
-either, and is almost always the wrong call: they catch earlier what the required `check-version`
-enforces server-side anyway.
+either, and is almost always the wrong call: they catch earlier what the ruleset and the required checks
+enforce server-side anyway.
 
 ## Fleet auto-update
 

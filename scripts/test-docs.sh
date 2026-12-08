@@ -28,7 +28,6 @@ TESTS=(
   tests/test_docs_ui_labels.py            # canopy-web labels the pages name
   tests/test_docs_ignore.py               # .docs-ignore, and the regen scripts on the repo's docs
   tests/test_version_bump.py              # version bump rules
-  tests/test_version_bump_check.py        # the plugin-bump CI guard
   tests/test_cli_version.py
   tests/skills/test_doc_regeneration_scripts.py
   tests/test_old_address_in_docs.py
