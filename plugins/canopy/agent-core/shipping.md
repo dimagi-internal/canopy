@@ -478,6 +478,26 @@ after a canopy merge (the next `canopy` call otherwise refuses mid-flight), your
 update command after your repo merges. If the change touched MCP server code, a plugin reload is
 NOT enough — MCP subprocesses bind their tool list and schemas at spawn, so quit and reopen.
 
+### A canopy-web merge: whoever merges it deploys it, at once
+
+Merging canopy-web does not deploy it, and a merged change that sits undeployed is not shipped. So
+the one who merged a canopy-web change deploys it straight after, and checks it is live:
+
+```bash
+gh issue list -R dimagi-internal/canopy-web --label deploy-hold --state open   # expect empty
+gh workflow run "Deploy to Labs (AWS)" -R dimagi-internal/canopy-web --ref main \
+  -f reason="<what ships>" -f session="<agent + session/run id>"
+canopy wait run <run-id> --repo dimagi-internal/canopy-web
+```
+
+- **An open `deploy-hold` issue means don't deploy**: say it is held and by which issue, and stop there.
+- **Live means checked, not dispatched.** Once the run is green, read the error logs about 5 minutes
+  later (log group `/ecs/labs-jj-canopy-web`) and confirm the change itself answers (the page, or
+  `/api/openapi.json` for a new route). A rollback by the post-deploy watch is a failed ship: report it.
+- **Only two kinds of change wait for the owner's yes before deploying**: infrastructure (AWS, IAM,
+  CloudFormation, the deploy pipeline) and the access or permission model (who may read or do what).
+  Everything else deploys without asking.
+
 ## Green tests + a verified API is NOT a verified page
 
 Component tests green, backend suite green, and the endpoint hand-verified as returning the new
