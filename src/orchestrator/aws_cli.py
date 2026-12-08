@@ -405,22 +405,40 @@ def _with_fallbacks(role: str, ask: Callable[[str], Optional[dict]]) -> Optional
         raise first
 
 
-def from_broker(role: str, agent: str, socket_path: str) -> Optional[dict]:
+def broker_vouches(agent: str, call: Callable = canopy_web.call) -> list:
+    """The people's signed vouches for the machines that run `agent` (canopy-web's
+    `GET /api/agents/{slug}/aws-credentials/vouches`), for the box's broker to verify itself.
+    Public signatures over public keys; [] when canopy-web cannot say."""
+    try:
+        doc = call("GET", f"/api/agents/{agent}/aws-credentials/vouches", None)
+    except Exception:  # noqa: BLE001 — no vouches: the broker refuses and says why
+        return []
+    vouches = doc.get("vouches") if isinstance(doc, dict) else None
+    return [{k: str(v.get(k) or "") for k in ("key_jkt", "by_jkt", "sig")}
+            for v in (vouches if isinstance(vouches, list) else []) if isinstance(v, dict)]
+
+
+def from_broker(role: str, agent: str, socket_path: str, call: Callable = canopy_web.call) -> Optional[dict]:
     """The machine's own broker's answer, or None when there is none here or it refuses this
-    runner. Raises when it would serve this agent but AWS or the broker failed."""
+    runner. Raises when it would serve this agent but AWS or the broker failed. The broker
+    also needs a person's vouch for this runner's key, which it verifies itself."""
     import socket
+    import sys
 
     if not os.path.exists(socket_path):
         return None
+    request = {"role": role, "agent": agent, "vouches": broker_vouches(agent, call)}
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(30)
             s.connect(socket_path)
-            s.sendall((json.dumps({"role": role, "agent": agent}) + "\n").encode())
+            s.sendall((json.dumps(request) + "\n").encode())
             with s.makefile("rb") as reply:
                 doc = json.loads(reply.readline() or b"{}")
     except (OSError, ValueError):
         return None   # nobody serving it: ask the next source
+    if isinstance(doc, dict) and doc.get("refused") and "vouched" in str(doc.get("error") or ""):
+        print(f"canopy aws: this machine's AWS broker refused: {doc['error']}", file=sys.stderr)
     if not isinstance(doc, dict) or doc.get("refused") or not doc:
         return None
     error = str(doc.get("error") or "")
@@ -447,7 +465,7 @@ def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCK
         pass
     from orchestrator import aws_sealed
 
-    doc = from_broker(role, agent, socket_path) if agent and role in BROKER_ROLES else None
+    doc = from_broker(role, agent, socket_path, call) if agent and role in BROKER_ROLES else None
     if doc is None and agent:
         doc = aws_sealed.fetch(role, agent, call)
     if doc is None:
