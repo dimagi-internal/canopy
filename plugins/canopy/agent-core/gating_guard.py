@@ -60,6 +60,9 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
   agent_only     skip this `always` rail in a session that belongs to no agent. For rails that
                  translate an AGENT's own rails (e.g. PowerShell HTTP writes -> the agent's curl
                  rails): a human's session has no such rails, so the translation only blocks.
+  shared_runner_only  apply only in a turn on a shared (cloud) runner, never on a person's own
+                 machine (`on_shared_runner`). For rails about what may happen on a box other
+                 people's work also runs on, which a person's own laptop is not.
 
 ## Whose rails: the SESSION's agent
 
@@ -166,6 +169,17 @@ def turn_run_dir(env=None):
     if not d.startswith(RUN_CANOPY) or ".." in d.split("/"):
         return NEVER
     return re.escape(d[len(RUN_CANOPY):])
+
+
+def on_shared_runner(env=None):
+    """Is this session a turn on a shared (cloud) runner, rather than on a person's own machine?
+
+    The cloud runner sets `CANOPY_REQUESTED_BY` (blank when nobody in particular asked) in the
+    environment of every turn it runs, confined turns included, and nothing else sets it: not
+    the laptop runner, not an interactive session. The one-shot turn guards read the same
+    variable for the same question."""
+    env = os.environ if env is None else env
+    return "CANOPY_REQUESTED_BY" in env
 
 
 def _substituted(rule, slug):
@@ -398,15 +412,16 @@ def _load_config(repo_dir):
     return cfg if isinstance(cfg, dict) else None
 
 
-# Read-only file tools reach this hook for the agent credential read rails.
-# A person's own session was never gated on them, and still is not: every rail that
-# applies to them is an agent rail, so in a session that belongs to no agent they pass.
+# Read-only file tools reach this hook for the agent credential read rails and the
+# shared-runner rails. A person's own session on their own machine is not gated on them: in a
+# session that belongs to no agent they pass, unless it runs on a shared runner.
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 
 
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     tool_name = payload.get("tool_name", "")
-    if not agent and tool_name in READ_TOOLS:
+    shared = on_shared_runner()
+    if not agent and tool_name in READ_TOOLS and not shared:
         return 0, "", ""
     subject = subject_for(tool_name, payload.get("tool_input"))
     cwd = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR", "")
@@ -424,6 +439,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if rule.get("requires_path") and not (repo_dir and os.path.exists(
             os.path.join(repo_dir, rule["requires_path"])
         )):
+            continue
+        if rule.get("shared_runner_only") and not shared:
             continue
         if matches(rule, tool_name, subject):
             msg = rule.get("message") or ("BLOCKED by " + slug + " gating policy (deny rule).")
