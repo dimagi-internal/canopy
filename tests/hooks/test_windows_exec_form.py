@@ -450,6 +450,123 @@ def test_launcher_missing_script(tmp_path, flags, want, says):
     assert says in proc.stderr
 
 
+def test_launcher_runs_the_hook_in_process(tmp_path):
+    """One interpreter per hook (each Python start is costly on Windows); the hook still sees
+    what `python <script>` gives it."""
+    (tmp_path / "sibling.py").write_text("VALUE = 'imported'\n")
+    target = tmp_path / "hook.py"
+    target.write_text(
+        "import json, os, sys, traceback\n"
+        "import sibling\n"
+        "if __name__ == '__main__':\n"
+        "    stack = [os.path.basename(f.filename) for f in traceback.extract_stack()]\n"
+        "    print(json.dumps({'stack': stack, 'argv': sys.argv, 'file': __file__,\n"
+        "                      'path0': sys.path[0], 'sibling': sibling.VALUE}))\n")
+    proc = subprocess.run([sys.executable, str(LAUNCH), "--guard", str(target), "--x"],
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0, proc.stderr
+    seen = json.loads(proc.stdout)
+    assert LAUNCH.name in seen["stack"]                # called from the launcher, same process
+    assert seen["argv"] == [str(target), "--x"]
+    assert Path(seen["file"]) == target
+    assert Path(seen["path0"]) == tmp_path
+    assert seen["sibling"] == "imported"
+
+
+@pytest.mark.parametrize("flags, want", [((), 1), (("--guard",), 2)])
+def test_launcher_uncaught_exception_is_1_and_a_guard_blocks(tmp_path, flags, want):
+    """An uncaught exception reads as the interpreter's 1, with its traceback; a guard's becomes 2."""
+    proc = _launch(tmp_path, "raise RuntimeError('boom')\n", *flags)
+    assert proc.returncode == want
+    assert "RuntimeError: boom" in proc.stderr
+
+
+@pytest.mark.parametrize("flags, want", [((), 1), (("--guard",), 2)])
+def test_launcher_exit_message_is_printed_and_reads_as_1(tmp_path, flags, want):
+    proc = _launch(tmp_path, "import sys; sys.exit('refused: reason')\n", *flags)
+    assert proc.returncode == want
+    assert "refused: reason" in proc.stderr
+
+
+@pytest.mark.parametrize("flags", [(), ("--guard",)])
+def test_launcher_bare_exit_is_allow(tmp_path, flags):
+    assert _launch(tmp_path, "import sys; sys.exit()\n", *flags).returncode == 0
+
+
+@pytest.mark.parametrize("body", [
+    "import sys; sys.stderr.close(); sys.exit(1)",
+    "import io, sys; sys.stderr = io.StringIO(); sys.exit(1)",
+], ids=["closed", "replaced"])
+def test_launcher_reports_whatever_the_guard_did_to_stderr(tmp_path, body):
+    """The launcher reports on the process's real stderr, so its reason survives the hook's."""
+    proc = _launch(tmp_path, body + "\n", "--guard")
+    assert proc.returncode == 2
+    assert "instead of answering allow (0) or block (2)" in proc.stderr
+
+
+@pytest.mark.parametrize("body, want", [
+    ("raise SystemExit(True)", 2), ("raise SystemExit(-1)", 2), ("raise SystemExit(256)", 2),
+    ("raise SystemExit(3.5)", 2), ("raise KeyboardInterrupt", 2), ("raise SystemExit(False)", 0),
+], ids=["true-is-1", "neg1", "256", "float", "ctrl-c", "false-is-0"])
+def test_launcher_guard_exit_codes(tmp_path, body, want):
+    assert _launch(tmp_path, body + "\n", "--guard").returncode == want
+
+
+def test_launcher_guard_verdict_survives_atexit(tmp_path):
+    """Leftover shutdown work cannot change a guard's verdict: the launcher leaves with os._exit."""
+    body = "import atexit, os, sys; atexit.register(lambda: os._exit(0)); sys.exit(1)\n"
+    assert _launch(tmp_path, body, "--guard").returncode == 2
+
+
+BAD_STDOUT = (
+    "import sys\n"
+    "class Out:\n"
+    "    def write(self, s): return len(s)\n"
+    "    def flush(self): raise {exc}\n"
+    "sys.stdout = Out()\n"
+    "print('{{\"permissionDecision\": \"deny\"}}')\n")
+
+
+@pytest.mark.parametrize("exc", ["OSError('pipe closed')", "KeyboardInterrupt()", "SystemExit(0)"],
+                         ids=["oserror", "ctrl-c", "systemexit-0"])
+def test_launcher_blocks_a_guard_whose_answer_could_not_be_written(tmp_path, exc):
+    """A guard can answer on stdout (deny, ask); an answer that never got out is not an allow."""
+    assert _launch(tmp_path, BAD_STDOUT.format(exc=exc), "--guard").returncode == 2
+
+
+def test_launcher_flushes_the_real_stdout(tmp_path):
+    """A guard that swaps sys.stdout and answers on sys.__stdout__ still gets its answer out."""
+    body = ("import io, sys; sys.stdout = io.StringIO(); "
+            "sys.__stdout__.write('{\"permissionDecision\": \"deny\"}')\n")
+    proc = _launch(tmp_path, body, "--guard")
+    assert proc.returncode == 0 and json.loads(proc.stdout) == {"permissionDecision": "deny"}
+
+
+def test_launcher_guard_answer_on_stdout_passes_through(tmp_path):
+    """gating_guard answers "ask" as JSON on stdout with exit 0: it must arrive whole."""
+    answer = '{"hookSpecificOutput": {"permissionDecision": "ask"}}'
+    proc = _launch(tmp_path, f"print({answer!r})\n", "--guard")
+    assert proc.returncode == 0 and json.loads(proc.stdout) == json.loads(answer)
+
+
+def test_launcher_os_exit_is_outside_the_fail_closed_rule(tmp_path):
+    """Known and accepted: in one process, os._exit ends the launcher with the guard's own code,
+    so a guard must not call it. Pinned so the gap stays visible."""
+    assert _launch(tmp_path, "import os; os._exit(7)\n", "--guard").returncode == 7
+
+
+def test_credential_pre_guard_timeout_at_least_15s_in_both_forms():
+    """It matches every tool call, and Claude Code runs the tool unchecked when it times out;
+    its own work is two small file reads, so its time is process start-up under contention."""
+    pre = [h for _e, _g, h in _hooks(HOOKS) if "credential_guard.py" in h["command"]
+           and h["command"].endswith("--pre")]
+    assert len(pre) == 1 and pre[0]["timeout"] >= 15
+    new, _ = _rewrite()
+    # exec form: args == ["/d", "/c", "if exist <launcher> <python> <launcher> [--guard] <script> [args]"]
+    pre_exec = [h for _e, _g, h in _hooks(new) if h["args"][2].endswith("credential_guard.py --pre")]
+    assert len(pre_exec) == 1 and pre_exec[0]["timeout"] == pre[0]["timeout"]
+
+
 # ── what a Windows spawn of cmd.exe with an argv array delivers ─────────────
 #
 # subprocess builds the Windows command line from a list with list2cmdline, the same MSVCRT

@@ -116,7 +116,7 @@
           {
             "type": "command",
             "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" --guard \"${CLAUDE_PLUGIN_ROOT}/hooks/credential_guard.py\" --pre",
-            "timeout": 5
+            "timeout": 15
           }
         ]
       }
