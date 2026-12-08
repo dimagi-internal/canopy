@@ -10,21 +10,20 @@ session that outlives its version dir exit 0, as `sh` failing to find python.sh 
 this file runs, its version dir is there.
 
 --guard: the guard must answer 0 (allow) or 2 (block); any other exit, an uncaught exception,
-or a guard script missing from a version dir that exists, becomes 2 with the reason —
-python.sh's fail-closed rule. Without --guard a missing script is skipped and the hook's own
-exit code passes through, as python.sh's `exec` did.
+an answer on stdout that could not be written, or a guard script missing from a version dir
+that exists, becomes 2 with the reason — python.sh's fail-closed rule. Without --guard a
+missing script is skipped and the hook's own exit code passes through, as python.sh's `exec` did.
 
 If the interpreter running THIS file is missing, cmd.exe fails with a non-2 exit, which is
 non-blocking: rails off, never a lockout. `canopy doctor`'s Hook launch check reports it.
 
-The hook runs in the launcher's interpreter (runpy, as `python <script>` would: `__main__`, its
-argv, its own directory first on sys.path), never a second one: each Python start is costly on
-Windows. The fail-closed rule therefore covers what Python can catch (any exit code, any
-exception, a guard's stdout that cannot be written); a guard leaves with exactly its verdict
-(`os._exit`, so no leftover thread or atexit handler can change it). What ends the process from
-inside the guard — `os._exit`, a native crash — leaves with its own code, and a non-2 one is
-non-blocking. A guard must not call `os._exit`. On POSIX, python.sh
-never starts a second Python, so this is a Windows exec-form matter only. stdlib only.
+The hook runs in the launcher's interpreter (runpy, as `__main__`, with its argv and its own
+directory first on sys.path), never a second one: each Python start is costly on Windows.
+The launcher then leaves with the guard's verdict through `os._exit`, so no leftover thread or
+atexit handler can change it. A guard that itself calls `os._exit`, or crashes natively, leaves
+with its own code instead (a non-2 one is non-blocking), so a guard must not call `os._exit`,
+and must not leave work to atexit handlers or background threads, which never run.
+python.sh never starts a second Python, so none of this applies on POSIX. stdlib only.
 """
 from __future__ import annotations
 
@@ -37,31 +36,37 @@ BLOCK_HINT = "Run /canopy:canopy-doctor; if it persists, report the guard's erro
 
 
 def _say(message: object) -> None:
-    """Best-effort report on stderr: a hook may have closed or replaced sys.stderr, and the
-    launcher must still reach its verdict rather than crash (a crash is a non-2 exit: fail open).
-    Falls back to fd 2 itself, which closing sys.stderr's Python object leaves open."""
-    for stream in (sys.stderr, sys.__stderr__):
-        try:
-            print(message, file=stream)
-            stream.flush()
-            return
-        except Exception:  # noqa: BLE001 — never let a report decide the exit
-            continue
+    """Report on the process's real stderr, whatever the hook did to `sys.stderr`; never raises,
+    so a report can never decide the exit."""
+    text = f"{message}\n"
     try:
-        os.write(2, (str(message) + "\n").encode("utf-8", "replace"))
+        sys.__stderr__.write(text)
+        sys.__stderr__.flush()
+        return
+    except Exception:  # noqa: BLE001 — closed or missing: fall back to the descriptor
+        pass
+    try:
+        os.write(2, text.encode("utf-8", "replace"))
     except Exception:  # noqa: BLE001
         pass
 
 
 def _flush() -> bool:
-    """Flush the hook's output; False when stdout could not be written (a guard's stdout can carry
-    its decision, e.g. an "ask", so a guard whose answer was lost is blocked)."""
-    ok = True
-    for stream in (sys.stdout, sys.stderr):
+    """Flush the hook's output, the real streams included (os._exit skips the interpreter's own
+    flush). False when stdout could not be written: a guard's answer can be on it (an "ask")."""
+    for err in {id(s): s for s in (sys.stderr, sys.__stderr__) if s is not None}.values():
         try:
-            stream.flush()
-        except Exception:  # noqa: BLE001
-            ok = ok and stream is not sys.stdout
+            err.flush()
+        except BaseException:  # noqa: BLE001 — stderr is only diagnostics; a hook's stream may raise anything
+            pass
+    ok = True
+    for out in {id(s): s for s in (sys.stdout, sys.__stdout__) if s is not None}.values():
+        try:
+            if getattr(out, "closed", False) is True:
+                continue           # closed by the hook, which flushed it; as `python` skips it
+            out.flush()
+        except BaseException:  # noqa: BLE001
+            ok = False
     return ok
 
 
@@ -76,15 +81,16 @@ def _exit_code(code: object) -> int:
 
 
 def run_script(script: str, args: list[str]) -> int:
-    """Run `script` as `__main__` in this interpreter; its exit status, as a fresh `python
-    <script> args` would give it (an uncaught exception prints its traceback and is 1)."""
+    """Run `script` as `__main__` in this interpreter and return its exit status: SystemExit's
+    code as the interpreter maps it, 1 for an uncaught exception (traceback on stderr), and 1 for
+    a clean finish whose stdout could not be written."""
     sys.argv = [script, *args]
-    here = os.path.dirname(os.path.abspath(__file__))
     there = os.path.dirname(os.path.abspath(script))
+    here = os.path.dirname(os.path.abspath(__file__))
     if sys.path and os.path.normcase(os.path.abspath(sys.path[0] or ".")) == os.path.normcase(here):
         sys.path[0] = there        # as `python <script>` sets it
-    elif not getattr(sys.flags, "safe_path", False):
-        sys.path.insert(0, there)  # sys.path[0] is something else: keep it
+    else:
+        sys.path.insert(0, there)  # started with -P/-I: keep the first entry (it may be the stdlib)
     try:
         runpy.run_path(script, run_name="__main__")
         rc = 0
@@ -93,18 +99,15 @@ def run_script(script: str, args: list[str]) -> int:
     except BaseException:  # noqa: BLE001 — the hook's own failure, reported like the interpreter does
         try:
             _say(traceback.format_exc().rstrip())
-        except BaseException:  # noqa: BLE001
+        except BaseException:  # noqa: BLE001 — e.g. MemoryError while formatting
             pass
         rc = 1
     if not _flush() and rc == 0:
-        rc = 1  # its output (and with it a guard's answer) did not get out
+        rc = 1
     return rc
 
 
-def main(argv: list[str]) -> int:
-    guard = argv[:1] == ["--guard"]
-    if guard:
-        argv = argv[1:]
+def main(argv: list[str], guard: bool) -> int:
     if not argv:
         _say("canopy: hook_launch.py needs a hook script")
         return 2 if guard else 0
@@ -127,14 +130,23 @@ def main(argv: list[str]) -> int:
 
 def _entry(argv: list[str]) -> None:
     guard = argv[:1] == ["--guard"]
+    if guard:
+        argv = argv[1:]
     try:
-        rc = main(argv)
+        rc = main(argv, guard)
     except BaseException:  # noqa: BLE001 — the launcher's own failure must not decide a guard
         rc = 2 if guard else 1
+        try:
+            _say(f"canopy: hook_launch.py failed:\n{traceback.format_exc().rstrip()}"
+                 + (f"\nBlocking this tool call rather than running unguarded. {BLOCK_HINT}" if guard else ""))
+        except BaseException:  # noqa: BLE001
+            pass
     if guard:
-        # Leave with exactly the verdict: interpreter shutdown can still fail a flush or run a
-        # hook's leftover thread or atexit handler, and either would change the exit code.
-        _flush()
+        try:
+            if not _flush() and rc == 0:
+                rc = 2
+        except BaseException:  # noqa: BLE001 — e.g. Ctrl+C here: still leave with a verdict
+            rc = 2
         os._exit(rc)
     sys.exit(rc)
 
