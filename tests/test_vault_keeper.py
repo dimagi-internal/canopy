@@ -562,3 +562,83 @@ def test_keep_cli_says_whether_refusals_reached_canopy_web(monkeypatch, reported
     out = CliRunner().invoke(vault_zk_cli.zk_group, ["keep"])
     assert out.exit_code == 0, out.output
     assert line in out.output
+
+
+# ---- fleet charters: one approval of a fleet for an organisation's vaults ---------------
+
+def _charter(signer, box_jkt, *, tree="dimagi", by="7", email="jj@dimagi.com", **over):
+    c = {"tree_root": tree, "fleet_id": "f1", "ecdh_jkt": box_jkt, "aws_account": "123456789012",
+         "role_arn": "arn:aws:iam::123456789012:role/canopy-fleet-dimagi", "owner": "jj@dimagi.com",
+         "issued_at": "2026-12-09T12:00:00Z", "scope": "tree", "by": by, "by_email": email,
+         "by_jkt": zk.jkt(signer.public_key()), "by_public_jwk": zk.jwk(signer.public_key())}
+    c.update(over)
+    r, s = decode_dss_signature(signer.sign(zk.charter_msg(c).encode(), ec.ECDSA(hashes.SHA256())))
+    c["sig"] = zk.b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+    return c
+
+
+def _chartered_work(vk, charters, tree="dimagi"):
+    return {**_work(vk, [_machine()]), "tree": tree, "charters": list(charters)}
+
+
+def test_a_fleet_machine_chartered_by_a_trusted_admin_gets_a_copy(vk):
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    call = Recorder()
+    res = vault_keeper.keep_one(_chartered_work(vk, [_charter(JJ_KEY, box_jkt)]), pins={"7": JJ_PIN},
+                                call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1
+    [w] = call.posts[0][2]["wraps"]
+    assert _opens(w["wrap"], BOX_KEY, BOX_JWK, zk.device_info(AGENT_ID, KV, box_jkt)) == vk
+
+
+def test_a_charter_counts_only_when_its_signer_is_trusted_for_this_vault(vk):
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    call = Recorder()
+    res = vault_keeper.keep_one(_chartered_work(vk, [_charter(JJ_KEY, box_jkt)]), pins={}, call=call,
+                                ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and call.posts == []
+
+
+def test_a_forged_misdirected_or_other_org_charter_is_not_trust(vk):
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    good = _charter(JJ_KEY, box_jkt)
+    bad = [
+        {**good, "role_arn": "arn:aws:iam::999:role/other"},          # a field changed after signing
+        _charter(JJ_KEY, "another-fleets-key"),                          # names another key
+        _charter(JJ_KEY, box_jkt, tree="marshellis"),                    # signed for another org
+        {**good, "by_jkt": "not-the-signers"},                           # key it names is not its own
+        {**good, "scope": "agent"},
+    ]
+    for c in bad:
+        call = Recorder()
+        res = vault_keeper.keep_one(_chartered_work(vk, [c]), pins={"7": JJ_PIN}, call=call,
+                                    ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert res.granted == [] and call.posts == [], c
+    # And a vault canopy-web names no organisation for takes none.
+    call = Recorder()
+    res = vault_keeper.keep_one(_chartered_work(vk, [good], tree=""), pins={"7": JJ_PIN}, call=call,
+                                ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == []
+
+
+def test_a_workspace_vault_takes_a_charter_only_from_someone_in_its_own_record(vk):
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    c = _charter(JJ_KEY, box_jkt)
+    for rec, granted in ((None, 0), ({"9": ED_PIN}, 0), ({"7": JJ_PIN}, 1)):
+        call = Recorder()
+        work = {**_workspace_work(vk, [], rec=rec), "tree": "dimagi", "charters": [c]}
+        res = vault_keeper.keep_one(work, pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert len(res.granted) == granted
+
+
+def test_a_charter_signer_this_box_trusts_is_written_to_the_vaults_record(vk):
+    import json
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    call = Recorder()
+    work = _with_record(_chartered_work(vk, [_charter(JJ_KEY, box_jkt)]), {"value": "", "kv": 0, "version": 0})
+    res = vault_keeper.keep_one(work, pins={"7": dict(JJ_PIN)}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1
+    method, path, body = call.posts[1]
+    assert (method, path) == ("PUT", work["pins_path"])
+    people = json.loads(zk.decrypt_value(vk, AGENT_ID, vault_keeper.PINS_NAME, KV, body["value"]))["people"]
+    assert people["7"]["jkt"] == zk.jwk_thumbprint(JJ_JWK)
