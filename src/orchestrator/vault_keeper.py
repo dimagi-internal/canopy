@@ -17,9 +17,10 @@ server that lies can delay a grant but never add a reader:
   from their browser; that grant records their key, and keepers grant them from then on.
   A pinned person whose key CHANGED waits for an admin to confirm it with them;
 * **a machine** needs an endorsement (zk-v1 §7) of its exact key, signed for THIS vault,
-  by a person pinned the same way — or, for a fleet's machine, a **fleet charter**: one
-  statement, signed by such a person, approving that exact ECDH key for every vault of the
-  vault's organisation (canopy-web ``fleet_charters``; checked in ``_chartered``). Approving a machine makes that endorsement (canopy-web
+  by a person pinned the same way — or, for a fleet's machine, a **fleet charter** in the
+  vault's own signed record (``vault_record``): one statement by an owner or admin of the
+  vault approving that exact ECDH key, written into the record of each vault it covers
+  (``_chartered``). Approving a machine makes that endorsement (canopy-web
   ``approveAndGrant``). For an agent's vault the endorsement must name the agent itself.
   A workspace vault has no endorsements of its own: canopy-web passes on ones made for
   agents it says the vault serves, which this box cannot check, so the signer must be in
@@ -28,7 +29,9 @@ server that lies can delay a grant but never add a reader:
 
 **The keepers' record.** Who keepers trust is also kept in the vault itself (canopy-web
 ``Vault.keeper_pins_zk``): a ``zk1`` value under the vault key, which canopy-web stores but
-can neither read nor forge. An owner's or admin's browser grant writes the key it granted
+can neither read nor forge. Version 2 is signed by an owner or admin and carries roles and
+fleet charters (``vault_record``); a keeper never writes to a signed one, except to carry
+it to a new key with withdrawn charters revoked (``rotate_one``). An owner's or admin's browser grant writes the key it granted
 to; every keeper reads the record with its work and merges it with its own file, so a
 brand-new cloud box knows every key the vault already trusted; where the record and this
 box's file disagree about a person, that person waits. People this box had pinned and the
@@ -62,10 +65,12 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from dataclasses import dataclass, field
 from typing import Optional
 
 from orchestrator import canopy_web, cred_resolve, device_key
+from orchestrator import vault_record
 from orchestrator import vault_zk as zk
 from orchestrator.vault_zk_cli import (
     Target,
@@ -145,11 +150,14 @@ def is_workspace_vault(agent_id: str) -> bool:
     return str(agent_id).startswith("vault:")
 
 
-def plan(work: dict, pins: dict, *, record: Optional[dict] = None) -> tuple[list[Target], KeepResult]:
+def plan(work: dict, pins: dict, *, record: Optional[dict] = None,
+         charters: Optional[list] = None) -> tuple[list[Target], KeepResult]:
     """Which of ``work["pending"]`` this box will wrap to, and why each other is left.
     Pure: nobody is pinned. ``pins`` is what this pass trusts (this box's file merged with
     the vault's record). ``record`` is the vault's own record as merged, for a workspace
-    vault's endorsers, who must be in it; ``None`` means the vault has none."""
+    vault's endorsers, who must be in it; ``None`` means the vault has none. ``charters``:
+    the fleet charters the vault's own signed record holds (``vault_record``), already
+    verified; canopy-web's list of withdrawn ones is taken off here."""
     res = KeepResult(str(work.get("agent") or ""))
     agent_id = str(work.get("agent_id") or "")
     endorsements = [e for e in work.get("endorsements") or [] if isinstance(e, dict)]
@@ -169,7 +177,7 @@ def plan(work: dict, pins: dict, *, record: Optional[dict] = None) -> tuple[list
                 out.append(t)
             continue
         if (_endorsed(t, jkt, endorsements, agent_id, endorsers, res)
-                or _chartered(jkt, work, endorsers, res)):
+                or _chartered(jkt, charters or [], work, endorsers, res)):
             out.append(t)
         else:
             res.skipped.append(unendorsed_reason(t, row, signed=_signed_for(jkt, endorsements)))
@@ -234,28 +242,19 @@ def _endorsed(t: Target, jkt: str, endorsements: list, agent_id: str, pins: dict
     return False
 
 
-def _chartered(jkt: str, work: dict, trusted: dict, res: KeepResult) -> bool:
-    """Has a person this box trusts for THIS vault approved the fleet whose ECDH key is
-    ``jkt`` for the vault's whole organisation (a fleet charter, canopy-web
-    ``fleet_charters``)? The signature is checked here, over the statement rebuilt from
-    its fields, against the signer's key, whose thumbprint must be the one it names; the
-    signer must be in ``trusted`` (as an endorser must). canopy-web cannot make one, and
-    one names the organisation it was signed for, which must be the vault's."""
-    tree = str(work.get("tree") or "")
-    for c in work.get("charters") or []:
-        if not isinstance(c, dict) or c.get("ecdh_jkt") != jkt or c.get("scope", "tree") != "tree":
+def _chartered(jkt: str, charters: list, work: dict, trusted: dict, res: KeepResult) -> bool:
+    """Has an owner or admin of THIS vault approved the fleet whose ECDH key is ``jkt``?
+    Only a charter in the vault's own signed record counts (``vault_record``: it verified
+    there, signed by a person the record names as owner or admin, and is not revoked), so
+    what canopy-web says about the vault's organisation plays no part. One canopy-web
+    says was withdrawn does not count either: taking trust away needs no proof. The signer
+    must still be someone this box does not disagree about (``trusted``)."""
+    withdrawn = {str(s) for s in work.get("withdrawn") or []}
+    for c in charters:
+        if c.get("ecdh_jkt") != jkt or str(c.get("sig")) in withdrawn:
             continue
-        if not tree or c.get("tree_root") != tree:
-            continue
-        bjwk = c.get("by_public_jwk")
-        try:
-            bjkt = zk.jwk_thumbprint(bjwk)
-        except (KeyError, TypeError, zk.ZkError):
-            continue
-        if c.get("by_jkt") != bjkt or not zk.verify_charter(c, bjwk):
-            continue
-        by = str(c.get("by") or "")
-        if by and _trust_person(trusted, by, str(c.get("by_email") or ""), bjkt, res):
+        if _trust_person(trusted, str(c.get("by") or ""), str(c.get("by_email") or ""),
+                         str(c.get("by_jkt") or ""), res):
             return True
     return False
 
@@ -265,21 +264,32 @@ def _wrap(vk: bytes, agent_id: str, kv, t: Target) -> dict:
             "wrap": zk.wrap_ecdh_es(vk, t.public_jwk, t.info(agent_id, kv))}
 
 
-def _read_shared(work: dict, vk: bytes) -> dict:
-    """The vault's shared record as ``{user_id: pin}``; empty when there is none yet, or
-    it was made under an older vault key. Raises ZkCliError when it does not open:
-    canopy-web cannot forge one, so an unreadable record means someone tried."""
+def _read_shared(work: dict, vk: bytes, chain: "vault_record.Chain") -> "vault_record.Record":
+    """The vault's own record (``vault_record``); empty when there is none yet, or it was
+    made under an older vault key. Raises ZkCliError when it does not open or does not
+    verify: canopy-web cannot forge one, so either means someone tried."""
     rec = work.get("pins") or {}
     value = rec.get("value") or ""
+    binding = str(work["agent_id"])
     if not value or rec.get("kv") != work["kv"]:
-        return {}
+        empty = vault_record.Record()
+        try:
+            chain.check(binding, empty)
+        except vault_record.RecordError as e:
+            raise ZkCliError(f"the vault's record is missing: {e} — granting nothing") from None
+        return empty
     try:
-        data = json.loads(zk.decrypt_value(vk, str(work["agent_id"]), PINS_NAME, work["kv"], value))
+        data = json.loads(zk.decrypt_value(vk, binding, PINS_NAME, work["kv"], value))
     except Exception:  # noqa: BLE001 — any failure to open is the same answer
         raise ZkCliError("the vault's shared keeper record does not open with the vault key — "
                          "granting nothing until it is looked into") from None
-    people = data.get("people") if isinstance(data, dict) else None
-    return {str(k): v for k, v in (people or {}).items() if isinstance(v, dict) and v.get("jkt")}
+    try:
+        out = vault_record.parse(data, binding)
+        chain.check(binding, out)
+    except vault_record.RecordError as e:
+        raise ZkCliError(f"the vault's record cannot be trusted: {e} — granting nothing") from None
+    chain.accept(binding, out)
+    return out
 
 
 def _merged(local: dict, shared: dict) -> dict:
@@ -305,28 +315,38 @@ def _write_shared(work: dict, vk: bytes, people: dict, call) -> None:
         pass  # another keeper wrote first: the next pass reads theirs and merges
 
 
-def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None) -> KeepResult:
+def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None,
+             chain: Optional["vault_record.Chain"] = None) -> KeepResult:
     """Grant what ``work`` (one agent from the keeper read) allows. ``call(method, path,
     body)`` reaches canopy-web as this runner. ``pins`` is this box's own file, read only:
-    nobody is pinned here. People that file pins whom the vault's shared record lacks are
-    written to the record. ``records`` (agent id → the record as read) gains this vault's record,
-    for the delegated credentials of the same agent later in the pass."""
+    nobody is pinned here. People that file pins whom an UNSIGNED record lacks are written
+    to it; a signed record is changed only by its owners and admins, so it is left as is.
+    ``records`` (agent id → the record's people as read) gains this vault's, for the
+    delegated credentials of the same agent later in the pass. ``chain``: what this box
+    accepted before (``vault_record.Chain``); default, this call only.
+
+    A vault canopy-web marks for rotation (``work["rotate"]``: a fleet's approval was
+    withdrawn) gets a fresh key here first (``rotate_one``), and nothing else this pass."""
     res = KeepResult(str(work.get("agent") or ""))
     agent_id, kv = str(work["agent_id"]), work["kv"]
+    chain = chain or vault_record.Chain(memory=True)
     try:
         vk = cred_resolve.unwrap_device_vk(work["wrap"], agent_id=agent_id, kv=kv, ecdh=ecdh)
     except canopy_web.CanopyError as e:
         res.error = str(e)
         return res
     try:
-        shared = _read_shared(work, vk)
+        rec = _read_shared(work, vk, chain)
     except ZkCliError as e:
         res.error = str(e)
         return res
+    shared = rec.people
     if records is not None:
         records[agent_id] = shared
     view = _merged(pins, shared)
-    targets, res = plan(work, view, record={uid: view[uid] for uid in shared})
+    if work.get("rotate"):
+        return rotate_one(work, vk, view, rec, call=call, own_jkt=getattr(ecdh, "jkt", ""))
+    targets, res = plan(work, view, record={uid: view[uid] for uid in shared}, charters=rec.charters)
     if not targets:
         return res
     wraps = [_wrap(vk, agent_id, kv, t) for t in targets]
@@ -337,6 +357,8 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
         res.error = f"canopy-web refused the copies: {str(e)[:300]}"
         return res
     res.granted = [t.describe() for t in targets]
+    if rec.signed:
+        return res
     # The people this vault's work involved (waiting members, endorsers) whom this box
     # had pinned and the record lacks — not every person the box ever pinned for some
     # other vault. An agent's vault only: a workspace vault's endorsers must already be
@@ -345,12 +367,83 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
                 if isinstance(r, dict) and r.get("kind") == "member"}
     if not is_workspace_vault(agent_id):
         involved |= {str(e.get("by")) for e in work.get("endorsements") or [] if isinstance(e, dict)}
-        involved |= {str(c.get("by")) for c in work.get("charters") or [] if isinstance(c, dict)}
     learned = {uid: view[uid] for uid in involved
                if uid in view and not view[uid].get("conflict") and uid not in shared}
     if learned:
         _write_shared(work, vk, {**shared, **learned}, call)
     vk = b""  # noqa: F841
+    return res
+
+
+def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *, call,
+               own_jkt: str = "") -> KeepResult:
+    """Give the vault a fresh key, with no person needed, because canopy-web says a fleet's
+    approval for it was withdrawn (``work["rotate"]``). The new key goes only to holders
+    this box can vouch for without believing canopy-web: people whose key it trusts, this
+    box itself, and machines endorsed or chartered by the vault's own record — never a
+    machine of the withdrawn fleet on its charter alone. Anyone else is left out, waits as
+    pending, and is let in again the usual way. Every value is re-encrypted; the record is
+    carried over with the withdrawn charters marked revoked, so it cannot be replayed."""
+    res = KeepResult(str(work.get("agent") or ""))
+    r = work["rotate"] or {}
+    agent_id, kv = str(work["agent_id"]), int(work["kv"])
+    new_kv = kv + 1
+    leave_out = {str(j) for j in r.get("leave_out") or []}
+    withdrawn = {str(s) for s in work.get("withdrawn") or []}
+    endorsements = [e for e in work.get("endorsements") or [] if isinstance(e, dict)]
+    endorsers = ({uid: view[uid] for uid in rec.people if uid in view}
+                 if is_workspace_vault(agent_id) else view)
+    charters = [c for c in rec.charters if str(c.get("sig")) not in withdrawn
+                and str(c.get("ecdh_jkt")) not in leave_out]
+    nvk = os.urandom(32)
+    values = []
+    for name, stored in sorted((r.get("values") or {}).items()):
+        if not str(stored).startswith("zk1:"):
+            res.error = (f"not rotating: {name} is still sealed for its readers, not under the vault "
+                         "key — an owner or admin opens the vault once, then a keeper rotates it")
+            return res
+        try:
+            plain = zk.decrypt_value(vk, agent_id, name, kv, stored)
+        except Exception:  # noqa: BLE001
+            res.error = f"not rotating: {name} does not open with the vault key"
+            return res
+        values.append({"name": name, "value_zk": zk.encrypt_value(nvk, agent_id, name, new_kv, plain)})
+        plain = ""  # noqa: F841
+    wraps, kept = [], []
+    for row in r.get("wraps") or []:
+        if not isinstance(row, dict) or row.get("kind") not in ("member", "device"):
+            continue
+        t, why = target_from_row({**row, "public_jwk": row.get("ecdh_public_jwk") or row.get("public_jwk")})
+        if t is None:
+            res.skipped.append(why)
+            continue
+        thumb = zk.jwk_thumbprint(t.public_jwk)
+        if t.kind == "member":
+            ok = _trust_person(view, str(t.target), t.label, thumb, res)
+        elif thumb == own_jkt and thumb not in leave_out:
+            ok = True
+        else:
+            ok = (_endorsed(t, thumb, endorsements, agent_id, endorsers, res)
+                  or _chartered(thumb, charters, work, endorsers, res))
+        if ok:
+            wraps.append(_wrap(nvk, agent_id, new_kv, t))
+            kept.append(t.describe())
+        else:
+            res.skipped.append(f"{t.describe()}: left out of the new key; it waits to be let in again")
+    body = {"new_kv": new_kv, "wraps": wraps, "values": values}
+    if rec.raw is not None:
+        carried = (vault_record.with_revoked(rec.raw, [c.get("sig") for c in rec.charters
+                                                       if str(c.get("sig")) in withdrawn
+                                                       or str(c.get("ecdh_jkt")) in leave_out])
+                   if rec.signed else rec.raw)
+        body["pins"] = zk.encrypt_value(nvk, agent_id, PINS_NAME, new_kv, json.dumps(carried, sort_keys=True))
+    try:
+        call("POST", r["path"], body)
+    except canopy_web.CanopyError as e:
+        res.error = f"canopy-web refused the new key: {str(e)[:300]}"
+        return res
+    res.done = [f"rotated to key version {new_kv}"]
+    res.granted = kept
     return res
 
 
@@ -484,9 +577,10 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
         if work or delegated:
             pins = load_pins(pins_file)   # read only: a keeper pins nobody
             records: dict = {}
+            chain = vault_record.Chain()
             for w in work:
                 out.append(keep_one({**w, "_base": path}, pins=pins, call=call, ecdh=ecdh,
-                                    records=records))
+                                    records=records, chain=chain))
             for d in delegated:
                 out.append(keep_delegated(d, pins=pins, call=call, ecdh=ecdh, records=records))
         status["refusals_reported"] = report_refusals(call, runner_id, out)
