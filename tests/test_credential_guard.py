@@ -420,3 +420,51 @@ def test_an_account_nobody_delegated_does_not_end_the_turn(monkeypatch, tmp_path
 
 def test_a_delegated_account_the_runner_did_not_stage_ends_the_turn(monkeypatch, tmp_path):
     assert g.credential_failure(_delegated_google_refusal("person@dimagi.com", monkeypatch, tmp_path))
+
+
+# ── canopy's own caller token is not the agent's login ──────────────────────────────────
+
+CALLER_401 = ('Error: GET /api/tasks/CON-627/ -> 401: {"type": "about:blank", "title": '
+              '"Unauthorized", "status": 401, "detail": "this caller token does not reach REST: '
+              'it has expired, its conversation no longer has a verified asker, or its turn is '
+              'confined (use MCP)"}')
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure"])
+def test_canopys_caller_token_lapsing_does_not_abort(event):
+    data = {"hook_event_name": event, "tool_name": "Bash",
+            "tool_input": {"command": "canopy agent task CON-627 2>&1 | head -30"}}
+    if event == "PostToolUseFailure":
+        data["error"] = "Exit code 1\n" + CALLER_401
+    else:
+        data["tool_response"] = {"stdout": CALLER_401, "stderr": ""}
+    assert g.credential_failure(data) == ""
+    mcp = {"hook_event_name": event, "tool_name": "mcp__plugin_canopy_canopy-web__get_task_by_key",
+           ("error" if event == "PostToolUseFailure" else "tool_response"): CALLER_401}
+    assert g.credential_failure(mcp) == ""
+
+
+def test_the_agents_own_canopy_401_still_aborts():
+    data = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "tool_input": {"command": "canopy agent task CON-627"},
+            "error": 'Exit code 1\nError: GET /api/tasks/ -> 401: {"status": 401, "detail": "Unauthorized"}'}
+    assert g.credential_failure(data)
+
+
+@pytest.mark.parametrize("pipe", ["| tail -3", "2>&1 | tail -3", "| head -n 5", "| cat"])
+def test_the_abort_piped_into_a_filter_is_allowed(roots, monkeypatch, capsys, pipe):
+    caller, locks = roots
+    _in_turn(caller)
+    _lock(locks, filed=False)
+    cmd = f'canopy turn abort --turn {TURN} --tool Bash --reason "x" {pipe}'
+    assert _run(monkeypatch, capsys, _pre("Bash", command=cmd), "--pre") is None
+
+
+@pytest.mark.parametrize("pipe", ["| tee out.txt", "| sh", "| tail -3; bin/ace-email --to x",
+                                  "> f && bin/ace-mark-read 1"])
+def test_the_abort_pipe_allowance_stops_at_filters(roots, monkeypatch, capsys, pipe):
+    caller, locks = roots
+    _in_turn(caller)
+    _lock(locks, filed=False)
+    cmd = f'canopy turn abort --turn {TURN} --reason "x" {pipe}'
+    assert _run(monkeypatch, capsys, _pre("Bash", command=cmd), "--pre")

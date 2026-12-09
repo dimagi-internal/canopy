@@ -84,6 +84,13 @@ MACHINE_SIGNED_ROUTE = re.compile(
     r"\bno_assertion\b|\bdevice proof refused\b|\bpairing refused\b"
     r"|\bno valid instance-role proof\b", re.IGNORECASE)
 
+#: canopy-web refusing the SESSION's caller token (`apps/tokens/middleware.py`): the
+#: conversation token canopy minted for this turn, not the agent's own login. It lapses when
+#: canopy-web says the turn is over, and nothing the agent fixes or tells anyone changes that.
+#: Aborting on it would lock a session out of everything else it is doing, so it comes back
+#: as an ordinary error: the agent says the canopy write did not land and carries on.
+CANOPY_CALLER_TOKEN = re.compile(r"\bcaller token does not reach REST\b", re.IGNORECASE)
+
 #: The fields of a successful JSON result that can be the tool's own answer rather than its data.
 ERROR_FIELDS = ("error", "errors", "error_description", "detail", "message")
 
@@ -110,6 +117,8 @@ _QUOTED_LINE = re.compile(r"^(?:    |\t|[+-](?![+-])|>)")
 #: record's own error fields (ERROR_FIELDS).
 _JSON_FIELD = re.compile(r'^\s*[{\[,]?\s*"([^"\\]{1,80})"\s*:')
 _ABORT_COMMAND = re.compile(r"^\s*(?:\S+/)?canopy\s+turn\s+abort\b")
+#: What may read the abort's own output: `… 2>&1 | tail -3`. A pure output filter, no file.
+_OUTPUT_FILTER = re.compile(r"^\s*(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?\s*$|^\s*cat\s*$")
 #: Tools whose whole job is to report "you need to sign in".
 _AUTH_TOOL = re.compile(r"__(?:complete_)?authenticat", re.IGNORECASE)
 
@@ -168,10 +177,13 @@ def _credentialed_segment(seg: str) -> bool:
 
 
 def is_abort(command: str) -> bool:
-    """`canopy turn abort …`, optionally after a `cd` — and nothing else."""
+    """`canopy turn abort …`, optionally after a `cd` and piped into `tail`/`head`/`cat` —
+    and nothing else. The pipe matters: the agent habitually trims output, and refusing
+    `canopy turn abort … | tail -3` meant the one call the guard asks for could never run."""
     segs = _segments(command)
     return (any(_ABORT_COMMAND.match(seg) for seg in segs)
-            and all(_ABORT_COMMAND.match(seg) or _CD.match(seg) for seg in segs))
+            and all(_ABORT_COMMAND.match(seg) or _CD.match(seg) or _OUTPUT_FILTER.match(seg)
+                    for seg in segs))
 
 
 def match(text: str):
@@ -212,7 +224,7 @@ def credential_failure(data: dict) -> str:
     tool = str(data.get("tool_name") or "")
     failed = data.get("hook_event_name") == "PostToolUseFailure" or "error" in data
     text = _text(data.get("error") if "error" in data else data.get("tool_response")).strip()
-    if not text:
+    if not text or CANOPY_CALLER_TOKEN.search(text[-SHORT_RESULT * 4:]):
         return ""
     if tool.startswith("mcp__"):
         if _AUTH_TOOL.search(tool) or MACHINE_SIGNED_ROUTE.search(text[:SHORT_RESULT]):
