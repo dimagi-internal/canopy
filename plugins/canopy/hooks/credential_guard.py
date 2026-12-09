@@ -87,9 +87,8 @@ MACHINE_SIGNED_ROUTE = re.compile(
 #: canopy-web refusing the SESSION's caller token (`apps/tokens/middleware.py`): the
 #: conversation token canopy minted for this turn, not the agent's own login. It lapses when
 #: canopy-web says the turn is over, and nothing the agent fixes or tells anyone changes that.
-#: Aborting on it locks a session out of everything else it was doing (2026-12-09: a hardening
-#: session's closing board note 401'd this way and its last merges were stopped), so it comes
-#: back as an ordinary error: the agent says the canopy write did not land and carries on.
+#: Aborting on it would lock a session out of everything else it is doing, so it comes back
+#: as an ordinary error: the agent says the canopy write did not land and carries on.
 CANOPY_CALLER_TOKEN = re.compile(r"\bcaller token does not reach REST\b", re.IGNORECASE)
 
 #: The fields of a successful JSON result that can be the tool's own answer rather than its data.

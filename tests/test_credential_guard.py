@@ -422,7 +422,7 @@ def test_a_delegated_account_the_runner_did_not_stage_ends_the_turn(monkeypatch,
     assert g.credential_failure(_delegated_google_refusal("person@dimagi.com", monkeypatch, tmp_path))
 
 
-# ── canopy's own caller token is not the agent's login (2026-12-09) ─────────────────────
+# ── canopy's own caller token is not the agent's login ──────────────────────────────────
 
 CALLER_401 = ('Error: GET /api/tasks/CON-627/ -> 401: {"type": "about:blank", "title": '
               '"Unauthorized", "status": 401, "detail": "this caller token does not reach REST: '
