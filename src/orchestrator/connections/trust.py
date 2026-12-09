@@ -26,8 +26,8 @@ it never names cannot be sealed to, and one it names counts only if it passes he
   the owner's key or a key the statement lists in ``endorsers``.
 
 The statement alone says who may vouch. The person pins the vault keeper uses
-(``vault_keeper._trust_person``) play no part here: they trust a person on first sight,
-and canopy-web could invent one. An endorser's thumbprint is computed from the key that
+(``vault_keeper._trust_person``) play no part here: they are a vault's record of its
+members, not the connection owner's word. An endorser's thumbprint is computed from the key that
 verifies the signature, and an endorsement's subject is the agent it was signed for, which
 the statement must list.
 

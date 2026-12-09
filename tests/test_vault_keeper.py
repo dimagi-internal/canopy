@@ -82,16 +82,33 @@ class Recorder:
         return {"granted": len((body or {}).get("wraps") or [])}
 
 
-def test_a_waiting_member_gets_a_copy_they_can_open(vk):
-    pins, call = {}, Recorder()
+def _pin(jwk, email):
+    return {"jkt": zk.jwk_thumbprint(jwk), "email": email}
+
+
+ED_PIN, JJ_PIN = _pin(ED_JWK, "ed@dimagi.com"), _pin(JJ_JWK, "jj@dimagi.com")
+
+
+def test_a_pinned_waiting_member_gets_a_copy_they_can_open(vk):
+    pins, call = {"9": dict(ED_PIN)}, Recorder()
     res = vault_keeper.keep_one(_work(vk, [_member()]), pins=pins, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
-    assert res.error == "" and len(res.granted) == 1 and res.pinned == ["ed@dimagi.com"]
+    assert res.error == "" and len(res.granted) == 1 and res.refusals == []
     method, path, body = call.posts[0]
     assert (method, path) == ("POST", "/api/harness/runners/r1/vault-keeper/ace/wraps")
     [w] = body["wraps"]
     assert w["kind"] == "member" and w["target"] == "9"
     assert _opens(w["wrap"], ED_KEY, ED_JWK, zk.member_info(AGENT_ID, KV, "9")) == vk
-    assert pins["9"]["jkt"] == zk.jwk_thumbprint(ED_JWK)
+    assert pins == {"9": ED_PIN}
+
+
+def test_a_person_nobody_pinned_is_refused_and_not_pinned(vk):
+    """canopy-web supplies the key: a keeper never trusts it on first sight."""
+    pins, call = {}, Recorder()
+    res = vault_keeper.keep_one(_work(vk, [_member()]), pins=pins, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and call.posts == [] and pins == {}
+    assert "give them access once from their browser" in res.skipped[0]
+    assert res.refusals == [{"vault": "ace", "user_id": 9, "reason": "not_pinned",
+                             "pinned_jkt": "", "current_jkt": zk.jwk_thumbprint(ED_JWK)}]
 
 
 def test_a_member_whose_pinned_key_changed_waits(vk):
@@ -104,14 +121,15 @@ def test_a_member_whose_pinned_key_changed_waits(vk):
 
 def test_a_machine_needs_an_endorsement_from_someone_trusted(vk):
     call = Recorder()
-    res = vault_keeper.keep_one(_work(vk, [_machine()]), pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    res = vault_keeper.keep_one(_work(vk, [_machine()]), pins={"7": JJ_PIN}, call=call,
+                                ecdh=_ecdh(ME_KEY, ME_JWK))
     assert res.granted == [] and call.posts == [] and "not endorsed" in res.skipped[0]
 
     box_jkt = zk.jwk_thumbprint(BOX_JWK)
     endorsed = [_endorse(JJ_KEY, "device", box_jkt, box_jkt)]
-    res = vault_keeper.keep_one(_work(vk, [_machine()], endorsed), pins={}, call=call,
+    res = vault_keeper.keep_one(_work(vk, [_machine()], endorsed), pins={"7": JJ_PIN}, call=call,
                                 ecdh=_ecdh(ME_KEY, ME_JWK))
-    assert len(res.granted) == 1 and res.pinned == ["jj@dimagi.com"]
+    assert len(res.granted) == 1
     [w] = call.posts[0][2]["wraps"]
     assert w == {**w, "kind": "device", "target": "dk-new"}
     assert _opens(w["wrap"], BOX_KEY, BOX_JWK, zk.device_info(AGENT_ID, KV, box_jkt)) == vk
@@ -123,9 +141,47 @@ def test_a_forged_or_misdirected_endorsement_is_not_trust(vk):
         JJ_KEY, "device", "other", "other")["sig"])
     other_key = _endorse(JJ_KEY, "device", "another-machine", "another-machine")
     call = Recorder()
-    res = vault_keeper.keep_one(_work(vk, [_machine()], [forged, other_key]), pins={}, call=call,
-                                ecdh=_ecdh(ME_KEY, ME_JWK))
+    res = vault_keeper.keep_one(_work(vk, [_machine()], [forged, other_key]), pins={"7": JJ_PIN},
+                                call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     assert res.granted == [] and call.posts == []
+
+
+def test_an_endorser_nobody_pinned_is_not_trust(vk):
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    pins, call = {}, Recorder()
+    res = vault_keeper.keep_one(_work(vk, [_machine()], [_endorse(JJ_KEY, "device", box_jkt, box_jkt)]),
+                                pins=pins, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and call.posts == [] and pins == {}
+    assert any(s.startswith("jj@dimagi.com: not in this vault's keepers' record") for s in res.skipped)
+    assert res.refusals == []            # an endorser is not a waiting person
+
+
+def _endorse_for(agent_id, signer, box_jkt, by="7", email="jj@dimagi.com", name=None):
+    msg = zk.endorse_msg(agent_id, "device", box_jkt, box_jkt).encode()
+    r, s = decode_dss_signature(signer.sign(msg, ec.ECDSA(hashes.SHA256())))
+    e = {"kind": "device", "target": box_jkt, "key_jkt": box_jkt, "by": by, "by_email": email,
+         "by_jkt": zk.jkt(signer.public_key()), "by_public_jwk": zk.jwk(signer.public_key()),
+         "sig": zk.b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}
+    if name is not None:
+        e["agent_id"] = name
+    return e
+
+
+def test_an_endorsement_signed_for_another_agent_does_not_count(vk):
+    """A pinned person's genuine endorsement, but for another agent: not for this vault,
+    whatever agent id canopy-web puts on the row."""
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    for name in (None, "99"):            # the row names nothing (verified as ours), or the other agent
+        call = Recorder()
+        res = vault_keeper.keep_one(_work(vk, [_machine()], [_endorse_for("99", JJ_KEY, box_jkt, name=name)]),
+                                    pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert res.granted == [] and call.posts == []
+    # The same person's endorsement for THIS agent counts, named or not.
+    for name in (None, AGENT_ID):
+        call = Recorder()
+        res = vault_keeper.keep_one(_work(vk, [_machine()], [_endorse_for(AGENT_ID, JJ_KEY, box_jkt, name=name)]),
+                                    pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert len(res.granted) == 1
 
 
 def test_an_endorser_whose_pinned_key_changed_is_not_trust(vk):
@@ -138,35 +194,60 @@ def test_an_endorser_whose_pinned_key_changed_is_not_trust(vk):
 
 
 def test_render_names_every_outcome():
-    r = vault_keeper.KeepResult("ace", granted=["user 9"], skipped=["machine: not endorsed"],
-                                pinned=["ed@dimagi.com"])
+    r = vault_keeper.KeepResult("ace", granted=["user 9"], skipped=["machine: not endorsed"])
     out = vault_keeper.render([r])
-    assert "granted: user 9" in out and "waiting: machine" in out and "pinned on first sight" in out
+    assert "granted: user 9" in out and "waiting: machine" in out and "first sight" not in out
     assert vault_keeper.render([]) == "nothing waiting for a vault key this runner holds"
 
 
-def test_a_workspace_vault_uses_its_grant_path_and_the_signers_agent(vk):
-    """A workspace vault's machine endorsements were signed for an agent it serves:
-    the keeper verifies each against the agent id the row names."""
-    box_jkt = zk.jwk_thumbprint(BOX_JWK)
-    other_agent = "99"
-    msg = zk.endorse_msg(other_agent, "device", box_jkt, box_jkt).encode()
-    r, s = decode_dss_signature(JJ_KEY.sign(msg, ec.ECDSA(hashes.SHA256())))
-    e = {"kind": "device", "target": box_jkt, "key_jkt": box_jkt, "by": "7", "by_email": "jj@dimagi.com",
-         "by_jkt": zk.jkt(JJ_KEY.public_key()), "by_public_jwk": zk.jwk(JJ_KEY.public_key()),
-         "sig": zk.b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big")), "agent_id": other_agent}
-    binding = "vault:abc"
+BINDING = "vault:abc"
+
+
+def _workspace_work(vk, endorsements, rec=None):
+    import json
     me = _ecdh(ME_KEY, ME_JWK)
-    work = {"agent": "Shared", "agent_id": binding, "kv": KV, "device_key": "dk-me",
-            "wrap": zk.wrap_ecdh_es(vk, ME_JWK, zk.device_info(binding, KV, me.jkt)),
-            "pending": [_machine()], "endorsements": [e],
+    work = {"agent": "Shared", "agent_id": BINDING, "kv": KV, "device_key": "dk-me",
+            "wrap": zk.wrap_ecdh_es(vk, ME_JWK, zk.device_info(BINDING, KV, me.jkt)),
+            "pending": [_machine()], "endorsements": list(endorsements), "vault_id": "abc",
             "grant_path": "/api/harness/runners/r1/vault-keeper/vaults/abc/wraps", "_base": "ignored"}
+    if rec is not None:
+        value = zk.encrypt_value(vk, BINDING, vault_keeper.PINS_NAME, KV, json.dumps({"v": 1, "people": rec}))
+        work["pins"] = {"value": value, "kv": KV, "version": 1}
+        work["pins_path"] = "/api/harness/runners/r1/vault-keeper/vaults/abc/pins"
+    return work
+
+
+def test_a_workspace_vault_takes_an_endorsement_by_someone_in_its_own_record(vk):
+    """A workspace vault's machine endorsements were signed for an agent canopy-web says
+    it serves. The box cannot check that, so the signer must be in THIS vault's record."""
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    e = _endorse_for("99", JJ_KEY, box_jkt, name="99")
     call = Recorder()
-    res = vault_keeper.keep_one(work, pins={}, call=call, ecdh=me)
+    res = vault_keeper.keep_one(_workspace_work(vk, [e], rec={"7": JJ_PIN}), pins={}, call=call,
+                                ecdh=_ecdh(ME_KEY, ME_JWK))
     assert len(res.granted) == 1
     method, path, body = call.posts[0]
     assert path == "/api/harness/runners/r1/vault-keeper/vaults/abc/wraps"
-    assert _opens(body["wraps"][0]["wrap"], BOX_KEY, BOX_JWK, zk.device_info(binding, KV, box_jkt)) == vk
+    assert _opens(body["wraps"][0]["wrap"], BOX_KEY, BOX_JWK, zk.device_info(BINDING, KV, box_jkt)) == vk
+
+
+def test_a_workspace_vault_refuses_a_signer_pinned_only_on_this_box(vk):
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    e = _endorse_for("99", JJ_KEY, box_jkt, name="99")
+    for rec in (None, {}, {"9": ED_PIN}):
+        call = Recorder()
+        res = vault_keeper.keep_one(_workspace_work(vk, [e], rec=rec), pins={"7": JJ_PIN}, call=call,
+                                    ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert res.granted == [] and call.posts == []
+
+
+def test_a_workspace_vault_refuses_an_endorsement_naming_no_agent_or_a_vault(vk):
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    for e in (_endorse_for(BINDING, JJ_KEY, box_jkt), _endorse_for(BINDING, JJ_KEY, box_jkt, name=BINDING)):
+        call = Recorder()
+        res = vault_keeper.keep_one(_workspace_work(vk, [e], rec={"7": JJ_PIN}), pins={}, call=call,
+                                    ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert res.granted == [] and call.posts == []
 
 
 # ---- the keepers' shared record (canopy-web Vault.keeper_pins_zk) --------------------------
@@ -190,11 +271,23 @@ def test_a_new_box_refuses_a_key_the_shared_record_pinned_differently(vk):
     assert res.granted == [] and call.posts == [] and "vault key changed" in res.skipped[0]
 
 
-def test_a_person_pinned_first_here_is_written_back_over_the_version_read(vk):
+def test_a_fresh_box_grants_a_person_and_an_endorser_the_shared_record_pinned(vk):
+    """A brand-new cloud box (empty pin file) trusts whom the vault itself recorded."""
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    rec = _record(vk, {"9": ED_PIN, "7": JJ_PIN})
+    pins, call = {}, Recorder()
+    work = _with_record(_work(vk, [_member(), _machine()], [_endorse(JJ_KEY, "device", box_jkt, box_jkt)]), rec)
+    res = vault_keeper.keep_one(work, pins=pins, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.error == "" and len(res.granted) == 2 and res.refusals == []
+    assert [p[0] for p in call.posts] == ["POST"]        # nothing new to write back
+    assert pins == {}                                    # and nothing pinned on this box
+
+
+def test_a_person_this_box_pinned_is_written_back_over_the_version_read(vk):
     import json
     call = Recorder()
     work = _with_record(_work(vk, [_member()]), {"value": "", "kv": 0, "version": 0})
-    res = vault_keeper.keep_one(work, pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    res = vault_keeper.keep_one(work, pins={"9": dict(ED_PIN)}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     assert len(res.granted) == 1
     method, path, body = call.posts[1]
     assert (method, path, body["expected_version"], body["kv"]) == ("PUT", work["pins_path"], 0, KV)
@@ -222,8 +315,8 @@ def test_a_record_that_does_not_open_stops_every_grant(vk):
 def test_a_record_from_an_older_vault_key_is_started_afresh(vk):
     rec = _record(os.urandom(32), {}, kv=KV - 1 if KV > 1 else 0)
     call = Recorder()
-    res = vault_keeper.keep_one(_with_record(_work(vk, [_member()]), {**rec, "kv": 0}), pins={},
-                                call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    res = vault_keeper.keep_one(_with_record(_work(vk, [_member()]), {**rec, "kv": 0}),
+                                pins={"9": dict(ED_PIN)}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     assert len(res.granted) == 1
 
 
@@ -254,7 +347,7 @@ def test_a_delegated_credential_is_resealed_for_an_endorsed_waiting_machine():
     call = Recorder()
     res = vault_keeper.keep_delegated(
         _delegated_work([box_jkt], endorsements=[_endorse(JJ_KEY, "device", box_jkt, box_jkt)]),
-        pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+        pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     assert res.error == "" and len(res.granted) == 1
     [(method, path, body)] = call.posts
     assert (method, path) == ("PUT", "/api/harness/runners/r1/vault-keeper/ace/delegated/github-token")
@@ -284,12 +377,42 @@ def test_a_recipient_canopy_web_slips_in_is_never_sealed_to():
     call = Recorder()
     res = vault_keeper.keep_delegated(
         _delegated_work([box_jkt], rows, [_endorse(JJ_KEY, "device", box_jkt, box_jkt)]),
-        pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+        pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     assert len(res.granted) == 1
     sealed_to = {r["target"] for r in zk.parse_sealed(call.posts[0][2]["value_zk"])["r"]}
     assert sealed_to == {me_jkt, box_jkt}
     with pytest.raises(Exception):
         _opens_sealed(call.posts[0][2]["value_zk"], STRANGER_KEY, STRANGER_JWK)
+
+
+def test_a_delegated_credential_trusts_the_agents_record_read_this_pass():
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    work = _delegated_work([box_jkt], endorsements=[_endorse(JJ_KEY, "device", box_jkt, box_jkt)])
+    res = vault_keeper.keep_delegated(work, pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == []                              # an endorser nobody pinned
+    call = Recorder()
+    res = vault_keeper.keep_delegated(work, pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK),
+                                      records={AGENT_ID: {"7": JJ_PIN}})
+    assert len(res.granted) == 1 and len(call.posts) == 1
+
+
+def test_a_delegated_credential_sealed_to_an_unpinned_person_is_not_resealed():
+    """Nobody who holds it is dropped, and it is not sealed to a key canopy-web supplied."""
+    me_jkt, box_jkt = zk.jwk_thumbprint(ME_JWK), zk.jwk_thumbprint(BOX_JWK)
+    value = zk.seal_value(AGENT_ID, "github-token", KV, "github_pat_jj",
+                          [("device", me_jkt, ME_JWK), ("member", "9", ED_JWK)])
+    rows = [{"kind": "device", "target": me_jkt, "public_jwk": ME_JWK},
+            {"kind": "member", "target": "9", "public_jwk": STRANGER_JWK},
+            {"kind": "device", "target": box_jkt, "public_jwk": BOX_JWK}]
+    work = {**_delegated_work([box_jkt], rows, [_endorse(JJ_KEY, "device", box_jkt, box_jkt)]), "value_zk": value}
+    call = Recorder()
+    res = vault_keeper.keep_delegated(work, pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and call.posts == [] and any("re-sealing nothing" in s for s in res.skipped)
+    # With ed's real key pinned, the same work re-seals to ed (their real key) and the machine.
+    rows[1] = {"kind": "member", "target": "9", "public_jwk": ED_JWK}
+    res = vault_keeper.keep_delegated(work, pins={"7": JJ_PIN, "9": ED_PIN}, call=call,
+                                      ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1 and len(call.posts) == 1
 
 
 def test_resolve_opens_each_delegated_credential_sealed_to_this_device():
