@@ -39,6 +39,9 @@ permissions:
 jobs:
   release-agent-factory:
     runs-on: ubuntu-latest
+    # Main-only environment. PyPI's trusted publisher for canopy-agent-factory
+    # names it, so a branch's copy of this workflow cannot publish.
+    environment: pypi
     # Own concurrency group (default below), so this never queues behind — or blocks —
     # canopy's own release job; the two distributions ship on independent clocks.
     concurrency:
