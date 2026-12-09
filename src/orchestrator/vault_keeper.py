@@ -4,28 +4,40 @@
 Under zero-knowledge only a holder of an agent's vault key can give a copy to someone new.
 A runner that holds one is a holder and is online, so on its own clock it asks canopy-web
 who is waiting (``GET /api/harness/runners/<id>/vault-keeper``) and wraps the key to each
-target that passes the TRUST CHECK here — canopy-web says who is eligible; this box decides
-whom it trusts, so a server that lies can delay a grant but never add a reader:
+target that passes the TRUST CHECK here. canopy-web says who is eligible; this box decides
+whom it trusts, and it trusts only keys it can check without believing canopy-web, so a
+server that lies can delay a grant but never add a reader:
 
-* **a person** (a member of the agent's vault) is trusted on first sight: their key is
-  pinned in ``~/.canopy/vault-pins.json`` (the pin store ``vault zk set --sealed`` uses,
-  keyed by person like ``known_hosts``). A pinned person whose key CHANGED is skipped until
-  an admin confirms it with them;
-* **a machine** needs an endorsement (zk-v1 §7) of its exact key by a person this box
-  trusts — pinned, or pinned now on first sight under the same rule. Approving a machine
-  makes that endorsement (canopy-web ``approveAndGrant``).
+* **a person** (a member of the agent's vault) is trusted only when their key is already
+  pinned: in this box's ``~/.canopy/vault-pins.json`` (the pin store ``vault zk set
+  --sealed`` uses, keyed by person like ``known_hosts``) or in the vault's own keepers'
+  record (below). A keeper never pins anyone on first sight: canopy-web supplies the key
+  it would pin, so a first-sight pin would trust whatever canopy-web said. Someone no
+  keeper has a record of waits for an owner or admin of the vault to give them access
+  from their browser; that grant records their key, and keepers grant them from then on.
+  A pinned person whose key CHANGED waits for an admin to confirm it with them;
+* **a machine** needs an endorsement (zk-v1 §7) of its exact key, signed for THIS vault,
+  by a person pinned the same way. Approving a machine makes that endorsement (canopy-web
+  ``approveAndGrant``). For an agent's vault the endorsement must name the agent itself.
+  A workspace vault has no endorsements of its own: canopy-web passes on ones made for
+  agents it says the vault serves, which this box cannot check, so the signer must be in
+  THIS vault's own keepers' record (a person someone holding this vault's key confirmed),
+  not only in this box's pin file.
 
-**The keepers' record.** What this box pins is also kept in the vault itself (canopy-web
+**The keepers' record.** Who keepers trust is also kept in the vault itself (canopy-web
 ``Vault.keeper_pins_zk``): a ``zk1`` value under the vault key, which canopy-web stores but
-can neither read nor forge. Every keeper reads it with its work and merges it with its own
-file, so a brand-new cloud box knows every key the fleet already trusted; where the record
-and this box's file disagree about a person, that person waits. People this box pins are
-written back over the version it read (a stale write is retried on the next pass).
+can neither read nor forge. An owner's or admin's browser grant writes the key it granted
+to; every keeper reads the record with its work and merges it with its own file, so a
+brand-new cloud box knows every key the vault already trusted; where the record and this
+box's file disagree about a person, that person waits. People this box had pinned and the
+record lacks are written back over the version it read (a stale write is retried on the
+next pass).
 
 **Delegated credentials** (a person's own token given to an agent, canopy-web
 ``accounts``) are sealed to the machines that run the agent, not under the vault key. This
 box re-seals one it holds for a waiting machine under the same machine rule — an
-endorsement of its exact key by a person it trusts — and to nobody else (``keep_delegated``).
+endorsement of its exact key, for that agent, by a pinned person — and to nobody else
+(``keep_delegated``); if a person it is sealed to now is not pinned, it re-seals nothing.
 
 **Connections** (canopy-web's connections zero-knowledge design, §4.1, §4.5)
 are the same job under stricter rules, in ``connections.keep``: a box re-seals a connection
@@ -49,7 +61,6 @@ from __future__ import annotations
 import json
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Optional
 
 from orchestrator import canopy_web, cred_resolve, device_key
@@ -59,7 +70,6 @@ from orchestrator.vault_zk_cli import (
     ZkCliError,
     fingerprint,
     load_pins,
-    save_pins,
     target_from_row,
 )
 
@@ -69,21 +79,17 @@ class KeepResult:
     agent: str
     granted: list = field(default_factory=list)     # Target.describe()
     skipped: list = field(default_factory=list)     # why each other target waits
-    pinned: list = field(default_factory=list)      # people pinned on first sight
     error: str = ""
     kind: str = "agent"                             # what `agent` names: "agent" or "connection"
     done: list = field(default_factory=list)        # what else was finished (a connection's revoke)
     # Waiting people this box refused, structured for canopy-web (`report_refusals`):
-    # {"vault", "user_id", "reason": "key_changed" | "pin_conflict", "pinned_jkt", "current_jkt"}.
+    # {"vault", "user_id", "reason": "key_changed" | "pin_conflict" | "not_pinned", "pinned_jkt",
+    #  "current_jkt"}.
     # Thumbprints only — never a key or a value.
     refusals: list = field(default_factory=list)
 
 
 log = logging.getLogger(__name__)
-
-
-def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
 PINS_NAME = "~keeper-pins"
@@ -105,35 +111,48 @@ def _refused(res: KeepResult, vault: Optional[str], user_id: str, reason: str,
 
 def _trust_person(pins: dict, user_id: str, email: str, jkt: str, res: KeepResult,
                   *, vault: Optional[str] = None) -> bool:
-    """Trusted on first sight; a changed key is refused until an admin confirms it.
+    """Trusted only when ``pins`` (this box's file merged with the vault's keepers' record)
+    already holds this exact key. Never pinned here: the key came from canopy-web. A
+    changed key, a disagreement, or nobody's record of them at all is refused.
     ``vault`` (the work's ``agent``) marks a person waiting for that vault's key: their
     refusal is also recorded in ``res.refusals`` for canopy-web."""
     pin = pins.get(user_id)
+    who = (pin.get("email") if isinstance(pin, dict) else "") or email or f"user {user_id}"
     if isinstance(pin, dict) and pin.get("conflict"):
         _refused(res, vault, user_id, "pin_conflict", "", jkt)
-        res.skipped.append(f"{pin.get('email') or email or f'user {user_id}'}: this box and the vault's "
-                           "shared record pin different keys for them — an admin must confirm which is theirs")
+        res.skipped.append(f"{who}: this box and the vault's shared record pin different keys for "
+                           "them — an admin must confirm which is theirs")
         return False
     if isinstance(pin, dict) and pin.get("jkt"):
         if pin["jkt"] == jkt:
             return True
-        who = pin.get("email") or email or f"user {user_id}"
         _refused(res, vault, user_id, "key_changed", str(pin["jkt"]), jkt)
         res.skipped.append(f"{who}: vault key changed since this box pinned it (pinned "
                            f"{fingerprint(pin['jkt'])}, now {fingerprint(jkt)}) — an admin must "
                            f"confirm with them, then remove user {user_id} from the pin file")
         return False
-    pins[user_id] = {"jkt": jkt, "email": email, "pinned_at": _now()}
-    res.pinned.append(email or f"user {user_id}")
-    return True
+    _refused(res, vault, user_id, "not_pinned", "", jkt)
+    res.skipped.append(f"{who}: not in this vault's keepers' record yet (key {fingerprint(jkt)}) — "
+                       "an owner or admin of the vault must give them access once from their "
+                       "browser, which records their key; keepers grant them from then on")
+    return False
 
 
-def plan(work: dict, pins: dict) -> tuple[list[Target], KeepResult]:
+def is_workspace_vault(agent_id: str) -> bool:
+    """A workspace vault's key is bound to ``vault:<uuid>``; an agent's to the agent's id."""
+    return str(agent_id).startswith("vault:")
+
+
+def plan(work: dict, pins: dict, *, record: Optional[dict] = None) -> tuple[list[Target], KeepResult]:
     """Which of ``work["pending"]`` this box will wrap to, and why each other is left.
-    Pure apart from ``pins``, which gains every person pinned on first sight."""
+    Pure: nobody is pinned. ``pins`` is what this pass trusts (this box's file merged with
+    the vault's record). ``record`` is the vault's own record as merged, for a workspace
+    vault's endorsers, who must be in it; ``None`` means the vault has none."""
     res = KeepResult(str(work.get("agent") or ""))
     agent_id = str(work.get("agent_id") or "")
     endorsements = [e for e in work.get("endorsements") or [] if isinstance(e, dict)]
+    endorsers = ({uid: pins[uid] for uid in (record or {}) if uid in pins}
+                 if is_workspace_vault(agent_id) else pins)
     out: list[Target] = []
     for row in work.get("pending") or []:
         if not isinstance(row, dict):
@@ -147,7 +166,7 @@ def plan(work: dict, pins: dict) -> tuple[list[Target], KeepResult]:
             if _trust_person(pins, str(t.target), t.label, jkt, res, vault=res.agent):
                 out.append(t)
             continue
-        if _endorsed(t, jkt, endorsements, agent_id, pins, res):
+        if _endorsed(t, jkt, endorsements, agent_id, endorsers, res):
             out.append(t)
         else:
             res.skipped.append(unendorsed_reason(t, row, signed=_signed_for(jkt, endorsements)))
@@ -175,19 +194,35 @@ def _signed_for(jkt: str, endorsements: list) -> bool:
                for e in endorsements)
 
 
+def _signed_for_this_vault(e: dict, agent_id: str) -> Optional[str]:
+    """The agent id ``e`` must verify under to count for the vault bound to ``agent_id``,
+    or None when it cannot count. An agent's vault: the agent itself, whatever the row
+    says. A workspace vault: the agent the row names (canopy-web says the vault serves it;
+    the signer's pin in this vault's record is what makes it count), never the vault's
+    own binding."""
+    named = str(e.get("agent_id") or "")
+    if not is_workspace_vault(agent_id):
+        return agent_id if named in ("", agent_id) else None
+    if not named or is_workspace_vault(named):
+        return None
+    return named
+
+
 def _endorsed(t: Target, jkt: str, endorsements: list, agent_id: str, pins: dict,
               res: KeepResult) -> bool:
+    """Does a person ``pins`` trusts vouch for this exact machine key, for this vault?
+    ``pins`` is never added to."""
     for e in endorsements:
         if (e.get("kind"), str(e.get("target") or ""), e.get("key_jkt")) != ("device", jkt, jkt):
+            continue
+        signed_for = _signed_for_this_vault(e, agent_id)
+        if signed_for is None:
             continue
         bjwk = e.get("by_public_jwk")
         try:
             bjkt = zk.jwk_thumbprint(bjwk)
         except (KeyError, TypeError):
             continue
-        # A workspace vault's work carries endorsements made for an agent it serves,
-        # each naming the agent id it was signed for.
-        signed_for = str(e.get("agent_id") or agent_id)
         if e.get("by_jkt") != bjkt or not zk.verify_endorsement(e, signed_for, bjwk):
             continue
         by = str(e.get("by") or "")
@@ -241,10 +276,12 @@ def _write_shared(work: dict, vk: bytes, people: dict, call) -> None:
         pass  # another keeper wrote first: the next pass reads theirs and merges
 
 
-def keep_one(work: dict, *, pins: dict, call, ecdh) -> KeepResult:
+def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None) -> KeepResult:
     """Grant what ``work`` (one agent from the keeper read) allows. ``call(method, path,
-    body)`` reaches canopy-web as this runner. ``pins`` is this box's own file; it gains
-    every person pinned, and the vault's shared record gains them too."""
+    body)`` reaches canopy-web as this runner. ``pins`` is this box's own file, read only:
+    nobody is pinned here. People that file pins whom the vault's shared record lacks are
+    written to the record. ``records`` (agent id → the record as read) gains this vault's record,
+    for the delegated credentials of the same agent later in the pass."""
     res = KeepResult(str(work.get("agent") or ""))
     agent_id, kv = str(work["agent_id"]), work["kv"]
     try:
@@ -257,8 +294,10 @@ def keep_one(work: dict, *, pins: dict, call, ecdh) -> KeepResult:
     except ZkCliError as e:
         res.error = str(e)
         return res
+    if records is not None:
+        records[agent_id] = shared
     view = _merged(pins, shared)
-    targets, res = plan(work, view)
+    targets, res = plan(work, view, record={uid: view[uid] for uid in shared})
     if not targets:
         return res
     wraps = [_wrap(vk, agent_id, kv, t) for t in targets]
@@ -269,27 +308,34 @@ def keep_one(work: dict, *, pins: dict, call, ecdh) -> KeepResult:
         res.error = f"canopy-web refused the copies: {str(e)[:300]}"
         return res
     res.granted = [t.describe() for t in targets]
-    # The people this vault's work involved (waiting members, endorsers), as this pass
-    # trusted them — not every person the box ever pinned for some other vault.
+    # The people this vault's work involved (waiting members, endorsers) whom this box
+    # had pinned and the record lacks — not every person the box ever pinned for some
+    # other vault. An agent's vault only: a workspace vault's endorsers must already be
+    # in its record, so this box's file adds nobody there.
     involved = {str(r.get("target")) for r in work.get("pending") or []
                 if isinstance(r, dict) and r.get("kind") == "member"}
-    involved |= {str(e.get("by")) for e in work.get("endorsements") or [] if isinstance(e, dict)}
+    if not is_workspace_vault(agent_id):
+        involved |= {str(e.get("by")) for e in work.get("endorsements") or [] if isinstance(e, dict)}
     learned = {uid: view[uid] for uid in involved
                if uid in view and not view[uid].get("conflict") and uid not in shared}
-    pins.update({uid: p for uid, p in learned.items() if uid not in pins})
     if learned:
         _write_shared(work, vk, {**shared, **learned}, call)
     vk = b""  # noqa: F841
     return res
 
 
-def keep_delegated(work: dict, *, pins: dict, call, ecdh) -> KeepResult:
+def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None) -> KeepResult:
     """Re-seal one credential a person delegated to an agent (canopy-web
     ``accounts.keeper_work``), which this box holds, for the machines that run the agent
     and wait for it. It goes to the readers it is sealed to now, and to each waiting
     machine this box trusts (an endorsement of its exact key, as for the vault key) —
     never to anyone else, and never under the vault key. canopy-web refuses any other
-    recipient too (``accounts.reseal``)."""
+    recipient too (``accounts.reseal``).
+
+    Trust is this box's pin file merged with the agent's keepers' record when this pass
+    read it (``records``, from ``keep_one``). A person it is sealed to now whose key is not
+    pinned stops the re-seal: it is not sealed to a key canopy-web supplied, and nobody
+    who holds it now is dropped."""
     agent_id, name = str(work["agent_id"]), str(work["name"])
     res = KeepResult(f"{work.get('agent') or ''} ({name})")
     stored = str(work.get("value_zk") or "")
@@ -299,6 +345,7 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh) -> KeepResult:
     except (zk.ZkError, canopy_web.CanopyError) as e:
         res.error = str(e)[:300]
         return res
+    trusted = _merged(pins, (records or {}).get(agent_id) or {})
     current = {(str(r.get("kind")), str(r.get("target"))) for r in body["r"] if isinstance(r, dict)}
     waiting = {str(t) for t in work.get("waiting") or []}
     endorsements = [e for e in work.get("endorsements") or [] if isinstance(e, dict)]
@@ -316,13 +363,16 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh) -> KeepResult:
             res.skipped.append(f"device {target}: its key's thumbprint is {thumb} — not sealing to it")
             continue
         if (kind, target) in current:
-            if kind == "member" and not _trust_person(pins, target, "", thumb, res):
-                continue
+            if kind == "member" and not _trust_person(trusted, target, "", thumb, res):
+                res.granted = []
+                res.skipped.append(f"re-sealing nothing: it is sealed to user {target}, whose key "
+                                   "is not pinned (their line says why)")
+                return res
             to.append((kind, target, jwk))
         elif kind == "device" and target in waiting:
             t = Target("device", target, {k: jwk[k] for k in ("kty", "crv", "x", "y")},
                        str(row.get("runner_name") or ""), thumb)
-            if _endorsed(t, thumb, endorsements, agent_id, pins, res):
+            if _endorsed(t, thumb, endorsements, agent_id, trusted, res):
                 to.append((kind, target, jwk))
                 res.granted.append(f"{t.label or 'machine'} — ECDH key {thumb[:16]}…")
             else:
@@ -402,12 +452,13 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
     out = []
     try:
         if work or delegated:
-            pins = load_pins(pins_file)
+            pins = load_pins(pins_file)   # read only: a keeper pins nobody
+            records: dict = {}
             for w in work:
-                out.append(keep_one({**w, "_base": path}, pins=pins, call=call, ecdh=ecdh))
+                out.append(keep_one({**w, "_base": path}, pins=pins, call=call, ecdh=ecdh,
+                                    records=records))
             for d in delegated:
-                out.append(keep_delegated(d, pins=pins, call=call, ecdh=ecdh))
-            save_pins(pins, pins_file)
+                out.append(keep_delegated(d, pins=pins, call=call, ecdh=ecdh, records=records))
         status["refusals_reported"] = report_refusals(call, runner_id, out)
     except Exception:
         kept = trouble + connection_keep.keep_all(connections, runner_id=runner_id, call=machine_call, ecdh=ecdh)
@@ -424,7 +475,6 @@ def render(results: list[KeepResult]) -> str:
     for r in results:
         lines.append(f"{r.kind} {r.agent}")
         lines += [f"  granted: {g}" for g in r.granted]
-        lines += [f"  pinned on first sight: {p}" for p in r.pinned]
         lines += [f"  waiting: {s}" for s in r.skipped]
         lines += [f"  {d}" for d in r.done]
         if r.error:
