@@ -564,7 +564,10 @@ def test_keep_cli_says_whether_refusals_reached_canopy_web(monkeypatch, reported
     assert line in out.output
 
 
-# ---- fleet charters: one approval of a fleet for an organisation's vaults ---------------
+# ---- the signed record (v2): roles, charters, rotation ----------------------------------
+
+from orchestrator import vault_record  # noqa: E402
+
 
 def _charter(signer, box_jkt, *, tree="dimagi", by="7", email="jj@dimagi.com", **over):
     c = {"tree_root": tree, "fleet_id": "f1", "ecdh_jkt": box_jkt, "aws_account": "123456789012",
@@ -577,68 +580,190 @@ def _charter(signer, box_jkt, *, tree="dimagi", by="7", email="jj@dimagi.com", *
     return c
 
 
-def _chartered_work(vk, charters, tree="dimagi"):
-    return {**_work(vk, [_machine()]), "tree": tree, "charters": list(charters)}
+def _person(key, email, role):
+    return {"jkt": zk.jkt(key.public_key()), "email": email, "role": role, "jwk": zk.jwk(key.public_key())}
 
 
-def test_a_fleet_machine_chartered_by_a_trusted_admin_gets_a_copy(vk):
-    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+JJ_ADMIN = _person(JJ_KEY, "jj@dimagi.com", "admin")
+
+
+def _signed(people, charters=(), *, seq=1, signer=JJ_KEY, by="7", binding=AGENT_ID, revoked=()):
+    body = {"binding": binding, "seq": seq, "people": people, "charters": list(charters)}
+    r, s = decode_dss_signature(signer.sign(vault_record.record_msg(binding, seq, body).encode(),
+                                            ec.ECDSA(hashes.SHA256())))
+    return {"v": 2, "body": body, "by": by, "by_jkt": zk.jkt(signer.public_key()),
+            "sig": zk.b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big")), "revoked": list(revoked)}
+
+
+def _sealed(vk, data, binding=AGENT_ID, kv=KV, version=3):
+    import json
+    return {"value": zk.encrypt_value(vk, binding, vault_keeper.PINS_NAME, kv, json.dumps(data)),
+            "kv": kv, "version": version}
+
+
+def _fleet_work(vk, data, **extra):
+    return _with_record({**_work(vk, [_machine()]), **extra}, _sealed(vk, data))
+
+
+BOX_JKT = zk.jwk_thumbprint(BOX_JWK)
+
+
+def test_a_fleet_machine_whose_charter_is_in_the_vaults_signed_record_gets_a_copy(vk):
+    data = _signed({"7": JJ_ADMIN}, [_charter(JJ_KEY, BOX_JKT)])
     call = Recorder()
-    res = vault_keeper.keep_one(_chartered_work(vk, [_charter(JJ_KEY, box_jkt)]), pins={"7": JJ_PIN},
-                                call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
-    assert len(res.granted) == 1
+    res = vault_keeper.keep_one(_fleet_work(vk, data), pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1, res.skipped
     [w] = call.posts[0][2]["wraps"]
-    assert _opens(w["wrap"], BOX_KEY, BOX_JWK, zk.device_info(AGENT_ID, KV, box_jkt)) == vk
+    assert _opens(w["wrap"], BOX_KEY, BOX_JWK, zk.device_info(AGENT_ID, KV, BOX_JKT)) == vk
+    assert [p[0] for p in call.posts] == ["POST"]          # a signed record is never written by a keeper
 
 
-def test_a_charter_counts_only_when_its_signer_is_trusted_for_this_vault(vk):
-    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+def test_a_charter_canopy_web_hands_over_outside_the_record_counts_for_nothing(vk):
+    """canopy-web cannot add a charter: only the record (under the vault key) holds them."""
+    work = {**_fleet_work(vk, _signed({"7": JJ_ADMIN})), "charters": [_charter(JJ_KEY, BOX_JKT)], "tree": "dimagi"}
     call = Recorder()
-    res = vault_keeper.keep_one(_chartered_work(vk, [_charter(JJ_KEY, box_jkt)]), pins={}, call=call,
-                                ecdh=_ecdh(ME_KEY, ME_JWK))
+    res = vault_keeper.keep_one(work, pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     assert res.granted == [] and call.posts == []
 
 
-def test_a_forged_misdirected_or_other_org_charter_is_not_trust(vk):
-    box_jkt = zk.jwk_thumbprint(BOX_JWK)
-    good = _charter(JJ_KEY, box_jkt)
-    bad = [
-        {**good, "role_arn": "arn:aws:iam::999:role/other"},          # a field changed after signing
-        _charter(JJ_KEY, "another-fleets-key"),                          # names another key
-        _charter(JJ_KEY, box_jkt, tree="marshellis"),                    # signed for another org
-        {**good, "by_jkt": "not-the-signers"},                           # key it names is not its own
-        {**good, "scope": "agent"},
-    ]
-    for c in bad:
+def test_a_withdrawn_or_revoked_charter_counts_for_nothing(vk):
+    c = _charter(JJ_KEY, BOX_JKT)
+    for data, extra in ((_signed({"7": JJ_ADMIN}, [c]), {"withdrawn": [c["sig"]]}),
+                        (_signed({"7": JJ_ADMIN}, [c], revoked=[c["sig"]]), {})):
         call = Recorder()
-        res = vault_keeper.keep_one(_chartered_work(vk, [c]), pins={"7": JJ_PIN}, call=call,
+        res = vault_keeper.keep_one(_fleet_work(vk, data, **extra), pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert res.granted == [] and call.posts == []
+
+
+def test_a_charter_by_a_member_or_by_someone_the_record_does_not_name_counts_for_nothing(vk):
+    member = _person(ED_KEY, "ed@dimagi.com", "member")
+    for people, c in (({"7": JJ_ADMIN, "9": member}, _charter(ED_KEY, BOX_JKT, by="9", email="ed@dimagi.com")),
+                      ({"7": JJ_ADMIN}, _charter(ED_KEY, BOX_JKT, by="9", email="ed@dimagi.com")),
+                      ({"7": JJ_ADMIN}, {**_charter(JJ_KEY, BOX_JKT), "role_arn": "changed"})):
+        call = Recorder()
+        res = vault_keeper.keep_one(_fleet_work(vk, _signed(people, [c])), pins={}, call=call,
                                     ecdh=_ecdh(ME_KEY, ME_JWK))
-        assert res.granted == [] and call.posts == [], c
-    # And a vault canopy-web names no organisation for takes none.
-    call = Recorder()
-    res = vault_keeper.keep_one(_chartered_work(vk, [good], tree=""), pins={"7": JJ_PIN}, call=call,
-                                ecdh=_ecdh(ME_KEY, ME_JWK))
-    assert res.granted == []
+        assert res.granted == [] and call.posts == []
 
 
-def test_a_workspace_vault_takes_a_charter_only_from_someone_in_its_own_record(vk):
-    box_jkt = zk.jwk_thumbprint(BOX_JWK)
-    c = _charter(JJ_KEY, box_jkt)
-    for rec, granted in ((None, 0), ({"9": ED_PIN}, 0), ({"7": JJ_PIN}, 1)):
+def test_a_record_not_signed_by_an_admin_it_names_is_not_trusted_at_all(vk):
+    member = _person(ED_KEY, "ed@dimagi.com", "member")
+    c = _charter(JJ_KEY, BOX_JKT)
+    bad = [
+        _signed({"7": JJ_ADMIN, "9": member}, [c], signer=ED_KEY, by="9"),   # a member signs
+        {**_signed({"7": JJ_ADMIN}, [c]), "sig": _signed({"7": JJ_ADMIN})["sig"]},  # body changed
+        _signed({"7": JJ_ADMIN}, [c], binding="another-vault"),               # another vault's
+    ]
+    for data in bad:
         call = Recorder()
-        work = {**_workspace_work(vk, [], rec=rec), "tree": "dimagi", "charters": [c]}
-        res = vault_keeper.keep_one(work, pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
-        assert len(res.granted) == granted
+        res = vault_keeper.keep_one(_fleet_work(vk, data), pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert res.granted == [] and call.posts == [] and "cannot be trusted" in res.error
 
 
-def test_a_charter_signer_this_box_trusts_is_written_to_the_vaults_record(vk):
-    import json
-    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+def test_the_box_refuses_an_older_record_or_one_signed_by_someone_who_was_not_an_admin(vk, tmp_path):
+    chain = vault_record.Chain(tmp_path / "records.json")
+    c = _charter(JJ_KEY, BOX_JKT)
+    ok = vault_keeper.keep_one(_fleet_work(vk, _signed({"7": JJ_ADMIN}, [c], seq=5)), pins={}, call=Recorder(),
+                               ecdh=_ecdh(ME_KEY, ME_JWK), chain=chain)
+    assert ok.granted
+    # canopy-web replays an older version (say, from before a charter was taken out).
+    old = vault_keeper.keep_one(_fleet_work(vk, _signed({"7": JJ_ADMIN}, [c], seq=4)), pins={},
+                                call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK),
+                                chain=vault_record.Chain(tmp_path / "records.json"))
+    assert old.granted == [] and "went back" in old.error
+    # A new admin who signs their own promotion: not an admin of the record this box knew.
+    ed_admin = _person(ED_KEY, "ed@dimagi.com", "admin")
+    took = vault_keeper.keep_one(_fleet_work(vk, _signed({"9": ed_admin}, [_charter(ED_KEY, BOX_JKT, by="9")],
+                                                         seq=6, signer=ED_KEY, by="9")),
+                                 pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK), chain=chain)
+    assert took.granted == [] and "not an owner or admin" in took.error
+    # Nor may an unsigned record replace a signed one.
+    v1 = vault_keeper.keep_one(_fleet_work(vk, {"v": 1, "people": {"7": JJ_PIN}}), pins={}, call=Recorder(),
+                               ecdh=_ecdh(ME_KEY, ME_JWK), chain=chain)
+    assert v1.granted == [] and v1.error
+
+
+def test_people_in_a_signed_record_are_trusted_and_nothing_is_written_back(vk):
+    data = _signed({"7": JJ_ADMIN, "9": _person(ED_KEY, "ed@dimagi.com", "member")})
     call = Recorder()
-    work = _with_record(_chartered_work(vk, [_charter(JJ_KEY, box_jkt)]), {"value": "", "kv": 0, "version": 0})
-    res = vault_keeper.keep_one(work, pins={"7": dict(JJ_PIN)}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    work = _with_record(_work(vk, [_member()]), _sealed(vk, data))
+    res = vault_keeper.keep_one(work, pins={"5": {"jkt": "x", "email": "x"}}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1 and [p[0] for p in call.posts] == ["POST"]
+
+
+def test_a_workspace_vault_takes_a_charter_from_its_own_signed_record(vk):
+    c = _charter(JJ_KEY, BOX_JKT)
+    work = _workspace_work(vk, [])
+    work["pins"] = _sealed(vk, _signed({"7": JJ_ADMIN}, [c], binding=BINDING), binding=BINDING)
+    work["pins_path"] = "/x/pins"
+    call = Recorder()
+    res = vault_keeper.keep_one(work, pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     assert len(res.granted) == 1
-    method, path, body = call.posts[1]
-    assert (method, path) == ("PUT", work["pins_path"])
-    people = json.loads(zk.decrypt_value(vk, AGENT_ID, vault_keeper.PINS_NAME, KV, body["value"]))["people"]
-    assert people["7"]["jkt"] == zk.jwk_thumbprint(JJ_JWK)
+
+
+# -- rotation after a withdrawal --
+
+def _rotation(vk, data, *, values, holders, leave_out=(BOX_JKT,), withdrawn=()):
+    work = _fleet_work(vk, data, withdrawn=list(withdrawn))
+    work["pending"] = []
+    work["rotate"] = {"leave_out": list(leave_out), "values": values, "wraps": holders,
+                      "path": "/api/harness/runners/r1/vault-keeper/ace/rotate"}
+    return work
+
+
+def _holder_member(key, jwk, uid, email):
+    return {"kind": "member", "target": uid, "public_jwk": jwk, "email": email, "label": email}
+
+
+def test_withdrawing_a_charter_rotates_the_vault_away_from_the_fleet(vk):
+    import json
+    c = _charter(JJ_KEY, BOX_JKT)
+    data = _signed({"7": JJ_ADMIN}, [c])
+    secret = zk.encrypt_value(vk, AGENT_ID, "GH_TOKEN", KV, "s3cret")
+    holders = [_holder_member(JJ_KEY, JJ_JWK, "7", "jj@dimagi.com"), _machine(), _machine("dk-me", ME_JWK)]
+    call = Recorder()
+    res = vault_keeper.keep_one(_rotation(vk, data, values={"GH_TOKEN": secret}, holders=holders,
+                                          withdrawn=[c["sig"]]),
+                                pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.error == "" and res.done == [f"rotated to key version {KV + 1}"]
+    [(method, path, body)] = call.posts
+    assert path.endswith("/rotate") and body["new_kv"] == KV + 1
+    targets = {(w["kind"], w["target"]) for w in body["wraps"]}
+    assert targets == {("member", "7"), ("device", "dk-me")}   # the withdrawn fleet's machine is out
+    [jj] = [w for w in body["wraps"] if w["kind"] == "member"]
+    nvk = _opens(jj["wrap"], JJ_KEY, JJ_JWK, zk.member_info(AGENT_ID, KV + 1, "7"))
+    assert nvk != vk
+    [v] = body["values"]
+    assert zk.decrypt_value(nvk, AGENT_ID, "GH_TOKEN", KV + 1, v["value_zk"]) == "s3cret"
+    carried = json.loads(zk.decrypt_value(nvk, AGENT_ID, vault_keeper.PINS_NAME, KV + 1, body["pins"]))
+    assert carried["revoked"] == [c["sig"]] and carried["body"] == data["body"]
+    # The carried record verifies, and its revoked charter does not count.
+    assert vault_record.parse(carried, AGENT_ID).charters == []
+
+
+def test_a_rotation_keeps_this_box_and_vouched_for_machines_but_never_an_unvouched_key(vk):
+    data = _signed({"7": JJ_ADMIN})
+    holders = [_holder_member(ED_KEY, ED_JWK, "9", "ed@dimagi.com"), _machine("dk-me", ME_JWK), _machine()]
+    call = Recorder()
+    res = vault_keeper.keep_one(_rotation(vk, data, values={}, holders=holders, leave_out=["some-other-fleet"]),
+                                pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    [(_, _, body)] = call.posts
+    assert {(w["kind"], w["target"]) for w in body["wraps"]} == {("device", "dk-me")}
+    assert any("left out" in s for s in res.skipped)
+
+
+def test_a_vault_with_a_value_still_sealed_is_not_rotated_by_a_keeper(vk):
+    call = Recorder()
+    res = vault_keeper.keep_one(_rotation(vk, _signed({"7": JJ_ADMIN}), values={"X": "zks1:abc"}, holders=[]),
+                                pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert call.posts == [] and "sealed" in res.error
+
+
+def test_a_keeper_on_the_withdrawn_fleet_leaves_itself_out(vk):
+    me_jkt = zk.jwk_thumbprint(ME_JWK)
+    holders = [_holder_member(JJ_KEY, JJ_JWK, "7", "jj@dimagi.com"), _machine("dk-me", ME_JWK)]
+    call = Recorder()
+    vault_keeper.keep_one(_rotation(vk, _signed({"7": JJ_ADMIN}), values={}, holders=holders, leave_out=[me_jkt]),
+                          pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    [(_, _, body)] = call.posts
+    assert {(w["kind"], w["target"]) for w in body["wraps"]} == {("member", "7")}
