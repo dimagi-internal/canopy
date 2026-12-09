@@ -2356,6 +2356,11 @@
     "operationId": "create_runner_fleet"
    }
   },
+  "/api/harness/runner-fleets/charters/mine": {
+   "get": {
+    "operationId": "list_my_fleet_charters"
+   }
+  },
   "/api/harness/runner-fleets/trees/{tree_id}": {
    "get": {
     "operationId": "get_runner_fleet_tree"
@@ -2374,6 +2379,29 @@
   "/api/harness/runner-fleets/{fleet_id}": {
    "get": {
     "operationId": "get_runner_fleet"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/agents": {
+   "get": {
+    "operationId": "list_runner_fleet_agents"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/charter": {
+   "get": {
+    "operationId": "get_runner_fleet_charter"
+   },
+   "post": {
+    "operationId": "sign_runner_fleet_charter"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/charter/vaults": {
+   "get": {
+    "operationId": "get_runner_fleet_charter_vaults"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/charter/withdraw": {
+   "post": {
+    "operationId": "withdraw_runner_fleet_charter"
    }
   },
   "/api/harness/runner-fleets/{fleet_id}/machines": {
@@ -3020,6 +3048,11 @@
     "operationId": "put_vault_keeper_workspace_pins"
    }
   },
+  "/api/harness/runners/{runner_id}/vault-keeper/vaults/{vault_id}/rotate": {
+   "post": {
+    "operationId": "post_vault_keeper_workspace_rotate"
+   }
+  },
   "/api/harness/runners/{runner_id}/vault-keeper/vaults/{vault_id}/wraps": {
    "post": {
     "operationId": "post_vault_keeper_workspace_wraps"
@@ -3033,6 +3066,11 @@
   "/api/harness/runners/{runner_id}/vault-keeper/{slug}/pins": {
    "put": {
     "operationId": "put_vault_keeper_pins"
+   }
+  },
+  "/api/harness/runners/{runner_id}/vault-keeper/{slug}/rotate": {
+   "post": {
+    "operationId": "post_vault_keeper_rotate"
    }
   },
   "/api/harness/runners/{runner_id}/vault-keeper/{slug}/slot-secrets/{capability}/{slot}/{key}": {

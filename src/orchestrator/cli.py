@@ -9,6 +9,7 @@ from orchestrator.pipeline import run_cycle, CycleConfig
 from orchestrator.server import run_server
 from orchestrator.agent_cli import agent as agent_group
 from orchestrator.agent_cred_cli import agent_cred_group
+from orchestrator.fleet_approve_cli import fleet_group
 from orchestrator.agent_email import email_group
 from orchestrator.caller import caller_group
 from orchestrator.agent_gdoc import gdoc_group, gsheet_group
@@ -151,6 +152,7 @@ main.add_command(google_account_group)
 main.add_command(workspace_group)
 main.add_command(agents_group)
 main.add_command(kb_group)
+main.add_command(fleet_group)
 main.add_command(mcp_headers_cmd)
 
 

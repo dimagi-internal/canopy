@@ -94,9 +94,18 @@ class KeepResult:
     #  "current_jkt"}.
     # Thumbprints only — never a key or a value.
     refusals: list = field(default_factory=list)
+    # {user id: key successions} from the work (``vault_record.reaches``), and the people
+    # trusted through one this pass ({user id: their current thumbprint}).
+    successions: dict = field(default_factory=dict)
+    succeeded: dict = field(default_factory=dict)
 
 
 log = logging.getLogger(__name__)
+
+
+def _successions(work: dict) -> dict:
+    s = work.get("successions")
+    return {str(k): v for k, v in s.items() if isinstance(v, list)} if isinstance(s, dict) else {}
 
 
 PINS_NAME = "~keeper-pins"
@@ -117,12 +126,17 @@ def _refused(res: KeepResult, vault: Optional[str], user_id: str, reason: str,
 
 
 def _trust_person(pins: dict, user_id: str, email: str, jkt: str, res: KeepResult,
-                  *, vault: Optional[str] = None) -> bool:
+                  *, vault: Optional[str] = None, earlier: bool = False) -> bool:
     """Trusted only when ``pins`` (this box's file merged with the vault's keepers' record)
     already holds this exact key. Never pinned here: the key came from canopy-web. A
     changed key, a disagreement, or nobody's record of them at all is refused.
     ``vault`` (the work's ``agent``) marks a person waiting for that vault's key: their
-    refusal is also recorded in ``res.refusals`` for canopy-web."""
+    refusal is also recorded in ``res.refusals`` for canopy-web.
+
+    A key the pinned one vouched for (``vault_record.reaches``, the work's successions) is
+    theirs. ``earlier``: also a key the pinned one REPLACED, for something it signed that
+    the vault's record (signed by their current key) still holds — never for a copy given
+    to that key, nor a machine it vouches for now."""
     pin = pins.get(user_id)
     who = (pin.get("email") if isinstance(pin, dict) else "") or email or f"user {user_id}"
     if isinstance(pin, dict) and pin.get("conflict"):
@@ -132,6 +146,13 @@ def _trust_person(pins: dict, user_id: str, email: str, jkt: str, res: KeepResul
         return False
     if isinstance(pin, dict) and pin.get("jkt"):
         if pin["jkt"] == jkt:
+            return True
+        links = res.successions.get(str(user_id))
+        if vault_record.reaches(pin["jkt"], jkt, user_id, links):
+            # Their pinned key signed for this one: the same person, no admin needed.
+            res.succeeded[str(user_id)] = jkt
+            return True
+        if earlier and vault_record.reaches(jkt, pin["jkt"], user_id, links):
             return True
         _refused(res, vault, user_id, "key_changed", str(pin["jkt"]), jkt)
         res.skipped.append(f"{who}: vault key changed since this box pinned it (pinned "
@@ -158,7 +179,7 @@ def plan(work: dict, pins: dict, *, record: Optional[dict] = None,
     vault's endorsers, who must be in it; ``None`` means the vault has none. ``charters``:
     the fleet charters the vault's own signed record holds (``vault_record``), already
     verified; canopy-web's list of withdrawn ones is taken off here."""
-    res = KeepResult(str(work.get("agent") or ""))
+    res = KeepResult(str(work.get("agent") or ""), successions=_successions(work))
     agent_id = str(work.get("agent_id") or "")
     endorsements = [e for e in work.get("endorsements") or [] if isinstance(e, dict)]
     endorsers = ({uid: pins[uid] for uid in (record or {}) if uid in pins}
@@ -254,7 +275,7 @@ def _chartered(jkt: str, charters: list, work: dict, trusted: dict, res: KeepRes
         if c.get("ecdh_jkt") != jkt or str(c.get("sig")) in withdrawn:
             continue
         if _trust_person(trusted, str(c.get("by") or ""), str(c.get("by_email") or ""),
-                         str(c.get("by_jkt") or ""), res):
+                         str(c.get("by_jkt") or ""), res, earlier=True):
             return True
     return False
 
@@ -284,21 +305,27 @@ def _read_shared(work: dict, vk: bytes, chain: "vault_record.Chain") -> "vault_r
         raise ZkCliError("the vault's shared keeper record does not open with the vault key — "
                          "granting nothing until it is looked into") from None
     try:
-        out = vault_record.parse(data, binding)
-        chain.check(binding, out)
+        out = vault_record.parse(data, binding, _successions(work))
+        chain.check(binding, out, _successions(work))
     except vault_record.RecordError as e:
         raise ZkCliError(f"the vault's record cannot be trusted: {e} — granting nothing") from None
     chain.accept(binding, out)
     return out
 
 
-def _merged(local: dict, shared: dict) -> dict:
-    """What this pass trusts: both lists, with a person the two disagree on marked."""
+def _merged(local: dict, shared: dict, successions: Optional[dict] = None) -> dict:
+    """What this pass trusts: both lists, with a person the two disagree on marked. When
+    one key vouched for the other (a key succession, ``vault_record.reaches``) they do not
+    disagree: the later key is the person's."""
     out = {**shared, **local}
     for uid, pin in shared.items():
         mine = local.get(uid)
         if isinstance(mine, dict) and mine.get("jkt") and mine["jkt"] != pin["jkt"]:
-            out[uid] = {"conflict": True, "email": pin.get("email") or mine.get("email") or ""}
+            links = (successions or {}).get(str(uid))
+            if vault_record.reaches(mine["jkt"], pin["jkt"], uid, links):
+                out[uid] = pin
+            elif not vault_record.reaches(pin["jkt"], mine["jkt"], uid, links):
+                out[uid] = {"conflict": True, "email": pin.get("email") or mine.get("email") or ""}
     return out
 
 
@@ -343,7 +370,7 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
     shared = rec.people
     if records is not None:
         records[agent_id] = shared
-    view = _merged(pins, shared)
+    view = _merged(pins, shared, _successions(work))
     if work.get("rotate"):
         return rotate_one(work, vk, view, rec, call=call, own_jkt=getattr(ecdh, "jkt", ""))
     targets, res = plan(work, view, record={uid: view[uid] for uid in shared}, charters=rec.charters)
@@ -369,6 +396,9 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
         involved |= {str(e.get("by")) for e in work.get("endorsements") or [] if isinstance(e, dict)}
     learned = {uid: view[uid] for uid in involved
                if uid in view and not view[uid].get("conflict") and uid not in shared}
+    # A person trusted through their key succession: the record now names their new key.
+    learned.update({uid: {**(shared.get(uid) or view.get(uid) or {}), "jkt": jkt}
+                    for uid, jkt in res.succeeded.items()})
     if learned:
         _write_shared(work, vk, {**shared, **learned}, call)
     vk = b""  # noqa: F841
@@ -384,7 +414,7 @@ def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *,
     machine of the withdrawn fleet on its charter alone. Anyone else is left out, waits as
     pending, and is let in again the usual way. Every value is re-encrypted; the record is
     carried over with the withdrawn charters marked revoked, so it cannot be replayed."""
-    res = KeepResult(str(work.get("agent") or ""))
+    res = KeepResult(str(work.get("agent") or ""), successions=_successions(work))
     r = work["rotate"] or {}
     agent_id, kv = str(work["agent_id"]), int(work["kv"])
     new_kv = kv + 1

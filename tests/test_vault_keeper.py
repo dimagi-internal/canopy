@@ -767,3 +767,85 @@ def test_a_keeper_on_the_withdrawn_fleet_leaves_itself_out(vk):
                           pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
     [(_, _, body)] = call.posts
     assert {(w["kind"], w["target"]) for w in body["wraps"]} == {("member", "7")}
+
+
+# ---- key succession: a new key the old one vouched for ---------------------------------------
+
+def _succession(old, new_jwk, user="9", at="2026-12-09T12:00:00+00:00"):
+    old_jkt, new_jkt = zk.jkt(old.public_key()), zk.jwk_thumbprint(new_jwk)
+    msg = vault_record.succession_msg(user, old_jkt, new_jkt, at).encode()
+    r, s = decode_dss_signature(old.sign(msg, ec.ECDSA(hashes.SHA256())))
+    return {"user_id": user, "old_jkt": old_jkt, "new_jkt": new_jkt, "old_jwk": zk.jwk(old.public_key()),
+            "issued_at": at, "sig": zk.b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}
+
+
+ED2_KEY, ED2_JWK = _key()       # ed's next key
+ED3_KEY, ED3_JWK = _key()       # and the one after
+
+
+def test_a_person_whose_pinned_key_signed_for_their_new_one_gets_a_copy_with_no_admin(vk):
+    work = _with_record({**_work(vk, [_member(jwk=ED3_JWK)]),
+                         "successions": {"9": [_succession(ED_KEY, ED2_JWK), _succession(ED2_KEY, ED3_JWK)]}},
+                        {"value": "", "kv": 0, "version": 0})
+    call = Recorder()
+    res = vault_keeper.keep_one(work, pins={"9": dict(ED_PIN)}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1 and res.refusals == [], res.skipped
+    [w] = call.posts[0][2]["wraps"]
+    assert _opens(w["wrap"], ED3_KEY, ED3_JWK, zk.member_info(AGENT_ID, KV, "9")) == vk
+    # An unsigned record is brought up to date with the key it now trusts.
+    method, _, body = call.posts[1]
+    import json
+    rec = json.loads(zk.decrypt_value(vk, AGENT_ID, vault_keeper.PINS_NAME, KV, body["value"]))
+    assert method == "PUT" and rec["people"]["9"]["jkt"] == zk.jwk_thumbprint(ED3_JWK)
+
+
+@pytest.mark.parametrize("bad", ["signed_by_another_key", "another_person", "tampered", "none"])
+def test_a_changed_key_without_a_good_succession_still_waits_for_an_admin(vk, bad):
+    link = _succession(ED_KEY, ED2_JWK)
+    links = {"signed_by_another_key": [_succession(JJ_KEY, ED2_JWK) | {"old_jkt": ED_PIN["jkt"],
+                                                                       "old_jwk": ED_JWK}],
+             "another_person": [_succession(ED_KEY, ED2_JWK, user="7")],
+             "tampered": [link | {"new_jkt": zk.jwk_thumbprint(BOX_JWK)}],
+             "none": []}[bad]
+    work = {**_work(vk, [_member(jwk=ED2_JWK)]), "successions": {"9": links}}
+    call = Recorder()
+    res = vault_keeper.keep_one(work, pins={"9": dict(ED_PIN)}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and call.posts == []
+    assert [r["reason"] for r in res.refusals] == ["key_changed"]
+
+
+def test_a_box_pin_and_a_record_one_step_apart_by_succession_do_not_conflict(vk):
+    work = _with_record({**_work(vk, [_member(jwk=ED2_JWK)]),
+                         "successions": {"9": [_succession(ED_KEY, ED2_JWK)]}},
+                        _sealed(vk, {"v": 1, "people": {"9": _pin(ED2_JWK, "ed@dimagi.com")}}))
+    call = Recorder()
+    res = vault_keeper.keep_one(work, pins={"9": dict(ED_PIN)}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1, res.skipped
+
+
+def test_an_admin_who_replaced_their_key_keeps_their_charters_and_signs_the_next_record(vk):
+    jj2, jj2_jwk = _key()
+    link = _succession(JJ_KEY, jj2_jwk, user="7")
+    chain = vault_record.Chain(memory=True)
+    c = _charter(JJ_KEY, BOX_JKT)                                     # signed with the old key
+    first = _signed({"7": JJ_ADMIN}, [c])
+    vault_keeper.keep_one(_fleet_work(vk, first), pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK),
+                          chain=chain)
+    # The next version names jj's new key and is signed by it.
+    nxt = _signed({"7": _person(jj2, "jj@dimagi.com", "admin")}, [c], seq=2, signer=jj2)
+    for succ, granted in (({"7": [link]}, 1), ({}, 0)):
+        call = Recorder()
+        res = vault_keeper.keep_one(_fleet_work(vk, nxt, successions=succ), pins={}, call=call,
+                                    ecdh=_ecdh(ME_KEY, ME_JWK), chain=vault_record.Chain(memory=True)
+                                    if not succ else chain)
+        assert len(res.granted) == granted, (res.error, res.skipped)
+    # Without the link the box that saw version 1 refuses a version signed by an unknown key.
+    res = vault_keeper.keep_one(_fleet_work(vk, nxt), pins={}, call=Recorder(),
+                                ecdh=_ecdh(ME_KEY, ME_JWK), chain=_chain_at(first))
+    assert "not an owner or admin" in res.error
+
+
+def _chain_at(data):
+    ch = vault_record.Chain(memory=True)
+    ch.accept(AGENT_ID, vault_record.parse(data, AGENT_ID))
+    return ch
