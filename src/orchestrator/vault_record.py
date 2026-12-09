@@ -29,6 +29,14 @@ the first valid record it reads: only a holder of the vault key could have made 
 A charter counts for a vault only when it is IN that vault's record, signed by a person the
 record names as owner or admin, and not revoked: the record is what binds it to this vault,
 so canopy-web's word on which organisation a vault is in plays no part.
+
+**Key succession.** A person who replaces their vault key while they can still open the old
+one has the OLD key sign ``canopy-vault/v1/succession|<user id>|<old jkt>|<new jkt>|<issued
+at>`` (canopy-web keeps the links, ``UserVaultKeyset.successions``, and hands them to keepers
+as the work's ``successions``). ``reaches`` follows verified links from a key to a later one;
+a keeper then treats the later key as the person's: for a pinned person, for a charter they
+signed with the earlier key, and for a record version they sign after the change. canopy-web
+cannot make a link: each is signed by the key it replaces.
 """
 from __future__ import annotations
 
@@ -41,6 +49,48 @@ from typing import Optional
 from orchestrator import vault_zk as zk
 
 ADMIN_ROLES = ("owner", "admin")
+
+
+MAX_HOPS = 20
+
+
+def succession_msg(user_id, old_jkt: str, new_jkt: str, issued_at: str) -> str:
+    """What a person's old vault key signs to vouch for their new one (canopy-web
+    ``zk.succession_msg``, the browser's ``successionMsg``)."""
+    return f"canopy-vault/v1/succession|{user_id}|{old_jkt}|{new_jkt}|{issued_at}"
+
+
+def reaches(start: str, end: str, user_id, links) -> bool:
+    """Is ``end`` ``start`` itself, or a key that ``start`` vouched for, through ``links``
+    (``user_id``'s successions), each signed by the key it replaced? Never raises."""
+    start, end, uid = str(start or ""), str(end or ""), str(user_id or "")
+    if not start or not end:
+        return False
+    if start == end:
+        return True
+    good: dict[str, set] = {}
+    for link in links or []:
+        if not isinstance(link, dict) or str(link.get("user_id") or "") != uid:
+            continue
+        old, new = str(link.get("old_jkt") or ""), str(link.get("new_jkt") or "")
+        try:
+            if not old or not new or zk.jwk_thumbprint(link.get("old_jwk")) != old:
+                continue
+        except (KeyError, TypeError, zk.ZkError):
+            continue
+        if verify_p1363(link["old_jwk"], str(link.get("sig") or ""),
+                        succession_msg(uid, old, new, str(link.get("issued_at") or ""))):
+            good.setdefault(old, set()).add(new)
+    seen, frontier = {start}, [start]
+    for _ in range(MAX_HOPS):
+        nxt = [n for k in frontier for n in good.get(k, ()) if n not in seen]
+        if end in nxt:
+            return True
+        if not nxt:
+            return False
+        seen.update(nxt)
+        frontier = nxt
+    return False
 
 
 class RecordError(Exception):
@@ -90,12 +140,19 @@ class Record:
     raw: Optional[dict] = None
 
 
-def _admin_entry(people: dict, uid: str, jkt: str) -> bool:
+def _admin_entry(people: dict, uid: str, jkt: str, successions: Optional[dict] = None) -> bool:
+    """Is ``uid`` an owner or admin in ``people`` with key ``jkt``, or with a key ``jkt``
+    vouched for (``reaches``: ``successions`` given), e.g. a charter they signed before
+    they replaced their key?"""
     p = people.get(str(uid))
-    return isinstance(p, dict) and p.get("role") in ADMIN_ROLES and p.get("jkt") == jkt
+    if not (isinstance(p, dict) and p.get("role") in ADMIN_ROLES):
+        return False
+    if p.get("jkt") == jkt:
+        return True
+    return successions is not None and reaches(jkt, p.get("jkt"), uid, (successions or {}).get(str(uid)))
 
 
-def _charter_ok(c: dict, people: dict) -> bool:
+def _charter_ok(c: dict, people: dict, successions: Optional[dict] = None) -> bool:
     if not isinstance(c, dict) or c.get("scope", "tree") != "tree":
         return False
     bjwk = c.get("by_public_jwk")
@@ -103,12 +160,14 @@ def _charter_ok(c: dict, people: dict) -> bool:
         bjkt = zk.jwk_thumbprint(bjwk)
     except (KeyError, TypeError, zk.ZkError):
         return False
-    return (c.get("by_jkt") == bjkt and _admin_entry(people, str(c.get("by") or ""), bjkt)
+    return (c.get("by_jkt") == bjkt and _admin_entry(people, str(c.get("by") or ""), bjkt, successions or {})
             and zk.verify_charter(c, bjwk))
 
 
-def parse(data, binding: str) -> Record:
-    """A decrypted record. Raises RecordError for a v2 record that does not verify."""
+def parse(data, binding: str, successions: Optional[dict] = None) -> Record:
+    """A decrypted record. Raises RecordError for a v2 record that does not verify.
+    ``successions`` (the work's): a charter signed with a key its signer has since
+    replaced still counts, when the record names the key it led to."""
     if not isinstance(data, dict):
         raise RecordError("the record is not an object")
     if data.get("v") != 2:
@@ -134,7 +193,7 @@ def parse(data, binding: str) -> Record:
         raise RecordError("the record's signature does not verify")
     revoked = [str(s) for s in data.get("revoked") or [] if isinstance(s, str)]
     charters = [c for c in body.get("charters") or []
-                if _charter_ok(c, people) and str(c.get("sig")) not in revoked]
+                if _charter_ok(c, people, successions) and str(c.get("sig")) not in revoked]
     admins = sorted(p["jkt"] for p in people.values() if p.get("role") in ADMIN_ROLES)
     return Record(people=people, charters=charters, revoked=revoked, signed=True, seq=seq,
                   admins=admins, digest=digest(body), raw=data)
@@ -157,7 +216,9 @@ class Chain:
         if not isinstance(self.data, dict):
             self.data = {}
 
-    def check(self, binding: str, rec: Record) -> None:
+    def check(self, binding: str, rec: Record, successions: Optional[dict] = None) -> None:
+        """Refuse ``rec`` for what this box accepted before. A new version signed by a key
+        that replaced an owner's or admin's (``reaches``, ``successions``) is theirs."""
         if not rec.signed:
             last = self.data.get(str(binding))
             if last:
@@ -173,7 +234,9 @@ class Chain:
                 raise RecordError("two different records carry the same version")
             return
         signer = str((rec.raw or {}).get("by_jkt") or "")
-        if signer not in (last.get("admins") or []):
+        by = str((rec.raw or {}).get("by") or "")
+        links = (successions or {}).get(by)
+        if not any(reaches(a, signer, by, links) for a in last.get("admins") or []):
             raise RecordError("the record was signed by someone who was not an owner or admin of it")
 
     def accept(self, binding: str, rec: Record) -> None:
