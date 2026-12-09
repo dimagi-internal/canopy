@@ -17,7 +17,9 @@ server that lies can delay a grant but never add a reader:
   from their browser; that grant records their key, and keepers grant them from then on.
   A pinned person whose key CHANGED waits for an admin to confirm it with them;
 * **a machine** needs an endorsement (zk-v1 §7) of its exact key, signed for THIS vault,
-  by a person pinned the same way. Approving a machine makes that endorsement (canopy-web
+  by a person pinned the same way — or, for a fleet's machine, a **fleet charter**: one
+  statement, signed by such a person, approving that exact ECDH key for every vault of the
+  vault's organisation (canopy-web ``fleet_charters``; checked in ``_chartered``). Approving a machine makes that endorsement (canopy-web
   ``approveAndGrant``). For an agent's vault the endorsement must name the agent itself.
   A workspace vault has no endorsements of its own: canopy-web passes on ones made for
   agents it says the vault serves, which this box cannot check, so the signer must be in
@@ -166,7 +168,8 @@ def plan(work: dict, pins: dict, *, record: Optional[dict] = None) -> tuple[list
             if _trust_person(pins, str(t.target), t.label, jkt, res, vault=res.agent):
                 out.append(t)
             continue
-        if _endorsed(t, jkt, endorsements, agent_id, endorsers, res):
+        if (_endorsed(t, jkt, endorsements, agent_id, endorsers, res)
+                or _chartered(jkt, work, endorsers, res)):
             out.append(t)
         else:
             res.skipped.append(unendorsed_reason(t, row, signed=_signed_for(jkt, endorsements)))
@@ -227,6 +230,32 @@ def _endorsed(t: Target, jkt: str, endorsements: list, agent_id: str, pins: dict
             continue
         by = str(e.get("by") or "")
         if by and _trust_person(pins, by, str(e.get("by_email") or ""), bjkt, res):
+            return True
+    return False
+
+
+def _chartered(jkt: str, work: dict, trusted: dict, res: KeepResult) -> bool:
+    """Has a person this box trusts for THIS vault approved the fleet whose ECDH key is
+    ``jkt`` for the vault's whole organisation (a fleet charter, canopy-web
+    ``fleet_charters``)? The signature is checked here, over the statement rebuilt from
+    its fields, against the signer's key, whose thumbprint must be the one it names; the
+    signer must be in ``trusted`` (as an endorser must). canopy-web cannot make one, and
+    one names the organisation it was signed for, which must be the vault's."""
+    tree = str(work.get("tree") or "")
+    for c in work.get("charters") or []:
+        if not isinstance(c, dict) or c.get("ecdh_jkt") != jkt or c.get("scope", "tree") != "tree":
+            continue
+        if not tree or c.get("tree_root") != tree:
+            continue
+        bjwk = c.get("by_public_jwk")
+        try:
+            bjkt = zk.jwk_thumbprint(bjwk)
+        except (KeyError, TypeError, zk.ZkError):
+            continue
+        if c.get("by_jkt") != bjkt or not zk.verify_charter(c, bjwk):
+            continue
+        by = str(c.get("by") or "")
+        if by and _trust_person(trusted, by, str(c.get("by_email") or ""), bjkt, res):
             return True
     return False
 
@@ -316,6 +345,7 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
                 if isinstance(r, dict) and r.get("kind") == "member"}
     if not is_workspace_vault(agent_id):
         involved |= {str(e.get("by")) for e in work.get("endorsements") or [] if isinstance(e, dict)}
+        involved |= {str(c.get("by")) for c in work.get("charters") or [] if isinstance(c, dict)}
     learned = {uid: view[uid] for uid in involved
                if uid in view and not view[uid].get("conflict") and uid not in shared}
     if learned:

@@ -511,6 +511,30 @@ def endorse_msg(agent_id, kind: str, target, key_jkt: str) -> str:
     return f"canopy-vault/v1/endorse|{agent_id}|{kind}|{target}|{key_jkt}"
 
 
+def charter_msg(c: dict) -> str:
+    """The statement a fleet charter signs (canopy-web ``fleet_charters.msg``)."""
+    return (f"canopy-vault/v1/charter|{c['tree_root']}|{c['fleet_id']}|{c['ecdh_jkt']}|{c['aws_account']}"
+            f"|{c['role_arn']}|{c['owner']}|scope=tree|{c['issued_at']}")
+
+
+def verify_charter(c: dict, signer_public_jwk) -> bool:
+    """True iff ``c["sig"]`` is the signer's ECDSA P-256 (P1363) signature over
+    ``charter_msg(c)`` AND ``c["by_jkt"]`` is the signer key's thumbprint. Never raises."""
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+    try:
+        pub = public_key_from_jwk(signer_public_jwk)
+        raw = unb64u(str(c["sig"]))
+        if len(raw) != 64 or c["by_jkt"] != jkt(pub):
+            return False
+        der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
+        pub.verify(der, charter_msg(c).encode("utf-8"), ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, ZkError, KeyError, TypeError, ValueError):
+        return False
+    return True
+
+
 def verify_endorsement(e: dict, agent_id, endorser_public_jwk) -> bool:
     """True iff ``e["sig"]`` is the endorser's §7 signature over ``e``'s (kind, target,
     key_jkt) for ``agent_id`` AND ``e["by_jkt"]`` is the endorser key's thumbprint.
