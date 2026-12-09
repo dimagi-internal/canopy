@@ -50,12 +50,7 @@ _OWNERSHIP_2 = (
         "child-session ownership phase 2 (`canopy sessions reap | reaper | settle | settle-state | "
         "nudge-handoffs | doctor | smoke`), built in canopy-web alongside this CLI; refresh the "
         "vendored schema once it deploys and drop this entry")
-ALLOWED_MISSING: dict = {
-    ("PUT", "/api/harness/runners/{}/vault-keeper/refusals"): (
-        "the vault keeper reports the people it refused (`vault_keeper.report_refusals`, "
-        "best-effort), built in canopy-web alongside this CLI; refresh the vendored schema "
-        "once it deploys and drop this entry"),
-}
+ALLOWED_MISSING: dict = {}
 
 _NOT_PATH_BUILDERS = frozenset({"quote", "quote_plus", "urlencode", "str", "int", "get", "dumps"})
 

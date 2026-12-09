@@ -99,6 +99,11 @@
     "operationId": "get_agent"
    }
   },
+  "/api/agents/{slug}/accept-tree-members": {
+   "put": {
+    "operationId": "set_accept_tree_members"
+   }
+  },
   "/api/agents/{slug}/access": {
    "get": {
     "operationId": "agent_access"
@@ -179,6 +184,11 @@
     "operationId": "agent_aws_sealed_credentials"
    }
   },
+  "/api/agents/{slug}/aws-credentials/vouches": {
+   "get": {
+    "operationId": "agent_aws_vouches"
+   }
+  },
   "/api/agents/{slug}/aws-role-requests": {
    "get": {
     "operationId": "list_aws_role_requests"
@@ -233,6 +243,24 @@
   "/api/agents/{slug}/capabilities/{name}/refresh": {
    "post": {
     "operationId": "refresh_agent_capability"
+   }
+  },
+  "/api/agents/{slug}/capabilities/{name}/reservations": {
+   "get": {
+    "operationId": "list_capability_reservations"
+   }
+  },
+  "/api/agents/{slug}/capabilities/{name}/reservations/{reservation}": {
+   "delete": {
+    "operationId": "delete_capability_reservation"
+   },
+   "put": {
+    "operationId": "set_capability_reservation"
+   }
+  },
+  "/api/agents/{slug}/capabilities/{name}/sites": {
+   "put": {
+    "operationId": "set_capability_sites"
    }
   },
   "/api/agents/{slug}/capabilities/{name}/slots": {
@@ -1114,6 +1142,11 @@
     "operationId": "merge_outputs"
    }
   },
+  "/api/brain/outputs/{output_id}/restate": {
+   "post": {
+    "operationId": "restate_output"
+   }
+  },
   "/api/brain/outputs/{output_id}/status": {
    "post": {
     "operationId": "set_output_status"
@@ -1124,9 +1157,24 @@
     "operationId": "brain_emit"
    }
   },
+  "/api/brain/run/prediction": {
+   "post": {
+    "operationId": "brain_mark_prediction"
+   }
+  },
   "/api/brain/run/read": {
    "get": {
     "operationId": "brain_read"
+   }
+  },
+  "/api/brain/run/report": {
+   "post": {
+    "operationId": "brain_report"
+   }
+  },
+  "/api/brain/runs/{run_id}/reread": {
+   "post": {
+    "operationId": "reread_run"
    }
   },
   "/api/brain/scorecard": {
@@ -1184,6 +1232,32 @@
     "operationId": "why_not_read"
    }
   },
+  "/api/brain/workspaces/{slug}/groups/": {
+   "get": {
+    "operationId": "list_learning_groups"
+   },
+   "post": {
+    "operationId": "create_learning_group"
+   }
+  },
+  "/api/brain/workspaces/{slug}/groups/{handle}/": {
+   "delete": {
+    "operationId": "delete_learning_group"
+   },
+   "patch": {
+    "operationId": "update_learning_group"
+   }
+  },
+  "/api/brain/workspaces/{slug}/projects/{handle}/learning/": {
+   "get": {
+    "operationId": "project_learning"
+   }
+  },
+  "/api/brain/workspaces/{slug}/projects/{handle}/learning/names": {
+   "put": {
+    "operationId": "set_project_names"
+   }
+  },
   "/api/brain/workspaces/{slug}/projects/{handle}/sessions/": {
    "get": {
     "operationId": "list_project_sessions"
@@ -1205,6 +1279,11 @@
   "/api/browser/apps": {
    "get": {
     "operationId": "list_browser_apps"
+   }
+  },
+  "/api/browser/home": {
+   "get": {
+    "operationId": "list_browser_home"
    }
   },
   "/api/canopy-sessions/": {
@@ -1241,6 +1320,11 @@
   "/api/canopy-sessions/handoff-nudges/run": {
    "post": {
     "operationId": "run_handoff_nudges"
+   }
+  },
+  "/api/canopy-sessions/handoff-report": {
+   "get": {
+    "operationId": "handoff_report"
    }
   },
   "/api/canopy-sessions/join-requests/{request_id}/cancel": {
@@ -2272,9 +2356,44 @@
     "operationId": "create_runner_fleet"
    }
   },
+  "/api/harness/runner-fleets/trees/{tree_id}": {
+   "get": {
+    "operationId": "get_runner_fleet_tree"
+   }
+  },
+  "/api/harness/runner-fleets/trees/{tree_id}/approve": {
+   "post": {
+    "operationId": "approve_runner_fleet_tree"
+   }
+  },
+  "/api/harness/runner-fleets/trees/{tree_id}/retire": {
+   "post": {
+    "operationId": "retire_runner_fleet_tree"
+   }
+  },
   "/api/harness/runner-fleets/{fleet_id}": {
    "get": {
     "operationId": "get_runner_fleet"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/machines": {
+   "get": {
+    "operationId": "list_runner_fleet_machines"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/machines/{instance_id}/replace": {
+   "post": {
+    "operationId": "replace_runner_fleet_machine"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/replacements": {
+   "get": {
+    "operationId": "list_runner_fleet_replacements"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/replacements/{replacement_id}/cancel": {
+   "post": {
+    "operationId": "cancel_runner_fleet_replacement"
    }
   },
   "/api/harness/runner-fleets/{fleet_id}/retire": {
@@ -2282,9 +2401,19 @@
     "operationId": "retire_runner_fleet"
    }
   },
+  "/api/harness/runner-fleets/{fleet_id}/rotation": {
+   "put": {
+    "operationId": "set_runner_fleet_rotation"
+   }
+  },
   "/api/harness/runner-fleets/{fleet_id}/size": {
    "put": {
     "operationId": "set_runner_fleet_size"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/trees": {
+   "post": {
+    "operationId": "request_runner_fleet_tree"
    }
   },
   "/api/harness/runner-invitations/": {
@@ -2468,6 +2597,11 @@
     "operationId": "order_runner_credentials"
    }
   },
+  "/api/harness/runners/{runner_id}/credentials/recheck": {
+   "post": {
+    "operationId": "recheck_runner_credentials"
+   }
+  },
   "/api/harness/runners/{runner_id}/credentials/{key}": {
    "delete": {
     "operationId": "remove_runner_credential"
@@ -2562,6 +2696,19 @@
   "/api/harness/runners/{runner_id}/kept-conversations": {
    "post": {
     "operationId": "kept_conversations"
+   }
+  },
+  "/api/harness/runners/{runner_id}/leave": {
+   "get": {
+    "operationId": "get_runner_leave"
+   },
+   "post": {
+    "operationId": "leave_runner"
+   }
+  },
+  "/api/harness/runners/{runner_id}/leave/cancel": {
+   "post": {
+    "operationId": "cancel_runner_leave"
    }
   },
   "/api/harness/runners/{runner_id}/local-apps/": {
@@ -2856,6 +3003,11 @@
   "/api/harness/runners/{runner_id}/vault-keeper/connections/{connection_id}": {
    "put": {
     "operationId": "put_connection_reseal"
+   }
+  },
+  "/api/harness/runners/{runner_id}/vault-keeper/refusals": {
+   "put": {
+    "operationId": "put_vault_keeper_refusals"
    }
   },
   "/api/harness/runners/{runner_id}/vault-keeper/slot-secrets": {
@@ -4064,6 +4216,64 @@
     "operationId": "vapid_public_key"
    }
   },
+  "/api/recipes/": {
+   "get": {
+    "operationId": "recipes_list"
+   },
+   "post": {
+    "operationId": "recipes_create"
+   }
+  },
+  "/api/recipes/runs/{ext_id}/": {
+   "delete": {
+    "operationId": "recipes_run_delete"
+   },
+   "get": {
+    "operationId": "recipes_run_get"
+   },
+   "patch": {
+    "operationId": "recipes_run_update"
+   }
+  },
+  "/api/recipes/runs/{ext_id}/copy": {
+   "post": {
+    "operationId": "recipes_run_copy"
+   }
+  },
+  "/api/recipes/runs/{ext_id}/share": {
+   "post": {
+    "operationId": "recipes_run_share"
+   }
+  },
+  "/api/recipes/shared/{token}/": {
+   "get": {
+    "operationId": "recipes_run_shared"
+   }
+  },
+  "/api/recipes/{slug}/": {
+   "delete": {
+    "operationId": "recipes_delete"
+   },
+   "get": {
+    "operationId": "recipes_get"
+   },
+   "patch": {
+    "operationId": "recipes_update"
+   }
+  },
+  "/api/recipes/{slug}/runs/": {
+   "get": {
+    "operationId": "recipes_runs_list"
+   },
+   "post": {
+    "operationId": "recipes_run_create"
+   }
+  },
+  "/api/recipes/{slug}/versions": {
+   "post": {
+    "operationId": "recipes_version_add"
+   }
+  },
   "/api/reviews/": {
    "get": {
     "operationId": "list_reviews"
@@ -4224,6 +4434,11 @@
   "/api/sites/agents": {
    "get": {
     "operationId": "get_site_agents"
+   }
+  },
+  "/api/sites/capability-leases": {
+   "post": {
+    "operationId": "site_capability_lease"
    }
   },
   "/api/sites/contacts": {
@@ -4544,6 +4759,16 @@
     "operationId": "list_triage"
    }
   },
+  "/api/vault-waits/mine": {
+   "get": {
+    "operationId": "my_vault_waits"
+   }
+  },
+  "/api/vault-waits/{user_id}": {
+   "get": {
+    "operationId": "person_vault_waits"
+   }
+  },
   "/api/vault/client-report": {
    "post": {
     "operationId": "post_vault_client_report"
@@ -4615,6 +4840,11 @@
     "operationId": "enable_workspace_vault_zk"
    }
   },
+  "/api/vaults/{vault_id}/zk/mine": {
+   "get": {
+    "operationId": "get_my_workspace_vault_zk"
+   }
+  },
   "/api/vaults/{vault_id}/zk/pins": {
    "put": {
     "operationId": "put_workspace_vault_pins"
@@ -4633,6 +4863,11 @@
   "/api/vaults/{vault_id}/zk/wraps": {
    "post": {
     "operationId": "add_workspace_vault_wraps"
+   }
+  },
+  "/api/vaults/{vault_id}/zk/wraps/mine": {
+   "post": {
+    "operationId": "add_my_workspace_vault_wraps"
    }
   },
   "/api/views/": {
