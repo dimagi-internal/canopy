@@ -737,7 +737,7 @@ def test_withdrawing_a_charter_rotates_the_vault_away_from_the_fleet(vk):
     assert zk.decrypt_value(nvk, AGENT_ID, "GH_TOKEN", KV + 1, v["value_zk"]) == "s3cret"
     carried = json.loads(zk.decrypt_value(nvk, AGENT_ID, vault_keeper.PINS_NAME, KV + 1, body["pins"]))
     assert carried["revoked"] == [c["sig"]] and carried["body"] == data["body"]
-    # The carried record still verifies, and the charter no longer counts.
+    # The carried record verifies, and its revoked charter does not count.
     assert vault_record.parse(carried, AGENT_ID).charters == []
 
 
