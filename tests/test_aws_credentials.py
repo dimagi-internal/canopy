@@ -240,11 +240,39 @@ def broker():
         server.close()
 
 
-def test_the_box_broker_answers_for_an_agents_own_runner(tmp_path, broker):
-    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_no_call,
+VOUCH = {"key_jkt": "runner-key", "by_jkt": "jj", "sig": "c2ln"}
+
+
+def _vouches_only(method, path, body):
+    """canopy-web as the box's broker needs it: the agent's vouches, and nothing else."""
+    assert (method, path) == ("GET", "/api/agents/hal/aws-credentials/vouches"), path
+    return {"agent": "hal", "agent_id": "3", "vouches": [dict(VOUCH, by_email="jj@dimagi.com")]}
+
+
+def test_the_box_broker_answers_for_an_agents_own_runner_with_its_vouches(tmp_path, broker):
+    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_vouches_only,
                                   socket_path=broker.path)
     assert out["AccessKeyId"] == "ASIA"
-    assert broker.asked == [{"role": "labs-read", "agent": "hal"}]
+    assert broker.asked == [{"role": "labs-read", "agent": "hal", "vouches": [VOUCH]}]
+
+
+def test_no_vouches_from_canopy_web_still_asks_the_broker_which_says_why(tmp_path, broker, capsys):
+    def down(method, path, body):
+        if path.endswith("/vouches"):
+            raise aws_cli.canopy_web.CanopyError("GET -> 503")
+        return _unsealed(lambda *a: dict(GOOD, AccessKeyId="ASIAWEB"))(method, path, body)
+
+    broker.reply = {"error": "nobody this machine trusts has vouched for hal on this runner", "refused": True}
+    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=down, socket_path=broker.path)
+    assert broker.asked[0]["vouches"] == [] and out["AccessKeyId"] == "ASIAWEB"
+    assert "vouched for hal" in capsys.readouterr().err
+
+
+def test_no_broker_here_asks_canopy_web_for_no_vouches(tmp_path):
+    seen = []
+    aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, socket_path=str(tmp_path / "none"),
+                            call=_unsealed(lambda m, p, b: seen.append(p) or GOOD))
+    assert not any(p.endswith("/vouches") for p in seen)
 
 
 @pytest.mark.parametrize("reply", [
@@ -254,7 +282,8 @@ def test_the_box_broker_answers_for_an_agents_own_runner(tmp_path, broker):
 def test_a_broker_that_refuses_this_runner_goes_on_to_canopy_web(tmp_path, broker, reply):
     broker.reply = reply
     web = dict(GOOD, AccessKeyId="ASIAWEB")
-    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_unsealed(lambda *a: web),
+    out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path,
+                                  call=_unsealed(lambda m, p, b: _vouches_only(m, p, b) if p.endswith("/vouches") else web),
                                   socket_path=broker.path)
     assert out["AccessKeyId"] == "ASIAWEB"
 
@@ -262,7 +291,7 @@ def test_a_broker_that_refuses_this_runner_goes_on_to_canopy_web(tmp_path, broke
 def test_a_broker_failure_is_said_not_hidden(tmp_path, broker):
     broker.reply = {"error": "STS AssumeRole answered 403 AccessDenied"}
     with pytest.raises(click.ClickException, match="AccessDenied"):
-        aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_no_call, socket_path=broker.path)
+        aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_vouches_only, socket_path=broker.path)
 
 
 @pytest.mark.parametrize("role", ["labs-readwrite", "labs-config"])
