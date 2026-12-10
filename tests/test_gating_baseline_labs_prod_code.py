@@ -4,7 +4,7 @@ WHY: a snippet run on labs prod runs with the app's write-capable DB login and e
 secret, as nobody in particular. Every agent reaches labs through its MCP tools (ops_* and
 indicators_* for reads, data_load_run for reference-data loads, step-up for writes as a
 person). connect-labs' run-labs-command workflow is for people only: no agent dispatches it,
-not even with a named data load (those are labs' data_load_run tool now, connect-labs #3609).
+not even with a named data load (those are labs' data_load_run tool).
 
 The NEGATIVE half matters as much: reading the workflow's source or its runs, a local
 `manage.py shell`, ECS exec on a non-labs cluster and a human's own session stay free.
