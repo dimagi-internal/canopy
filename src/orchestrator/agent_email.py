@@ -2218,9 +2218,8 @@ def harness_turn_owners(
             continue
         ref = t.get("origin_ref") or {}
         # A chat or dispatch keys the thread in `thread_key`; an EMAIL-triggered turn
-        # records the inbound thread as `thread_id` and carries no `thread_key`.
-        # Reading only `thread_key` missed every email turn, so a thread an email
-        # turn was holding banded NEEDS ATTENTION and drew a second turn onto it.
+        # records the inbound thread as `thread_id` and carries no `thread_key`. Both
+        # name the thread the turn owns.
         key = (ref.get("thread_key") or ref.get("thread_id")) if isinstance(ref, dict) else None
         if not key:
             continue
