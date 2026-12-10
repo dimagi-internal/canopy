@@ -542,3 +542,18 @@ def test_unknown_caller_says_so_and_keeps_the_old_threshold(projects):
     assert "includes you" not in res.stdout, res.stdout
     assert "could not identify this session" in res.stdout, res.stdout
     assert res.returncode == 0, res.stdout + res.stderr
+
+
+def test_completed_scan_prefilter_streams_into_grep_not_a_bash_string():
+    """The completed-turn prefilter must not copy each transcript head into a shell
+    variable. `head -n 200` bounds LINES, not bytes, and a transcript line holds a
+    whole tool result: on a shared cloud runner (1,714 transcripts in 14 days)
+    `hdr="$(head -n 200 "$f")"; case "$hdr"` read ~1.9 GB through bash strings and
+    did not finish in 50 s, so a turn's duplicate check timed out and never ran.
+    `grep -qF -- "$REF" <(head -n 200 "$f")` did the same scan in 7 s, and a
+    process substitution is not a pipeline, so the pipefail trap pinned by
+    test_a_completed_turn_on_this_ref_is_surfaced stays closed.
+    """
+    script = SCRIPT.read_text()
+    assert 'hdr="$(head -n 200' not in script
+    assert 'grep -qF -- "$REF" <(head -n 200 "$f"' in script
