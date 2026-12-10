@@ -478,9 +478,14 @@ if [ -n "$REF" ]; then
       # NOT `head … | grep -q`: this script runs under `set -o pipefail`, and
       # `grep -q` exits the moment it matches, which SIGPIPEs `head` (141). With
       # pipefail the pipeline then reports FAILURE **on a match**, so the guard
-      # skips exactly the sessions it is meant to find. Keep it pipe-free.
-      hdr="$(head -n 200 "$f" 2>/dev/null)"
-      case "$hdr" in *"$REF"*) ;; *) continue ;; esac
+      # skips exactly the sessions it is meant to find. Keep it pipe-free: the
+      # process substitution below is not a pipeline, so pipefail never sees it.
+      # NOR `hdr="$(head …)"; case "$hdr"`: 200 LINES is not a byte bound — a
+      # transcript line carries a whole tool result, so on a busy shared runner
+      # (1,714 transcripts in 14d) that copied ~1.9 GB through bash strings and
+      # did not finish in 50 s, past the Bash tool's timeout, so the duplicate
+      # check never ran. Streaming the head into grep did the same scan in 7 s.
+      grep -qF -- "$REF" <(head -n 200 "$f" 2>/dev/null) || continue
       matches_scope "$f" E "$REF_SCOPE" \
         && completed_hits="$completed_hits $sid"
     done <<EOF
