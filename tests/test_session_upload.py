@@ -78,3 +78,80 @@ def test_upload_raises_on_non_2xx(tmp_path, monkeypatch):
     with pytest.raises(CanopyError):
         session_upload.upload_transcript(src, title="t", full=True,
                                          base_url="https://x.test", token="t", transport=transport)
+
+
+def _stub_timing(monkeypatch):
+    monkeypatch.setattr(session_upload.turn_synthesis, "timespan", lambda p: (None, None))
+    monkeypatch.setattr(session_upload.turn_synthesis, "active_seconds", lambda p: 0)
+
+
+def test_upload_pins_workspace_from_env(tmp_path, monkeypatch):
+    """canopy#1307: CANOPY_WEB_WORKSPACE routes the upload to the tenant path."""
+    _stub_timing(monkeypatch)
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "connect")
+    src = tmp_path / "s.jsonl"
+    src.write_bytes(b'{"type":"user"}\n')
+    transport, calls = _recorder()
+    session_upload.upload_transcript(src, title="t", full=True, base_url="https://x.test",
+                                     token="t", transport=transport)
+    assert calls[0]["url"] == "https://x.test/api/w/connect/sessions/upload"
+
+
+def test_upload_explicit_workspace_beats_env(tmp_path, monkeypatch):
+    _stub_timing(monkeypatch)
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "dimagi")
+    src = tmp_path / "s.jsonl"
+    src.write_bytes(b'{"type":"user"}\n')
+    transport, calls = _recorder()
+    session_upload.upload_transcript(src, title="t", full=True, base_url="https://x.test",
+                                     token="t", transport=transport, workspace="connect")
+    assert calls[0]["url"] == "https://x.test/api/w/connect/sessions/upload"
+
+
+def test_upload_without_workspace_stays_flat(tmp_path, monkeypatch):
+    _stub_timing(monkeypatch)
+    monkeypatch.delenv("CANOPY_WEB_WORKSPACE", raising=False)
+    src = tmp_path / "s.jsonl"
+    src.write_bytes(b'{"type":"user"}\n')
+    transport, calls = _recorder()
+    session_upload.upload_transcript(src, title="t", full=True, base_url="https://x.test",
+                                     token="t", transport=transport)
+    assert calls[0]["url"] == "https://x.test/api/sessions/upload"
+
+
+def test_workspace_required_error_names_the_fix(tmp_path, monkeypatch):
+    _stub_timing(monkeypatch)
+    monkeypatch.delenv("CANOPY_WEB_WORKSPACE", raising=False)
+    src = tmp_path / "s.jsonl"
+    src.write_bytes(b'{"type":"user"}\n')
+    from orchestrator.canopy_web import WORKSPACE_REQUIRED_TYPE
+    transport, _calls = _recorder(status=422, body={"type": WORKSPACE_REQUIRED_TYPE,
+                                                     "title": "No workspace"})
+    with pytest.raises(CanopyError, match="--workspace"):
+        session_upload.upload_transcript(src, title="t", full=True, base_url="https://x.test",
+                                         token="t", transport=transport)
+
+
+def test_agent_turn_passes_workspace_to_upload(tmp_path, monkeypatch):
+    """`canopy agent turn --upload --workspace connect` reaches the uploader."""
+    from click.testing import CliRunner
+    from orchestrator import agent_cli
+
+    seen = {}
+
+    def fake_upload(path, **kw):
+        seen.update(kw)
+        return {"slug": "s", "share_token": "k", "cli_session_id": "sid"}
+
+    class FakeClient:
+        def post_turn(self, **kw):
+            return {"ok": True}
+
+    monkeypatch.setattr(session_upload, "upload_transcript", fake_upload)
+    monkeypatch.setattr(agent_cli, "_client", lambda slug: FakeClient())
+    src = tmp_path / "s.jsonl"
+    src.write_bytes(b"{}\n")
+    res = CliRunner().invoke(agent_cli.agent, ["turn", "--slug", "ace", "--title", "t", "--upload",
+                                               "--transcript", str(src), "--workspace", "connect"])
+    assert res.exit_code == 0, res.output
+    assert seen["workspace"] == "connect"
