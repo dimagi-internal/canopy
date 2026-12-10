@@ -654,3 +654,17 @@ def test_a_reply_parked_as_a_gmail_draft_stays_owed():
     owed = dangling_threads(_identity(), owners={}, now=NOW, runner=runner)
     assert [(o["thread_id"], o["disposition"]) for o in owed] == [("t1", "respond")]
     assert owed[0]["ever_replied"] is False
+
+
+# An email-triggered turn keys its thread as `origin_ref.thread_id` (no `thread_key`).
+# Seen 2026-12-10: an ada email turn held a thread on a laptop runner, the sweep on a
+# cloud runner still said NEEDS ATTENTION, and a second turn was sent onto it.
+
+def test_an_EMAIL_turn_owns_its_thread_by_thread_id():
+    email = _turn("ignored", origin="email",
+                  origin_ref={"thread_id": "t", "mailbox": "ada@dimagi-ai.com"},
+                  canopy_session_id="sess-9")
+    owners = harness_turn_owners("ada", now=NOW, caller=_caller([email]))
+    r = _row(unread=True, owners=owners)
+    assert r["disposition"] == "owned"
+    assert r["owner"]["session"] == "sess-9"
