@@ -703,6 +703,28 @@ def call(method: str, path: str, body=None, *,
     return json.loads(text) if text.strip() else {}
 
 
+def call_with_caller_token(method: str, path: str, body=None, *, token: str,
+                           base_url: Optional[str] = None,
+                           transport: Optional[Transport] = None) -> dict:
+    """One request with a confined turn's ``cct_`` caller token, and nothing else.
+
+    For the few REST routes canopy-web lets a confined turn's token reach (its own email
+    thread: ``agent_email._own_thread_caller_token``). Unlike :func:`call` it resolves no
+    token, never retries as the runner or another login, and pins no workspace: a refusal
+    is the answer, raised as `CanopyError` like any other non-2xx."""
+    if not str(token or "").startswith("cct_"):
+        raise ValueError("call_with_caller_token takes a cct_ caller token")
+    base = resolve_base_url(base_url)
+    transport = transport or urllib_transport
+    headers = {**provenance_headers(), "Authorization": f"Bearer {token}",
+               "Content-Type": "application/json"}
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    status, text = transport(method, base + path, headers, data)
+    if not (200 <= status < 300):
+        raise CanopyError(f"{method} {path} -> {status}: {text[:400]}")
+    return json.loads(text) if text.strip() else {}
+
+
 # A refusal ABOUT the device proof (none, or not approved; no ZK wrap for this box)
 # is the same whoever's token asks — retrying as the runner would only hide it.
 _PROOF_REFUSALS = ("device_proof_required", "zk_wrap_missing")
