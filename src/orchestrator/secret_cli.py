@@ -156,19 +156,24 @@ def open_sealed(sealed: str, *, name: str, binding: str, ecdh=None) -> str:
     if not binding:
         raise click.ClickException(f"{name} came back sealed but without what it is bound to")
     try:
-        ecdh = cred_resolve._device_ecdh(ecdh)
+        ecdh, rsa = cred_resolve._reader_keys(ecdh)
     except cred_resolve.ZkUnlockError as exc:
         raise click.ClickException(f"{name} is sealed to the machine running this chat, and "
                                    f"this machine cannot open it: {exc}") from None
+    kids = [zk.reader_kid(k) for k in (ecdh, rsa) if k is not None]
     try:
-        zk.sealed_entry(sealed, name, "device", ecdh.jkt)
+        # zks1 or zk-v3's zks3: an entry for one of this machine's keys (ECDH or RSA).
+        body = zk.parse_any_sealed(sealed, name)
+        if not any(isinstance(e, dict) and e.get("kind") == "device" and str(e.get("target")) in kids
+                   for e in body["r"]):
+            raise zk.ZkError(f"{name}: not sealed to this machine")
     except zk.ZkError:
         raise click.ClickException(
             f"{name} was sealed to another machine, not this one — the chat has probably moved "
             "to another runner since it was shared. Ask the person to share it again from the "
             "chat's Secrets menu.") from None
     try:
-        return cred_resolve.open_sealed_for_device(sealed, agent_id=binding, name=name, ecdh=ecdh)
+        return cred_resolve.open_sealed_for_device(sealed, agent_id=binding, name=name, ecdh=ecdh, rsa=rsa)
     except cred_resolve.ZkUnlockError:
         raise click.ClickException(
             f"this machine could not open {name}: it does not authenticate under this "

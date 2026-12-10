@@ -284,23 +284,112 @@ def _device_ecdh(ecdh=None):
     return ecdh
 
 
-def unwrap_device_vk(wrap: dict, *, agent_id: str, kv, ecdh=None) -> bytes:
-    """The vault key, from a wrap made to this device's ECDH key. Raises ZkUnlockError."""
-    from orchestrator import vault_zk as zk
-    ecdh = _device_ecdh(ecdh)
+def _ecdh_kind_quietly(ecdh=None) -> str:
+    """The kind of this machine's ECDH key, "" when it has none or it will not load."""
+    if ecdh is not None:
+        return str(getattr(ecdh, "kind", "") or "")
     try:
-        z = ecdh.derive(zk.wrap_epk_point(wrap))
-        return zk.unwrap_ecdh_es_with_z(wrap, z, ecdh.point,
-                                        zk.device_info(agent_id, kv, ecdh.jkt))
+        found = device_key.load_ecdh()
+    except device_key.DeviceKeyError:
+        return ""
+    return found.kind if found is not None else ""
+
+
+def _device_rsa(rsa=None, ecdh=None):
+    """This machine's RSA-4096 key (zk-v3), or ZkUnlockError saying why there is none —
+    on a Secure Enclave or TPM machine, that its key holder is hardware P-256 only."""
+    try:
+        rsa = rsa if rsa is not None else device_key.load_rsa()
+    except device_key.DeviceKeyError as e:
+        raise ZkUnlockError(str(e)) from None
+    if rsa is None:
+        raise ZkUnlockError(device_key.rsa_unavailable(_ecdh_kind_quietly(ecdh)))
+    return rsa
+
+
+def _rsa_quietly(rsa=None):
+    """This machine's RSA key, or None (no key, or one that will not load — whoever needs
+    it then asks :func:`_device_rsa`, which says why)."""
+    if rsa is not None:
+        return rsa
+    try:
+        return device_key.load_rsa()
+    except device_key.DeviceKeyError:
+        return None
+
+
+def _reader_keys(ecdh=None, rsa=None) -> tuple:
+    """(ECDH key or None, RSA key or None), each loaded once for a pass over many values.
+    A machine whose only reader key is RSA-4096 (zk-v3) still opens what is wrapped or
+    sealed to that key; with neither, ZkUnlockError says why there is no ECDH key."""
+    try:
+        ecdh = _device_ecdh(ecdh)
+    except ZkUnlockError:
+        if _rsa_quietly(rsa) is None:
+            raise
+        ecdh = None
+    return ecdh, _rsa_quietly(rsa)
+
+
+def _keys_for(alg, *, ecdh=None, rsa=None) -> dict:
+    """The reader keys an envelope of ``alg`` needs, as ``vault_zk.open_envelope`` takes
+    them, loading only that one. The registry refuses an unknown alg (ZkError)."""
+    from orchestrator import vault_zk as zk
+    entry = zk.kem(alg)
+    if entry.kty == "RSA":
+        return {"RSA": _device_rsa(rsa, ecdh)}
+    return {"EC": _device_ecdh(ecdh)}
+
+
+def unwrap_device_vk(wrap: dict, *, agent_id: str, kv, ecdh=None, rsa=None) -> bytes:
+    """The vault key, from a wrap made to this device — ``ecdh-es`` to its ECDH key, or
+    ``rsa-oaep-4096`` to its RSA-4096 key; the wrap's ``alg`` decides, through the
+    registry. Raises ZkUnlockError."""
+    from orchestrator import vault_zk as zk
+    try:
+        keys = _keys_for(zk.wrap_alg(wrap), ecdh=ecdh, rsa=rsa)
+        return zk.unwrap_device_vk(wrap, agent_id, kv, keys)
     except (zk.ZkError, device_key.DeviceKeyError) as e:
         raise ZkUnlockError(f"this device could not unwrap the vault key ({e}) — its wrap "
                             "may be for another key; re-grant this device") from None
 
 
-def open_sealed_for_device(stored: str, *, agent_id: str, name: str, ecdh=None) -> str:
-    """A ``zks1:`` value canopy-web sealed to this device's ECDH key (its own entry,
-    ``kind=device``, ``target`` = the ECDH jkt). Raises ZkUnlockError."""
+def _open_sealed_v3(stored: str, *, agent_id: str, name: str, ecdh=None, rsa=None) -> str:
+    """This device's entry of a ``zks3:`` value: the one whose target is the kid of a key
+    it holds. The entry's own alg decides which key opens it."""
     from orchestrator import vault_zk as zk
+    body = zk.parse_sealed_v3(stored, name)
+    targets = {str(e.get("target")) for e in body["r"] if isinstance(e, dict) and e.get("kind") == "device"}
+    keys: dict = {}
+    no_ecdh = None
+    try:
+        ec_key = _device_ecdh(ecdh)
+    except ZkUnlockError as e:
+        ec_key, no_ecdh = None, e
+    rsa_key = _rsa_quietly(rsa)
+    if ec_key is not None and zk.reader_kid(ec_key) in targets:
+        keys["EC"] = ec_key
+    if rsa_key is not None and zk.reader_kid(rsa_key) in targets:
+        keys["RSA"] = rsa_key
+    if not keys:
+        if ec_key is None and rsa_key is None and no_ecdh is not None:
+            raise no_ecdh
+        raise zk.ZkError(f"{name}: sealed for {len(body['r'])} recipient(s), none of them this device")
+    return zk.open_sealed_v3(stored, agent_id, name, "device", keys)
+
+
+def open_sealed_for_device(stored: str, *, agent_id: str, name: str, ecdh=None, rsa=None) -> str:
+    """A sealed value canopy-web sealed to this device (its own entry, ``kind=device``,
+    ``target`` = its key's kid). ``zks1:`` entries are ECDH; a ``zks3:`` entry names its
+    alg (``ecdh-es`` to the ECDH key, ``rsa-oaep-4096`` to the RSA key). Raises
+    ZkUnlockError."""
+    from orchestrator import vault_zk as zk
+    if zk.is_sealed_v3(stored):
+        try:
+            return _open_sealed_v3(stored, agent_id=agent_id, name=name, ecdh=ecdh, rsa=rsa)
+        except (zk.ZkError, device_key.DeviceKeyError) as e:
+            raise ZkUnlockError(f"this device could not open the sealed value ({e}) — "
+                                f"{SETTLE_HINT}") from None
     ecdh = _device_ecdh(ecdh)
     try:
         entry, _ = zk.sealed_entry(stored, name, "device", ecdh.jkt)
@@ -317,15 +406,17 @@ SETTLE_HINT = ("an admin can settle it (`canopy vault zk settle`), which makes i
                "by every member of the vault, not just this device")
 
 
-def sealed_for_device(stored: str, jkt: str) -> bool:
-    """Is this ``zks1:`` value sealed to the device whose ECDH key is ``jkt``? A
-    malformed value answers True, so opening it raises rather than skips quietly."""
+def sealed_for_device(stored: str, *kids: str) -> bool:
+    """Is this ``zks1:`` / ``zks3:`` value sealed to a device key named by one of
+    ``kids`` (its ECDH jkt, its RSA kid)? A malformed value answers True, so opening it
+    raises rather than skips quietly."""
     from orchestrator import vault_zk as zk
     try:
-        body = zk.parse_sealed(stored)
+        body = zk.parse_any_sealed(stored)
     except zk.ZkError:
         return True
-    return any(isinstance(e, dict) and e.get("kind") == "device" and str(e.get("target")) == str(jkt)
+    mine = {str(k) for k in kids}
+    return any(isinstance(e, dict) and e.get("kind") == "device" and str(e.get("target")) in mine
                for e in body["r"])
 
 
@@ -333,7 +424,7 @@ def skipped_why(stored: str, name: str) -> str:
     """Why a sealed value was left out on this device — names it, never carries it."""
     from orchestrator import vault_zk as zk
     try:
-        n = len(zk.parse_sealed(stored, name)["r"])
+        n = len(zk.parse_any_sealed(stored, name)["r"])
     except zk.ZkError:
         n = 0
     return (f"{name} is sealed to {n} other device(s), not this one — {SETTLE_HINT}")
@@ -400,7 +491,7 @@ def shut_vaults_note(body) -> str:
     return " — this device cannot open " + "; ".join(parts)
 
 
-def merge_vault_layers(slug: str, body: dict, *, ecdh=None) -> dict:
+def merge_vault_layers(slug: str, body: dict, *, ecdh=None, rsa=None) -> dict:
     """Layer the workspace vaults canopy-web lists under the agent's own values.
 
     ``body["vaults"]`` is in order — root workspace first, vaults attached to the agent
@@ -412,7 +503,7 @@ def merge_vault_layers(slug: str, body: dict, *, ecdh=None) -> dict:
     from orchestrator import vault_zk as zk
     layered: dict = {}
     report = []
-    ecdh_key = None
+    ecdh_key = rsa_key = None
     for layer in body.get("vaults") or []:
         if not isinstance(layer, dict):
             continue
@@ -423,8 +514,12 @@ def merge_vault_layers(slug: str, body: dict, *, ecdh=None) -> dict:
             report.append({"vault": name, "opened": False, **no_copy_why(layer)})
             continue
         try:
-            ecdh_key = ecdh_key or _device_ecdh(ecdh)
-            vk = unwrap_device_vk(wrap, agent_id=binding, kv=kv, ecdh=ecdh_key)
+            # Load (once) only the key this layer's wrap alg needs.
+            if zk.kem(zk.wrap_alg(wrap)).kty == "RSA":
+                rsa_key = rsa_key or _device_rsa(rsa, ecdh_key or ecdh)
+            else:
+                ecdh_key = ecdh_key or _device_ecdh(ecdh)
+            vk = unwrap_device_vk(wrap, agent_id=binding, kv=kv, ecdh=ecdh_key, rsa=rsa_key)
             opened = {n: zk.decrypt_value(vk, binding, str(n), kv, str(v)) for n, v in raw.items()
                       if zk.is_zk_value(v)}
             vk = b""  # noqa: F841 — drop our only reference
@@ -446,14 +541,16 @@ def merge_vault_layers(slug: str, body: dict, *, ecdh=None) -> dict:
     return out
 
 
-def open_zk(slug: str, body: dict, *, agent_id: str, ecdh=None) -> dict:
+def open_zk(slug: str, body: dict, *, agent_id: str, ecdh=None, rsa=None) -> dict:
     """A ZK resolve answer → the same body with plaintext ``values`` (``wrap`` dropped).
     ``zk1:`` values open under the vault key (unwrapped from this device's wrap);
     ``zks1:`` values — sealed by canopy-web to named devices, before anyone settled them
-    under the vault key — open with this device's own ECDH key. A custodial answer that
-    carries a sealed value is opened the same way. A ``zks1:`` value with no entry for
-    this device is left out of ``values`` and named in ``sealed_skipped`` (``[{name,
-    why}]``), never a failed resolve. Never logs or returns a key."""
+    under the vault key — open with this device's own ECDH key; zk-v3's ``zks3:`` with
+    whichever of its keys (ECDH or RSA-4096) its entry names, and the wrap with the key its
+    ``alg`` needs. A custodial answer that carries a sealed value is opened the same way. A
+    sealed value with no entry for this device is left out of ``values`` and named in
+    ``sealed_skipped`` (``[{name, why}]``), never a failed resolve. Never logs or returns
+    a key."""
     from orchestrator import vault_zk as zk
     kv = body.get("kv")
     wrap = body.get("wrap")
@@ -463,20 +560,21 @@ def open_zk(slug: str, body: dict, *, agent_id: str, ecdh=None) -> dict:
     needs_vk = any(zk.is_zk_value(v) for v in raw.values())
     if body.get("zk") and needs_vk and (kv in (None, "") or not isinstance(wrap, dict)):
         raise ZkUnlockError(f"canopy-web marked '{slug}' zero-knowledge but sent no kv/wrap")
-    ecdh = _device_ecdh(ecdh)
-    vk = (unwrap_device_vk(wrap, agent_id=agent_id, kv=kv, ecdh=ecdh)
+    ecdh, rsa = _reader_keys(ecdh, rsa)
+    kids = [zk.reader_kid(k) for k in (ecdh, rsa) if k is not None]
+    vk = (unwrap_device_vk(wrap, agent_id=agent_id, kv=kv, ecdh=ecdh, rsa=rsa)
           if needs_vk and isinstance(wrap, dict) else None)
     values, skipped = {}, []
     for name, stored in raw.items():
         if stored in (None, ""):
             values[name] = stored
-        elif zk.is_sealed_value(stored) and not sealed_for_device(str(stored), ecdh.jkt):
+        elif zk.is_sealed_value(stored) and not sealed_for_device(str(stored), *kids):
             # Sealed to a fixed list of devices before this one existed. Leave it out and
             # say so: one value this device never needed must not cost it every other one.
             skipped.append({"name": str(name), "why": skipped_why(str(stored), str(name))})
         elif zk.is_sealed_value(stored):
             values[name] = open_sealed_for_device(str(stored), agent_id=agent_id,
-                                                  name=str(name), ecdh=ecdh)
+                                                  name=str(name), ecdh=ecdh, rsa=rsa)
         elif zk.is_zk_value(stored) and vk is not None:
             try:
                 values[name] = zk.decrypt_value(vk, agent_id, str(name), kv, str(stored))
@@ -492,11 +590,12 @@ def open_zk(slug: str, body: dict, *, agent_id: str, ecdh=None) -> dict:
     out["values"] = values
     out["sealed_skipped"] = skipped
     if isinstance(body.get("delegated"), dict):
-        out["delegated"], out["delegated_errors"] = open_delegated(body["delegated"], agent_id=agent_id, ecdh=ecdh)
+        out["delegated"], out["delegated_errors"] = open_delegated(body["delegated"], agent_id=agent_id,
+                                                                   ecdh=ecdh, rsa=rsa)
     return out
 
 
-def open_delegated(entries: dict, *, agent_id: str, ecdh=None) -> tuple[dict, dict]:
+def open_delegated(entries: dict, *, agent_id: str, ecdh=None, rsa=None) -> tuple[dict, dict]:
     """``({name: plaintext}, {name: why})`` for the credentials people delegated to the agent
     (canopy-web ``accounts``): each sealed to the machines that run it, opened here with
     this device's own key. One that is not sealed to this device yet is reported, never a
@@ -510,7 +609,8 @@ def open_delegated(entries: dict, *, agent_id: str, ecdh=None) -> tuple[dict, di
             errors[str(name)] = "not a sealed value"
             continue
         try:
-            opened[str(name)] = open_sealed_for_device(str(stored), agent_id=agent_id, name=str(name), ecdh=ecdh)
+            opened[str(name)] = open_sealed_for_device(str(stored), agent_id=agent_id, name=str(name),
+                                                       ecdh=ecdh, rsa=rsa)
         except ZkUnlockError as e:
             errors[str(name)] = str(e)[:300]
     return opened, errors
@@ -525,7 +625,7 @@ def slot_sealed_name(capability: str, slot: str, key: str) -> str:
     return f"capability-slot:{capability}/{slot}/{key}"
 
 
-def open_slot_data(slot_data: dict, *, capability: str, slot: str, ecdh=None) -> dict:
+def open_slot_data(slot_data: dict, *, capability: str, slot: str, ecdh=None, rsa=None) -> dict:
     """A ready pool lease's ``slot_data`` → ``{"public": {...}, "secret": {key: plaintext}}``.
 
     canopy-web delivers the secret half SEALED (``sealed: {key: "zks1:…"}`` plus the
@@ -545,8 +645,9 @@ def open_slot_data(slot_data: dict, *, capability: str, slot: str, ecdh=None) ->
         agent_id = str(slot_data.get("agent_id") or "")
         if not agent_id or not capability or not slot:
             raise ZkUnlockError("sealed slot data needs its agent_id, capability and slot to open")
-        ecdh = _device_ecdh(ecdh)
+        ecdh, rsa = _reader_keys(ecdh, rsa)
         for key, stored in sealed.items():
             secret[str(key)] = open_sealed_for_device(
-                str(stored), agent_id=agent_id, name=slot_sealed_name(capability, slot, str(key)), ecdh=ecdh)
+                str(stored), agent_id=agent_id, name=slot_sealed_name(capability, slot, str(key)),
+                ecdh=ecdh, rsa=rsa)
     return {"public": dict(public), "secret": secret}

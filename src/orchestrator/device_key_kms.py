@@ -36,6 +36,11 @@ from orchestrator import device_key_aws as aws
 ALIAS_PREFIX = "alias/canopy-runner-ecdh/"
 KEY_SPEC = "ECC_NIST_P256"
 KEY_USAGE = "KEY_AGREEMENT"
+#: zk-v3 (crypto agility): an RSA-4096 key that opens `rsa-oaep-4096` envelopes by
+#: `kms:Decrypt`. Read side only — no stack makes one yet.
+RSA_KEY_SPEC = "RSA_4096"
+RSA_KEY_USAGE = "ENCRYPT_DECRYPT"
+RSA_OAEP = "RSAES_OAEP_SHA_256"
 #: Overrides for a box that is not where its key is (tests; a manual migration).
 REGION_ENV = "CANOPY_KMS_REGION"
 KEY_ENV = "CANOPY_KMS_ECDH_KEY"
@@ -167,6 +172,33 @@ def derive(key: KmsKey, peer_der: bytes, *, opener: Opener = urllib.request.urlo
         return base64.b64decode(str(out["SharedSecret"]))
     except (KeyError, ValueError):
         raise KmsError("KMS DeriveSharedSecret answered without a secret") from None
+
+
+def describe_rsa(key_id: str, *, reg: str, opener: Opener = urllib.request.urlopen) -> KmsKey:
+    """A KMS ``RSA_4096`` / ``ENCRYPT_DECRYPT`` key (zk-v3's ``rsa-oaep-4096`` reader).
+    Raises KmsUnavailable for any other kind of key."""
+    out = call("GetPublicKey", {"KeyId": key_id}, reg=reg, opener=opener)
+    if out.get("KeySpec") != RSA_KEY_SPEC or out.get("KeyUsage") != RSA_KEY_USAGE:
+        raise KmsUnavailable(f"{key_id} is {out.get('KeySpec')}/{out.get('KeyUsage')}, not "
+                             f"{RSA_KEY_SPEC}/{RSA_KEY_USAGE}")
+    if RSA_OAEP not in (out.get("EncryptionAlgorithms") or [RSA_OAEP]):
+        raise KmsUnavailable(f"{key_id} does not offer {RSA_OAEP}")
+    try:
+        return KmsKey(str(out["KeyId"]), reg, base64.b64decode(str(out["PublicKey"])))
+    except (KeyError, ValueError):
+        raise KmsError("KMS GetPublicKey answered without a public key") from None
+
+
+def decrypt(key: KmsKey, ciphertext: bytes, *, opener: Opener = urllib.request.urlopen) -> bytes:
+    """RSAES-OAEP-SHA-256 decrypt in KMS (MGF1-SHA-256, no label — exactly zk-v3's
+    ``rsa-oaep-4096``). The private key stays in KMS."""
+    out = call("Decrypt", {"KeyId": key.key_arn, "EncryptionAlgorithm": RSA_OAEP,
+                           "CiphertextBlob": base64.b64encode(ciphertext).decode("ascii")},
+               reg=key.region, opener=opener)
+    try:
+        return base64.b64decode(str(out["Plaintext"]))
+    except (KeyError, ValueError):
+        raise KmsError("KMS Decrypt answered without a plaintext") from None
 
 
 def marker(key: KmsKey) -> dict:
