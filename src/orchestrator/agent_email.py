@@ -2217,7 +2217,10 @@ def harness_turn_owners(
         if not isinstance(t, dict):
             continue
         ref = t.get("origin_ref") or {}
-        key = ref.get("thread_key") if isinstance(ref, dict) else None
+        # A chat or dispatch keys the thread in `thread_key`; an EMAIL-triggered turn
+        # records the inbound thread as `thread_id` and carries no `thread_key`. Both
+        # name the thread the turn owns.
+        key = (ref.get("thread_key") or ref.get("thread_id")) if isinstance(ref, dict) else None
         if not key:
             continue
         last = when(t)
@@ -2231,7 +2234,8 @@ def harness_turn_owners(
             continue
         owners[key] = {
             "_when": last,
-            "session": ref.get("chat_session_id") or t.get("session_id") or "",
+            "session": (ref.get("chat_session_id") or t.get("session_id")
+                        or t.get("canopy_session_id") or ""),
             "origin": t.get("origin") or "",
             "status": t.get("status") or "",
             "runner": t.get("claimed_by_name") or "",
