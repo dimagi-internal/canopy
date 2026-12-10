@@ -86,7 +86,7 @@ def _stub_timing(monkeypatch):
 
 
 def test_upload_pins_workspace_from_env(tmp_path, monkeypatch):
-    """canopy#1307: CANOPY_WEB_WORKSPACE routes the upload to the tenant path."""
+    """CANOPY_WEB_WORKSPACE routes the upload to the tenant path."""
     _stub_timing(monkeypatch)
     monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "connect")
     src = tmp_path / "s.jsonl"

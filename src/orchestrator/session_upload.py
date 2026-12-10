@@ -30,7 +30,7 @@ def upload_path(workspace: Optional[str] = None) -> str:
 
     canopy-web refuses the flat route with a 422 for an identity in more than one
     workspace, and its message tells the caller to set ``CANOPY_WEB_WORKSPACE`` —
-    so this path must honour it (canopy#1307)."""
+    so this path must honour it."""
     ws = canopy_web.resolve_workspace(workspace)
     return f"/api/w/{ws}/sessions/upload" if ws else UPLOAD_PATH
 
