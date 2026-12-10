@@ -253,7 +253,7 @@ def test_the_box_broker_answers_for_an_agents_own_runner_with_its_vouches(tmp_pa
     out = aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=_vouches_only,
                                   socket_path=broker.path)
     assert out["AccessKeyId"] == "ASIA"
-    assert broker.asked == [{"role": "labs-read", "agent": "hal", "vouches": [VOUCH]}]
+    assert broker.asked == [{"role": "labs-read", "agent": "hal", "vouches": [VOUCH], "charters": []}]
 
 
 def test_no_vouches_from_canopy_web_still_asks_the_broker_which_says_why(tmp_path, broker, capsys):
@@ -299,3 +299,16 @@ def test_a_write_role_never_asks_the_box_broker(tmp_path, broker, role):
     aws_cli.aws_credentials(role, "hal", cache_dir=tmp_path, call=_unsealed(lambda *a: GOOD),
                             socket_path=broker.path)
     assert broker.asked == []
+
+
+CHARTER = {"statement": "canopy-vault/v1/charter|dimagi|f|jkt|1|arn|o|scope=tree|t", "by_jkt": "jj", "sig": "s"}
+
+
+def test_the_box_broker_also_gets_the_organisations_fleet_charters(tmp_path, broker):
+    def web(method, path, body):
+        assert path == "/api/agents/hal/aws-credentials/vouches"
+        return {"agent": "hal", "agent_id": "3", "vouches": [VOUCH],
+                "charters": [dict(CHARTER, by_email="jj@dimagi.com"), "junk"]}
+
+    aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=web, socket_path=broker.path)
+    assert broker.asked[0]["charters"] == [CHARTER]
