@@ -1,12 +1,13 @@
 """The fleet rail on free-form code against the labs production database (gating-baseline `always`).
 
 WHY: a snippet run on labs prod runs with the app's write-capable DB login and every app
-secret. Every agent reaches labs through its MCP tools (ops_* and indicators_* for reads,
-step-up for writes as a person); the only commands an agent may run on labs prod are the
-NAMED data loads through connect-labs' run-labs-command workflow.
+secret, as nobody in particular. Every agent reaches labs through its MCP tools (ops_* and
+indicators_* for reads, data_load_run for reference-data loads, step-up for writes as a
+person). connect-labs' run-labs-command workflow is for people only: no agent dispatches it,
+not even with a named data load (those are labs' data_load_run tool now, connect-labs #3609).
 
-The NEGATIVE half matters as much: a named data load, reading the workflow's source, a
-local `manage.py shell`, ECS exec on a non-labs cluster and a human's own session stay free.
+The NEGATIVE half matters as much: reading the workflow's source or its runs, a local
+`manage.py shell`, ECS exec on a non-labs cluster and a human's own session stay free.
 
 Run: uv run pytest tests/test_gating_baseline_labs_prod_code.py
 """
@@ -57,6 +58,12 @@ def call(monkeypatch, tmp_path):
     f'.venv/bin/python {TOOL} "shell -c print(1)"',
     f"python {TOOL} dumpdata auth",
     "bin/hal-labs-prod-" + "read snippet.py",
+    # The named data loads are labs' data_load_run tool now: the workflow is for people only.
+    DISPATCH + ' -f command="load_geopode_from_drive --iso NGA"',
+    DISPATCH + " -f command=load_boundaries -f recipient=abc",
+    DISPATCH + " --field command='load_hdx_cod --country KEN'",
+    f'.venv/bin/python {TOOL} "load_indicators --source who"',
+    f"python {TOOL} load_ward_populations",
     "aws ecs execute-command --cluster labs-jj-cluster --task abc --container web "
     "--interactive --command 'python manage.py shell'",
     "AWS_PROFILE=labs aws ecs run-task --cluster labs-jj-cluster --task-definition web "
@@ -68,15 +75,10 @@ def test_free_form_code_on_labs_prod_is_blocked_and_names_the_path(call, cmd):
     code, _, err = call(cmd)
     assert code == 2, cmd
     assert "ops_*" in err and "indicators_*" in err and "canopy act-as" in err
-    assert "load_geopode_from_drive" in err
+    assert "data_load_run" in err and "data_loads_list" in err
 
 
 @pytest.mark.parametrize("cmd", [
-    DISPATCH + ' -f command="load_geopode_from_drive --iso NGA"',
-    DISPATCH + " -f command=load_boundaries -f recipient=abc",
-    DISPATCH + " --field command='load_hdx_cod --country KEN'",
-    f'.venv/bin/python {TOOL} "load_indicators --source who"',
-    f"python {TOOL} load_ward_populations",
     f"gh workflow view {WF}.yml --repo dimagi-internal/connect-labs",
     f"gh run list --workflow {WF}.yml --repo dimagi-internal/connect-labs",
     f"grep -n command .github/workflows/{WF}.yml",
