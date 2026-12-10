@@ -405,17 +405,28 @@ def _with_fallbacks(role: str, ask: Callable[[str], Optional[dict]]) -> Optional
         raise first
 
 
-def broker_vouches(agent: str, call: Callable = canopy_web.call) -> list:
-    """The people's signed vouches for the machines that run `agent` (canopy-web's
-    `GET /api/agents/{slug}/aws-credentials/vouches`), for the box's broker to verify itself.
-    Public signatures over public keys; [] when canopy-web cannot say."""
+def broker_proofs(agent: str, call: Callable = canopy_web.call) -> dict:
+    """The people's signed vouches for the machines that run `agent`, and their fleet charters
+    for its organisation (canopy-web's `GET /api/agents/{slug}/aws-credentials/vouches`), for
+    the box's broker to verify itself. Public signatures over public keys; empty lists when
+    canopy-web cannot say."""
     try:
         doc = call("GET", f"/api/agents/{agent}/aws-credentials/vouches", None)
     except Exception:  # noqa: BLE001 — no vouches: the broker refuses and says why
-        return []
-    vouches = doc.get("vouches") if isinstance(doc, dict) else None
-    return [{k: str(v.get(k) or "") for k in ("key_jkt", "by_jkt", "sig")}
-            for v in (vouches if isinstance(vouches, list) else []) if isinstance(v, dict)]
+        doc = {}
+
+    def rows(name: str, keys: tuple) -> list:
+        got = doc.get(name) if isinstance(doc, dict) else None
+        return [{k: str(v.get(k) or "") for k in keys}
+                for v in (got if isinstance(got, list) else []) if isinstance(v, dict)]
+
+    return {"vouches": rows("vouches", ("key_jkt", "by_jkt", "sig")),
+            "charters": rows("charters", ("statement", "by_jkt", "sig"))}
+
+
+def broker_vouches(agent: str, call: Callable = canopy_web.call) -> list:
+    """Just the vouches of `broker_proofs`."""
+    return broker_proofs(agent, call)["vouches"]
 
 
 def from_broker(role: str, agent: str, socket_path: str, call: Callable = canopy_web.call) -> Optional[dict]:
@@ -427,7 +438,7 @@ def from_broker(role: str, agent: str, socket_path: str, call: Callable = canopy
 
     if not os.path.exists(socket_path):
         return None
-    request = {"role": role, "agent": agent, "vouches": broker_vouches(agent, call)}
+    request = {"role": role, "agent": agent, **broker_proofs(agent, call)}
     try:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
             s.settimeout(30)
