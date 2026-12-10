@@ -231,6 +231,10 @@ def agent_materialize(slug, dest, revision, runner_mode):
               help="Transcript .jsonl to upload (default: newest for the cwd).")
 @click.option("--full", is_flag=True, help="Upload the raw transcript instead of the reduced one.")
 @click.option("--visibility", type=click.Choice(["link", "private"]), default="link")
+@click.option("--workspace", default="", metavar="SLUG",
+              help="canopy-web workspace the uploaded transcript belongs in (default: "
+                   "CANOPY_WEB_WORKSPACE). Required with --upload when the login is in "
+                   "more than one workspace.")
 @click.option("--project", "project_ref", default="", metavar="HANDLE",
               help="The project this turn worked on (its handle, <workspace>/<handle>, P<N> or "
                    "name). Tells canopy-web this turn's OWN conversation belongs to it. "
@@ -238,7 +242,8 @@ def agent_materialize(slug, dest, revision, runner_mode):
 @click.option("--project-tier", type=click.Choice(["core", "adjacent"]), default="core",
               help="core (the turn worked on the project) or adjacent (only touched it).")
 def agent_turn(slug, title, summary, task_ext_ids, work_product_urls, source,
-               cli_session_id, upload, transcript, full, visibility, project_ref, project_tier):
+               cli_session_id, upload, transcript, full, visibility, workspace, project_ref,
+               project_tier):
     """Package this turn as a unit of work; optionally upload its transcript.
 
     The transcript is OPTIONAL — without --upload this just records the request(s)
@@ -251,7 +256,8 @@ def agent_turn(slug, title, summary, task_ext_ids, work_product_urls, source,
         if upload:
             from orchestrator import session_upload
             path = Path(transcript) if transcript else session_upload.discover_transcript(Path.cwd())
-            body = session_upload.upload_transcript(path, title=title, visibility=visibility, full=full)
+            body = session_upload.upload_transcript(path, title=title, visibility=visibility,
+                                                    full=full, workspace=workspace or None)
             session_slug = body.get("slug", "") or ""
             share_token = body.get("share_token", "") or ""
             cli_session_id = cli_session_id or body.get("cli_session_id", "") or path.stem

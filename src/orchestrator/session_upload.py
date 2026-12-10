@@ -1,4 +1,4 @@
-"""Upload a Claude session transcript to canopy-web's ``/api/sessions/upload``.
+"""Upload a Claude session transcript to canopy-web's ``/api/[w/<ws>/]sessions/upload``.
 
 The packageable core of what ``scripts/share-session/upload.py`` does standalone:
 reduce a raw ``.jsonl`` to conversation-only via ``turn_synthesis`` (dropping
@@ -22,6 +22,17 @@ from orchestrator.canopy_web import CanopyError, Transport
 from orchestrator.provenance import provenance_headers
 
 UPLOAD_PATH = "/api/sessions/upload"
+
+
+def upload_path(workspace: Optional[str] = None) -> str:
+    """The upload route: ``/api/w/<ws>/sessions/upload`` when a workspace resolves
+    (explicit arg → ``CANOPY_WEB_WORKSPACE``), else the flat ``/api/sessions/upload``.
+
+    canopy-web refuses the flat route with a 422 for an identity in more than one
+    workspace, and its message tells the caller to set ``CANOPY_WEB_WORKSPACE`` —
+    so this path must honour it."""
+    ws = canopy_web.resolve_workspace(workspace)
+    return f"/api/w/{ws}/sessions/upload" if ws else UPLOAD_PATH
 
 
 def _project_dir_for(cwd: Path) -> Path:
@@ -73,6 +84,7 @@ def upload_transcript(
     base_url: Optional[str] = None,
     token: Optional[str] = None,
     transport: Optional[Transport] = None,
+    workspace: Optional[str] = None,
 ) -> dict:
     """Reduce (unless ``full``) and upload one transcript; return the server body.
 
@@ -105,9 +117,13 @@ def upload_transcript(
     tok = canopy_web.resolve_token(token)
     tr = transport or canopy_web.urllib_transport
     headers = {**provenance_headers(), "Authorization": f"Bearer {tok}", "Content-Type": ctype}
-    status, text = tr("POST", base + UPLOAD_PATH, headers, body)
+    path_ = upload_path(workspace)
+    status, text = tr("POST", base + path_, headers, body)
     if not (200 <= status < 300):
-        raise CanopyError(f"POST {UPLOAD_PATH} -> {status}: {text[:400]}")
+        hint = ""
+        if path_ == UPLOAD_PATH and canopy_web.is_workspace_required(status, text):
+            hint = " (name the workspace: --workspace <slug> or CANOPY_WEB_WORKSPACE)"
+        raise CanopyError(f"POST {path_} -> {status}: {text[:400]}{hint}")
     result = json.loads(text) if text.strip() else {}
     result.setdefault("cli_session_id", cli_session_id)
     return result
