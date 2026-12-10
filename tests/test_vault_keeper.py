@@ -849,3 +849,33 @@ def _chain_at(data):
     ch = vault_record.Chain(memory=True)
     ch.accept(AGENT_ID, vault_record.parse(data, AGENT_ID))
     return ch
+
+
+def test_a_delegated_credential_follows_the_fleet_charter_in_the_agents_signed_record(vk):
+    """A chartered fleet machine that runs the agent gets its delegated GitHub token too,
+    on the charter the vault's own signed record holds (read in this pass), and on nothing
+    canopy-web hands over beside it."""
+    data = _signed({"7": JJ_ADMIN}, [_charter(JJ_KEY, BOX_JKT)])
+    records, charters = {}, {}
+    vault_keeper.keep_one(_fleet_work(vk, data), pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK),
+                          records=records, charters=charters)
+    assert [c["ecdh_jkt"] for c in charters[AGENT_ID]] == [BOX_JKT]
+    work = _delegated_work([BOX_JKT])
+    # Without this pass's record, the same machine waits.
+    res = vault_keeper.keep_delegated(work, pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK),
+                                      records=records)
+    assert res.granted == []
+    # A charter canopy-web lists beside the work counts for nothing.
+    res = vault_keeper.keep_delegated({**work, "charters": [_charter(JJ_KEY, BOX_JKT)]}, pins={},
+                                      call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK), records=records)
+    assert res.granted == []
+    call = Recorder()
+    res = vault_keeper.keep_delegated(work, pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK),
+                                      records=records, charters=charters)
+    assert len(res.granted) == 1
+    assert _opens_sealed(call.posts[0][2]["value_zk"], BOX_KEY, BOX_JWK) == "github_pat_jj"
+    # Withdrawn: the machine waits again.
+    withdrawn = {**work, "withdrawn": [charters[AGENT_ID][0]["sig"]]}
+    res = vault_keeper.keep_delegated(withdrawn, pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK),
+                                      records=records, charters=charters)
+    assert res.granted == []

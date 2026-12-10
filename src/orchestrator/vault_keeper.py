@@ -41,7 +41,8 @@ next pass).
 **Delegated credentials** (a person's own token given to an agent, canopy-web
 ``accounts``) are sealed to the machines that run the agent, not under the vault key. This
 box re-seals one it holds for a waiting machine under the same machine rule — an
-endorsement of its exact key, for that agent, by a pinned person — and to nobody else
+endorsement of its exact key, for that agent, by a pinned person, or a fleet charter in the
+agent vault's own signed record naming that key — and to nobody else
 (``keep_delegated``); if a person it is sealed to now is not pinned, it re-seals nothing.
 
 **Connections** (canopy-web's connections zero-knowledge design, §4.1, §4.5)
@@ -343,13 +344,15 @@ def _write_shared(work: dict, vk: bytes, people: dict, call) -> None:
 
 
 def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None,
-             chain: Optional["vault_record.Chain"] = None) -> KeepResult:
+             chain: Optional["vault_record.Chain"] = None,
+             charters: Optional[dict] = None) -> KeepResult:
     """Grant what ``work`` (one agent from the keeper read) allows. ``call(method, path,
     body)`` reaches canopy-web as this runner. ``pins`` is this box's own file, read only:
     nobody is pinned here. People that file pins whom an UNSIGNED record lacks are written
     to it; a signed record is changed only by its owners and admins, so it is left as is.
     ``records`` (agent id → the record's people as read) gains this vault's, for the
-    delegated credentials of the same agent later in the pass. ``chain``: what this box
+    delegated credentials of the same agent later in the pass; ``charters`` (agent id → the
+    fleet charters that record holds) likewise. ``chain``: what this box
     accepted before (``vault_record.Chain``); default, this call only.
 
     A vault canopy-web marks for rotation (``work["rotate"]``: a fleet's approval was
@@ -370,6 +373,8 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
     shared = rec.people
     if records is not None:
         records[agent_id] = shared
+    if charters is not None:
+        charters[agent_id] = list(rec.charters)
     view = _merged(pins, shared, _successions(work))
     if work.get("rotate"):
         return rotate_one(work, vk, view, rec, call=call, own_jkt=getattr(ecdh, "jkt", ""))
@@ -477,11 +482,13 @@ def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *,
     return res
 
 
-def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None) -> KeepResult:
+def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None,
+                   charters: Optional[dict] = None) -> KeepResult:
     """Re-seal one credential a person delegated to an agent (canopy-web
     ``accounts.keeper_work``), which this box holds, for the machines that run the agent
     and wait for it. It goes to the readers it is sealed to now, and to each waiting
-    machine this box trusts (an endorsement of its exact key, as for the vault key) —
+    machine this box trusts (an endorsement of its exact key, or a fleet charter in the
+    agent vault's signed record naming that key, as for the vault key) —
     never to anyone else, and never under the vault key. canopy-web refuses any other
     recipient too (``accounts.reseal``).
 
@@ -525,7 +532,8 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
         elif kind == "device" and target in waiting:
             t = Target("device", target, {k: jwk[k] for k in ("kty", "crv", "x", "y")},
                        str(row.get("runner_name") or ""), thumb)
-            if _endorsed(t, thumb, endorsements, agent_id, trusted, res):
+            if (_endorsed(t, thumb, endorsements, agent_id, trusted, res)
+                    or _chartered(thumb, (charters or {}).get(agent_id) or [], work, trusted, res)):
                 to.append((kind, target, jwk))
                 res.granted.append(f"{t.label or 'machine'} — ECDH key {thumb[:16]}…")
             else:
@@ -607,12 +615,14 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
         if work or delegated:
             pins = load_pins(pins_file)   # read only: a keeper pins nobody
             records: dict = {}
+            charters: dict = {}
             chain = vault_record.Chain()
             for w in work:
                 out.append(keep_one({**w, "_base": path}, pins=pins, call=call, ecdh=ecdh,
-                                    records=records, chain=chain))
+                                    records=records, chain=chain, charters=charters))
             for d in delegated:
-                out.append(keep_delegated(d, pins=pins, call=call, ecdh=ecdh, records=records))
+                out.append(keep_delegated(d, pins=pins, call=call, ecdh=ecdh, records=records,
+                                          charters=charters))
         status["refusals_reported"] = report_refusals(call, runner_id, out)
     except Exception:
         kept = trouble + connection_keep.keep_all(connections, runner_id=runner_id, call=machine_call, ecdh=ecdh)
