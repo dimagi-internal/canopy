@@ -2729,6 +2729,94 @@ def _is_uuid(value: str | None) -> bool:
 #: thread UUID (lowercased) -> the resolve payload, or None when canopy-web did not
 #: claim it. Per process, like `_BACKEND_CACHE`.
 _THREAD_CACHE: dict[str, dict | None] = {}
+#: thread UUID (lowercased) -> why its `?thread=` lookup failed (not a 404): a refused or
+#: unauthenticated login reads very differently from "no address of yours is hosted".
+_THREAD_FAILURES: dict[str, str] = {}
+
+_CX_TASK = re.compile(r"^cx-[a-z0-9-]{1,200}$")
+
+
+def _confined_profile(cwd: Path | None = None) -> dict | None:
+    """This session's confined profile, the file the runner wrote before it started:
+    `$CANOPY_PROFILE`, else `~/.canopy/profiles/<cx-task>.json` for the emdash task
+    (`$EMDASH_TASK_NAME`, or an `emdash-cx-…` component of the working directory, with and
+    without emdash's random suffix). Found the same way `canopy-web-mcp-headers.js`
+    (`confinedProfile`) finds it. None outside a confined session or when unreadable."""
+    def read(p: Path) -> dict | None:
+        try:
+            got = json.loads(Path(p).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return None
+        return got if isinstance(got, dict) else None
+
+    explicit = os.environ.get("CANOPY_PROFILE", "").strip()
+    if explicit:
+        return read(Path(explicit))
+    names = []
+    task = os.environ.get("EMDASH_TASK_NAME", "").strip()
+    if task.startswith("cx-"):
+        names.append(task)
+    for part in (cwd or Path.cwd()).parts:
+        if part.startswith("emdash-cx-"):
+            leaf = part[len("emdash-"):]
+            names += [leaf, re.sub(r"-[a-z0-9]+$", "", leaf)]
+    root = Path.home() / ".canopy" / "profiles"
+    for name in names:
+        if _CX_TASK.match(name):
+            got = read(root / f"{name}.json")
+            if got is not None:
+                return got
+    return None
+
+
+def _norm_uuid(value) -> str:
+    import uuid
+    try:
+        return str(uuid.UUID(str(value or "")))
+    except ValueError:
+        return ""
+
+
+def _own_thread_caller_token(thread_id: str | None) -> str | None:
+    """The confined turn's `cct_` caller token, when THIS session is a confined turn and
+    `thread_id` is the very thread that started it (its profile's `thread_id`); else None.
+
+    canopy-web refuses a confined turn the agent's login, but lets its caller token
+    resolve, read and reply on that one thread (canopy-web `apps/mail/caller_thread.py`).
+    The token is used for nothing else. A confined turn's own thread with no readable
+    token is an error, never a fall back to a PAT or to gog."""
+    want = _norm_uuid(thread_id)
+    if not want:
+        return None
+    prof = _confined_profile()
+    if prof is None or _norm_uuid(prof.get("thread_id")) != want:
+        return None
+    tok = str(prof.get("mcp_token") or "")
+    if not tok.startswith("cct_"):
+        raise AgentEmailError(
+            f"this confined turn is about thread {want}, but its profile holds no caller "
+            "token to read it with; nothing else may (no PAT, no Gmail fallback).")
+    return tok
+
+
+def _mail_call(method: str, path: str, body=None, *, thread_id: str | None = None):
+    """A mail request to canopy-web: with the confined turn's caller token when it is about
+    the turn's own thread (`_own_thread_caller_token`), else as `canopy_web.call` decides.
+    A refusal of the caller token is raised as itself, naming what was refused."""
+    from orchestrator import canopy_web
+    tok = _own_thread_caller_token(thread_id)
+    if tok is None:
+        return canopy_web.call(method, path, body)
+    try:
+        return canopy_web.call_with_caller_token(method, path, body, token=tok)
+    except Exception as e:  # noqa: BLE001 — every refusal reads the same way
+        raise AgentEmailError(
+            f"canopy-web refused this confined turn's caller token on its own thread "
+            f"{_norm_uuid(thread_id)} ({method} {path.split('?')[0]}): {e}. Nothing falls back "
+            "to Gmail or another login. If canopy-web answered 401/403, it may predate the "
+            "own-thread mail rule (canopy-web apps/mail/caller_thread.py) or the turn's token "
+            "has expired.") from e
+
 
 
 def _ses_thread_route(thread_id: str, own: Sequence[str]) -> dict | None:
@@ -2744,16 +2832,30 @@ def _ses_thread_route(thread_id: str, own: Sequence[str]) -> dict | None:
     if key in _THREAD_CACHE:
         return _THREAD_CACHE[key]
     from urllib.parse import quote
-    from orchestrator import canopy_web
     route: dict | None = None
+    path = f"/api/mail/resolve?thread={quote(key, safe='')}"
+    if _own_thread_caller_token(thread_id) is not None:
+        # A confined turn's own thread: its caller token alone answers, or the refusal is
+        # the error. No `?address=` probes (they would need a login the turn does not have).
+        got = _mail_call("GET", path, thread_id=thread_id)
+        ws = got.get("workspace") if isinstance(got, dict) else None
+        if not (isinstance(got, dict) and got.get("backend") == "ses"
+                and isinstance(ws, str) and ws.strip()):
+            raise AgentEmailError(
+                f"unexpected resolve response for this confined turn's thread {key}: "
+                f"{str(got)[:200]}")
+        _THREAD_CACHE[key] = got
+        return got
     try:
-        got = canopy_web.call("GET", f"/api/mail/resolve?thread={quote(key, safe='')}")
+        got = _mail_call("GET", path)
         ws = got.get("workspace") if isinstance(got, dict) else None
         if (isinstance(got, dict) and got.get("backend") == "ses"
                 and isinstance(ws, str) and ws.strip()):
             route = got
-    except Exception:  # noqa: BLE001 — older server / unknown thread: try the addresses
+    except Exception as e:  # noqa: BLE001 — older server / unknown thread: try the addresses
         route = None
+        if not _is_not_found(e) and " -> 422" not in str(e):   # 422: a server without ?thread=
+            _THREAD_FAILURES[key] = str(e)[:300]
     if route is None:
         for address in own:
             route = _ses_route(address)
@@ -2762,6 +2864,26 @@ def _ses_thread_route(thread_id: str, own: Sequence[str]) -> dict | None:
                 break
     _THREAD_CACHE[key] = route
     return route
+
+
+def _no_thread_route_message(thread_id: str, own: Sequence[str]) -> str:
+    """Why a thread UUID has no SES route. A lookup canopy-web refused or could not
+    authenticate (no login in this session, a 401/403, unreachable) is said as that, since
+    adding an address would not help; only clean 404s point at `addresses`."""
+    key = str(thread_id).strip().lower()
+    why = [f"?thread=: {_THREAD_FAILURES[key]}"] if key in _THREAD_FAILURES else []
+    why += [f"{a}: {_RESOLVE_FAILURES[a.strip().lower()]}" for a in own
+            if a.strip().lower() in _RESOLVE_FAILURES]
+    if why:
+        return (f"{thread_id} is an SES thread ref (a UUID), but canopy-web's mail backend "
+                "lookup was refused or unauthenticated, so it could not say which mailbox "
+                f"holds it ({'; '.join(why)}). This is not a missing address: the session "
+                "needs a canopy-web login that may read the thread (a confined turn reads "
+                "only its own thread, with its caller token).")
+    return (f"{thread_id} is an SES thread ref (a UUID), but canopy-web resolves none "
+            f"of this agent's addresses ({', '.join(own)}) to SES. Add the address the "
+            "thread arrived at to config/agent.json `addresses`, or pass a Gmail "
+            "thread id.")
 
 
 def _is_not_found(exc: Exception) -> bool:
@@ -2858,7 +2980,9 @@ def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: s
     from orchestrator import review_receipt
     review_receipt.require(identity.slug, body_text)
     try:
-        got = canopy_web.call("POST", path, payload)
+        got = _mail_call("POST", path, payload, thread_id=thread_id)
+    except AgentEmailError:
+        raise
     except Exception as e:  # noqa: BLE001
         raise AgentEmailError(f"SES send failed as {identity.account}: {e}") from e
     return {"backend": "ses", "account": identity.account,
@@ -2899,10 +3023,11 @@ def ses_reply_all_cc(identity: EmailIdentity, route: dict, thread_id: str) -> st
 
 
 def ses_read_thread(route: dict, thread_id: str) -> dict:
-    from orchestrator import canopy_web
     path = _ses_path(route, thread_id)
     try:
-        return canopy_web.call("GET", path)
+        return _mail_call("GET", path, thread_id=thread_id)
+    except AgentEmailError:
+        raise
     except Exception as e:  # noqa: BLE001
         raise AgentEmailError(f"cannot read SES thread {thread_id}: {e}") from e
 
@@ -3047,12 +3172,7 @@ def _route_for(repo, agent, account, client, *, thread_id: str | None = None,
     if thread_id and _is_uuid(thread_id):
         route = _ses_thread_route(thread_id, own)
         if route is None:
-            raise AgentEmailError(
-                f"{thread_id} is an SES thread ref (a UUID), but canopy-web resolves none "
-                f"of this agent's addresses ({', '.join(own)}) to SES. Add the address the "
-                "thread arrived at to config/agent.json `addresses`, or pass a Gmail "
-                "thread id."
-            )
+            raise AgentEmailError(_no_thread_route_message(thread_id, own))
         address = str(route.get("address") or "").strip() or address
     else:
         if from_address:
