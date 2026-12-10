@@ -51,6 +51,12 @@ delimited JSON request per connection, one JSON line back::
     {"op": "derive", "peer_jwk": {...}}          → {"secret_b64": "<Z, 32 bytes, base64>"}
     any failure                                  → {"error": "<reason>"}
 
+**The RSA-4096 key (zk-v3, read side).** A software or KMS machine may also hold an
+RSA-4096 key (``rsa.pem``, or a KMS ``RSA_4096`` key named by ``kms-rsa.json``) that opens
+``rsa-oaep-4096`` wraps and sealed entries (:func:`load_rsa`, :class:`RsaKey`). A Secure
+Enclave or TPM machine is hardware P-256 only (:func:`rsa_unavailable` says so). Nothing
+here creates one yet.
+
 **Forcing the signing kind.** ``$CANOPY_DEVICE_KEY_KIND`` (e.g. ``software``) is what
 ``ensure()`` uses when no kind is passed — a unit on an EC2 box must make a software key,
 although ``ensure()`` otherwise picks ``aws-iam`` wherever an instance role answers.
@@ -183,6 +189,17 @@ def tpm_ecdh_path() -> Path:
 def kms_ecdh_path() -> Path:
     """Marker for an EC2 box's KMS ECDH key: its ARN and region (the key lives in KMS)."""
     return key_dir() / "kms-ecdh.json"
+
+
+def rsa_pem_path() -> Path:
+    """A software machine's RSA-4096 key (zk-v3), beside its ECDH key — same protection
+    (0600, DPAPI on Windows). Read only; this CLI does not make one yet."""
+    return key_dir() / "rsa.pem"
+
+
+def kms_rsa_path() -> Path:
+    """Marker for a cloud runner's KMS ``RSA_4096`` ``ENCRYPT_DECRYPT`` key (zk-v3)."""
+    return key_dir() / "kms-rsa.json"
 
 
 def helper_path(which: Callable[[str], Optional[str]] = shutil.which) -> Optional[str]:
@@ -612,6 +629,11 @@ class EcdhKey:
         return jwk_thumbprint(self.public_jwk)
 
     @property
+    def kid(self) -> str:
+        """The registry's name for this key (zk-v3): for an EC key, its jkt."""
+        return self.jkt
+
+    @property
     def point(self) -> bytes:
         return b"\x04" + b64url_decode(self.public_jwk["x"]) + b64url_decode(self.public_jwk["y"])
 
@@ -883,6 +905,136 @@ def ensure_ecdh(signing_kind: str, *, runner: Runner = subprocess.run,
     return made, True
 
 
+# ──────────────────────────────────────────────────────────────────────────────
+# the RSA-4096 key (zk-v3, crypto agility) — READ side only
+# ──────────────────────────────────────────────────────────────────────────────
+# The vault's policy: RSA-4096 wherever the key holder can, P-256 only where it cannot
+# (a Secure Enclave, most TPMs). A wrap or sealed entry of alg
+# `rsa-oaep-4096` is opened by "unwrap": RSAES-OAEP (SHA-256, MGF1-SHA-256, empty label)
+# of its 512-byte `wk`, giving the 32-byte secret the KEK is derived from
+# (`vault_zk.rsa_kek`). Stores that can: a software PEM (`rsa.pem`, beside `ecdh.pem`)
+# and KMS (`kms:Decrypt`, `RSAES_OAEP_SHA_256`; marker `kms-rsa.json`). Nothing here
+# makes one — key generation and enrolment are a later phase.
+
+#: What an RSA envelope meets on a machine whose key holder cannot hold RSA-4096.
+HARDWARE_P256_ONLY = ("this machine's key holder ({kind}) is hardware P-256 only: it opens "
+                      "ecdh-es wraps and sealed entries, never rsa-oaep-4096 ones — whoever "
+                      "wraps or seals to this machine must use its P-256 (ecdh-es) key")
+NO_RSA_KEY = ("this machine holds no RSA-4096 key, so it cannot open an rsa-oaep-4096 wrap "
+              "or sealed entry — software and KMS machines get one when they re-enrol (a "
+              "later canopy release)")
+
+
+@dataclass
+class RsaKey:
+    kind: str
+    public_jwk: dict
+    _decrypt: Callable[[bytes], bytes]
+
+    @property
+    def kid(self) -> str:
+        """RFC 7638 thumbprint of ``{e, kty, n}`` — the target a device's v3 entries name."""
+        canon = {"e": self.public_jwk["e"], "kty": "RSA", "n": self.public_jwk["n"]}
+        return b64url(hashlib.sha256(_compact_json(canon)).digest())
+
+    def decrypt(self, wk: bytes) -> bytes:
+        """The 32-byte secret OAEP-wrapped in ``wk`` (512 bytes). The private key never
+        leaves its store."""
+        if len(wk) != 512:
+            raise DeviceKeyError(f"an rsa-oaep-4096 wk is 512 bytes, not {len(wk)}")
+        s = self._decrypt(wk)
+        if len(s) != 32:
+            raise DeviceKeyError(f"{self.kind} RSA key unwrapped {len(s)} bytes, not the 32-byte secret")
+        return s
+
+
+def _rsa_public_jwk(pub) -> dict:
+    """Public JWK of an RSA-4096 / e=65537 key; DeviceKeyError for any other key."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    if not isinstance(pub, rsa.RSAPublicKey) or pub.key_size != 4096 or pub.public_numbers().e != 65537:
+        raise DeviceKeyError("not an RSA-4096 (e = 65537) key")
+    nums = pub.public_numbers()
+    return {"kty": "RSA", "n": b64url(nums.n.to_bytes(512, "big")), "e": b64url(nums.e.to_bytes(3, "big"))}
+
+
+def _oaep():
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+
+
+def _sw_rsa_key(pem: bytes) -> RsaKey:
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = serialization.load_pem_private_key(pem, password=None)
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise DeviceKeyError(f"{rsa_pem_path()} is not an RSA private key")
+    try:
+        jwk = _rsa_public_jwk(key.public_key())
+    except DeviceKeyError:
+        raise DeviceKeyError(f"{rsa_pem_path()} is not an RSA-4096 (e = 65537) key") from None
+
+    def decrypt(wk: bytes) -> bytes:
+        try:
+            return key.decrypt(wk, _oaep())
+        except ValueError:
+            raise DeviceKeyError("the RSA key could not unwrap it (not wrapped to this key, or "
+                                 "altered)") from None
+
+    return RsaKey(KIND_SOFTWARE, jwk, decrypt)
+
+
+def _kms_rsa_key(kkey, opener=None) -> RsaKey:
+    """An RSA key whose private half is in AWS KMS: every unwrap is one ``kms:Decrypt``."""
+    from cryptography.hazmat.primitives import serialization
+    from orchestrator import device_key_kms as kms
+
+    try:
+        jwk = _rsa_public_jwk(serialization.load_der_public_key(kkey.public_der))
+    except (DeviceKeyError, ValueError):
+        raise DeviceKeyError(f"KMS key {kkey.key_arn} is not an RSA-4096 key") from None
+    kw = {"opener": opener} if opener is not None else {}
+
+    def decrypt(wk: bytes) -> bytes:
+        try:
+            return kms.decrypt(kkey, wk, **kw)
+        except kms.KmsError as e:
+            raise DeviceKeyError(f"the KMS RSA key could not unwrap ({e})") from None
+
+    return RsaKey(KIND_AWS_KMS, jwk, decrypt)
+
+
+def load_rsa(*, kms_opener=None) -> Optional[RsaKey]:
+    """This machine's RSA-4096 key, or None when it has none. Never creates. A unit
+    behind the ECDH broker has none (the broker serves no ``decrypt`` yet)."""
+    if ecdh_broker_path():
+        return None
+    if kms_rsa_path().is_file():
+        from orchestrator import device_key_kms as kms
+        try:
+            kkey = kms.from_marker(_read_marker(kms_rsa_path()))
+        except (KeyError, ValueError) as e:
+            raise DeviceKeyError(f"{kms_rsa_path()} is not a KMS key marker ({e})") from None
+        return _kms_rsa_key(kkey, kms_opener)
+    if rsa_pem_path().is_file():
+        return _sw_rsa_key(_read_private_pem(rsa_pem_path()))
+    return None
+
+
+def rsa_unavailable(ecdh_kind: str = "") -> str:
+    """Why an rsa-oaep-4096 envelope cannot be opened here: a Secure Enclave or TPM key
+    holder is hardware P-256 only; anywhere else, there is simply no RSA key yet."""
+    if ecdh_kind in (KIND_SE, KIND_TPM):
+        return HARDWARE_P256_ONLY.format(kind=ecdh_kind)
+    if ecdh_kind == KIND_KMS_BROKER:
+        return ("this unit's key is behind the ECDH broker, which serves P-256 only so far: "
+                "it cannot open an rsa-oaep-4096 wrap or sealed entry")
+    return NO_RSA_KEY
+
+
 def remove_local() -> list[str]:
     """Delete the local key files and the status cache; returns what was removed. A TPM
     key is also deleted from its provider (best effort — it is revoked server-side)."""
@@ -903,7 +1055,8 @@ def remove_local() -> list[str]:
         except Exception:  # noqa: BLE001
             pass
     for p in (se_path(), sw_path(), tpm_path(), aws_path(), status_path(),
-              se_ecdh_path(), ecdh_pem_path(), tpm_ecdh_path(), kms_ecdh_path()):
+              se_ecdh_path(), ecdh_pem_path(), tpm_ecdh_path(), kms_ecdh_path(),
+              rsa_pem_path(), kms_rsa_path()):
         if p.exists():
             p.unlink()
             gone.append(str(p))

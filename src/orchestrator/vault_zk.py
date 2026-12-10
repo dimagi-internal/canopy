@@ -24,6 +24,10 @@ Encoding: base64url without padding. Points: X9.62 uncompressed (65 bytes).
 Hardware device keys never expose their private scalar, so the device unwrap takes Z
 (the ECDH shared x-coordinate) from the key itself: :func:`unwrap_ecdh_es_with_z`.
 
+zk-v3 (crypto agility; the last section): an algorithm registry (:data:`KEMS`,
+:data:`SIGS`) every v3 reader dispatches through, and READERS for ``rsa-oaep-4096``
+vault-key wraps, ``zks3:`` values and v3 endorsements. Nothing here writes v3 yet.
+
 The ``ephemeral``/``nonce``/``salt`` keyword arguments exist ONLY so the tests can
 reproduce the vectors; production callers leave them out and get fresh randomness.
 """
@@ -33,7 +37,8 @@ import base64
 import hashlib
 import json
 import os
-from typing import Optional, Union
+from dataclasses import dataclass
+from typing import Callable, Optional, Union
 
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives import hashes, serialization
@@ -414,7 +419,10 @@ SEALED_PREFIX = "zks1:"
 
 
 def is_sealed_value(stored) -> bool:
-    return isinstance(stored, str) and stored.startswith(SEALED_PREFIX)
+    """A value sealed to recipients: ``zks1:`` or zk-v3's ``zks3:`` (readers open either;
+    :func:`parse_sealed` and the zks1 helpers below take ``zks1:`` only)."""
+    return isinstance(stored, str) and (stored.startswith(SEALED_PREFIX)
+                                        or stored.startswith(SEALED_V3_PREFIX))
 
 
 def seal_info(agent_id, name, kv, kind: str, target) -> str:
@@ -444,7 +452,7 @@ def seal_value(agent_id, name: str, kv, plaintext: str, recipients: list, *,
 
 def parse_sealed(stored: str, name: str = "value") -> dict:
     """The sealed JSON (``kv`` and ``r``), checked for shape. Holds no secret."""
-    if not is_sealed_value(stored):
+    if not (isinstance(stored, str) and stored.startswith(SEALED_PREFIX)):
         raise ZkError(f"{name}: not a zks1 value")
     try:
         body = json.loads(unb64u(stored[len(SEALED_PREFIX):]).decode("utf-8"))
@@ -554,3 +562,377 @@ def verify_endorsement(e: dict, agent_id, endorser_public_jwk) -> bool:
     except (InvalidSignature, ZkError, KeyError, TypeError, ValueError):
         return False
     return True
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# zk-v3 — crypto agility: the algorithm registry and the READERS of the v3 formats
+# ══════════════════════════════════════════════════════════════════════════════
+# NORMATIVE: canopy-web ``docs/vault/zk-v3/zk_v3_reference.py`` and its vectors
+# (``tests/fixtures/vault_zk/zk_v3_vectors.json``, a verbatim copy; design:
+# canopy-web ``docs/design/crypto-agility.md``). Everything above stays exactly as it was:
+# zk1, ecdh-es wraps with v1 info, zks1 and v1 endorsements keep their meaning.
+#
+# This CLI only READS v3 for now: it opens an ``rsa-oaep-4096`` vault-key wrap, finds and
+# opens its own entry of a ``zks3:`` value (any alg), and verifies a v3 endorsement. It
+# never writes a v3 format and never makes an RSA key — those are later phases.
+#
+# A reader never assumes P-256: it reads the stored ``alg`` and asks :func:`kem`, which
+# refuses an unknown or dormant name rather than guessing.
+
+FORMAT_V3 = "canopy-vault/zk/v3"
+ALG_ECDH_ES = "ecdh-es"
+ALG_RSA_OAEP = "rsa-oaep-4096"
+#: zk-v2's hybrid — specified and dormant (the policy refuses it). Named only so a reader
+#: says so instead of "unknown".
+ALG_HYBRID = "ecdh-es+mlkem1024"
+SIG_ES256 = "es256"
+SIG_RSA_PSS = "rsa-pss-4096"
+RSA_BITS, RSA_BYTES, RSA_E = 4096, 512, 65537
+RSA_SECRET_BYTES = 32
+PSS_SALT_BYTES = 32
+SEALED_V3_PREFIX = "zks3:"
+
+
+class ZkNoKey(ZkError):
+    """The envelope's alg needs a kind of key (EC or RSA) this reader does not hold."""
+
+
+@dataclass(frozen=True)
+class KemAlg:
+    """One key-encapsulation entry of the registry: the key type that receives it, the
+    envelope fields it adds to ``{alg, n, ct}``, and how its KEK is recovered."""
+    name: str
+    kty: str
+    fields: tuple
+    status: str
+    kek: Callable[[dict, object, str], bytes]
+
+
+@dataclass(frozen=True)
+class SigAlg:
+    name: str
+    kty: str
+    status: str
+    verify: Callable[[dict, str, bytes], bool]
+
+
+def _kek_ecdh_es(env: dict, key, info: str) -> bytes:
+    """zk-v3 §1b: KEK = HKDF(Z, salt = E_pub || Q, info). ``key`` exposes ``point`` (its
+    own 65-byte public point) and ``derive(peer_point) -> Z`` — a software key, the
+    Secure Enclave, a TPM, KMS, the broker all do."""
+    epk = point(public_key_from_point(unb64u(str(env.get("epk") or ""))))
+    z = key.derive(epk)
+    if len(z) != 32:
+        raise ZkError("an ECDH shared secret is 32 bytes")
+    return hkdf(z, epk + key.point, info)
+
+
+def rsa_kek(secret: bytes, wk: bytes, recipient_kid: str, info: str) -> bytes:
+    """zk-v3 §1: KEK = HKDF-SHA256(s, salt = SHA-256(wk) || kid_raw, info)."""
+    if len(secret) != RSA_SECRET_BYTES or len(wk) != RSA_BYTES:
+        raise ZkError("an rsa-oaep-4096 secret is 32 bytes and its wk 512")
+    kid_raw = unb64u(recipient_kid)
+    if len(kid_raw) != 32:
+        raise ZkError("a kid is a SHA-256 thumbprint")
+    return hkdf(secret, hashlib.sha256(wk).digest() + kid_raw, info)
+
+
+def _kek_rsa_oaep(env: dict, key, info: str) -> bytes:
+    """zk-v3 §1. ``key`` exposes ``kid`` and ``decrypt(wk) -> s`` (RSAES-OAEP, SHA-256,
+    MGF1-SHA-256, empty label) — a software PEM or KMS ``Decrypt``. The salt uses the
+    reader's OWN kid; the envelope's only says which key to try."""
+    own = str(key.kid)
+    if str(env.get("kid") or "") != own:
+        raise ZkError("this rsa-oaep-4096 envelope is for another RSA key")
+    wk = unb64u(str(env.get("wk") or ""))
+    if len(wk) != RSA_BYTES:
+        raise ZkError("an rsa-oaep-4096 wk is 512 bytes")
+    return rsa_kek(key.decrypt(wk), wk, own, info)
+
+
+def _verify_es256(jwk_: dict, msg: str, sig: bytes) -> bool:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
+
+    if len(sig) != 64:
+        return False
+    try:
+        public_key_from_jwk(jwk_).verify(
+            encode_dss_signature(int.from_bytes(sig[:32], "big"), int.from_bytes(sig[32:], "big")),
+            msg.encode("utf-8"), ec.ECDSA(hashes.SHA256()))
+    except (InvalidSignature, ZkError, ValueError):
+        return False
+    return True
+
+
+def _verify_rsa_pss(jwk_: dict, msg: str, sig: bytes) -> bool:
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    if len(sig) != RSA_BYTES:
+        return False
+    try:
+        rsa_public_key_from_jwk(jwk_).verify(
+            sig, msg.encode("utf-8"),
+            padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=PSS_SALT_BYTES),
+            hashes.SHA256())
+    except (InvalidSignature, ZkError, ValueError):
+        return False
+    return True
+
+
+#: The registry. A reader dispatches on a stored name through these and nothing else.
+KEMS = {
+    ALG_RSA_OAEP: KemAlg(ALG_RSA_OAEP, "RSA", ("kid", "wk"), "preferred", _kek_rsa_oaep),
+    ALG_ECDH_ES: KemAlg(ALG_ECDH_ES, "EC", ("epk",), "restricted", _kek_ecdh_es),
+}
+SIGS = {
+    SIG_RSA_PSS: SigAlg(SIG_RSA_PSS, "RSA", "preferred", _verify_rsa_pss),
+    SIG_ES256: SigAlg(SIG_ES256, "EC", "restricted", _verify_es256),
+}
+DORMANT = frozenset({ALG_HYBRID})
+
+
+def kem(alg) -> KemAlg:
+    """The registry entry for a key-encapsulation alg; refuses anything else by name."""
+    if alg in KEMS:
+        return KEMS[alg]
+    if alg in DORMANT:
+        raise ZkError(f"{alg} is dormant (zk-v2): the policy refuses it and this CLI does not read it")
+    raise ZkError(f"unknown key-encapsulation alg {str(alg)[:40]!r}")
+
+
+def sig_alg(alg) -> SigAlg:
+    if alg in SIGS:
+        return SIGS[alg]
+    raise ZkError(f"unknown signature alg {str(alg)[:40]!r}")
+
+
+# ── keys ──────────────────────────────────────────────────────────────────────
+
+def rsa_jwk(pub) -> dict:
+    nums = pub.public_numbers()
+    return {"kty": "RSA", "n": b64u(nums.n.to_bytes(RSA_BYTES, "big")),
+            "e": b64u(nums.e.to_bytes(3, "big"))}
+
+
+def rsa_public_key_from_jwk(public_jwk: dict):
+    """An RSA public JWK → key, accepted only as zk-v3 §0 allows: 4096 bits, e = 65537."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    if not isinstance(public_jwk, dict) or public_jwk.get("kty") != "RSA":
+        raise ZkError("not an RSA public JWK")
+    n_raw = unb64u(str(public_jwk.get("n") or ""))
+    e = int.from_bytes(unb64u(str(public_jwk.get("e") or "")), "big")
+    if len(n_raw) != RSA_BYTES or n_raw[0] < 0x80 or e != RSA_E:
+        raise ZkError("an RSA key here is 4096 bits with e = 65537")
+    return rsa.RSAPublicNumbers(e, int.from_bytes(n_raw, "big")).public_key()
+
+
+def check_rsa_key(key) -> None:
+    """Raise unless ``key`` (public or private) is RSA-4096 with e = 65537."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    pub = key.public_key() if isinstance(key, rsa.RSAPrivateKey) else key
+    if not isinstance(pub, rsa.RSAPublicKey) or pub.key_size != RSA_BITS \
+            or pub.public_numbers().e != RSA_E:
+        raise ZkError("an RSA key here is 4096 bits with e = 65537")
+
+
+def kid(public_jwk: dict) -> str:
+    """A key's name: the RFC 7638 thumbprint of an EC or RSA public JWK. For an EC key
+    this is the jkt zk-v1 already uses, so every stored name stays valid."""
+    if isinstance(public_jwk, dict) and public_jwk.get("kty") == "RSA":
+        canon = json.dumps({"e": public_jwk["e"], "kty": "RSA", "n": public_jwk["n"]},
+                           separators=(",", ":"), sort_keys=True)
+        return b64u(hashlib.sha256(canon.encode("utf-8")).digest())
+    if isinstance(public_jwk, dict) and public_jwk.get("kty") == "EC":
+        return jwk_thumbprint(public_jwk)
+    raise ZkError("not an EC or RSA public JWK")
+
+
+def oaep_padding():
+    """RSAES-OAEP as zk-v3 §1 fixes it: SHA-256, MGF1-SHA-256, EMPTY label (what KMS's
+    RSAES_OAEP_SHA_256 does)."""
+    from cryptography.hazmat.primitives.asymmetric import padding
+
+    return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
+
+
+@dataclass(frozen=True)
+class _Reader:
+    kid: str
+    point: bytes = b""
+    derive: Optional[Callable[[bytes], bytes]] = None
+    decrypt: Optional[Callable[[bytes], bytes]] = None
+
+
+def reader_for(priv) -> _Reader:
+    """A reader over a private key object held in memory (a software key, the vectors):
+    ``derive`` for P-256, ``decrypt`` for RSA. Hardware and KMS keys are readers already
+    (``device_key.EcdhKey`` / ``device_key.RsaKey``)."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    if isinstance(priv, ec.EllipticCurvePrivateKey):
+        return _Reader(kid=jkt(priv.public_key()), point=point(priv.public_key()),
+                       derive=lambda p: priv.exchange(ec.ECDH(), public_key_from_point(p)))
+    if isinstance(priv, rsa.RSAPrivateKey):
+        check_rsa_key(priv)
+
+        def decrypt(wk: bytes) -> bytes:
+            try:
+                return priv.decrypt(wk, oaep_padding())
+            except ValueError:
+                raise ZkError("the RSA key could not unwrap it (not wrapped to this key, or "
+                              "altered)") from None
+
+        return _Reader(kid=kid(rsa_jwk(priv.public_key())), decrypt=decrypt)
+    raise ZkError("a reader is a P-256 or RSA-4096 private key")
+
+
+def reader_kid(key) -> str:
+    """A reader's name (``kid``; a ``device_key.EcdhKey`` predating it answers ``jkt``)."""
+    return str(getattr(key, "kid", None) or key.jkt)
+
+
+# ── the envelope (zk-v3 §2) ───────────────────────────────────────────────────
+
+_V1_TO_V3 = (("canopy-vault/v1/", "canopy-vault/v3/"), ("canopy-chat/v1/", "canopy-chat/v3/"))
+
+
+def v3_info(v1_info: str, alg: str) -> str:
+    """``canopy-vault/v1/…`` → ``canopy-vault/v3/…|<alg>`` (the chat prefix likewise)."""
+    for old, new in _V1_TO_V3:
+        if v1_info.startswith(old):
+            return f"{new}{v1_info[len(old):]}|{alg}"
+    raise ZkError("not a v1 info string")
+
+
+def bare_wrap_info(v1_info: str, alg: str) -> str:
+    """A bare key wrap's info is decided by its alg: ecdh-es keeps its v1 info (every
+    stored wrap); every alg added from v3 on (rsa-oaep-4096 first) takes v3 info."""
+    kem(alg)
+    return v1_info if alg == ALG_ECDH_ES else v3_info(v1_info, alg)
+
+
+def open_envelope(env: dict, info: str, aad: bytes, keys: dict, *, what: str = "the envelope") -> bytes:
+    """Open a registry envelope ``{alg, <its fields>, n, ct}``. ``keys`` maps a key type
+    (``"EC"`` / ``"RSA"``) to the reader that holds one; an alg whose key type the reader
+    lacks raises :class:`ZkNoKey`."""
+    if not isinstance(env, dict):
+        raise ZkError(f"{what} is not an object")
+    entry = kem(env.get("alg"))
+    key = keys.get(entry.kty)
+    if key is None:
+        raise ZkNoKey(f"{what} is {entry.name}, which needs an {entry.kty} key this reader does not hold")
+    kek = entry.kek(env, key, info)
+    return _gcm_open(kek, unb64u(str(env.get("n") or "")), unb64u(str(env.get("ct") or "")), aad, what)
+
+
+# ── vault-key wraps, any alg (zk-v3 §3) ───────────────────────────────────────
+
+def wrap_alg(wrap) -> str:
+    return str(wrap.get("alg") or "") if isinstance(wrap, dict) else ""
+
+
+def unwrap_device_vk(wrap: dict, agent_id, kv, keys: dict) -> bytes:
+    """VK from a wrap made to this device, whatever its alg: the device's target in the
+    info is the kid of the key the wrap's alg needs (for an EC key, its ECDH jkt)."""
+    entry = kem(wrap_alg(wrap))
+    key = keys.get(entry.kty)
+    if key is None:
+        raise ZkNoKey(f"the vault-key wrap is {entry.name}, which needs an {entry.kty} key "
+                      "this device does not hold")
+    info = bare_wrap_info(device_info(agent_id, kv, reader_kid(key)), entry.name)
+    vk = open_envelope(wrap, info, info.encode("utf-8"), keys, what="the vault-key wrap")
+    _check_vk(vk)
+    return vk
+
+
+def unwrap_member_vk(wrap: dict, agent_id, kv, user_id, keys: dict) -> bytes:
+    """VK from a wrap made to a person's keyset key, whatever its alg."""
+    entry = kem(wrap_alg(wrap))
+    info = bare_wrap_info(member_info(agent_id, kv, user_id), entry.name)
+    vk = open_envelope(wrap, info, info.encode("utf-8"), keys, what="the vault-key wrap")
+    _check_vk(vk)
+    return vk
+
+
+# ── sealed values: zks3 (zk-v3 §6) ────────────────────────────────────────────
+
+def is_sealed_v3(stored) -> bool:
+    return isinstance(stored, str) and stored.startswith(SEALED_V3_PREFIX)
+
+
+def parse_sealed_v3(stored: str, name: str = "value") -> dict:
+    """A ``zks3:`` body (``v``, ``kv``, ``r``), checked for shape. Holds no secret."""
+    if not is_sealed_v3(stored):
+        raise ZkError(f"{name}: not a zks3 value")
+    try:
+        body = json.loads(unb64u(stored[len(SEALED_V3_PREFIX):]).decode("utf-8"))
+    except (ValueError, UnicodeDecodeError):
+        raise ZkError(f"{name}: zks3 value is not valid JSON") from None
+    if not isinstance(body, dict) or body.get("v") != 3:
+        raise ZkError(f"{name}: unsupported zks3 value")
+    if body.get("kv") in (None, "") or not isinstance(body.get("r"), list):
+        raise ZkError(f"{name}: zks3 value has no kv or recipient list")
+    return body
+
+
+def parse_any_sealed(stored: str, name: str = "value") -> dict:
+    """The body of a ``zks1:`` or ``zks3:`` value — what a reader needs to find its entry."""
+    return parse_sealed_v3(stored, name) if is_sealed_v3(stored) else parse_sealed(stored, name)
+
+
+def open_sealed_v3(stored: str, agent_id, name: str, kind: str, keys: dict, *,
+                   target=None) -> str:
+    """Open this reader's entry of a ``zks3:`` value. A device's entry is the one whose
+    target is the kid of a key it holds (``keys``); a member's is ``target`` = user id.
+    The entry's own ``alg`` decides which key opens it; info is v3 for every alg, aad is
+    zk-v1's value aad."""
+    body = parse_sealed_v3(stored, name)
+    kv = body["kv"]
+    mine = ({str(target)} if target is not None
+            else {reader_kid(k) for k in keys.values() if k is not None})
+    for e in body["r"]:
+        if not (isinstance(e, dict) and e.get("kind") == kind and str(e.get("target")) in mine):
+            continue
+        entry = kem(e.get("alg"))
+        key = keys.get(entry.kty)
+        if key is None or (kind == "device" and reader_kid(key) != str(e.get("target"))):
+            raise ZkNoKey(f"{name}: this {kind}'s entry is {entry.name}, sealed to a key this "
+                          "reader does not hold")
+        info = v3_info(seal_info(agent_id, name, kv, kind, e.get("target")), entry.name)
+        return open_envelope(e, info, value_aad(agent_id, name, kv), keys,
+                             what=f"sealed value {name}").decode("utf-8")
+    raise ZkError(f"{name}: sealed for {len(body['r'])} recipient(s), none of them this {kind}")
+
+
+# ── endorsements v3 (zk-v3 §7) ────────────────────────────────────────────────
+
+def endorse_msg_v3(agent_id, kind: str, target, key_alg: str, key_kid: str, sig_alg_: str) -> str:
+    return f"canopy-vault/v3/endorse|{agent_id}|{kind}|{target}|{key_alg}|{key_kid}|{sig_alg_}"
+
+
+def verify_endorsement_v3(e: dict, agent_id, endorser_public_jwk: dict) -> bool:
+    """True iff ``e`` is a ``"v": 3`` endorsement whose ``sig`` verifies under its
+    ``sig_alg`` against the endorser key, over exactly its (kind, target, key_alg,
+    key_kid, sig_alg) for ``agent_id``, AND ``by_kid`` names that key. Never raises."""
+    try:
+        if not isinstance(e, dict) or e.get("v") != 3 or e.get("by_kid") != kid(endorser_public_jwk):
+            return False
+        alg = sig_alg(e.get("sig_alg"))
+        kem(e.get("key_alg"))
+        if endorser_public_jwk.get("kty") != alg.kty:
+            return False
+        msg = endorse_msg_v3(agent_id, e["kind"], e["target"], e["key_alg"], e["key_kid"], alg.name)
+        return alg.verify(endorser_public_jwk, msg, unb64u(str(e["sig"])))
+    except (ZkError, KeyError, TypeError, ValueError):
+        return False
+
+
+def verify_any_endorsement(e: dict, agent_id, endorser_public_jwk) -> bool:
+    """v1 (no ``v``) or v3, each only against its own message. v2 is dormant: False."""
+    if isinstance(e, dict) and "v" in e:
+        return verify_endorsement_v3(e, agent_id, endorser_public_jwk)
+    return verify_endorsement(e, agent_id, endorser_public_jwk)
