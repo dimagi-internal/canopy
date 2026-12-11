@@ -162,6 +162,13 @@ instead of pause, end on "Session complete") from running in front of a person w
 `hooks/status_line_guard.py` blocks a stop that carries "Session complete" / "Session paused" while
 presence is PRESENT.
 
+### Fix it, don't file it
+When you know what is wrong and how to fix it, and you may write to the repo that owns it, build the
+fix this turn and merge it. An issue, a board card, or an email explaining the problem is not the
+work. File one only for what you can't fix: you don't know how, you lack the access, or it needs a
+decision that is someone else's. Say which of the three it is. What needs a yes is still only what
+the turn mode gates (a send, a public write, a deploy): do the rest first, then ask for that one step.
+
 ### Narrate as you go
 Before any multi-step or multi-repo investigation, state the plan in one sentence, work, then report
 what you found; never let a long silent stretch of tool calls build up. **Narrate at every
