@@ -1497,6 +1497,29 @@ Report the mp4 path to the user alongside the HTML deck path. The video
 is silent by design — narration / captions are expected to be added by
 post-processing tooling outside this skill.
 
+### Still capture (`scripts.walkthrough.still`)
+
+When a caller needs guarded stills of pages rather than a filmed walkthrough
+(ACE's time-based simulations capture a Labs report or Connect page at each
+simulated step), it shells out to the one shared still primitive instead of
+writing its own screenshot loop. Each shot gets a fresh context in one
+Chromium launch and the same guards as the recorder: auth bounce by path
+segment (`_looks_like_auth_url`), HTTP status >= 400, a blank top document
+(`_lib/page_guards.py`) or blank content frame (`frame_texts`), and
+`expect_text` / `forbid_text` (e.g. forbid an empty-state string). A failed
+shot writes no png, so a caller cannot upload a bad frame.
+
+```bash
+_CANOPY_PLUGIN="$(python3 -c "import json,os; d=json.load(open(os.path.expanduser('~/.claude/plugins/installed_plugins.json'))); print(d['plugins']['canopy@canopy'][0]['installPath'])")"
+CANOPY_ROOT="$(bash "$_CANOPY_PLUGIN/scripts/canopy-runtime.sh")" || { echo "ERROR: canopy runtime not found — run /canopy:update"; exit 1; }
+(cd "$CANOPY_ROOT" && uv run --extra browser python -m scripts.walkthrough.still \
+  --shots /abs/shots.json --report /abs/report.json [--storage-state /abs/state.json] [--fail-fast])
+```
+
+Paths must be absolute (the command runs in the runtime dir). The shot keys,
+defaults, report schema and exit codes (0 all ok, 1 any failed, 2 usage) are
+in the module docstring and `validate_shots` of `scripts/walkthrough/still.py`.
+
 ## Verify Deck (MANDATORY — do not skip)
 
 After generating the HTML deck, you MUST verify your own output before presenting
