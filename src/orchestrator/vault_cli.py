@@ -88,6 +88,14 @@ def render_device(dev: dict) -> str:
         line += f"\n  instance role: {dev['role_arn']}"
     if dev.get("status") == "pending" and dev.get("approve_url"):
         line += f"\n  approve it (passkey step-up): {dev['approve_url']}"
+    if dev.get("rsa_kid"):
+        state = ("waiting for a person's approval" if dev.get("rsa_waiting")
+                 else "registered" if dev.get("rsa_registered") else "not registered yet")
+        line += (f"\n  RSA-4096 key: {dev['rsa_kid'][:16]}… ({dev.get('rsa_store') or '?'}) — {state}")
+        if dev.get("rsa_waiting") and dev.get("approve_url"):
+            line += f"\n  approve it (passkey step-up): {dev['approve_url']}"
+    elif dev.get("rsa_note"):
+        line += f"\n  no RSA-4096 key: {dev['rsa_note']}"
     return line
 
 
@@ -127,6 +135,9 @@ def status_cmd(slug, as_json):
 @click.option("--reenroll", is_flag=True,
               help="Revoke the registered key, delete it here, make and register a new one.")
 @click.option("--refresh", is_flag=True, help="Re-read the key's status from canopy-web.")
+@click.option("--add-rsa", "add_rsa", is_flag=True,
+              help="Make this machine's RSA-4096 key if it has none and register it beside its "
+                   "enrolled keys (a person approves it once). Idempotent; --enroll does it too.")
 @click.option("--runner", "runner_id", default="",
               help="Runner id to register for (default: ~/.canopy/runner.json's).")
 @click.option("--software", is_flag=True,
@@ -151,7 +162,7 @@ def status_cmd(slug, as_json):
 @click.option("--status", "reg_status", default="active", show_default=True,
               type=click.Choice(["active", "pending"]), help="With --registered.")
 @click.option("--json", "as_json", is_flag=True)
-def device_cmd(enroll, reenroll, refresh, runner_id, software, kind, label, ecdh_jwk,
+def device_cmd(enroll, reenroll, refresh, add_rsa, runner_id, software, kind, label, ecdh_jwk,
                public_jwk, registered_id, reg_status, as_json):
     """This machine's device key: show it, enroll it, or re-enroll it.
 
@@ -174,7 +185,7 @@ def device_cmd(enroll, reenroll, refresh, runner_id, software, kind, label, ecdh
                               sort_keys=True))
         return
     runner_id = runner_id or device_key.runner_id_from_config() or _computer_runner_id()
-    token = _token() if (enroll or reenroll or refresh) else ""
+    token = _token() if (enroll or reenroll or refresh or add_rsa) else ""
     web = _web(token) if token else None
     try:
         if reenroll:
@@ -190,6 +201,11 @@ def device_cmd(enroll, reenroll, refresh, runner_id, software, kind, label, ecdh
             # A token revoked before this box had a key: ask through the stranded-box route.
             st = device_key.enroll(runner_id=runner_id, call=web, label=label, kind=kind,
                                    owner_token=token)
+        elif add_rsa:
+            if not device_key.read_status().get("jkt"):
+                raise VaultCliError("this machine has no enrolled device key — `canopy vault "
+                                    "device --enroll` (it makes the RSA key too)")
+            st = device_key.add_rsa(runner_id=runner_id, call=web, force=True, owner_token=token)
         elif refresh:
             st = device_key.refresh(runner_id=runner_id or device_key.read_status().get("runner", ""),
                                     call=web)

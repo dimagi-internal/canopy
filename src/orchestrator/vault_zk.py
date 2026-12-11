@@ -24,9 +24,11 @@ Encoding: base64url without padding. Points: X9.62 uncompressed (65 bytes).
 Hardware device keys never expose their private scalar, so the device unwrap takes Z
 (the ECDH shared x-coordinate) from the key itself: :func:`unwrap_ecdh_es_with_z`.
 
-zk-v3 (crypto agility; the last section): an algorithm registry (:data:`KEMS`,
-:data:`SIGS`) every v3 reader dispatches through, and READERS for ``rsa-oaep-4096``
-vault-key wraps, ``zks3:`` values and v3 endorsements. Nothing here writes v3 yet.
+zk-v3 (crypto agility; the last sections): an algorithm registry (:data:`KEMS`,
+:data:`SIGS`) every v3 reader dispatches through, READERS for ``rsa-oaep-4096``
+vault-key wraps, ``zks3:`` values and v3 endorsements, and the WRITERS: the alg per
+recipient from its policy list (:func:`kem_for`), ``zks3`` (:func:`seal_to`) and the
+downgrade guard.
 
 The ``ephemeral``/``nonce``/``salt`` keyword arguments exist ONLY so the tests can
 reproduce the vectors; production callers leave them out and get fresh randomness.
@@ -572,9 +574,9 @@ def verify_endorsement(e: dict, agent_id, endorser_public_jwk) -> bool:
 # canopy-web ``docs/design/crypto-agility.md``). Everything above stays exactly as it was:
 # zk1, ecdh-es wraps with v1 info, zks1 and v1 endorsements keep their meaning.
 #
-# This CLI only READS v3 for now: it opens an ``rsa-oaep-4096`` vault-key wrap, finds and
-# opens its own entry of a ``zks3:`` value (any alg), and verifies a v3 endorsement. It
-# never writes a v3 format and never makes an RSA key — those are later phases.
+# The readers: open an ``rsa-oaep-4096`` vault-key wrap, find and open this reader's own
+# entry of a ``zks3:`` value (any alg), and verify a v3 endorsement. The writers follow in
+# the last section.
 #
 # A reader never assumes P-256: it reads the stored ``alg`` and asks :func:`kem`, which
 # refuses an unknown or dormant name rather than guessing.
@@ -936,3 +938,164 @@ def verify_any_endorsement(e: dict, agent_id, endorser_public_jwk) -> bool:
     if isinstance(e, dict) and "v" in e:
         return verify_endorsement_v3(e, agent_id, endorser_public_jwk)
     return verify_endorsement(e, agent_id, endorser_public_jwk)
+
+
+# ══════════════════════════════════════════════════════════════════════════════
+# zk-v3 WRITERS — the algorithm per recipient, zks3, and the downgrade guard
+# ══════════════════════════════════════════════════════════════════════════════
+# The same rules canopy-web's browser writers follow (canopy-web
+# ``frontend/src/vault/writers.ts``; design § Writers): a writer picks the alg PER
+# RECIPIENT — the first alg of the recipient's policy list (``kem_algs``, which canopy-web
+# resolves from its CRYPTO_POLICY and sends with every target and recipient) that the
+# recipient holds a usable key for. A canopy-web that sends no list predates RSA writers:
+# P-256, as it expects. A recipient with a usable RSA key never gets a new P-256 copy: if
+# its policy list would fall back to ecdh-es, the write is refused (:class:`ZkDowngradeRefused`).
+#
+# "Usable" is the CALLER's decision, because it is about trust: a person's RSA key once
+# their P-256 key's binding of it verifies (:func:`verify_rsa_binding`), a machine's once the
+# writer trusts it the way it trusts the machine's ECDH key (a grant: canopy-web listed it as
+# approved; a writer without the vault key or a keeper: an endorsement v3 by a person it
+# trusts, :func:`v3_endorsement_signer`).
+
+class ZkDowngradeRefused(ZkError):
+    """The recipient has a usable RSA-4096 key and its policy list allows no RSA for it:
+    refusing to fall back to P-256."""
+
+
+def rsa_binding_msg(user_id, ec_jkt: str, rsa_kid: str) -> str:
+    """zk-v3 §4: what a person's P-256 key signs to bind their RSA key."""
+    return f"canopy-vault/v3/rsa-key|{user_id}|{ec_jkt}|{ALG_RSA_OAEP}|{rsa_kid}"
+
+
+def verify_rsa_binding(user_id, ec_jwk: dict, rsa_public_jwk: dict, binding) -> bool:
+    """True iff ``binding`` is the es256 signature of the person's P-256 key ``ec_jwk``
+    over their RSA key ``rsa_public_jwk`` (zk-v3 §4). Never raises."""
+    try:
+        if not isinstance(binding, dict) or binding.get("sig_alg") != SIG_ES256:
+            return False
+        ec_jkt = kid(ec_jwk)
+        if binding.get("by_kid") != ec_jkt:
+            return False
+        rsa_public_key_from_jwk(rsa_public_jwk)
+        msg = rsa_binding_msg(user_id, ec_jkt, kid(rsa_public_jwk))
+        return _verify_es256(ec_jwk, msg, unb64u(str(binding.get("sig") or "")))
+    except (ZkError, KeyError, TypeError, ValueError):
+        return False
+
+
+def v3_endorsement_signer(e: dict, agent_id) -> Optional[str]:
+    """The endorser's P-256 thumbprint when ``e`` — an endorsement v3 as canopy-web serves it
+    (``key_jkt`` = the endorsed key's kid, ``by_jkt`` = the signing key's kid) — verifies for
+    ``agent_id``; None otherwise. Signed ``rsa-pss-4096`` by the endorser's RSA key, it counts
+    only when their P-256 key (``by_ec_public_jwk``) binds that RSA key
+    (``by_rsa_binding``): a reader knows people by their P-256 key. Never raises."""
+    try:
+        if not isinstance(e, dict) or e.get("v") != 3:
+            return None
+        by_jwk = e.get("by_public_jwk")
+        as_v3 = {**e, "key_kid": e.get("key_kid") or e.get("key_jkt"),
+                 "by_kid": e.get("by_kid") or e.get("by_jkt")}
+        if e.get("sig_alg") == SIG_RSA_PSS:
+            ec_jwk = e.get("by_ec_public_jwk")
+            if not isinstance(ec_jwk, dict) or not verify_rsa_binding(
+                    e.get("by"), ec_jwk, by_jwk, e.get("by_rsa_binding")):
+                return None
+            return kid(ec_jwk) if verify_endorsement_v3(as_v3, agent_id, by_jwk) else None
+        if not isinstance(by_jwk, dict) or not verify_endorsement_v3(as_v3, agent_id, by_jwk):
+            return None
+        return kid(by_jwk)
+    except (ZkError, KeyError, TypeError, ValueError):
+        return None
+
+
+def kem_for(kem_algs, has_rsa: bool, what: str = "the recipient") -> str:
+    """The alg to write to one recipient: the first of its policy list (``kem_algs``,
+    preferred first; None = a canopy-web that names none, so P-256) it has a usable key
+    for. ``has_rsa``: it has a usable RSA-4096 key. Raises :class:`ZkDowngradeRefused`
+    rather than make a P-256 copy for an RSA holder."""
+    if kem_algs is None:
+        return ALG_ECDH_ES
+    for alg in kem_algs:
+        if alg == ALG_RSA_OAEP and has_rsa:
+            return ALG_RSA_OAEP
+        if alg == ALG_ECDH_ES:
+            if has_rsa:
+                raise ZkDowngradeRefused(f"{what} has an RSA-4096 key, and the policy allows no "
+                                         "RSA for it: refusing to fall back to P-256")
+            return ALG_ECDH_ES
+    raise ZkError(f"no algorithm the policy allows can be written to {what}")
+
+
+def seal_envelope(alg: str, plaintext: bytes, recipient_jwk: dict, info: str, aad: bytes, *,
+                  ephemeral: Optional[ec.EllipticCurvePrivateKey] = None,
+                  nonce: Optional[bytes] = None, secret: Optional[bytes] = None) -> dict:
+    """``plaintext`` in a registry envelope (zk-v3 §2) to ``recipient_jwk``. The keyword
+    arguments pin randomness for the tests only (OAEP's own seed is always random)."""
+    entry = kem(alg)
+    nonce = os.urandom(NONCE_BYTES) if nonce is None else nonce
+    if entry.name == ALG_RSA_OAEP:
+        pub = rsa_public_key_from_jwk(recipient_jwk)
+        own = kid(recipient_jwk)
+        s = os.urandom(RSA_SECRET_BYTES) if secret is None else secret
+        wk = pub.encrypt(s, oaep_padding())
+        kek = rsa_kek(s, wk, own, info)
+        head = {"alg": alg, "kid": own, "wk": b64u(wk)}
+    else:
+        q = public_key_from_jwk(recipient_jwk)
+        e_priv = ephemeral if ephemeral is not None else ec.generate_private_key(ec.SECP256R1())
+        epk = point(e_priv.public_key())
+        kek = hkdf(e_priv.exchange(ec.ECDH(), q), epk + point(q), info)
+        head = {"alg": alg, "epk": b64u(epk)}
+    return {**head, "n": b64u(nonce), "ct": b64u(AESGCM(kek).encrypt(nonce, plaintext, aad))}
+
+
+def wrap_vk_v3(vk: bytes, alg: str, recipient_jwk: dict, v1_info: str) -> dict:
+    """A vault-key wrap of ``alg`` (zk-v3 §3): ecdh-es keeps zk-v1's wrap and info; any
+    other alg takes v3 info. ``v1_info`` names the key the alg binds (a device's ECDH jkt
+    or RSA kid; a member's user id)."""
+    _check_vk(vk)
+    if alg == ALG_ECDH_ES:
+        return wrap_ecdh_es(vk, recipient_jwk, v1_info)
+    info = bare_wrap_info(v1_info, alg)
+    return seal_envelope(alg, vk, recipient_jwk, info, info.encode("utf-8"))
+
+
+@dataclass
+class SealTo:
+    """One reader of a sealed value, as a writer sees it. ``target``: a device's ECDH jkt
+    or a member's user id (the zks1 name); ``rsa_jwk``: its RSA key when the writer may use
+    it (None otherwise); ``kem_algs``: its policy list (None from an older canopy-web);
+    ``reads_v3``: a machine's CLI reads zks3 (None = unknown, read as no)."""
+    kind: str
+    target: str
+    public_jwk: dict
+    rsa_jwk: Optional[dict] = None
+    kem_algs: Optional[tuple] = None
+    reads_v3: Optional[bool] = None
+
+
+def seal_to(agent_id, name: str, kv, plaintext: str, readers: list) -> str:
+    """Seal one value to ``readers`` (:class:`SealTo`): ``zks3`` with an alg per entry when
+    any entry is RSA and every machine among them reads zk-v3, else ``zks1`` as before
+    (canopy-web allows that zks1 to an RSA holder only in the second case). A machine's
+    zks3 entry is named by the key it is sealed to (its RSA kid or ECDH jkt)."""
+    if not readers:
+        raise ZkError(f"{name}: a sealed value needs at least one recipient")
+    algs = [kem_for(r.kem_algs, r.rsa_jwk is not None, f"{r.kind} {str(r.target)[:16]}")
+            for r in readers]
+    v3 = ALG_RSA_OAEP in algs and all(r.kind != "device" or r.reads_v3 is True for r in readers)
+    if not v3:
+        return seal_value(agent_id, name, kv, plaintext,
+                          [(r.kind, r.target, r.public_jwk) for r in readers])
+    aad = value_aad(agent_id, name, kv)
+    entries = []
+    for r, alg in zip(readers, algs):
+        key = r.rsa_jwk if alg == ALG_RSA_OAEP else r.public_jwk
+        target = kid(key) if (r.kind == "device" and alg == ALG_RSA_OAEP) else r.target
+        if r.kind not in ("device", "member"):
+            raise ZkError(f"{name}: recipient kind must be device or member, not {r.kind!r}")
+        env = seal_envelope(alg, plaintext.encode("utf-8"), key,
+                            v3_info(seal_info(agent_id, name, kv, r.kind, target), alg), aad)
+        entries.append({"kind": r.kind, "target": target, **env})
+    body = json.dumps({"v": 3, "kv": kv, "r": entries}, separators=(",", ":"))
+    return SEALED_V3_PREFIX + b64u(body.encode("utf-8"))

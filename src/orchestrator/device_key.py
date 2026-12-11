@@ -51,11 +51,11 @@ delimited JSON request per connection, one JSON line back::
     {"op": "derive", "peer_jwk": {...}}          → {"secret_b64": "<Z, 32 bytes, base64>"}
     any failure                                  → {"error": "<reason>"}
 
-**The RSA-4096 key (zk-v3, read side).** A software or KMS machine may also hold an
-RSA-4096 key (``rsa.pem``, or a KMS ``RSA_4096`` key named by ``kms-rsa.json``) that opens
-``rsa-oaep-4096`` wraps and sealed entries (:func:`load_rsa`, :class:`RsaKey`). A Secure
-Enclave or TPM machine is hardware P-256 only (:func:`rsa_unavailable` says so). Nothing
-here creates one yet.
+**The RSA-4096 key (zk-v3).** Every machine also holds an RSA-4096 key that vault keys are
+wrapped to under the crypto policy (``rsa-oaep-4096``): ``rsa.pem`` on a software machine, the
+same key SEALED by the hardware ECDH key on a Secure Enclave / TPM machine
+(``rsa-sealed.json``), a KMS ``RSA_4096`` key on an EC2 box (``kms-rsa.json``). Enrollment
+makes and registers it (``rsa_public_jwk`` + ``rsa_store``); see the RSA section below.
 
 **Forcing the signing kind.** ``$CANOPY_DEVICE_KEY_KIND`` (e.g. ``software``) is what
 ``ensure()`` uses when no kind is passed — a unit on an EC2 box must make a software key,
@@ -193,8 +193,13 @@ def kms_ecdh_path() -> Path:
 
 def rsa_pem_path() -> Path:
     """A software machine's RSA-4096 key (zk-v3), beside its ECDH key — same protection
-    (0600, DPAPI on Windows). Read only; this CLI does not make one yet."""
+    (0600, DPAPI on Windows)."""
     return key_dir() / "rsa.pem"
+
+
+def rsa_sealed_path() -> Path:
+    """A Secure Enclave / TPM machine's RSA-4096 key, sealed by its hardware ECDH key."""
+    return key_dir() / "rsa-sealed.json"
 
 
 def kms_rsa_path() -> Path:
@@ -906,23 +911,44 @@ def ensure_ecdh(signing_kind: str, *, runner: Runner = subprocess.run,
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# the RSA-4096 key (zk-v3, crypto agility) — READ side only
+# the RSA-4096 key (zk-v3, crypto agility)
 # ──────────────────────────────────────────────────────────────────────────────
-# The vault's policy: RSA-4096 wherever the key holder can, P-256 only where it cannot
-# (a Secure Enclave, most TPMs). A wrap or sealed entry of alg
-# `rsa-oaep-4096` is opened by "unwrap": RSAES-OAEP (SHA-256, MGF1-SHA-256, empty label)
-# of its 512-byte `wk`, giving the 32-byte secret the KEK is derived from
-# (`vault_zk.rsa_kek`). Stores that can: a software PEM (`rsa.pem`, beside `ecdh.pem`)
-# and KMS (`kms:Decrypt`, `RSAES_OAEP_SHA_256`; marker `kms-rsa.json`). Nothing here
-# makes one — key generation and enrolment are a later phase.
+# Every stored wrap and sealed entry ends up RSA-4096, for every machine (canopy-web
+# docs/design/crypto-agility.md § Hardware-bound machines): a P-256 wrap in canopy-web's
+# database is what a P-256 break would open. So each machine holds an RSA-4096 key beside
+# its ECDH key, kept where its ECDH key's protection allows:
+#
+# * software / aws-iam without KMS — ``rsa.pem``, 0600 (DPAPI-sealed on Windows), as ``ecdh.pem``;
+# * Secure Enclave / TPM — the RSA PKCS#8 is SEALED at rest by the hardware ECDH key
+#   (``rsa-sealed.json``): a local ECIES — an ephemeral P-256 key, ECDH with the hardware
+#   key, HKDF-SHA256, AES-256-GCM. Opening asks the hardware key for that ECDH, so a stolen
+#   disk still needs the Enclave / TPM; the ciphertext never leaves the machine;
+# * an EC2 box whose ECDH key is in KMS — a KMS ``RSA_4096`` key (``kms-rsa.json``) its stack
+#   makes; never a key on disk there. A unit behind the broker: the broker's, if it serves one.
+#
+# :func:`ensure_rsa` makes it (idempotent); :func:`enroll` registers it beside the ECDH
+# key (``rsa_public_jwk`` + ``rsa_store``), where it waits for one person's approval.
+# A wrap or sealed entry of alg ``rsa-oaep-4096`` is opened by :meth:`RsaKey.decrypt`:
+# RSAES-OAEP (SHA-256, MGF1-SHA-256, empty label) of its 512-byte ``wk``.
 
-#: What an RSA envelope meets on a machine whose key holder cannot hold RSA-4096.
-HARDWARE_P256_ONLY = ("this machine's key holder ({kind}) is hardware P-256 only: it opens "
-                      "ecdh-es wraps and sealed entries, never rsa-oaep-4096 ones — whoever "
-                      "wraps or seals to this machine must use its P-256 (ecdh-es) key")
-NO_RSA_KEY = ("this machine holds no RSA-4096 key, so it cannot open an rsa-oaep-4096 wrap "
-              "or sealed entry — software and KMS machines get one when they re-enrol (a "
-              "later canopy release)")
+#: Where the RSA key lives, as canopy-web's ``rsa_store`` names it.
+RSA_STORE_SOFTWARE = "software"
+RSA_STORE_DPAPI = "dpapi"
+RSA_STORE_SE = "secure-enclave-sealed"
+RSA_STORE_TPM = "tpm-sealed"
+RSA_STORE_KMS = "aws-kms"
+RSA_STORE_BROKER = "kms-broker"
+#: The hardware-sealed key's file format, and the HKDF/AES-GCM context of its local ECIES.
+RSA_SEAL_FORMAT = "canopy-device/rsa-seal/v1"
+
+NO_RSA_KEY = ("this machine holds no RSA-4096 key yet, so it cannot open an rsa-oaep-4096 wrap "
+              "or sealed entry — `canopy vault device --add-rsa` makes and registers one (a "
+              "runner does it by itself), then a person approves it in canopy-web")
+
+
+class RsaUnavailable(DeviceKeyError):
+    """This machine's key store cannot hold an RSA key yet (a KMS box whose stack has made
+    no RSA_4096 key, a broker that serves none): enrollment proceeds without one."""
 
 
 @dataclass
@@ -930,6 +956,8 @@ class RsaKey:
     kind: str
     public_jwk: dict
     _decrypt: Callable[[bytes], bytes]
+    #: Where the private key lives (canopy-web's ``rsa_store``).
+    store: str = ""
 
     @property
     def kid(self) -> str:
@@ -965,6 +993,26 @@ def _oaep():
     return padding.OAEP(mgf=padding.MGF1(hashes.SHA256()), algorithm=hashes.SHA256(), label=None)
 
 
+def _rsa_private_from_der(der: bytes, where: str):
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = serialization.load_der_private_key(der, password=None)
+    if not isinstance(key, rsa.RSAPrivateKey):
+        raise DeviceKeyError(f"{where} is not an RSA private key")
+    return key
+
+
+def _decrypt_with(key) -> Callable[[bytes], bytes]:
+    def decrypt(wk: bytes) -> bytes:
+        try:
+            return key.decrypt(wk, _oaep())
+        except ValueError:
+            raise DeviceKeyError("the RSA key could not unwrap it (not wrapped to this key, or "
+                                 "altered)") from None
+    return decrypt
+
+
 def _sw_rsa_key(pem: bytes) -> RsaKey:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -976,15 +1024,8 @@ def _sw_rsa_key(pem: bytes) -> RsaKey:
         jwk = _rsa_public_jwk(key.public_key())
     except DeviceKeyError:
         raise DeviceKeyError(f"{rsa_pem_path()} is not an RSA-4096 (e = 65537) key") from None
-
-    def decrypt(wk: bytes) -> bytes:
-        try:
-            return key.decrypt(wk, _oaep())
-        except ValueError:
-            raise DeviceKeyError("the RSA key could not unwrap it (not wrapped to this key, or "
-                                 "altered)") from None
-
-    return RsaKey(KIND_SOFTWARE, jwk, decrypt)
+    store = RSA_STORE_DPAPI if _dpapi() is not None else RSA_STORE_SOFTWARE
+    return RsaKey(KIND_SOFTWARE, jwk, _decrypt_with(key), store)
 
 
 def _kms_rsa_key(kkey, opener=None) -> RsaKey:
@@ -1004,14 +1045,140 @@ def _kms_rsa_key(kkey, opener=None) -> RsaKey:
         except kms.KmsError as e:
             raise DeviceKeyError(f"the KMS RSA key could not unwrap ({e})") from None
 
-    return RsaKey(KIND_AWS_KMS, jwk, decrypt)
+    return RsaKey(KIND_AWS_KMS, jwk, decrypt, RSA_STORE_KMS)
 
 
-def load_rsa(*, kms_opener=None) -> Optional[RsaKey]:
+# --- an RSA key sealed at rest by the hardware ECDH key (Secure Enclave / TPM) ------------
+# File ``rsa-sealed.json`` (0600):
+#   {"format": RSA_SEAL_FORMAT, "store", "ecdh_kid", "public_jwk", "epk", "n", "ct"}
+#   epk  = b64u(an ephemeral P-256 point E, 65 bytes)
+#   Z    = ECDH(E, the hardware ECDH key)            — opening: the hardware computes it
+#   KEK  = HKDF-SHA256(Z, salt = E || Q_hw, info)
+#   info = "canopy-device/rsa-seal/v1|<ecdh_kid>|<rsa_kid>"
+#   ct   = AES-256-GCM(KEK, n, PKCS#8 DER of the RSA key, aad = info)
+# Nothing here is ever sent: it is the machine's own storage format.
+
+def _rsa_seal_info(ecdh_kid: str, rsa_kid: str) -> str:
+    return f"{RSA_SEAL_FORMAT}|{ecdh_kid}|{rsa_kid}"
+
+
+def _hkdf(ikm: bytes, salt: bytes, info: str) -> bytes:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=salt, info=info.encode("utf-8")).derive(ikm)
+
+
+def seal_rsa_to_hardware(pkcs8_der: bytes, rsa_jwk: dict, ecdh: "EcdhKey", store: str) -> dict:
+    """The sealed-file body for an RSA key, sealed by ``ecdh`` (the hardware key's
+    public half is all sealing needs; opening needs the hardware)."""
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    e = ec.generate_private_key(ec.SECP256R1())
+    epk = e.public_key().public_bytes(serialization.Encoding.X962,
+                                      serialization.PublicFormat.UncompressedPoint)
+    q = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), ecdh.point)
+    info = _rsa_seal_info(ecdh.kid, RsaKey(store, rsa_jwk, lambda _wk: b"").kid)
+    kek = _hkdf(e.exchange(ec.ECDH(), q), epk + ecdh.point, info)
+    nonce = os.urandom(12)
+    ct = AESGCM(kek).encrypt(nonce, pkcs8_der, info.encode("utf-8"))
+    return {"format": RSA_SEAL_FORMAT, "store": store, "ecdh_kid": ecdh.kid,
+            "public_jwk": rsa_jwk, "epk": b64url(epk), "n": b64url(nonce), "ct": b64url(ct)}
+
+
+def open_rsa_from_hardware(body: dict, ecdh: "EcdhKey"):
+    """The RSA private key back from its sealed file — one ECDH by the hardware key."""
+    from cryptography.exceptions import InvalidTag
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+
+    if body.get("format") != RSA_SEAL_FORMAT:
+        raise DeviceKeyError(f"{rsa_sealed_path()} is not a sealed RSA key this canopy reads")
+    if body.get("ecdh_kid") != ecdh.kid:
+        raise DeviceKeyError(f"{rsa_sealed_path()} is sealed by another ECDH key than this "
+                             "machine's — `canopy vault device --add-rsa` makes a new one")
+    jwk = body.get("public_jwk") or {}
+    rsa_kid = RsaKey("", jwk, lambda _wk: b"").kid
+    info = _rsa_seal_info(ecdh.kid, rsa_kid)
+    epk = b64url_decode(str(body.get("epk") or ""))
+    try:
+        kek = _hkdf(ecdh.derive(epk), epk + ecdh.point, info)
+        der = AESGCM(kek).decrypt(b64url_decode(str(body.get("n") or "")),
+                                  b64url_decode(str(body.get("ct") or "")), info.encode("utf-8"))
+    except InvalidTag:
+        raise DeviceKeyError(f"{rsa_sealed_path()} did not open with this machine's "
+                             f"{ecdh.kind} key (altered, or sealed by another)") from None
+    key = _rsa_private_from_der(der, str(rsa_sealed_path()))
+    if _rsa_public_jwk(key.public_key()) != {k: jwk.get(k) for k in ("kty", "n", "e")}:
+        raise DeviceKeyError(f"{rsa_sealed_path()} holds another key than it names")
+    return key
+
+
+def _sealed_rsa_key(body: dict, ecdh_loader: Callable[[], Optional["EcdhKey"]]) -> RsaKey:
+    """The hardware-sealed RSA key: its public half from the file; the private half is
+    unsealed (one hardware ECDH) on the first decrypt, then kept for this process."""
+    jwk = body.get("public_jwk")
+    try:
+        jwk = _rsa_public_jwk(_rsa_public_from_jwk(jwk))
+    except (DeviceKeyError, ValueError, TypeError, KeyError):
+        raise DeviceKeyError(f"{rsa_sealed_path()} names no RSA-4096 public key") from None
+    store = str(body.get("store") or "")
+    opened: list = []
+
+    def decrypt(wk: bytes) -> bytes:
+        if not opened:
+            ecdh = ecdh_loader()
+            if ecdh is None:
+                raise DeviceKeyError(f"{rsa_sealed_path()} is sealed by this machine's hardware "
+                                     "ECDH key, which is not here")
+            opened.append(open_rsa_from_hardware(body, ecdh))
+        return _decrypt_with(opened[0])(wk)
+
+    return RsaKey(store, jwk, decrypt, store)
+
+
+def _rsa_public_from_jwk(jwk: dict):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    n = int.from_bytes(b64url_decode(str(jwk["n"])), "big")
+    e = int.from_bytes(b64url_decode(str(jwk["e"])), "big")
+    return rsa.RSAPublicNumbers(e, n).public_key()
+
+
+# --- a unit behind the broker ------------------------------------------------------------
+# The broker may also hold the unit's KMS RSA key:
+#   {"op": "rsa_public_key"}                    → {"jwk": {"kty": "RSA", "n", "e"}}
+#   {"op": "decrypt", "ciphertext_b64": "…"}   → {"plaintext_b64": "<the 32-byte secret>"}
+# A broker that serves none answers an error, and the unit has no RSA key.
+
+def _broker_rsa_key(sock_path: str) -> RsaKey:
+    jwk = _broker_call(sock_path, {"op": "rsa_public_key"}).get("jwk")
+    try:
+        pub = _rsa_public_jwk(_rsa_public_from_jwk(jwk))
+    except (DeviceKeyError, ValueError, TypeError, KeyError):
+        raise DeviceKeyError(f"the broker at {sock_path} returned no RSA-4096 public JWK") from None
+
+    def decrypt(wk: bytes) -> bytes:
+        body = _broker_call(sock_path, {"op": "decrypt",
+                                        "ciphertext_b64": base64.b64encode(wk).decode("ascii")})
+        try:
+            return _b64_any(str(body.get("plaintext_b64") or ""))
+        except (ValueError, TypeError):
+            raise DeviceKeyError("the broker's plaintext_b64 is not base64") from None
+
+    return RsaKey(KIND_KMS_BROKER, pub, decrypt, RSA_STORE_BROKER)
+
+
+def load_rsa(*, kms_opener=None, ecdh_loader: Optional[Callable[[], Optional["EcdhKey"]]] = None
+             ) -> Optional[RsaKey]:
     """This machine's RSA-4096 key, or None when it has none. Never creates. A unit
-    behind the ECDH broker has none (the broker serves no ``decrypt`` yet)."""
+    behind the broker: the broker's RSA key, or None when the broker serves none."""
     if ecdh_broker_path():
-        return None
+        try:
+            return _broker_rsa_key(ecdh_broker_path())
+        except DeviceKeyError:
+            return None
     if kms_rsa_path().is_file():
         from orchestrator import device_key_kms as kms
         try:
@@ -1019,19 +1186,126 @@ def load_rsa(*, kms_opener=None) -> Optional[RsaKey]:
         except (KeyError, ValueError) as e:
             raise DeviceKeyError(f"{kms_rsa_path()} is not a KMS key marker ({e})") from None
         return _kms_rsa_key(kkey, kms_opener)
+    if rsa_sealed_path().is_file():
+        return _sealed_rsa_key(_read_marker(rsa_sealed_path()), ecdh_loader or load_ecdh)
     if rsa_pem_path().is_file():
         return _sw_rsa_key(_read_private_pem(rsa_pem_path()))
     return None
 
 
-def rsa_unavailable(ecdh_kind: str = "") -> str:
-    """Why an rsa-oaep-4096 envelope cannot be opened here: a Secure Enclave or TPM key
-    holder is hardware P-256 only; anywhere else, there is simply no RSA key yet."""
-    if ecdh_kind in (KIND_SE, KIND_TPM):
-        return HARDWARE_P256_ONLY.format(kind=ecdh_kind)
+def rsa_store_for(ecdh_kind: str) -> str:
+    """Where a machine whose ECDH key is of ``ecdh_kind`` keeps its RSA key."""
+    if ecdh_kind == KIND_SE:
+        return RSA_STORE_SE
+    if ecdh_kind == KIND_TPM:
+        return RSA_STORE_TPM
+    if ecdh_kind == KIND_AWS_KMS:
+        return RSA_STORE_KMS
     if ecdh_kind == KIND_KMS_BROKER:
-        return ("this unit's key is behind the ECDH broker, which serves P-256 only so far: "
+        return RSA_STORE_BROKER
+    return RSA_STORE_DPAPI if _dpapi() is not None else RSA_STORE_SOFTWARE
+
+
+def _generate_rsa():
+    """A fresh RSA-4096 key (e = 65537). Its own function so tests can hand in a fixed one:
+    generating 4096-bit keys costs a second or more each."""
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    return rsa.generate_private_key(public_exponent=65537, key_size=4096)
+
+
+def _write_new(path: Path, data: bytes) -> bool:
+    """Write ``path`` only if it does not exist yet (two processes making the key at once:
+    the first one's stays). True when this call wrote it."""
+    _ensure_dir()
+    fd, tmp = tempfile.mkstemp(dir=str(path.parent), prefix=".tmp-")
+    try:
+        if hasattr(os, "fchmod") and os.name != "nt":
+            os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            return False
+        except OSError:                       # no hard links here: a best-effort check
+            if path.exists():
+                return False
+            os.replace(tmp, path)
+            return True
+        return True
+    finally:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+
+
+def _adopt_kms_rsa(opener=None) -> Optional[RsaKey]:
+    """This EC2 box's KMS RSA_4096 key, pinned in ``kms-rsa.json``; None when its stack has
+    made none."""
+    from orchestrator import device_key_kms as kms
+
+    try:
+        kkey = kms.find_rsa(**({"opener": opener} if opener is not None else {}))
+        key = _kms_rsa_key(kkey, opener)
+    except (kms.KmsError, DeviceKeyError):
+        return None
+    _write_private(kms_rsa_path(), json.dumps(kms.marker(kkey), indent=1).encode("utf-8"))
+    return key
+
+
+def ensure_rsa(ecdh: Optional["EcdhKey"], *, kms_opener=None) -> tuple[RsaKey, bool]:
+    """(this machine's RSA-4096 key, whether it was made now), kept where ``ecdh``'s kind
+    says (:func:`rsa_store_for`). Idempotent: an existing key is returned as is.
+
+    Raises :class:`RsaUnavailable` where none can be made here: a KMS box whose stack
+    has made no RSA key (its private keys never touch the disk, so it does not fall back
+    to a file), or a broker that serves none. The caller enrolls without one."""
+    ecdh_kind = ecdh.kind if ecdh is not None else KIND_SOFTWARE
+    if ecdh_kind == KIND_KMS_BROKER or ecdh_broker_path():
+        key = load_rsa()
+        if key is None:
+            raise RsaUnavailable("the ECDH broker serves no RSA key for this unit yet")
+        return key, False
+    existing = load_rsa(kms_opener=kms_opener, ecdh_loader=lambda: ecdh)
+    if existing is not None:
+        return existing, False
+    if ecdh_kind == KIND_AWS_KMS:
+        moved = _adopt_kms_rsa(kms_opener)
+        if moved is None:
+            raise RsaUnavailable("this box's KMS stack has no RSA_4096 key yet (its "
+                                 "CloudFormation makes it); its keys never go on disk")
+        return moved, True
+    from cryptography.hazmat.primitives import serialization
+
+    priv = _generate_rsa()
+    jwk = _rsa_public_jwk(priv.public_key())
+    if ecdh_kind in (KIND_SE, KIND_TPM) and ecdh is not None:
+        der = priv.private_bytes(serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+                                 serialization.NoEncryption())
+        body = seal_rsa_to_hardware(der, jwk, ecdh, rsa_store_for(ecdh_kind))
+        der = b""  # noqa: F841 — drop our only plain copy
+        made = _write_new(rsa_sealed_path(), json.dumps(body, indent=1).encode("utf-8"))
+    else:
+        pem = priv.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                 serialization.NoEncryption())
+        d = _dpapi()
+        made = _write_new(rsa_pem_path(), d.protect(pem) if d is not None else pem)
+    key = load_rsa(kms_opener=kms_opener, ecdh_loader=lambda: ecdh)
+    if key is None:
+        raise DeviceKeyError("the RSA key just made could not be read back")
+    return key, made
+
+
+def rsa_unavailable(ecdh_kind: str = "") -> str:
+    """Why an rsa-oaep-4096 envelope cannot be opened here: there is no RSA key yet."""
+    if ecdh_kind == KIND_KMS_BROKER:
+        return ("this unit's key is behind the ECDH broker, which serves no RSA key for it yet: "
                 "it cannot open an rsa-oaep-4096 wrap or sealed entry")
+    if ecdh_kind == KIND_AWS_KMS:
+        return ("this box's keys are in KMS, and its stack has made no RSA_4096 key yet: it "
+                "cannot open an rsa-oaep-4096 wrap or sealed entry")
     return NO_RSA_KEY
 
 
@@ -1056,7 +1330,7 @@ def remove_local() -> list[str]:
             pass
     for p in (se_path(), sw_path(), tpm_path(), aws_path(), status_path(),
               se_ecdh_path(), ecdh_pem_path(), tpm_ecdh_path(), kms_ecdh_path(),
-              rsa_pem_path(), kms_rsa_path()):
+              rsa_pem_path(), rsa_sealed_path(), kms_rsa_path()):
         if p.exists():
             p.unlink()
             gone.append(str(p))
@@ -1233,7 +1507,21 @@ def enroll(*, runner_id: str, call: Call, label: str = "", allow_software: Optio
             raise DeviceKeyError(f"the ECDH broker ($CANOPY_ECDH_BROKER) could not give this "
                                  f"unit its ECDH key, so it is not enrolled: {e}") from None
         ecdh_note = str(e)
-    extra = {"ecdh_public_jwk": ecdh.public_jwk} if ecdh is not None else {}
+    extra = {"ecdh_public_jwk": ecdh.public_jwk, "ecdh_store": ecdh.kind} if ecdh is not None else {}
+    # The RSA-4096 key every stored wrap ends up on (zk-v3). Best effort, like the ECDH key:
+    # a store that cannot hold one yet enrolls exactly as before. An approved machine adding
+    # it stays active; the RSA key waits for one person's approval.
+    rsa: Optional[RsaKey] = None
+    rsa_note = ""
+    if ecdh is not None:
+        try:
+            rsa, _ = ensure_rsa(ecdh)
+        except DeviceKeyError as e:
+            rsa_note = str(e)
+        except Exception as e:  # noqa: BLE001 — a key we cannot make must not stop enrollment
+            rsa_note = f"could not make the RSA key ({type(e).__name__}: {str(e)[:200]})"
+    if rsa is not None:
+        extra.update(rsa_public_jwk=rsa.public_jwk, rsa_store=rsa.store)
     from orchestrator import canopy_web
     base = canopy_web.resolve_base_url(base_url)
     if key.kind == KIND_AWS_IAM:
@@ -1275,8 +1563,47 @@ def enroll(*, runner_id: str, call: Call, label: str = "", allow_software: Optio
             status["ecdh_note"] = ecdh.note[:300]
     elif ecdh_note:
         status["ecdh_note"] = ecdh_note[:300]
+    if rsa is not None:
+        registered = str(body.get("rsa_kid") or "")
+        if registered and registered != rsa.kid:
+            raise DeviceKeyError(f"canopy-web registered RSA kid {registered}, but this key's is "
+                                 f"{rsa.kid} — refusing to cache a mismatch")
+        status.update(rsa_kid=rsa.kid, rsa_store=rsa.store, rsa_registered=bool(registered))
+        if not registered:
+            status["rsa_note"] = ("canopy-web did not register the RSA key (it predates RSA "
+                                  "device keys); the next enrollment offers it again")
+    elif rsa_note:
+        status["rsa_note"] = rsa_note[:300]
     write_status(status)
     return {**status, "created": created}
+
+
+#: How long :func:`add_rsa` waits before offering again an RSA key canopy-web did not take,
+#: or trying again to make one this machine's store could not (a KMS stack with none yet).
+RSA_RETRY_SECONDS = 3600
+
+
+def add_rsa(*, runner_id: str, call: Call, force: bool = False, **enroll_kw) -> dict:
+    """Make this machine's RSA-4096 key if it has none and register it beside the keys it
+    already enrolled — the same, idempotent registration :func:`enroll` does, with the
+    kind the machine enrolled as. Costs nothing (no canopy-web call) once the cached
+    status says canopy-web registered this exact key, and retries a key that could not be
+    made or registered at most every ``RSA_RETRY_SECONDS`` unless ``force``. A machine
+    never enrolled is left alone: enrolling it is `canopy vault device --enroll`."""
+    st = read_status()
+    if not st.get("jkt") or st.get("status") == "revoked":
+        return st
+    try:
+        local = load_rsa()
+    except DeviceKeyError:
+        local = None
+    if local is not None and st.get("rsa_registered") and st.get("rsa_kid") == local.kid:
+        return st
+    recent = time.time() - float(st.get("checked_at") or 0) < RSA_RETRY_SECONDS
+    if not force and recent and st.get("rsa_note"):
+        return st
+    return enroll(runner_id=runner_id or str(st.get("runner") or ""), call=call,
+                  kind=str(st.get("kind") or "") or None, **enroll_kw)
 
 
 def _request_as_stranded(key: DeviceKey, body: dict, owner_token: str, base: str,
@@ -1309,6 +1636,9 @@ def refresh(*, runner_id: str, call: Call) -> dict:
             st.update({"id": row.get("id", st.get("id")),
                        "status": str(row.get("status") or st.get("status") or ""),
                        "approve_url": str(row.get("approve_url") or st.get("approve_url") or "")})
+            if "rsa_kid" in row:
+                st["rsa_registered"] = bool(row.get("rsa_kid")) and row.get("rsa_kid") == st.get("rsa_kid")
+                st["rsa_waiting"] = bool(row.get("rsa_waiting"))
             break
     else:
         st["status"] = "unregistered"

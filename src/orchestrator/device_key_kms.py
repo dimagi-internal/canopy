@@ -37,7 +37,10 @@ ALIAS_PREFIX = "alias/canopy-runner-ecdh/"
 KEY_SPEC = "ECC_NIST_P256"
 KEY_USAGE = "KEY_AGREEMENT"
 #: zk-v3 (crypto agility): an RSA-4096 key that opens `rsa-oaep-4096` envelopes by
-#: `kms:Decrypt`. Read side only — no stack makes one yet.
+#: `kms:Decrypt`, found the way the ECDH key is: `alias/canopy-runner-rsa/<role name>`, or
+#: `$CANOPY_KMS_RSA_KEY`. The runner's stack makes it (until it does, the box has none).
+RSA_ALIAS_PREFIX = "alias/canopy-runner-rsa/"
+RSA_KEY_ENV = "CANOPY_KMS_RSA_KEY"
 RSA_KEY_SPEC = "RSA_4096"
 RSA_KEY_USAGE = "ENCRYPT_DECRYPT"
 RSA_OAEP = "RSAES_OAEP_SHA_256"
@@ -187,6 +190,14 @@ def describe_rsa(key_id: str, *, reg: str, opener: Opener = urllib.request.urlop
         return KmsKey(str(out["KeyId"]), reg, base64.b64decode(str(out["PublicKey"])))
     except (KeyError, ValueError):
         raise KmsError("KMS GetPublicKey answered without a public key") from None
+
+
+def find_rsa(*, opener: Opener = urllib.request.urlopen) -> KmsKey:
+    """This box's KMS RSA_4096 key — by ``CANOPY_KMS_RSA_KEY`` if set, else by the alias
+    its stack gives it. Raises KmsUnavailable when there is none."""
+    reg = region(opener=opener)
+    key_id = os.environ.get(RSA_KEY_ENV, "").strip() or RSA_ALIAS_PREFIX + role_name(opener=opener)
+    return describe_rsa(key_id, reg=reg, opener=opener)
 
 
 def decrypt(key: KmsKey, ciphertext: bytes, *, opener: Opener = urllib.request.urlopen) -> bytes:

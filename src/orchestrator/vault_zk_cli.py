@@ -89,10 +89,49 @@ class Target:
     label: str = ""
     #: device: the ECDH key's RFC 7638 thumbprint; member: the user id — what HKDF binds
     bind: str = ""
+    #: Its RSA-4096 key (zk-v3) as canopy-web lists it: a machine's once a person approved
+    #: it, a person's with their P-256 key's binding of it. None when it has none.
+    rsa_jwk: Optional[dict] = None
+    rsa_binding: Optional[dict] = None
+    #: Its policy list, preferred first (None: a canopy-web that sends none, so P-256).
+    kem_algs: Optional[tuple] = None
+    #: A machine's CLI reads zks3 (None: unknown).
+    reads_v3: Optional[bool] = None
+    #: Whether the writer may use ``rsa_jwk`` (a person's: their binding verified; a
+    #: machine's: listed approved, or — for writers that trust only endorsements — endorsed).
+    rsa_ok: bool = False
+
+    @property
+    def rsa_kid(self) -> str:
+        return zk.kid(self.rsa_jwk) if self.rsa_jwk else ""
 
     def info(self, agent_id: str, kv) -> str:
         return (zk.device_info(agent_id, kv, self.bind) if self.kind == "device"
                 else zk.member_info(agent_id, kv, self.bind))
+
+    def alg(self) -> str:
+        """The alg a write to it uses (``vault_zk.kem_for``); refuses a downgrade."""
+        return zk.kem_for(self.kem_algs, self.rsa_ok and self.rsa_jwk is not None,
+                          f"{self.kind} {self.target}")
+
+    def wrap(self, vk: bytes, agent_id: str, kv) -> dict:
+        """VK wrapped to it, by its alg: RSA to its RSA key, bound to that key's kid (a
+        machine) or its user id (a person); else ecdh-es exactly as zk-v1."""
+        alg = self.alg()
+        if alg == zk.ALG_RSA_OAEP:
+            v1 = (zk.device_info(agent_id, kv, self.rsa_kid) if self.kind == "device"
+                  else zk.member_info(agent_id, kv, self.bind))
+            return zk.wrap_vk_v3(vk, alg, self.rsa_jwk, v1)
+        return zk.wrap_ecdh_es(vk, self.public_jwk, self.info(agent_id, kv))
+
+    def seal_to(self) -> "zk.SealTo":
+        """It as a reader of a sealed value (``vault_zk.seal_to``)."""
+        return zk.SealTo(self.kind, str(self.bind), self.public_jwk,
+                         self.rsa_jwk if self.rsa_ok else None, self.kem_algs, self.reads_v3)
+
+    def without_rsa(self) -> "Target":
+        from dataclasses import replace
+        return replace(self, rsa_ok=False)
 
     def key(self) -> tuple:
         return (self.kind, str(self.target))
@@ -100,7 +139,36 @@ class Target:
     def describe(self) -> str:
         what = f"device key {self.target}" if self.kind == "device" else f"user {self.target}"
         thumb = zk.jwk_thumbprint(self.public_jwk)[:16]
-        return f"{what}{' (' + self.label + ')' if self.label else ''} — ECDH key {thumb}…"
+        rsa = f", RSA key {self.rsa_kid[:16]}…" if self.rsa_jwk and self.rsa_ok else ""
+        return f"{what}{' (' + self.label + ')' if self.label else ''} — ECDH key {thumb}…{rsa}"
+
+
+def _kem_algs(row: dict) -> Optional[tuple]:
+    algs = row.get("kem_algs")
+    if not isinstance(algs, list):
+        return None
+    return tuple(str(a) for a in algs)
+
+
+def rsa_of_row(row: dict, kind: str, target, ec_jwk: dict) -> tuple[Optional[dict], Optional[dict], str]:
+    """(the row's RSA public key, its binding, "") or (None, None, why it is not used).
+    The kid is recomputed here; a member's key must be bound by their P-256 key."""
+    jwk = row.get("rsa_public_jwk")
+    if not jwk:
+        return None, None, ""
+    try:
+        zk.rsa_public_key_from_jwk(jwk)
+        jwk = {"kty": "RSA", "n": jwk["n"], "e": jwk["e"]}
+        real = zk.kid(jwk)
+    except (zk.ZkError, KeyError, TypeError):
+        return None, None, f"{kind} {target}: canopy-web sent an RSA key that is not RSA-4096"
+    if row.get("rsa_kid") and row["rsa_kid"] != real:
+        return None, None, (f"{kind} {target}: canopy-web's rsa_kid is not its RSA key's "
+                            "thumbprint — not using it")
+    binding = row.get("rsa_binding") if isinstance(row.get("rsa_binding"), dict) else None
+    if kind == "member" and not zk.verify_rsa_binding(target, ec_jwk, jwk, binding):
+        return None, None, f"{kind} {target}: their RSA key is not bound by their vault key — not using it"
+    return jwk, binding, ""
 
 
 def target_from_row(row: dict) -> tuple[Optional[Target], str]:
@@ -126,7 +194,13 @@ def target_from_row(row: dict) -> tuple[Optional[Target], str]:
                           f"thumbprint {bind} — not wrapping")
     else:
         bind = str(tgt)
-    return Target(kind, tgt, {k: jwk[k] for k in ("kty", "crv", "x", "y")}, label, bind), ""
+    ec_jwk = {k: jwk[k] for k in ("kty", "crv", "x", "y")}
+    # An RSA key that does not check out is not used (the browser's writers do the same):
+    # the target keeps its P-256 key, and no RSA copy is made to a key nobody vouched for.
+    rsa_jwk, rsa_binding, _why = rsa_of_row(row, kind, tgt, ec_jwk)
+    reads_v3 = row.get("reads_v3") if isinstance(row.get("reads_v3"), bool) else None
+    return Target(kind, tgt, ec_jwk, label, bind, rsa_jwk=rsa_jwk, rsa_binding=rsa_binding,
+                  kem_algs=_kem_algs(row), reads_v3=reads_v3, rsa_ok=rsa_jwk is not None), ""
 
 
 def _row_inactive(row: dict) -> bool:
@@ -208,7 +282,33 @@ class ZkVault:
         if st.get("ecdh_jkt") and st["ecdh_jkt"] != self.ecdh().jkt:
             raise ZkCliError("the enrolled ECDH key is not the one on disk — "
                              "`canopy vault device --enroll` to re-register it")
+        listed = self._listed_self(str(st["id"]))
+        if listed is not None:
+            return listed
         return Target("device", st["id"], self.ecdh().public_jwk, "this device", self.ecdh().jkt)
+
+    def _listed_self(self, key_id: str) -> Optional[Target]:
+        """This device as canopy-web lists it (its policy list, its approved RSA key) — only
+        when that row names THIS machine's own ECDH key, and an RSA key only if it is the one
+        this machine holds (a copy to any other RSA key would lock this device out)."""
+        st = self.state()
+        for row in list(st.get("pending") or []) + list(st.get("wraps") or []):
+            if not (isinstance(row, dict) and row.get("kind") == "device"
+                    and str(_row_target(row, "device")) == key_id):
+                continue
+            t, _ = target_from_row(row)
+            if t is None or t.bind != self.ecdh().jkt:
+                return None
+            t.label = "this device"
+            if t.rsa_jwk is not None:
+                try:
+                    mine = device_key.load_rsa(ecdh_loader=self.ecdh)
+                except device_key.DeviceKeyError:
+                    mine = None
+                if mine is None or mine.kid != t.rsa_kid:
+                    t.rsa_jwk, t.rsa_ok = None, False
+            return t
+        return None
 
     def my_wrap(self) -> tuple[dict, object]:
         """(this device's wrap at the current kv, kv)."""
@@ -277,13 +377,19 @@ class ZkVault:
         uid = _ident(ks.get("user_id") or ks.get("user") or ks.get("id"))
         if not isinstance(jwk, dict) or uid in (None, ""):
             return None, "you have no vault keyset (set one up in canopy-web with a passkey)"
+        # Your own copy follows the policy for a person too: RSA once you have a bound RSA key.
         t, why = target_from_row({"kind": "member", "target": uid, "public_jwk": jwk,
-                                  "label": "you"})
+                                  "label": "you", "rsa_public_jwk": ks.get("rsa_public_jwk"),
+                                  "rsa_kid": ks.get("rsa_kid"), "rsa_binding": ks.get("rsa_binding"),
+                                  "kem_algs": ks.get("kem_algs")})
         return t, why
 
     def wrap_for(self, vk: bytes, kv, t: Target) -> dict:
-        return {"kind": t.kind, "target": t.target,
-                "wrap": zk.wrap_ecdh_es(vk, t.public_jwk, t.info(self.agent_id(), kv))}
+        """VK wrapped to ``t`` by the alg its policy and keys choose (``Target.wrap``)."""
+        try:
+            return {"kind": t.kind, "target": t.target, "wrap": t.wrap(vk, self.agent_id(), kv)}
+        except zk.ZkError as e:
+            raise ZkCliError(f"{t.describe()}: {e}") from None
 
     def recovery(self, vk: bytes, kv) -> tuple[dict, str]:
         r = zk.random_recovery_secret()
@@ -392,7 +498,9 @@ def run_seal_to_readers(v: ZkVault, values: dict) -> ZkResult:
     of the vault key settles them into ``zk1``.
 
     The readers are the server's list, as for a grant: each key's thumbprint is
-    recomputed here (``target_from_row``), and a key that does not parse is skipped."""
+    recomputed here (``target_from_row``), and a key that does not parse is skipped. Each
+    reader's entry follows its policy list (``vault_zk.seal_to``: ``zks3`` once any entry
+    is RSA and every machine reads it)."""
     blank = sorted(n for n, val in values.items() if not str(val or "").strip())
     if blank:
         raise ZkCliError(f"refusing to store an empty value: {', '.join(blank)}")
@@ -401,9 +509,12 @@ def run_seal_to_readers(v: ZkVault, values: dict) -> ZkResult:
         raise ZkCliError(f"nobody can read '{v.slug}' yet — approve a machine for it, or set up "
                          "your vault key in canopy-web; nothing was sent")
     aid = v.agent_id()
-    to = [(t.kind, t.bind, t.public_jwk) for t in readers]
-    payload = {"kv": 0, "values": [{"name": n, "value_zk": zk.seal_value(aid, n, 0, str(val), to)}
-                                   for n, val in sorted(values.items())]}
+    to = [t.seal_to() for t in readers]
+    try:
+        payload = {"kv": 0, "values": [{"name": n, "value_zk": zk.seal_to(aid, n, 0, str(val), to)}
+                                       for n, val in sorted(values.items())]}
+    except zk.ZkError as e:
+        raise ZkCliError(f"nothing sent: {e}") from None
     values = {}  # noqa: F841 — drop our only references
     v.web("PUT", f"/api/agents/{v.slug}/vault/zk/values", payload)  # an agent's vault (run_set)
     return ZkResult(v.slug, kv=0, notes=notes,
@@ -597,9 +708,23 @@ class Reader:
     public_jwk: dict
     key_jkt: str          # recomputed here, never the server's
     label: str = ""
+    rsa_jwk: Optional[dict] = None       # its RSA key as listed (kid checked; a person's bound)
+    kem_algs: Optional[tuple] = None
+    reads_v3: Optional[bool] = None
+    rsa_trusted: bool = False            # endorsed (v3) by a trusted person, or bound (a person)
 
     def key(self) -> tuple:
         return (self.kind, self.target, self.key_jkt)
+
+    def rsa_name(self) -> tuple:
+        """What an endorsement v3 of its RSA key names: (kind, a machine's RSA kid / a
+        person's id, the RSA kid)."""
+        k = zk.kid(self.rsa_jwk) if self.rsa_jwk else ""
+        return (self.kind, k if self.kind == "device" else self.target, k)
+
+    def seal_to(self) -> "zk.SealTo":
+        return zk.SealTo(self.kind, self.target, self.public_jwk,
+                         self.rsa_jwk if self.rsa_trusted else None, self.kem_algs, self.reads_v3)
 
     def describe(self) -> str:
         what = "device" if self.kind == "device" else f"member {self.target}"
@@ -654,7 +779,10 @@ def _readers(rows) -> tuple[dict, list]:
             skipped.append(f"{name}: canopy-web's thumbprint does not match the key it sent")
             continue
         jwk = {k: jwk[k] for k in ("kty", "crv", "x", "y")}
-        out[(kind, target, real)] = Reader(kind, target, jwk, real, label)
+        rsa_jwk, _binding, _why = rsa_of_row(row, kind, target, jwk)
+        reads_v3 = row.get("reads_v3") if isinstance(row.get("reads_v3"), bool) else None
+        out[(kind, target, real)] = Reader(kind, target, jwk, real, label, rsa_jwk=rsa_jwk,
+                                           kem_algs=_kem_algs(row), reads_v3=reads_v3)
     return out, skipped
 
 
@@ -673,8 +801,19 @@ def plan_sealed(body: dict, *, pins: dict,
 
     # every endorser key that actually signed a current recipient's current key
     seen: dict = {}                                    # (by, jkt) -> Endorser
+    rsa_names = {r.rsa_name(): rk for rk, r in readers.items() if r.rsa_jwk is not None}
+    rsa_covered: dict = {}                             # (by, jkt) -> reader keys whose RSA key they vouch for
     for e in body.get("endorsements") or []:
         if not isinstance(e, dict):
+            continue
+        if e.get("v") == 3:
+            # An endorsement v3 of a reader's RSA key (zk-v3 §7): it makes that key usable,
+            # never the reader itself — that takes a v1 endorsement of its P-256 key.
+            hit = rsa_names.get((str(e.get("kind") or ""), str(e.get("target") or ""),
+                                 str(e.get("key_jkt") or e.get("key_kid") or "")))
+            signer = zk.v3_endorsement_signer(e, agent_id) if hit else None
+            if hit and e.get("key_alg") == zk.ALG_RSA_OAEP and signer and e.get("by"):
+                rsa_covered.setdefault((str(e["by"]), signer), set()).add(hit)
             continue
         rk = (str(e.get("kind") or ""), str(e.get("target") or ""), str(e.get("key_jkt") or ""))
         if rk not in readers:
@@ -728,7 +867,15 @@ def plan_sealed(body: dict, *, pins: dict,
 
     trusted = {rk for (by, bjkt), en in seen.items() if (by, bjkt) in anchors
                for rk in en.endorses}
+    # Who an RSA endorsement counts from: a person trusted for this run by the same key.
+    rsa_ok = {rk for anchor, rks in rsa_covered.items()
+              if anchor in anchors or (pins.get(anchor[0]) or {}).get("jkt") == anchor[1]
+              for rk in rks}
     for rk, r in readers.items():
+        if r.rsa_jwk is not None:
+            # A machine's RSA key: endorsed by someone trusted. A person's: bound by the P-256
+            # key that is itself trusted here (checked when the row was read).
+            r.rsa_trusted = (rk in rsa_ok) if r.kind == "device" else True
         if rk in trusted:
             plan.readers.append(r)
         else:
@@ -766,8 +913,10 @@ def run_set_sealed(v: ZkVault, name: str, read_value: Callable[[], str], *,
     value = read_value()
     if not value:
         raise ZkCliError("refusing to store an empty value")
-    sealed = zk.seal_value(plan.agent_id, name, plan.kv, value,
-                           [(r.kind, r.target, r.public_jwk) for r in plan.readers])
+    try:
+        sealed = zk.seal_to(plan.agent_id, name, plan.kv, value, [r.seal_to() for r in plan.readers])
+    except zk.ZkError as e:
+        raise ZkCliError(f"nothing stored: {e}") from None
     value = ""  # noqa: F841
     if request_id:
         v.web("PUT", f"{agent_base}/secret-requests/{request_id}/value",

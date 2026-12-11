@@ -156,7 +156,11 @@ def test_an_ec2_box_enrolls_its_role(on_ec2, monkeypatch):
                    on_ec2=lambda: True)
     method, path, body = calls[0]
     assert (method, path) == ("POST", "/api/runner-device-keys/")
-    assert set(body) == {"runner", "kind", "role_arn", "label", "proof", "ecdh_public_jwk"}
+    assert set(body) == {"runner", "kind", "role_arn", "label", "proof", "ecdh_public_jwk",
+                         "ecdh_store", "rsa_public_jwk", "rsa_store"}
+    # No KMS key here: the RSA key is a software PEM beside the ECDH one.
+    assert body["ecdh_store"] == "software" and body["rsa_store"] == "software"
+    assert body["rsa_public_jwk"] == dk.load_rsa().public_jwk
     assert body["kind"] == "aws-iam" and body["role_arn"] == ROLE and body["runner"] == "r-ec2"
     # aws-iam has no key of its own: its ECDH key is a 0600 software PEM
     assert dk.ecdh_pem_path().stat().st_mode & 0o777 == 0o600
