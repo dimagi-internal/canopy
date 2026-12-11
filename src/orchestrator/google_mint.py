@@ -186,8 +186,10 @@ def exchange_code(*, code: str, verifier: str, client_id: str, secret: str, redi
 
 
 def _readers(rows) -> list:
-    """canopy-web's recipient rows as ``(kind, target, jwk)``, each key checked to be a real
-    P-256 key and a device's target to be its own thumbprint."""
+    """canopy-web's recipient rows as ``vault_zk.SealTo``, each key checked to be a real
+    P-256 key and a device's target to be its own thumbprint. Each carries its policy list
+    and its RSA key (a machine's as listed approved, its kid recomputed; a person's only when
+    their P-256 key binds it), so the value is sealed per recipient by the policy."""
     out = []
     for row in rows or []:
         if not isinstance(row, dict):
@@ -201,8 +203,29 @@ def _readers(rows) -> list:
                 continue
         except (zk.ZkError, KeyError, TypeError, ValueError):
             continue
-        out.append((kind, target, {k: jwk[k] for k in ("kty", "crv", "x", "y")}))
+        ec_jwk = {k: jwk[k] for k in ("kty", "crv", "x", "y")}
+        rsa_jwk = _rsa_of(row, kind, target, ec_jwk)
+        algs = row.get("kem_algs")
+        out.append(zk.SealTo(kind, target, ec_jwk, rsa_jwk,
+                             tuple(str(a) for a in algs) if isinstance(algs, list) else None,
+                             row.get("reads_v3") if isinstance(row.get("reads_v3"), bool) else None))
     return out
+
+
+def _rsa_of(row: dict, kind: str, target: str, ec_jwk: dict) -> Optional[dict]:
+    jwk = row.get("rsa_public_jwk")
+    if not isinstance(jwk, dict) or not jwk:
+        return None
+    try:
+        zk.rsa_public_key_from_jwk(jwk)
+        jwk = {"kty": "RSA", "n": jwk["n"], "e": jwk["e"]}
+        if row.get("rsa_kid") and row["rsa_kid"] != zk.kid(jwk):
+            return None
+    except (zk.ZkError, KeyError, TypeError):
+        return None
+    if kind == "member" and not zk.verify_rsa_binding(target, ec_jwk, jwk, row.get("rsa_binding")):
+        return None
+    return jwk
 
 
 def encrypt_for_agent(value: str, *, agent_id: str, vk: Optional[bytes], kv, recipients,
@@ -216,7 +239,11 @@ def encrypt_for_agent(value: str, *, agent_id: str, vk: Optional[bytes], kv, rec
     if not readers:
         raise MintError("zk-no-recipients", "nobody can read this agent's secrets yet — set up "
                         "its vault (a passkey, or an approved machine) first")
-    return kv or 0, zk.seal_value(agent_id, name, kv or 0, value, readers)
+    try:
+        return kv or 0, zk.seal_to(agent_id, name, kv or 0, value, readers)
+    except zk.ZkError as e:
+        # An outcome canopy-web knows (RUNNER_OUTCOMES): no reader this box may seal it to.
+        raise MintError("zk-no-recipients", f"could not seal {name} for its readers: {e}"[:600]) from None
 
 
 DELEGATED_PREFIX = "google-delegated-"

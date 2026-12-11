@@ -195,12 +195,14 @@ def plan(work: dict, pins: dict, *, record: Optional[dict] = None,
             continue
         jkt = zk.jwk_thumbprint(t.public_jwk)
         if t.kind == "member":
+            # A trusted person's RSA key is trusted through their P-256 key's binding of it,
+            # which `target_from_row` verified.
             if _trust_person(pins, str(t.target), t.label, jkt, res, vault=res.agent):
                 out.append(t)
             continue
         if (_endorsed(t, jkt, endorsements, agent_id, endorsers, res)
                 or _chartered(jkt, charters or [], work, endorsers, res)):
-            out.append(t)
+            out.append(_with_rsa_trust(t, endorsements, agent_id, endorsers, res))
         else:
             res.skipped.append(unendorsed_reason(t, row, signed=_signed_for(jkt, endorsements)))
     return out, res
@@ -264,6 +266,41 @@ def _endorsed(t: Target, jkt: str, endorsements: list, agent_id: str, pins: dict
     return False
 
 
+def _rsa_endorsed(t: Target, endorsements: list, agent_id: str, pins: dict,
+                  res: KeepResult) -> bool:
+    """Does a person ``pins`` trusts vouch, by an endorsement v3 for this vault, for this
+    machine's exact RSA key (zk-v3 §7)? Only then does a keeper wrap RSA to it."""
+    rsa_kid = t.rsa_kid
+    if not rsa_kid:
+        return False
+    for e in endorsements:
+        if e.get("v") != 3 or e.get("key_alg") != zk.ALG_RSA_OAEP:
+            continue
+        if (e.get("kind"), str(e.get("target") or ""), e.get("key_jkt") or e.get("key_kid")) \
+                != ("device", rsa_kid, rsa_kid):
+            continue
+        signed_for = _signed_for_this_vault(e, agent_id)
+        if signed_for is None:
+            continue
+        signer = zk.v3_endorsement_signer(e, signed_for)
+        by = str(e.get("by") or "")
+        if signer and by and _trust_person(pins, by, str(e.get("by_email") or ""), signer, res):
+            return True
+    return False
+
+
+def _with_rsa_trust(t: Target, endorsements: list, agent_id: str, pins: dict,
+                    res: KeepResult) -> Target:
+    """``t``, a machine this box trusts, with its RSA key usable only when a trusted person
+    endorsed that key too; otherwise the copy is P-256, as the browser's writers do."""
+    # A scratch result: an untrusted RSA endorser is not a reason to hold the machine back,
+    # so their refusal is not reported; key successions still count.
+    scratch = KeepResult(res.agent, successions=res.successions)
+    if t.rsa_jwk is None or _rsa_endorsed(t, endorsements, agent_id, pins, scratch):
+        return t
+    return t.without_rsa()
+
+
 def _chartered(jkt: str, charters: list, work: dict, trusted: dict, res: KeepResult) -> bool:
     """Has an owner or admin of THIS vault approved the fleet whose ECDH key is ``jkt``?
     Only a charter in the vault's own signed record counts (``vault_record``: it verified
@@ -282,8 +319,22 @@ def _chartered(jkt: str, charters: list, work: dict, trusted: dict, res: KeepRes
 
 
 def _wrap(vk: bytes, agent_id: str, kv, t: Target) -> dict:
-    return {"kind": t.kind, "target": str(t.target),
-            "wrap": zk.wrap_ecdh_es(vk, t.public_jwk, t.info(agent_id, kv))}
+    """VK wrapped to ``t`` by its policy list (``Target.wrap``): RSA to a usable RSA key,
+    and never a new P-256 copy to one (``vault_zk.ZkDowngradeRefused``)."""
+    return {"kind": t.kind, "target": str(t.target), "wrap": t.wrap(vk, agent_id, kv)}
+
+
+def _wraps(vk: bytes, agent_id: str, kv, targets: list, res: KeepResult) -> tuple[list, list]:
+    """(the wraps, the targets they are for): a target whose copy would be a downgrade is
+    left waiting, with why — the others are still granted."""
+    wraps, done = [], []
+    for t in targets:
+        try:
+            wraps.append(_wrap(vk, agent_id, kv, t))
+            done.append(t)
+        except zk.ZkError as e:
+            res.skipped.append(f"{t.describe()}: {e}")
+    return wraps, done
 
 
 def _read_shared(work: dict, vk: bytes, chain: "vault_record.Chain") -> "vault_record.Record":
@@ -381,7 +432,9 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
     targets, res = plan(work, view, record={uid: view[uid] for uid in shared}, charters=rec.charters)
     if not targets:
         return res
-    wraps = [_wrap(vk, agent_id, kv, t) for t in targets]
+    wraps, targets = _wraps(vk, agent_id, kv, targets, res)
+    if not wraps:
+        return res
     try:
         call("POST", work.get("grant_path") or f"{work['_base']}/{work['agent']}/wraps",
              {"kv": kv, "wraps": wraps})
@@ -408,6 +461,17 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
         _write_shared(work, vk, {**shared, **learned}, call)
     vk = b""  # noqa: F841
     return res
+
+
+def _own_rsa(t: Target) -> Target:
+    """This box's own row: its RSA key is usable only if it is the one this box holds."""
+    if t.rsa_jwk is None:
+        return t
+    try:
+        mine = device_key.load_rsa()
+    except device_key.DeviceKeyError:
+        mine = None
+    return t if (mine is not None and mine.kid == t.rsa_kid) else t.without_rsa()
 
 
 def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *, call,
@@ -457,11 +521,18 @@ def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *,
             ok = _trust_person(view, str(t.target), t.label, thumb, res)
         elif thumb == own_jkt and thumb not in leave_out:
             ok = True
+            t = _own_rsa(t)
         else:
             ok = (_endorsed(t, thumb, endorsements, agent_id, endorsers, res)
                   or _chartered(thumb, charters, work, endorsers, res))
+            if ok:
+                t = _with_rsa_trust(t, endorsements, agent_id, endorsers, res)
         if ok:
-            wraps.append(_wrap(nvk, agent_id, new_kv, t))
+            try:
+                wraps.append(_wrap(nvk, agent_id, new_kv, t))
+            except zk.ZkError as e:
+                res.skipped.append(f"{t.describe()}: left out of the new key: {e}")
+                continue
             kept.append(t.describe())
         else:
             res.skipped.append(f"{t.describe()}: left out of the new key; it waits to be let in again")
@@ -528,19 +599,24 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
                 res.skipped.append(f"re-sealing nothing: it is sealed to user {target}, whose key "
                                    "is not pinned (their line says why)")
                 return res
-            to.append((kind, target, jwk))
+            to.append(_delegated_reader(row, kind, target, jwk, endorsements, agent_id, trusted, res))
         elif kind == "device" and target in waiting:
             t = Target("device", target, {k: jwk[k] for k in ("kty", "crv", "x", "y")},
                        str(row.get("runner_name") or ""), thumb)
             if (_endorsed(t, thumb, endorsements, agent_id, trusted, res)
                     or _chartered(thumb, (charters or {}).get(agent_id) or [], work, trusted, res)):
-                to.append((kind, target, jwk))
+                to.append(_delegated_reader(row, kind, target, jwk, endorsements, agent_id, trusted, res))
                 res.granted.append(f"{t.label or 'machine'} — ECDH key {thumb[:16]}…")
             else:
                 res.skipped.append(unendorsed_reason(t, row, signed=_signed_for(thumb, endorsements)))
     if not res.granted:
         return res
-    value = zk.seal_value(agent_id, name, body["kv"], plaintext, to)
+    try:
+        value = zk.seal_to(agent_id, name, body["kv"], plaintext, to)
+    except zk.ZkError as e:
+        res.granted = []
+        res.error = f"not re-sealed: {e}"
+        return res
     plaintext = ""  # noqa: F841 — drop our only reference
     try:
         call("PUT", work["reseal_path"], {"value_zk": value, "expect": work["expect"]})
@@ -548,6 +624,20 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
         res.granted = []
         res.error = f"canopy-web refused the re-seal: {str(e)[:300]}"
     return res
+
+
+def _delegated_reader(row: dict, kind: str, target: str, jwk: dict, endorsements: list,
+                      agent_id: str, trusted: dict, res: KeepResult) -> "zk.SealTo":
+    """One reader of a delegated credential, for ``vault_zk.seal_to``: its policy list, and
+    its RSA key only when this box trusts it (a machine's endorsed v3 by a trusted person,
+    a person's bound by their P-256 key). A canopy-web that lists neither gets zks1."""
+    t, _ = target_from_row({**row, "kind": kind, "target": target, "public_jwk": jwk})
+    if t is None:
+        return zk.SealTo(kind, target, {k: jwk[k] for k in ("kty", "crv", "x", "y")})
+    if kind == "device":
+        t.bind = target
+        t = _with_rsa_trust(t, endorsements, agent_id, trusted, res)
+    return t.seal_to()
 
 
 def report_refusals(call, runner_id: str, results: list[KeepResult]) -> Optional[int]:
@@ -563,6 +653,21 @@ def report_refusals(call, runner_id: str, results: list[KeepResult]) -> Optional
                     len(refusals), str(e).splitlines()[0][:200] if str(e) else type(e).__name__)
         return None
     return len(refusals)
+
+
+def ensure_rsa_registered(runner_id: str, call) -> None:
+    """The fleet's RSA migration, on the keeper's clock: a runner whose machine has no
+    RSA-4096 key yet, or has not had it registered, makes and registers it here
+    (``device_key.add_rsa``; no canopy-web call once it is registered), so no person has to
+    visit each machine — only approve it once. Best effort: never fails the pass."""
+    try:
+        st = device_key.add_rsa(runner_id=runner_id, call=call)
+    except Exception as e:  # noqa: BLE001 — the keeper's own work must still run
+        log.warning("vault keeper: could not register this machine's RSA key: %s",
+                    str(e).splitlines()[0][:200] if str(e) else type(e).__name__)
+        return
+    if st.get("rsa_note"):
+        log.info("vault keeper: no RSA key registered here — %s", st["rsa_note"])
 
 
 def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
@@ -593,6 +698,7 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
     def call(method, path, body=None):
         return canopy_web.call(method, path, body, token=token, base_url=base, transport=transport)
 
+    ensure_rsa_registered(runner_id, call)
     path = f"/api/harness/runners/{runner_id}/vault-keeper"
     body = call("GET", path) or {}
     work = body.get("agents") or []

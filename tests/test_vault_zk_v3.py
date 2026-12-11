@@ -7,9 +7,9 @@ it). RSA-OAEP and RSA-PSS are randomized, so — as the reference says — an im
 checks the decrypt / verify side: from the vector's fixed private keys it recovers each
 `*_oaep_secret_hex`, derives each `*_kek_hex` (and the P-256 entry's Z), and opens every
 envelope to the expected plaintext; it accepts the vector's signatures and refuses them
-once any signed field changes. The device-key stores that can hold RSA-4096 (a software
-PEM, KMS) are driven to the same answers; a Secure Enclave / TPM machine says it is
-hardware P-256 only. The CLI writes no v3 format, so there is no writer side here.
+once any signed field changes. The device-key stores (a software PEM, KMS) are
+driven to the same answers. The writers and the hardware-sealed store are
+`test_vault_zk_v3_writers.py`.
 """
 from __future__ import annotations
 
@@ -299,9 +299,9 @@ def test_a_pem_that_is_not_rsa_4096_is_refused():
 
 
 @pytest.mark.parametrize("kind", [dk.KIND_SE, dk.KIND_TPM])
-def test_a_hardware_p256_machine_says_so_for_an_rsa_wrap(kind):
+def test_a_hardware_machine_with_no_rsa_key_yet_says_how_to_get_one(kind):
     se = _ecdh_key(SE_DEVICE, kind)
-    with pytest.raises(cred_resolve.ZkUnlockError, match="hardware P-256 only"):
+    with pytest.raises(cred_resolve.ZkUnlockError, match="--add-rsa"):
         cred_resolve.unwrap_device_vk(O["device_wrap"], agent_id=AGENT, kv=KV, ecdh=se)
 
 
