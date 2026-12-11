@@ -329,17 +329,15 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 #   access roles, no audit tampering, production DB and backups not deletable).
 # * `labs-config` (`labs-jj-agent-config`): create and update labs app secrets, never read one.
 #
-# Three sources, in order:
+# Two sources, in order:
 # 1. This machine's root-owned broker (canopy-web `runner/ec2/aws_broker.py`), for labs-read on
-#    a cloud runner that serves one agent: the kernel tells it which agent asks. On any other
-#    runner it refuses, and the next source is asked.
+#    a cloud runner that serves one agent: the kernel tells it which agent asks, and it also needs
+#    a person's vouch for this runner's key, which it verifies itself. On any other runner it
+#    refuses, and the next source is asked.
 # 2. The agent's SEALED source (`orchestrator/aws_sealed.py`): the session an approver's browser
 #    made and sealed to this machine, or, for a standing agent, the role's own key sealed to
-#    this machine, with which it asks STS itself. canopy-web carries only ciphertext.
-# 3. When canopy-web has nothing sealed for the role, canopy-web itself,
-#    `POST /api/agents/<slug>/aws-credentials`, as this agent's own login (canopy-web's task role
-#    assumes the role). A source that predates `labs-read` refuses the name; the request is then
-#    repeated as `labs-observe` (same IAM role).
+#    this machine, with which it asks STS itself. canopy-web carries only ciphertext and holds
+#    no AWS role of its own over these.
 #
 # The session is stamped with the agent, so CloudTrail says who made each
 # call. Keys are cached (0600) until 5 minutes before they expire, because the AWS CLI
@@ -353,8 +351,6 @@ BROKER_ROLES = frozenset({"labs-read", "labs-observe"})
 #: The roles a profile can be written for, and the region each lives in.
 KNOWN_ROLES = {"labs-read": "us-east-1", "labs-readwrite": "us-east-1",
                "labs-config": "us-east-1", "labs-observe": "us-east-1"}
-#: Older names a source may know a role by (same IAM role), tried when it refuses the new one.
-ROLE_FALLBACKS = {"labs-read": ("labs-observe",)}
 _PROCESS_KEYS = ("Version", "AccessKeyId", "SecretAccessKey", "SessionToken", "Expiration")
 
 
@@ -375,34 +371,6 @@ def _process_json(doc: dict) -> dict:
     if missing:
         raise click.ClickException(f"the credential source returned no {', '.join(missing)}")
     return out
-
-
-def from_canopy_web(role: str, agent: str, call: Callable = canopy_web.call) -> dict:
-    if not agent:
-        raise click.ClickException(
-            "no agent: canopy vends AWS roles to an agent (run inside an agent's session, "
-            "or pass --agent <slug>)")
-    try:
-        return call("POST", f"/api/agents/{agent}/aws-credentials", {"role": role})
-    except canopy_web.CanopyError as exc:
-        if "approval_required" in str(exc):
-            raise click.ClickException(
-                f"AWS role {role} needs a person's approval for {agent}, and it holds no live grant. "
-                f'Ask: canopy aws request --role {role} --reason "<why, now>"')
-        raise click.ClickException(f"canopy-web refused AWS role {role} for {agent}: {exc}")
-
-
-def _with_fallbacks(role: str, ask: Callable[[str], Optional[dict]]) -> Optional[dict]:
-    """`ask(role)`; when the source refuses the name, ask again by each older name."""
-    try:
-        return ask(role)
-    except click.ClickException as first:
-        for older in ROLE_FALLBACKS.get(role, ()):
-            try:
-                return ask(older)
-            except click.ClickException:
-                continue
-        raise first
 
 
 def broker_proofs(agent: str, call: Callable = canopy_web.call) -> dict:
@@ -461,8 +429,9 @@ def from_broker(role: str, agent: str, socket_path: str, call: Callable = canopy
 
 
 def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCKET, cache_dir: Optional[Path] = None,
-                    now: Optional[float] = None, call: Callable = canopy_web.call) -> dict:
-    """credential_process JSON for `role` as `agent`: cached, else this machine's broker, else canopy-web."""
+                    now: Optional[float] = None, call: Callable = canopy_web.call,
+                    fetch: Optional[Callable] = None) -> dict:
+    """credential_process JSON for `role` as `agent`: cached, else this machine's broker, else the agent's sealed source."""
     import time
 
     now = time.time() if now is None else now
@@ -476,11 +445,17 @@ def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCK
         pass
     from orchestrator import aws_sealed
 
-    doc = from_broker(role, agent, socket_path, call) if agent and role in BROKER_ROLES else None
-    if doc is None and agent:
-        doc = aws_sealed.fetch(role, agent, call)
+    if not agent:
+        raise click.ClickException(
+            "no agent: canopy vends AWS roles to an agent (run inside an agent's session, "
+            "or pass --agent <slug>)")
+    doc = from_broker(role, agent, socket_path, call) if role in BROKER_ROLES else None
     if doc is None:
-        doc = _with_fallbacks(role, lambda name: from_canopy_web(name, agent, call=call))
+        doc = (fetch or aws_sealed.fetch)(role, agent, call)
+    if doc is None:
+        raise click.ClickException(
+            f"AWS role {role} needs a person's approval for {agent}, and it holds no live grant. "
+            f'Ask: canopy aws request --role {role} --reason "<why, now>"')
     out = _process_json(doc)
     cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(cached_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -536,34 +511,18 @@ def profile_cmd(role: str):
                f"use `aws ... --profile {role}`")
 
 
-def request_role(role: str, reason: str, minutes: int, agent: str, call: Optional[Callable] = None,
-                 delivery: str = "auto") -> dict:
+def request_role(role: str, reason: str, minutes: int, agent: str, call: Optional[Callable] = None) -> dict:
     """File a request for a fenced role (`POST /api/agents/<slug>/aws-role-requests`); the request's card.
-
-    `delivery`: `sealed` (the approver's browser makes the keys and seals them to this machine, so
-    canopy-web never holds them), `custodial` (canopy-web makes them), or `auto`: sealed when the
-    role has a sealed key, else custodial."""
+    The approver's browser makes the keys and seals them to this machine; canopy-web never holds them."""
     call = call or canopy_web.call
     reason = " ".join((reason or "").split())
     if not reason:
         raise click.UsageError("--reason must say why the agent needs the role now; the approver reads it.")
     if not agent:
         raise click.ClickException("no agent: run inside an agent's session, or pass --agent <slug>")
-    def ask(how: str) -> dict:
-        body = {"role": role, "reason": reason, "minutes": minutes}
-        return call("POST", f"/api/agents/{agent}/aws-role-requests", body if how == "custodial" else
-                    {**body, "delivery": how})
-
     try:
-        if delivery != "auto":
-            return ask(delivery)
-        try:
-            return ask("sealed")
-        except canopy_web.CanopyError as exc:
-            # No sealed key for the role yet, or a canopy-web that predates sealed delivery.
-            if "-> 422" not in str(exc) or ("sealed key" not in str(exc) and "delivery" not in str(exc)):
-                raise
-            return ask("custodial")
+        return call("POST", f"/api/agents/{agent}/aws-role-requests",
+                    {"role": role, "reason": reason, "minutes": minutes})
     except canopy_web.CanopyError as exc:
         raise click.ClickException(f"canopy-web refused the request for AWS role {role} for {agent}: {exc}")
 
@@ -586,15 +545,12 @@ def describe_request(card: dict) -> str:
 @click.option("--minutes", default=60, show_default=True, type=click.IntRange(15, 480),
               help="How long the grant lasts once approved.")
 @click.option("--agent", default="", help="Which agent is asking. Default: this session's agent.")
-@click.option("--delivery", default="auto", show_default=True, type=click.Choice(["auto", "sealed", "custodial"]),
-              help="sealed: the approver's browser makes the keys and seals them to this machine (canopy-web never "
-                   "holds them); custodial: canopy-web makes them; auto: sealed when the role has a sealed key.")
-def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str):
+def request_cmd(role: str, reason: str, minutes: int, agent: str):
     """Ask a person to let this agent take a fenced AWS role; prints the approval page."""
     agent = agent or canopy_web.agent_context_slug()
-    card = request_role(role, reason, minutes, agent, delivery=delivery)
+    card = request_role(role, reason, minutes, agent)
     click.echo(f"aws/{role}: requested for {agent} (#{card.get('id')}, {card.get('status')}), {card.get('minutes')} minutes once approved. "
-               f"An owner of {agent}'s workspace approves it with a passkey at:\n  {card.get('approval_url', '')}\n"
+               f"A holder of {role}'s sealed key approves it with a passkey at:\n  {card.get('approval_url', '')}\n"
                f"Then: canopy aws credentials --role {role} (or a profile from `canopy aws profile --role {role}`).")
 
 

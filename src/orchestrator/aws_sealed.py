@@ -10,8 +10,8 @@ machine's half, behind `canopy aws credentials`:
   and ask STS here (`assume_role`, Signature V4 with the stdlib), stamped with the agent exactly
   as canopy-web says (`sts`).
 
-`fetch` answers None when canopy-web has no sealed source for the role (or predates them), and
-the caller falls back to canopy-web's own `aws-credentials`.
+`fetch` answers None when the agent holds no grant and no standing key for the role; the caller
+then says how to ask for one (`canopy aws request`).
 """
 from __future__ import annotations
 
@@ -138,8 +138,8 @@ def fetch(role: str, agent: str, call: Callable, *, opener: Callable[[str, str, 
         doc = call("POST", f"/api/agents/{agent}/aws-credentials/sealed", {"role": role})
     except canopy_web.CanopyError as exc:
         text = str(exc)
-        if "no_sealed_source" in text or "-> 404" in text or "-> 405" in text:
-            return None   # nothing sealed for this role, or a canopy-web that predates sealed roles
+        if "no_sealed_source" in text:
+            return None   # no grant and no standing key: the caller says how to ask
         if "session_pending" in text:
             raise click.ClickException(
                 f"{agent}'s grant for {role} is approved, but the approver's browser has not handed over its keys "
