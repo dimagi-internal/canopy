@@ -31,6 +31,10 @@ server that lies can delay a machine but never add a reader. Six rules:
 
 Only cloud boxes do this. canopy-web lists work for no other runner and refuses a laptop's
 re-seal and confirmation, since the CLI cannot tell a cloud box by itself.
+
+A v3 connection is re-sealed v3 (``zks3`` to ``v3.recipients``, a v3 writer signature by this box's
+key), never v1. A box whose keys cannot sign (KMS ``ENCRYPT_DECRYPT`` RSA, the broker) says so in
+its ``KeepResult`` and writes nothing.
 """
 from __future__ import annotations
 
@@ -38,7 +42,7 @@ import re
 
 from orchestrator import canopy_web, device_key, vault_zk_cli
 from orchestrator import vault_zk as zk
-from orchestrator.connections import access, providers, trust, wire
+from orchestrator.connections import access, providers, trust, trust_v3, wire, wire_v3
 from orchestrator.cred_cli import CONNECTION_CALL_TIMEOUT, CredError, _error_code, _status_of, _timeout_transport
 from orchestrator.vault_keeper import KeepResult
 
@@ -86,32 +90,41 @@ def pending_work(call, runner_id: str) -> tuple[list, list[KeepResult]]:
     return work, []
 
 
-def keep_all(work: list, *, runner_id: str, call, ecdh, http=None) -> list[KeepResult]:
+def keep_all(work: list, *, runner_id: str, call, ecdh, http=None, rsa=access.LOAD) -> list[KeepResult]:
     """Every connection in ``work``. ``pins`` is :data:`trust.PINS_FILE`'s content, never the
-    vault keeper's people: a damaged file means no connection can be judged this pass."""
+    vault keeper's people: a damaged file means no connection can be judged this pass. ``rsa``:
+    this box's RSA key for a v3 connection (None: it has none), loaded once if one needs it."""
     if not work:
         return []
     try:
         pins = vault_zk_cli.load_pins(trust.PINS_FILE)
     except vault_zk_cli.ZkCliError as e:
         return [_unfinished(str(e))]
-    return [keep_connection(w, runner_id=runner_id, pins=pins, call=call, ecdh=ecdh, http=http) for w in work]
+    if rsa is access.LOAD and any(wire_v3.is_v3_material(w) for w in work):
+        rsa = trust_v3.load_rsa(ecdh)
+    return [keep_connection(w, runner_id=runner_id, pins=pins, call=call, ecdh=ecdh, http=http, rsa=rsa)
+            for w in work]
 
 
-def keep_connection(work: dict, *, runner_id: str, pins: dict, call, ecdh, http=None) -> KeepResult:
+def keep_connection(work: dict, *, runner_id: str, pins: dict, call, ecdh, http=None,
+                    rsa=access.LOAD) -> KeepResult:
     """One connection a box holds (``ConnectionKeeperWorkOut``). ``pins`` is
     :data:`trust.PINS_FILE`'s content, ``http`` replaces the provider transport. Never raises
     for anything this connection did. Writes go to paths built here, from this runner and the
-    connection the owner signed for, never to one canopy-web names."""
+    connection the owner signed for, never to one canopy-web names. A v3 connection is re-sealed
+    v3, signed by this box's own key (``trust_v3.signer``)."""
     res = KeepResult(_label(work), kind=KIND)
     try:
         provider = work.get("provider") if isinstance(work, dict) else None
-        read = access.checked_read(work, provider=provider, ecdh=ecdh, pins=pins)
+        if rsa is access.LOAD and wire_v3.is_v3_material(work):
+            rsa = trust_v3.load_rsa(ecdh)
+        read = access.checked_read(work, provider=provider, ecdh=ecdh, pins=pins, rsa=rsa)
         if work.get("revoking") is True:
             access.save_pin(read.statement, read.owner_jkt, pins)
             _revoke(read, res, call, http, f"{_box(runner_id)}/connections/{read.connection_id}/revoked")
         else:
-            _reseal(read, res, call, ecdh, pins, f"{_box(runner_id)}/vault-keeper/connections/{read.connection_id}")
+            _reseal(read, res, call, ecdh, rsa, pins,
+                    f"{_box(runner_id)}/vault-keeper/connections/{read.connection_id}")
     except (trust.TrustError, wire.WireError, zk.ZkError, providers.ProviderError, CredError) as e:
         res.error = f"refused this connection ({e})"
     except canopy_web.CanopyError as e:
@@ -133,25 +146,35 @@ def _label(work) -> str:
 
 # ---- re-sealing ----------------------------------------------------------------------
 
-def _reseal(read: access._Read, res: KeepResult, call, ecdh, pins: dict, path: str) -> None:
+def _reseal(read: access._Read, res: KeepResult, call, ecdh, rsa, pins: dict, path: str) -> None:
+    """Re-seal for the machines waiting. A v3 connection: who canopy-web names in
+    ``v3.recipients``, each by the key and alg it names, narrowed by the statement, written
+    ``zks3`` and signed by this box (``trust_v3.signer``); never v1."""
     material = read.material
     if material.get("access_sealed") and read.access is None:
         res.error = ("holds an access envelope this box cannot open, and a re-seal must carry it: "
                      "left for a later pass or a refresher")
         return
     access.save_pin(read.statement, read.owner_jkt, pins)
-    allowed = trust.allowed(material, read.statement, owner_jkt=read.owner_jkt, res=res)
+    if read.v3:
+        allowed = trust_v3.allowed(material, read.statement, owner_jkt=read.owner_jkt, owner_key=read.owner_key,
+                                   res=res)
+    else:
+        allowed = trust.allowed(material, read.statement, owner_jkt=read.owner_jkt, res=res)
     held = access._held(read)
     new = _admitted(material.get("waiting"), allowed, held, res)
     if not new:
         return
-    if ("device", ecdh.jkt) not in allowed:
+    signer = trust_v3.signer(material, ecdh=ecdh, rsa=rsa) if read.v3 else None
+    if ("device", signer.target if signer else ecdh.jkt) not in allowed:
         res.error = "this box is not one the owner's statement allows, so no reader would accept what it wrote"
         return
-    rows = [(kind, target, jwk) for (kind, target), jwk in allowed.items()
+    # v3: key is (public_jwk, alg); v1: the public JWK.
+    rows = [(kind, target, *key) if read.v3 else (kind, target, key) for (kind, target), key in allowed.items()
             if (kind, target) in held or (kind == "device" and target in new)]
-    call("PUT", path, _sealed_body(read, rows, ecdh))
-    res.granted = [f"{_name(material, target)} — ECDH key {target[:16]}…" for target in sorted(new)]
+    call("PUT", path, _sealed_body(read, rows, ecdh, signer))
+    what = "key" if read.v3 else "ECDH key"
+    res.granted = [f"{_name(material, target)} — {what} {target[:16]}…" for target in sorted(new)]
 
 
 def _admitted(waiting, allowed: dict, held: set, res: KeepResult) -> set[str]:
@@ -167,18 +190,21 @@ def _admitted(waiting, allowed: dict, held: set, res: KeepResult) -> set[str]:
     return new
 
 
-def _sealed_body(read: access._Read, rows: list, ecdh) -> dict:
+def _sealed_body(read: access._Read, rows: list, ecdh, signer=None) -> dict:
     material = read.material
     expect = wire.digest(material["sealed"])
-    sealed, sealed_sig = _seal(material, wire.REFRESH_NAME, read.refresh, rows, expect, ecdh)
+    sealed, sealed_sig = _seal(material, wire.REFRESH_NAME, read.refresh, rows, expect, ecdh, signer)
     body = {"sealed": sealed, "sealed_sig": sealed_sig, "access_sealed": "", "access_sig": None, "expect": expect}
     if read.access is not None:
         body["access_sealed"], body["access_sig"] = _seal(
-            material, wire.ACCESS_NAME, read.access, rows, wire.digest(material["access_sealed"]), ecdh)
+            material, wire.ACCESS_NAME, read.access, rows, wire.digest(material["access_sealed"]), ecdh, signer)
     return body
 
 
-def _seal(material: dict, name: str, plain: dict, rows: list, expect: str, ecdh) -> tuple[str, dict]:
+def _seal(material: dict, name: str, plain: dict, rows: list, expect: str, ecdh, signer=None) -> tuple[str, dict]:
+    """v3 (``signer`` given: ``zks3`` and a v3 writer signature) or v1, as the connection is."""
+    if signer is not None:
+        return wire_v3.seal_envelope(material["binding"], name, plain, rows, signer=signer, expect=expect)
     return wire.seal_envelope(material["binding"], name, plain, rows, writer=ecdh, writer_target=ecdh.jkt,
                               expect=expect)
 

@@ -626,6 +626,22 @@ class EcdhKey:
     #: Why this key is not on the hardware the signing key is on (e.g. a TPM that would
     #: not make one), "" when it is. Enrollment records it as `ecdh_note`.
     note: str = ""
+    #: ES256 by this key, raw r‖s: only a software key can (connections v3: a machine with no
+    #: RSA key yet signs what it writes with its P-256 key). None for hardware, KMS, the broker.
+    _sign: Optional[Callable[[bytes], bytes]] = None
+
+    @property
+    def can_sign(self) -> bool:
+        return self._sign is not None
+
+    def sign(self, data: bytes) -> bytes:
+        """Raw ES256 signature (r‖s, 64 bytes) over ``data`` by this ECDH key."""
+        if self._sign is None:
+            raise DeviceKeyError(f"this machine's {self.kind} ECDH key cannot sign")
+        sig = self._sign(data)
+        if len(sig) != 64:
+            raise DeviceKeyError(f"{self.kind} ECDH key returned a {len(sig)}-byte signature, not 64")
+        return sig
 
     @property
     def jkt(self) -> str:
@@ -670,7 +686,14 @@ def _sw_ecdh_key(pem: bytes) -> EcdhKey:
         peer = ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), peer_point)
         return key.exchange(ec.ECDH(), peer)
 
-    return EcdhKey(KIND_SOFTWARE, jwk, derive)
+    def sign(data: bytes) -> bytes:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
+
+        r, s = decode_dss_signature(key.sign(data, ec.ECDSA(hashes.SHA256())))
+        return r.to_bytes(32, "big") + s.to_bytes(32, "big")
+
+    return EcdhKey(KIND_SOFTWARE, jwk, derive, _sign=sign)
 
 
 def _se_ecdh_key(helper: str, runner: Runner) -> EcdhKey:
@@ -958,6 +981,24 @@ class RsaKey:
     _decrypt: Callable[[bytes], bytes]
     #: Where the private key lives (canopy-web's ``rsa_store``).
     store: str = ""
+    #: RSASSA-PSS (SHA-256, MGF1-SHA-256, salt 32: zk-v3's ``rsa-pss-4096``) by this key, for
+    #: what a connections v3 write signs. A key held in memory can; a KMS ``ENCRYPT_DECRYPT`` key
+    #: and the broker's cannot (None).
+    _sign: Optional[Callable[[bytes], bytes]] = None
+
+    @property
+    def can_sign(self) -> bool:
+        return self._sign is not None
+
+    def sign(self, data: bytes) -> bytes:
+        """The 512-byte ``rsa-pss-4096`` signature over ``data``."""
+        if self._sign is None:
+            raise DeviceKeyError(f"this machine's RSA key ({self.store or self.kind}) decrypts only and "
+                                 "cannot sign")
+        sig = self._sign(data)
+        if len(sig) != 512:
+            raise DeviceKeyError(f"{self.kind} RSA key returned a {len(sig)}-byte signature, not 512")
+        return sig
 
     @property
     def kid(self) -> str:
@@ -1013,6 +1054,15 @@ def _decrypt_with(key) -> Callable[[bytes], bytes]:
     return decrypt
 
 
+def _pss_sign_with(key) -> Callable[[bytes], bytes]:
+    def sign(data: bytes) -> bytes:
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+
+        return key.sign(data, padding.PSS(mgf=padding.MGF1(hashes.SHA256()), salt_length=32), hashes.SHA256())
+    return sign
+
+
 def _sw_rsa_key(pem: bytes) -> RsaKey:
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
@@ -1025,7 +1075,7 @@ def _sw_rsa_key(pem: bytes) -> RsaKey:
     except DeviceKeyError:
         raise DeviceKeyError(f"{rsa_pem_path()} is not an RSA-4096 (e = 65537) key") from None
     store = RSA_STORE_DPAPI if _dpapi() is not None else RSA_STORE_SOFTWARE
-    return RsaKey(KIND_SOFTWARE, jwk, _decrypt_with(key), store)
+    return RsaKey(KIND_SOFTWARE, jwk, _decrypt_with(key), store, _sign=_pss_sign_with(key))
 
 
 def _kms_rsa_key(kkey, opener=None) -> RsaKey:
@@ -1126,16 +1176,22 @@ def _sealed_rsa_key(body: dict, ecdh_loader: Callable[[], Optional["EcdhKey"]]) 
     store = str(body.get("store") or "")
     opened: list = []
 
-    def decrypt(wk: bytes) -> bytes:
+    def private():
         if not opened:
             ecdh = ecdh_loader()
             if ecdh is None:
                 raise DeviceKeyError(f"{rsa_sealed_path()} is sealed by this machine's hardware "
                                      "ECDH key, which is not here")
             opened.append(open_rsa_from_hardware(body, ecdh))
-        return _decrypt_with(opened[0])(wk)
+        return opened[0]
 
-    return RsaKey(store, jwk, decrypt, store)
+    def decrypt(wk: bytes) -> bytes:
+        return _decrypt_with(private())(wk)
+
+    def sign(data: bytes) -> bytes:
+        return _pss_sign_with(private())(data)
+
+    return RsaKey(store, jwk, decrypt, store, _sign=sign)
 
 
 def _rsa_public_from_jwk(jwk: dict):
