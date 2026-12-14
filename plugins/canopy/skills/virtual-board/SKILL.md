@@ -36,10 +36,14 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    would disagree with the OTHER advisors on this board, and where their thinking does not fit
    this organisation. Without the last two you get polite agreement.
 3. **Get the person's yes to the access, before creating anything.** Tell them, per advisor: a canopy
-   account that is an editor in the workspace, with a login in its vault; read-and-write lines between
+   account that is an editor in that workspace, with a login in its vault; read-and-write lines between
    the advisors, so one's reply wakes the others; email replies sent without review; and who can email
    it and read its sessions (the owner, the workspace's owners, its admins). Asking for a board is not that yes.
    Nobody here to ask: prepare the files, ask in your reply, and stop.
+   **Put the board in its own small workspace.** Every member of an agent's workspace can read that
+   agent's mail threads and download their attachments, whatever its access list says. In a company-wide
+   workspace, a deck sent to an advisor is readable by the whole company. The small workspace needs the
+   mail domain shared with it (`share_mail_domain`, a canopy superuser).
 4. **Create it** (commit first; `--from` takes tracked files):
    ```bash
    canopy create-agent <name>-ai --name "<Name> (AI)" --mailbox <name>-ai@<hosted domain> \
