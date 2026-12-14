@@ -12,8 +12,10 @@ Advisors are made and retired with `canopy:virtual-board`.
 - `canopy caller tier --caller <path> --repo .`. `act`, `caller` or `system`: go on. Anything else
   on a message from a person: send nothing, end with one line saying why.
 - `canopy email thread --repo . <thread>`: the WHOLE thread, not only the newest message.
-  `canopy email read --repo . <thread>` gives each message's attachments; read every one the
-  question is about, all of it (`canopy email fetch-attachment`). A linked document you cannot open:
+  Each `[attachment]` line ends in a short-lived link. Download and read every one the question is
+  about, all of it: `curl -sfL "<link>" -o "$(mktemp -d)/<filename>"`, then Read a PDF or image, and
+  unpack a pptx, docx or xlsx with Python's stdlib (`zipfile` + `xml`), speaker notes included. A line
+  with no link was too big to keep. That one, or a linked document you cannot open:
   say so in your reply and ask for it as an attachment. Never guess what it says.
 - `persona.md` and `skills/advise/sources.md`.
 
