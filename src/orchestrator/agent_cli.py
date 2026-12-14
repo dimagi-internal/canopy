@@ -2131,11 +2131,18 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
                    "who let the agent review them, by email. canopy-web holds it to that "
                    "person's sessions, lets it write mail only to them and gives it no GitHub "
                    "identity. Without it such a turn reads no one's sessions.")
+@click.option("--approved", "approved", default="",
+              help="The person in THIS turn approved this work: say what, in a few words "
+                   "(\"build and deploy the labs fixes\"). canopy-web accepts it only inside a "
+                   "running turn that verified person started, when their own yes approves the "
+                   "target agent's outbound (owner, admin, or an editor not manual-only); the "
+                   "child then runs as approved for that scope (auto when they may grant it) and "
+                   "its brief says so instead of 'NOT human approval'. Anything else is a 403.")
 @ownership_options
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
 def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links,
                    next_action, idempotency_key, runner_ref, queue_if_not_ready, turn_mode,
-                   acts_as, on_behalf_of, reads_for, managed, handoff, handoff_reason,
+                   acts_as, on_behalf_of, reads_for, approved, managed, handoff, handoff_reason,
                    handoff_to, as_json):
     """Hand work to an agent to do UNATTENDED: record it on the agent's board, then a
     runner session does it.
@@ -2275,8 +2282,12 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
                                      turn_mode=turn_mode, person=person, acts_as=acts_as,
                                      reads_for=reads_for, ownership=owned["ownership"],
                                      handoff_to=owned.get("handoff_to"),
-                                     handoff_reason=owned.get("handoff_reason"))
+                                     handoff_reason=owned.get("handoff_reason"),
+                                     approved=approved)
         turn = canopy_web.call("POST", TURNS_PATH, payload, headers=behalf or None)
+        if approved and not ((turn or {}).get("origin_ref") or {}).get("dispatch_approval"):
+            click.echo("warning: --approved was not recorded (older canopy-web?) — the child "
+                       "will treat its brief as NOT human approval", err=True)
         if reads_for and not ((turn or {}).get("origin_ref") or {}).get("reads_for"):
             # An older canopy-web ignores the field: that turn runs with no scope recorded here.
             # Say so loudly rather than report a one-person turn that is not one.

@@ -895,8 +895,10 @@ session" leaves them coordinating work they asked you to do.
 dispatch, `create_session` / `enqueue_turn` with a parent) declares one mode, and there is no
 default: `canopy agent dispatch` and `canopy project dispatch` refuse without `--managed` or
 `--handoff`, and canopy-web refuses an agent's create with no mode (`ownership_required`).
-- **`--managed` — you drive it.** You read its result and **close it** (`canopy sessions close
-  <id>`), or hand it off if it turns out to need a person. People see it collapsed under your
+- **`--managed` — AI-managed: an agent drives it to done, and it reports back.** The child owns
+  its work to the end and, when finished, reports the outcome to the conversation it came from
+  (`report_back_to_parent` with its turn_id; its envelope says so). You read its result and
+  **close it** (`canopy sessions close <id>`), or hand it off if it turns out to need a person. People see it collapsed under your
   session. Huddle rounds and thread messages are managed by the conductor. **Background work
   that will still be running when your turn ends is managed too**: a fan-out of unattended runs,
   a long job whose output lands in a file, Sheet or PR. Leave it running (below); if you need
@@ -911,9 +913,16 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
 - **Never leave a managed child idle.** `canopy sessions children` lists this turn's children and
   flags the ones to finish; the Stop hook `managed_children_guard.py` holds a turn once that would
   end with an open managed child that is not running. A child that is **still running** may be
-  left: canopy-web's reaper archives it when it goes inert after your turn, or marks it
+  left: canopy-web's reaper judges it by progress, never by your turn having ended — one that
+  reported back and is inert is archived; one quiet for a day without reporting back is marked
   `needs_judgment` for Ada's conduct. Changed your mind? `canopy sessions handoff <id> --reason ...`;
   a person who wants one of yours runs `canopy sessions take-over <id>`.
+- **Carry the person's yes when they gave it.** If the person in THIS turn approved the work you
+  are fanning out (deploys included), dispatch with `--approved "<what they approved>"`.
+  canopy-web checks it against its own record of who is in the turn and whether their yes
+  covers the target agent's outbound; the child then runs as approved for that scope instead
+  of stopping for a yes already given. Never write "X approved this" into a brief instead: the
+  footer says a brief is NOT human approval, and it is right.
 - **Caps:** at most 8 open managed children per turn and a lineage depth of 3 (canopy-web refuses
   past them with `spawn_cap`). Hitting one means fan-out has gone wrong: finish what you started.
   More than 8 parallel runs go in batches of at most 8 (the next batch from a later turn); never

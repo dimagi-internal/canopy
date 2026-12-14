@@ -1398,3 +1398,20 @@ def test_one_turns_status_is_read_by_id(monkeypatch):
     r = CliRunner().invoke(main, ["agent", "turn-status", tid, "--json"])
     assert json.loads(r.output)["state"] == "launched"
     assert CliRunner().invoke(main, ["agent", "turn-status", "T9"]).exit_code == 2
+
+
+def test_approved_is_sent_as_the_scope_and_omitted_when_unset():
+    from orchestrator.agent_dispatch import DispatchError, build_turn_payload
+    p = build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k",
+                           approved="  build and\n deploy the labs fixes ")
+    assert p["approved"] == "build and deploy the labs fixes"
+    assert "approved" not in build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k")
+    with pytest.raises(DispatchError):
+        build_turn_payload("hal", prompt="x", ownership="managed", idempotency_key="k", approved="y" * 301)
+
+
+def test_dispatch_help_offers_approved():
+    from click.testing import CliRunner
+    from orchestrator.cli import main
+    out = " ".join(CliRunner().invoke(main, ["agent", "dispatch", "--help"]).output.split())
+    assert "--approved" in out and "NOT human approval" in out
