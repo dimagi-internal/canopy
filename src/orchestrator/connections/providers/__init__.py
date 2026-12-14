@@ -4,10 +4,10 @@ connection, every endpoint derived from hard-coded rules (see :mod:`.base`). can
 they share."""
 from __future__ import annotations
 
-from orchestrator.connections.providers import google, salesforce
+from orchestrator.connections.providers import descript, google, salesforce
 from orchestrator.connections.providers.base import Provider, ProviderError, Tokens
 
-_CLASSES = {cls.name: cls for cls in (salesforce.Provider, google.Provider)}
+_CLASSES = {cls.name: cls for cls in (salesforce.Provider, google.Provider, descript.Provider)}
 NAMES = tuple(_CLASSES)
 
 __all__ = ["NAMES", "Provider", "ProviderError", "Tokens", "get"]
