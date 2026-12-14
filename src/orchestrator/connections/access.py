@@ -21,6 +21,12 @@ over. Four rules shape the code:
 * **Lease timing on this box's monotonic clock from ``ttl_seconds``,** never from
   ``expires_at``, because this box's wall clock may be wrong.
 
+**The format follows the connection.** A v3 connection (canopy-web adds ``v3`` to its material)
+is read and written through ``wire_v3`` and ``trust_v3``: opened with this machine's RSA key or,
+with none approved yet, its ECDH key, and written back ``zks3`` with a v3 writer signature by the
+key ``v3.you`` names. A store that cannot sign (a KMS ``ENCRYPT_DECRYPT`` key, the broker) is
+refused before the refresh, so no rotated token is lost. A v1 connection never touches either.
+
 A CanopyError from canopy-web (a refusal) propagates for the caller to word: it knows
 whether it is a runner or a person. Everything refused HERE is a CredError. Neither ever
 carries a token, and nothing here logs.
@@ -35,7 +41,7 @@ from dataclasses import dataclass, field
 from orchestrator import canopy_web
 from orchestrator import vault_zk as zk
 from orchestrator import vault_zk_cli
-from orchestrator.connections import providers, trust, wire
+from orchestrator.connections import providers, trust, trust_v3, wire, wire_v3
 from orchestrator.cred_cli import EXIT_ERROR, EXIT_REFUSED, EXIT_WAITING, CredError, _error_code, _status_of
 
 WAIT_SECONDS = 30
@@ -53,7 +59,10 @@ _ERROR_MAX = 100
 _DETAIL_MAX = 300
 INVALID_GRANT = "invalid_grant"
 #: The stored connection moved since it was read: read it again and seal against that.
-_STALE = frozenset({"zk_value_changed", "zk_rewrap_required", "foreign_reader", "bad_writer_sig"})
+_STALE = frozenset({"zk_value_changed", "zk_rewrap_required", "foreign_reader", "bad_writer_sig",
+                    "zk_wrong_key_alg", "wrong_format"})
+#: ``checked_read``'s ``rsa`` default: load this machine's RSA key when a v3 connection needs it.
+LOAD = object()
 
 
 @dataclass
@@ -77,6 +86,10 @@ class _Read:
     access: dict | None = field(repr=False)
     statement: dict
     owner_jkt: str
+    #: A connections v3 read: ``zks3`` envelopes, v3 writer signatures, the owner's bound RSA
+    #: key (``owner_key``) and this machine's ``signer`` (None when it cannot write).
+    v3: bool = False
+    owner_key: dict | None = field(default=None, repr=False)
 
     @property
     def connection_id(self) -> str:
@@ -190,16 +203,55 @@ def _turn_agent(material: dict, slug: str) -> str:
     return agent_id
 
 
-def checked_read(material, *, provider: str, ecdh, pins: dict, agent_id: str | None = None) -> _Read:
+def _open_v3(material: dict, value_field: str, sig_field: str, name: str, keys: dict) -> tuple[dict, dict]:
+    return wire_v3.open_envelope(material.get(value_field), material.get(sig_field),
+                                 binding=material.get("binding"), name=name, keys=keys)
+
+
+def _checked_read_v3(material: dict, *, provider: str, keys: dict, pins: dict, agent_id: str | None) -> _Read:
+    """`checked_read` for a connections v3 answer: the same order, v3's keys and signatures."""
+    if not (isinstance(material.get("statement"), dict) and material["statement"].get("v") == 3
+            and isinstance(material.get("sealed"), str) and material["sealed"].startswith(zk.SEALED_V3_PREFIX)):
+        raise trust.TrustError("wrong-format", "canopy-web served v3 material without a v3 statement and zks3 envelope")
+    refresh, by = _open_v3(material, "sealed", "sealed_sig", wire.REFRESH_NAME, keys)
+    owner_jkt = refresh.get("owner_key")  # never canopy-web's word
+    statement, owner_key = trust_v3.verified_statement(material, owner_jkt=owner_jkt, pins=pins)
+    if not trust_v3.writer_allowed(by, material, statement, owner_jkt=owner_jkt, owner_key=owner_key):
+        raise trust.TrustError("bad-writer", "the refresh envelope's writer is not one the statement allows")
+    access = None
+    if material.get("access_sealed"):
+        try:
+            access, by = _open_v3(material, "access_sealed", "access_sig", wire.ACCESS_NAME, keys)
+        except wire.WireError as e:
+            if e.code != "not-for-me":  # not checked, so never used: a reader refreshes instead
+                raise
+        else:
+            if not trust_v3.writer_allowed(by, material, statement, owner_jkt=owner_jkt, owner_key=owner_key):
+                raise trust.TrustError("bad-writer", "the access envelope's writer is not one the statement allows")
+    trust.check_plain(refresh, access, statement)
+    if refresh["provider"] != provider:
+        raise trust.TrustError("wrong-provider", f"what is sealed is not a {provider} connection")
+    if agent_id is not None and agent_id not in statement["agents"]:
+        raise trust.TrustError("agent-not-listed", "the owner's statement does not lend this to this agent")
+    return _Read(material, refresh, access, statement, owner_jkt, v3=True, owner_key=owner_key)
+
+
+def checked_read(material, *, provider: str, ecdh, pins: dict, agent_id: str | None = None, rsa=LOAD) -> _Read:
     """Everything a read checks, in the order `connections.trust` gives, with nothing used
     before the last check. The caller saves the pin (:func:`save_pin`) once it accepts the
     read, and catches ``TrustError``, ``WireError`` and ``ZkError``. ``read.access`` is None
     also when there is an access envelope this box cannot open: only the caller knows
-    whether it can do without it."""
+    whether it can do without it. A v3 connection (``wire_v3.is_v3_material``) is opened with
+    this machine's RSA key (``rsa``: by default loaded from its store) or its ECDH key, by the
+    alg of its entry."""
     if not isinstance(material, dict):
         raise trust.TrustError("bad-material", "canopy-web's answer is not an object")
     if material.get("provider") != provider:
         raise trust.TrustError("wrong-provider", f"this is not the {provider} connection asked for")
+    if wire_v3.is_v3_material(material):
+        rsa = trust_v3.load_rsa(ecdh) if rsa is LOAD else rsa
+        return _checked_read_v3(material, provider=provider, keys=trust_v3.reader_keys(ecdh, rsa), pins=pins,
+                                agent_id=agent_id)
     refresh, by = _open(material, "sealed", "sealed_sig", wire.REFRESH_NAME, ecdh)
     owner_jkt = refresh.get("owner_key")  # never canopy-web's word
     statement = trust.verified_statement(material, owner_jkt=owner_jkt, pins=pins)
@@ -230,6 +282,13 @@ class _Box:
     http: object
     #: A cloud box re-seals for machines still waiting; a laptop never does (R18, §3).
     reseals_for_others: bool = False
+    #: This machine's RSA key (connections v3), loaded on the first v3 read; None: it has none.
+    rsa: object = LOAD
+
+    def _rsa(self):
+        if self.rsa is LOAD:
+            self.rsa = trust_v3.load_rsa(self.ecdh)
+        return self.rsa
 
     # ---- reading ---------------------------------------------------------------------
 
@@ -248,7 +307,9 @@ class _Box:
 
     def _validated(self, material) -> _Read:
         agent_id = _turn_agent(material, self.agent_slug) if self.agent_slug and isinstance(material, dict) else None
-        read = checked_read(material, provider=self.provider, ecdh=self.ecdh, pins=self.pins, agent_id=agent_id)
+        rsa = self._rsa() if wire_v3.is_v3_material(material) else None
+        read = checked_read(material, provider=self.provider, ecdh=self.ecdh, pins=self.pins, agent_id=agent_id,
+                            rsa=rsa)
         save_pin(read.statement, read.owner_jkt, self.pins)
         return read
 
@@ -359,6 +420,9 @@ class _Box:
 
     def _allowed(self, read: _Read) -> dict:
         res = types.SimpleNamespace(skipped=[])
+        if read.v3:
+            return trust_v3.allowed(read.material, read.statement, owner_jkt=read.owner_jkt, owner_key=read.owner_key,
+                                    res=res)
         return trust.allowed(read.material, read.statement, owner_jkt=read.owner_jkt, res=res)
 
     def _recipients(self, read: _Read) -> list[tuple[str, str, dict]]:
@@ -367,7 +431,14 @@ class _Box:
         refuse (§0.5). A laptop: who holds the envelope now, narrowed by what the statement
         allows, never a machine still waiting (R18)."""
         allowed = self._allowed(read)
-        if self.reseals_for_others:
+        if read.v3:
+            if self.reseals_for_others:
+                rows = trust_v3.refuse_unallowed(read.material["v3"].get("recipients"), allowed)
+            else:
+                held = _held(read)
+                rows = [(kind, target, jwk, alg) for (kind, target), (jwk, alg) in allowed.items()
+                        if (kind, target) in held]
+        elif self.reseals_for_others:
             rows = trust.refuse_unallowed(read.material.get("recipients"), allowed)
         else:
             held = _held(read)
@@ -382,7 +453,11 @@ class _Box:
         would leave a write canopy-web's ``keep`` refuses, with a rotated token unwritable."""
         try:
             self._recipients(read)
-            if not self.reseals_for_others:
+            if read.v3:
+                self._signer(read)  # a store that cannot sign must stop before a refresh, not after
+                if not self.reseals_for_others:
+                    trust_v3.refuse_unallowed(trust_v3.listed_holders(read.material), self._allowed(read))
+            elif not self.reseals_for_others:
                 trust.refuse_unallowed(_listed_holders(read), self._allowed(read))
         except (trust.TrustError, wire.WireError) as e:
             self.release(lease, read)
@@ -398,18 +473,26 @@ class _Box:
         expect = wire.digest(m["sealed"])
         try:
             rows = self._recipients(read)
-            value, sig = self._seal(m, wire.ACCESS_NAME, access, rows, wire.digest(m.get("access_sealed") or ""))
+            value, sig = self._seal(read, wire.ACCESS_NAME, access, rows, wire.digest(m.get("access_sealed") or ""))
             body = {"lease_id": lease.id, "access_sealed": value, "access_sig": sig, "expect": expect,
                     "access_expires_at": dt.datetime.fromtimestamp(tokens.expires_at, dt.UTC).isoformat(),
                     "rotated": rotated}
             if rotated:
                 body["sealed"], body["sealed_sig"] = self._seal(
-                    m, wire.REFRESH_NAME, {**refresh, "refresh_token": tokens.refresh_token}, rows, expect)
+                    read, wire.REFRESH_NAME, {**refresh, "refresh_token": tokens.refresh_token}, rows, expect)
         except (trust.TrustError, wire.WireError) as e:
             raise _refused(e) from None
         return body
 
-    def _seal(self, m: dict, name: str, plain: dict, rows: list, expect: str) -> tuple[str, dict]:
+    def _signer(self, read: _Read) -> wire_v3.Signer:
+        return trust_v3.signer(read.material, ecdh=self.ecdh, rsa=self._rsa())
+
+    def _seal(self, read: _Read, name: str, plain: dict, rows: list, expect: str) -> tuple[str, dict]:
+        """A v3 connection is written v3 (``zks3``, a v3 writer signature) and a v1 one v1:
+        never the other."""
+        m = read.material
+        if read.v3:
+            return wire_v3.seal_envelope(m["binding"], name, plain, rows, signer=self._signer(read), expect=expect)
         return wire.seal_envelope(m["binding"], name, plain, rows, writer=self.ecdh, writer_target=self.ecdh.jkt,
                                   expect=expect)
 
@@ -473,6 +556,8 @@ class _Box:
 
 
 def _held(read: _Read) -> set:
+    if read.v3:
+        return trust_v3.held(read.material)
     return {(e["kind"], e["target"]) for e in wire._sealed_entries(read.material["sealed"])}
 
 
@@ -500,7 +585,7 @@ def _ttl(lease_answer, *, default: float | None = None) -> float:
 
 def access_token(paths: Paths, *, provider: str, min_life: int, call, ecdh, pins: dict,
                  agent_slug: str | None = None, reseals_for_others: bool = False, refresh: bool = False,
-                 sleep=time.sleep, monotonic=time.monotonic, http=None) -> dict:
+                 sleep=time.sleep, monotonic=time.monotonic, http=None, rsa=LOAD) -> dict:
     """``{access_token, instance_url, expires_at, account_label}`` for this machine.
 
     ``call(method, path, body=None)`` is canopy-web, with this machine's token and a fresh
@@ -509,8 +594,9 @@ def access_token(paths: Paths, *, provider: str, min_life: int, call, ecdh, pins
     agent, None for a person's own CLI) who the material must be for and the statement must list.
     ``reseals_for_others``: a cloud box, whose write-back also reaches machines still
     waiting. ``refresh`` wants a new token even if the stored one is alive; ``http``
-    replaces the provider transport (``providers.base.post_form``)."""
-    box = _Box(paths, provider, agent_slug, call, ecdh, pins, sleep, monotonic, http, reseals_for_others)
+    replaces the provider transport (``providers.base.post_form``). ``rsa`` is this machine's RSA
+    key for a connections v3 connection (None: it has none), by default loaded when one needs it."""
+    box = _Box(paths, provider, agent_slug, call, ecdh, pins, sleep, monotonic, http, reseals_for_others, rsa)
     first = box.read()
     live = first.access
     if live and not refresh and live["expires_at"] - time.time() > min_life:

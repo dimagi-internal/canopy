@@ -61,7 +61,7 @@ UNENDORSED = "zk_unendorsed_recipient"
 class TrustError(Exception):
     """This box refuses. ``code`` says which refusal: ``bad-material``, ``bad-owner-key``,
     ``bad-statement``, ``bad-binding``, ``bad-statement-sig``, ``bad-pin``,
-    ``statement-rollback``, ``statement-owner-changed``, ``statement-below-floor``,
+    ``statement-rollback``, ``statement-owner-changed``, ``statement-downgrade``, ``statement-below-floor``,
     ``bad-plaintext``, ``bad-host``, ``unknown-provider``, ``account-mismatch``,
     ``access-mismatch``, ``wrong-agent``, ``zk_unendorsed_recipient``. Never carries a secret."""
 
@@ -82,6 +82,17 @@ def _shaped(statement) -> dict:
         return wire._statement_shape(statement)
     except wire.WireError as e:
         raise TrustError(e.code, e.detail) from None
+
+
+def _shaped_any(statement) -> dict:
+    """A v1 or a v3 statement (``connections.wire_v3``), each by its own shape."""
+    if isinstance(statement, dict) and statement.get("v") == 3:
+        from orchestrator.connections import wire_v3
+        try:
+            return wire_v3.statement_shape(statement)
+        except wire.WireError as e:
+            raise TrustError(e.code, e.detail) from None
+    return _shaped(statement)
 
 
 def _listed(material: dict, field: str) -> list:
@@ -120,9 +131,12 @@ def _owner_id(material: dict) -> str:
     return owner_id if wire._DECIMAL_ID.fullmatch(owner_id) else ""
 
 
-def _check_pin(pin, *, owner_jkt: str, version: int) -> None:
+def _check_pin(pin, *, owner_jkt: str, version: int, v: int = 1) -> None:
+    """``v``: the statement's format. A pin records ``"v": 3`` once this box has read a v3
+    statement, and a v1 one is refused after it (``statement-downgrade``): connections only
+    move forward to v3."""
     if not isinstance(pin, dict) or not isinstance(pin.get("owner_jkt"), str) \
-            or type(pin.get("version")) is not int:
+            or type(pin.get("version")) is not int or pin.get("v", 1) not in (1, 3):
         raise TrustError("bad-pin", f"this connection's entry in {PINS_FILE} is damaged — fix or "
                                     "remove it; refusing to guess what this box has seen")
     if pin["owner_jkt"] != owner_jkt:
@@ -132,6 +146,9 @@ def _check_pin(pin, *, owner_jkt: str, version: int) -> None:
     if version < pin["version"]:
         raise TrustError("statement-rollback",
                          f"this statement is version {version}; this box has seen version {pin['version']}")
+    if v < pin.get("v", 1):
+        raise TrustError("statement-downgrade",
+                         "this connection is v3 (RSA-4096) on this box, and canopy-web served it as v1")
 
 
 def verified_statement(material: dict, *, owner_jkt: str, pins: dict) -> dict:
@@ -175,7 +192,7 @@ def check_plain(refresh: dict, access: dict | None, statement: dict) -> None:
     its ``statement_floor``, and for ``access`` (None when there is none) the same
     ``account_id`` and ``owner_key`` as ``refresh``, a host the rules allow and its own
     ``statement_floor``."""
-    _shaped(statement)
+    _shaped_any(statement)
     if not isinstance(refresh, dict) or set(refresh) != wire.REFRESH_KEYS:
         raise TrustError("bad-plaintext", "refresh does not have exactly the contract's fields")
     if not isinstance(refresh["provider"], str):
@@ -217,13 +234,13 @@ def record_pin(statement: dict, *, owner_jkt: str, pins: dict) -> None:
     """Remember what a validated read saw: call it only once the writer checks and
     :func:`check_plain` have passed, then save ``pins``. Still refuses to move a pin
     backwards or to another owner, so a stale caller cannot undo a newer read."""
-    statement = _shaped(statement)
+    statement = _shaped_any(statement)
     if not isinstance(owner_jkt, str):
         raise TrustError("bad-owner-key", "the owner key is not a thumbprint")
     cid = statement["connection"]
     if cid in pins:
-        _check_pin(pins[cid], owner_jkt=owner_jkt, version=statement["version"])
-    pins[cid] = {"owner_jkt": owner_jkt, "version": statement["version"]}
+        _check_pin(pins[cid], owner_jkt=owner_jkt, version=statement["version"], v=statement["v"])
+    pins[cid] = {"owner_jkt": owner_jkt, "version": statement["version"], **({"v": 3} if statement["v"] == 3 else {})}
 
 
 def _vouched_for(jkt: str, material: dict, statement: dict, owner_jkt: str) -> bool:
