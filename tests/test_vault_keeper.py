@@ -759,6 +759,33 @@ def test_a_vault_with_a_value_still_sealed_is_not_rotated_by_a_keeper(vk):
     assert call.posts == [] and "sealed" in res.error
 
 
+def test_a_campaigns_rotation_leaves_out_a_holder_it_allows_no_key_for(vk):
+    """A rotation campaign (canopy-web's `rotate.campaign`) puts its algs on every row: a P-256
+    holder under an RSA-only campaign fails its wrap and is left out, never downgraded."""
+    holders = [{**_holder_member(JJ_KEY, JJ_JWK, "7", "jj@dimagi.com"), "kem_algs": ["ecdh-es"]},
+               {**_machine("dk-me", ME_JWK), "kem_algs": ["rsa-oaep-4096"]}]
+    work = _rotation(vk, _signed({"7": JJ_ADMIN}), values={}, holders=holders, leave_out=[])
+    work["rotate"].update(campaign="c1", entry="i1", reason="move to RSA-4096", required=True,
+                          report_path="/api/harness/runners/r1/vault-keeper/rotation-entries/i1/report")
+    call = Recorder()
+    res = vault_keeper.keep_one(work, pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    [(_, path, body)] = call.posts
+    assert path.endswith("/rotate") and {(w["kind"], w["target"]) for w in body["wraps"]} == {("member", "7")}
+    assert any("dk-me" in s and "left out of the new key" in s for s in res.skipped)
+    assert res.done == [f"rotated to key version {KV + 1} for rotation campaign c1 (move to RSA-4096)"]
+
+
+def test_a_campaigns_rotation_a_keeper_cannot_do_is_reported(vk):
+    work = _rotation(vk, _signed({"7": JJ_ADMIN}), values={"X": "zks1:abc"}, holders=[])
+    work["rotate"].update(campaign="c1", entry="i1", report_path="/api/harness/runners/r1/vault-keeper/"
+                                                                "rotation-entries/i1/report")
+    call = Recorder()
+    res = vault_keeper.keep_one(work, pins={}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    [(method, path, body)] = call.posts
+    assert path.endswith("/rotation-entries/i1/report") and body["ok"] is False and "sealed" in body["detail"]
+    assert "sealed" in res.error
+
+
 def test_a_keeper_on_the_withdrawn_fleet_leaves_itself_out(vk):
     me_jkt = zk.jwk_thumbprint(ME_JWK)
     holders = [_holder_member(JJ_KEY, JJ_JWK, "7", "jj@dimagi.com"), _machine("dk-me", ME_JWK)]

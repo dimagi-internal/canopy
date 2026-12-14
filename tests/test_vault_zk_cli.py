@@ -47,6 +47,10 @@ class FakeZkServer:
         self.send_agent_id = send_agent_id
         self.calls: list = []
         self.inactive: set = set()
+        # A rotation campaign's instruction on the state, and the holders it allows no key for.
+        self.rotation: dict | None = None
+        self.blocked: set = set()
+        self.reports: list = []
 
     # what canopy-web knows about a target: its PUBLIC key
     def register(self, kind, target, jwk, label=""):
@@ -63,6 +67,8 @@ class FakeZkServer:
             row["public_jwk"] = self.keys[(kind, str(target))]
         if (kind, str(target)) in self.inactive:
             row["active"] = False
+        if (kind, str(target)) in self.blocked:
+            row["blocked"] = "no key of an allowed algorithm (rsa-oaep-4096): it needs an RSA-4096 key"
         return row
 
     def state(self):
@@ -75,8 +81,11 @@ class FakeZkServer:
             row = {"kind": kind, "target": target, "label": self.labels[(kind, str(target))]}
             row["ecdh_public_jwk" if kind == "device" else "public_jwk"] = jwk
             pending.append(row)
-        return {"enabled": self.enabled, "kv": self.kv,
-                "wraps": [self._row(w) for w in self.wraps], "pending": pending}
+        out = {"enabled": self.enabled, "kv": self.kv,
+               "wraps": [self._row(w) for w in self.wraps], "pending": pending}
+        if self.rotation is not None:
+            out["rotation"] = self.rotation
+        return out
 
     def __call__(self, method, url, headers, data):
         parts = urlsplit(url)
@@ -119,6 +128,9 @@ class FakeZkServer:
             self.recovery = [w for w in body["wraps"] if w["kind"] == "recovery"][0]["wrap"]
             self.zk_values = {v["name"]: v["value_zk"] for v in body["values"]}
             return 200, "{}"
+        if method == "POST" and path.startswith("/api/crypto/rotation-entries/"):
+            self.reports.append((path.split("/")[4], body["outcome"], body.get("detail", "")))
+            return 204, ""
         if (method, path) == ("GET", f"{base}/credentials/resolve"):
             if not self.enabled:
                 return 200, json.dumps({"values": self.custodial, "op_vault": ""})
@@ -352,6 +364,31 @@ def test_rotate_leaves_out_what_canopy_web_marks_inactive(server):
     res = vault_zk_cli.run_rotate(_vault(server), confirm=lambda t: True)
     assert ("device", "9") not in {(w["kind"], str(w["target"])) for w in server.wraps}
     assert any("dropped" in n for n in res.notes)
+
+
+def test_a_campaigns_rotation_leaves_out_who_it_allows_no_key_for_and_reports(server):
+    _enable(server)
+    server.rotation = {"campaign": "c1", "entry": "i1", "reason": "move to RSA-4096", "mode": "immediate",
+                       "required": True, "due": True, "state": "ready", "lacking": []}
+    server.blocked.add(("device", "9"))
+    res = vault_zk_cli.run_rotate(_vault(server), confirm=lambda t: True, campaign="c1")
+    assert server.kv == 2
+    assert ("device", "9") not in {(w["kind"], str(w["target"])) for w in server.wraps}
+    assert any("left out of the new key" in n for n in res.notes)
+    assert server.reports == [("i1", "started", "")]
+    assert any("rotation campaign c1" in a for a in res.actions)
+
+
+def test_a_campaign_that_is_not_due_here_is_refused(server):
+    _enable(server)
+    with pytest.raises(vault_zk_cli.ZkCliError, match="no rotation campaign c1"):
+        vault_zk_cli.run_rotate(_vault(server), confirm=lambda t: True, campaign="c1")
+    server.rotation = {"campaign": "c1", "entry": "i1", "reason": "r", "mode": "when_ready", "required": False,
+                       "due": False, "state": "waiting",
+                       "lacking": [{"kind": "device", "target": "9", "label": "cloud-ec2-1", "detail": "no RSA key"}]}
+    with pytest.raises(vault_zk_cli.ZkCliError, match="cloud-ec2-1: no RSA key"):
+        vault_zk_cli.run_rotate(_vault(server), confirm=lambda t: True, campaign="c1")
+    assert server.kv == 1
 
 
 # ── the CLI ───────────────────────────────────────────────────────────────────

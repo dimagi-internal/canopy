@@ -409,7 +409,10 @@ def keep_one(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = No
     accepted before (``vault_record.Chain``); default, this call only.
 
     A vault canopy-web marks for rotation (``work["rotate"]``: a fleet's approval was
-    withdrawn) gets a fresh key here first (``rotate_one``), and nothing else this pass."""
+    withdrawn, or a rotation campaign is due on it) gets a fresh key here first
+    (``rotate_one``), and nothing else this pass. For a campaign each row's ``kem_algs`` is
+    already what the campaign allows, so a holder it allows no key for fails its wrap and is
+    left out, never downgraded."""
     res = KeepResult(str(work.get("agent") or ""))
     agent_id, kv = str(work["agent_id"]), work["kv"]
     chain = chain or vault_record.Chain(memory=True)
@@ -502,11 +505,13 @@ def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *,
         if not str(stored).startswith("zk1:"):
             res.error = (f"not rotating: {name} is still sealed for its readers, not under the vault "
                          "key — an owner or admin opens the vault once, then a keeper rotates it")
+            _report_rotation(r, call, res.error)
             return res
         try:
             plain = zk.decrypt_value(vk, agent_id, name, kv, stored)
         except Exception:  # noqa: BLE001
             res.error = f"not rotating: {name} does not open with the vault key"
+            _report_rotation(r, call, res.error)
             return res
         values.append({"name": name, "value_zk": zk.encrypt_value(nvk, agent_id, name, new_kv, plain)})
         plain = ""  # noqa: F841
@@ -549,10 +554,26 @@ def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *,
         call("POST", r["path"], body)
     except canopy_web.CanopyError as e:
         res.error = f"canopy-web refused the new key: {str(e)[:300]}"
+        _report_rotation(r, call, res.error)
         return res
-    res.done = [f"rotated to key version {new_kv}"]
+    res.done = [f"rotated to key version {new_kv}"
+                + (f" for rotation campaign {r['campaign']} ({r.get('reason') or ''})" if r.get("campaign") else "")]
     res.granted = kept
     return res
+
+
+def _report_rotation(r: dict, call, why: str) -> None:
+    """A rotation campaign handed this box the rotation (``r["entry"]``): say why it could not
+    do it, so the campaign shows it and offers it again. Best effort. The runner is the one
+    the rotate path names (``/api/harness/runners/<id>/vault-keeper/…``)."""
+    entry, parts = r.get("entry"), str(r.get("path") or "").split("/")
+    if not entry or len(parts) < 5 or parts[3] != "runners":
+        return
+    try:
+        call("POST", f"/api/harness/runners/{parts[4]}/vault-keeper/rotation-entries/{entry}/report",
+             {"ok": False, "detail": why[:400]})
+    except canopy_web.CanopyError:
+        pass
 
 
 def _delegated_record(work: dict, *, ecdh, chain: Optional["vault_record.Chain"],
