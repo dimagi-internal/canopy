@@ -1079,7 +1079,7 @@ def delegated_google_token(slug: str, account: str, *, now: Optional[float] = No
 
 # ──────────────────────────────────────────────────────────────────────────────
 # connection-token: a short-lived access token from one of canopy-web's connections
-# (Salesforce today; any provider canopy-web lists). `salesforce-token` is its alias.
+# (any provider canopy-web lists). `salesforce-token` is its alias.
 # ──────────────────────────────────────────────────────────────────────────────
 
 #: A staged/cached connection token is not handed out inside this many seconds of expiry.

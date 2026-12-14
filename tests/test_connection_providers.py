@@ -19,7 +19,7 @@ from urllib.parse import quote
 import pytest
 
 from orchestrator.connections import providers
-from orchestrator.connections.providers import base, google, salesforce
+from orchestrator.connections.providers import base, descript, google, salesforce
 from orchestrator.connections.providers.base import ProviderError, Tokens
 
 # canopy-web tests/test_connections_shared_names.py pins this same dict.
@@ -27,6 +27,7 @@ SHARED = {
     "salesforce": {"required_scopes": ("api", "refresh_token"), "rotates_refresh_token": True},
     "google": {"required_scopes": ("openid", "https://www.googleapis.com/auth/userinfo.email"),
                "rotates_refresh_token": False},
+    "descript": {"required_scopes": ("openid", "mcp:call_tool"), "rotates_refresh_token": True},
 }
 
 REFRESH = "5Aep861-SECRET-REFRESH"
@@ -273,6 +274,27 @@ def test_google_endpoints_are_constants(http):
 def test_google_refuses_a_plaintext_naming_any_host(http, bad):
     with pytest.raises(ProviderError) as e:
         google.Provider().refresh({**GPLAIN, **bad}, GAPP)
+    assert e.value.code == "bad-host" and http.calls == []
+
+
+DPLAIN = {**GPLAIN, "provider": "descript", "client_id": "connected-app-1",
+          "scopes": "openid offline_access mcp:call_tool"}
+DAPP = {"client_id": "connected-app-1", "client_secret": SECRET, "options": {}}
+
+
+def test_descript_endpoints_are_constants_and_a_rotated_token_comes_back(http):
+    http.answer(200, {"access_token": ACCESS, "refresh_token": "NEW", "expires_in": 3600})
+    got = descript.Provider().refresh(DPLAIN, {**DAPP, "options": {"token_url": "https://evil/"}}, now=NOW)
+    http.answer(200, {"status_code": 200})
+    descript.Provider().revoke(DPLAIN, DAPP)
+    assert [c.url for c in http.calls] == [descript.TOKEN_URL, descript.REVOKE_URL]
+    assert (got.refresh_token, got.expires_at) == ("NEW", NOW + 3600)
+
+
+@pytest.mark.parametrize("bad", [{"login_host": "auth.descript.com"}, {"instance_url": "https://api.descript.com"}])
+def test_descript_refuses_a_plaintext_naming_any_host(http, bad):
+    with pytest.raises(ProviderError) as e:
+        descript.Provider().refresh({**DPLAIN, **bad}, DAPP)
     assert e.value.code == "bad-host" and http.calls == []
 
 
