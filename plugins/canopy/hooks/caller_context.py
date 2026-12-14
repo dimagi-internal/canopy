@@ -442,6 +442,9 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
     lines.extend(_site_lines(env.get("site")))
     lines.extend(_apps_lines(env.get("apps")))
     lines.extend(_parent_lines(env, tid))
+    lines.extend(_managed_child_lines(env.get("managed_child"), tid))
+    lines.extend(_dispatch_approval_lines(env.get("dispatch_approval")))
+    lines.extend(_situational_lines(env.get("situational_tools"), tid))
     lines.extend(person_lines(env.get("person"), turn_id=tid))
     lines.extend(contact_lines(env.get("contact"), who.get("via")))
     lines.extend(host_context_lines(env.get("host_context")))
@@ -466,10 +469,47 @@ def _parent_lines(env: dict, tid: str) -> list:
         return []
     return [f"- parent: when this turn starts work in canopy-web (create_session, create_turn, "
             f"enqueue_turn), pass parent={json.dumps(parent)} so the new session includes this "
-            "conversation's people, and say who owns it: ownership=\"managed\" (you close it "
-            "before this turn ends) or ownership=\"handoff\" with handoff_reason (a person takes "
-            "it over). The canopy CLI sends the parent for you; `canopy agent dispatch` needs "
+            "conversation's people, and say who owns it: ownership=\"managed\" (AI-managed: an "
+            "agent drives it to done and it reports back here; it may outlive this turn) or "
+            "ownership=\"handoff\" with handoff_reason (a person takes it over). The canopy CLI sends the parent for you; `canopy agent dispatch` needs "
             "--managed or --handoff."]
+
+
+def _managed_child_lines(block, tid: str) -> list:
+    """This session is a MANAGED child (canopy-web `managed_child`): an agent owns the work
+    to done and it reports back to the conversation it came from."""
+    if not isinstance(block, dict) or not block.get("parent_session_id"):
+        return []
+    done = " (a final report is already recorded)" if block.get("reported_back") else ""
+    return [f"- managed child: you own this work to done. When it is finished, report its outcome to "
+            f"the conversation it came from: report_back_to_parent(turn_id={tid}, summary=…) "
+            f"(final=false for an interim update){done}. Going quiet without reporting back gets it "
+            "flagged for a decision."]
+
+
+def _dispatch_approval_lines(block) -> list:
+    """The yes this dispatch carries (canopy-web `dispatch_approval`), recorded server-side."""
+    if not isinstance(block, dict) or not block.get("scope"):
+        return []
+    return [f"- approval carried: {_clean(block.get('approved_by'), 120)} approved this work in their "
+            f"turn {_clean(block.get('parent_turn'), 40)}, for: \u201c{_clean(block.get('scope'), 300)}\u201d. "
+            "That is their own yes for outbound actions within that scope only; anything outside it "
+            "still needs a person's sign-off."]
+
+
+def _situational_lines(block, tid: str) -> list:
+    """The canopy tools that fit this turn's situation (canopy-web `situational_tools`):
+    canopy's tools are deferred behind tool search, so a tool made for this moment is named
+    here with when to use it. Load one with tool search by its name."""
+    tools = block.get("tools") if isinstance(block, dict) else None
+    if not isinstance(tools, list):
+        return []
+    rows = [f"{_clean(t.get('name'), 80)} — when {_clean(t.get('use_when'), 240)}"
+            for t in tools if isinstance(t, dict) and t.get("name")][:12]
+    if not rows:
+        return []
+    return [f"- canopy tools for this situation (load by name with tool search; pass turn_id={tid}): "
+            + "; ".join(rows) + "."]
 
 
 def _fresh_lines(conversation) -> list:

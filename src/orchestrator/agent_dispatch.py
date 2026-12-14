@@ -64,8 +64,8 @@ or their own PAT — canopy-web answers anyone else with a 403, and re-checks th
 A workspace editor's dispatch runs manual even with no `--mode`. Like a pin, a mode folds into the idempotency key, so an
 `--mode auto` re-dispatch never dedupes onto a turn first sent without one.
 
-**7. Every child session says who owns it.** `--managed` (the dispatching turn drives it,
-consumes its result and closes it before it ends) or `--handoff --handoff-reason ...` (made for a
+**7. Every child session says who owns it.** `--managed` (AI-managed: an agent drives it to
+done and it reports back to its parent; it may outlive the dispatching turn) or `--handoff --handoff-reason ...` (made for a
 named person to take over; `--handoff-to`, default the person the turn runs for). No default:
 `ownership_fields` refuses a payload without one, as canopy-web does (`ownership_required`). The
 canopy plugin's Stop hook `managed_children_guard.py` holds a turn that would end with an idle
@@ -108,13 +108,13 @@ class DispatchError(Exception):
 TURN_MODES = ("auto", "manual")
 
 #: Who owns a child session (canopy-web session ownership; agent-core/turn.md § Spawning
-#: sessions: managed or handoff). `managed`: the dispatching turn drives it and closes it (or
-#: hands it off) before it ends. `handoff`: made for a named person to take over, with why.
+#: sessions: managed or handoff). `managed`: AI-managed — an agent drives it to done and it
+#: reports back to its parent; it may outlive the dispatching turn. `handoff`: made for a named person to take over, with why.
 OWNERSHIP_MODES = ("managed", "handoff")
 HANDOFF_REASON_MAX = 300
 #: The fix canopy-web's `ownership_required` refusal names; the CLI refuses the same way first.
-OWNERSHIP_FIX = ("`canopy agent dispatch --managed` (you drive it and close it before your turn "
-                 "ends) or `--handoff --handoff-reason \"why this person\" [--handoff-to EMAIL]` "
+OWNERSHIP_FIX = ("`canopy agent dispatch --managed` (AI-managed: an agent drives it to done and it "
+                 "reports back to its parent) or `--handoff --handoff-reason \"why this person\" [--handoff-to EMAIL]` "
                  "(a person takes it over)")
 
 
@@ -378,8 +378,12 @@ def build_turn_payload(slug: str, *, prompt: str = "", idempotency_key: str,
                        person: str | None = None, acts_as: str | None = None,
                        reads_for: str | None = None, ownership: str | None = None,
                        handoff_to: str | None = None,
-                       handoff_reason: str | None = None) -> dict:
+                       handoff_reason: str | None = None,
+                       approved: str | None = None) -> dict:
     """The `POST /api/harness/turns/` body for a one-shot dispatch.
+
+    `approved` (TurnIn.approved): the person in the dispatching turn approved this work, in a
+    short scope. canopy-web checks it against its own record of who is in that turn.
 
     `ownership` (`managed` | `handoff`, with `handoff_reason` and optionally `handoff_to`) is
     REQUIRED: every child session says who owns it (`ownership_fields`).
@@ -439,6 +443,12 @@ def build_turn_payload(slug: str, *, prompt: str = "", idempotency_key: str,
     # when unpinned, so an unpinned payload is byte-identical to before pins existed.
     if (runner_id or "").strip():
         payload["runner_id"] = runner_id.strip()
+    # The person's yes, carried (TurnIn.approved). Omitted when unset.
+    scope = " ".join((approved or "").split())
+    if scope:
+        if len(scope) > 300:
+            raise DispatchError(f"--approved is {len(scope)} chars; max 300")
+        payload["approved"] = scope
     # A requested mode (TurnIn.turn_mode, §6). Omitted when unset so the rules decide.
     mode = (turn_mode or "").strip().lower()
     if mode:

@@ -1000,3 +1000,38 @@ def test_a_relay_turn_is_present(box, monkeypatch, capsys):
     out = _prompt(monkeypatch, capsys)
     assert "presence: PRESENT" in out and _presence(box)["present"] is True
     assert cc.is_present("site_message")
+
+
+def test_managed_means_ai_managed_and_reports_back(tmp_path):
+    """`managed` is AI-managed: it reports back and may outlive the turn, so the
+    agent is never told to close it before the turn ends."""
+    env = {**ENV, "conversation": {"session_id": "5a5a5a5a-0000-4000-8000-000000000002"}}
+    text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+    assert "before this turn ends" not in text
+    assert "reports back here" in text
+
+
+def test_a_managed_child_is_told_to_report_back(tmp_path):
+    env = {**ENV, "managed_child": {"session_id": "s", "parent_session_id": "p", "reported_back": False}}
+    text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+    assert f"report_back_to_parent(turn_id={TID}" in text
+    assert "- managed child:" not in cc.summarize(ENV, str(tmp_path / "e"), TID)
+
+
+def test_a_carried_approval_is_stated_with_its_scope(tmp_path):
+    env = {**ENV, "dispatch_approval": {"approved_by": "jj@x.org", "parent_turn": "t1",
+                                        "scope": "build and deploy the labs fixes"}}
+    text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+    assert "jj@x.org approved this work" in text and "build and deploy the labs fixes" in text
+    assert "within that scope only" in text
+    assert "approval carried" not in cc.summarize(ENV, str(tmp_path / "e"), TID)
+
+
+def test_situational_tools_are_named_with_when_to_use_them(tmp_path):
+    """canopy's tools are deferred, so the ones that fit the moment are named."""
+    env = {**ENV, "situational_tools": {"situations": ["slack_channel_thread"], "tools": [
+        {"name": "take_session_offline", "use_when": "the person asks to take the work offline"}]}}
+    text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+    assert "take_session_offline — when the person asks to take the work offline" in text
+    empty = {**ENV, "situational_tools": {"situations": [], "tools": []}}
+    assert "canopy tools for this situation" not in cc.summarize(empty, str(tmp_path / "e"), TID)
