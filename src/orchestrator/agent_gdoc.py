@@ -85,6 +85,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
+from dataclasses import replace as with_fields
 from pathlib import Path
 
 import click
@@ -97,6 +98,7 @@ import click
 from orchestrator.agent_email import (
     AgentEmailError,
     EmailIdentity,
+    NoGoogleAccountError,
     _identity_from_opts,
     _with_identity_options,
     agent_env_value,
@@ -155,6 +157,20 @@ def resolve_gdoc_identity(repo_dir: Path) -> GdocIdentity:
     )
 
 
+def _as_lent_account(ident: EmailIdentity) -> EmailIdentity:
+    """`ident` working in Google as the account lent to it for this turn. gog takes the staged access
+    token from this process's env, in place of a login of its own. Docs, Sheets and Slides only: mail
+    never goes through here, so no agent sends as the account it borrows."""
+    from orchestrator.cred_cli import CredError, lent_google_token
+
+    try:
+        account, path = lent_google_token(ident.slug)
+    except CredError as e:
+        raise AgentGdocError(str(e)) from e
+    os.environ["GOG_ACCESS_TOKEN"] = json.loads(path.read_text(encoding="utf-8"))["access_token"]
+    return with_fields(ident, account=account)
+
+
 def _gdoc_identity_from_opts(repo, agent, account, client) -> GdocIdentity:
     """Mirror email's identity resolution, then layer on the gdoc carve-outs.
 
@@ -175,6 +191,8 @@ def _gdoc_identity_from_opts(repo, agent, account, client) -> GdocIdentity:
     .claude-plugin/plugin.json …` as an uncaught exception)."""
     try:
         base: EmailIdentity = _identity_from_opts(repo, agent, account, client)
+    except NoGoogleAccountError as e:
+        base = _as_lent_account(e.ident)
     except AgentEmailError as e:
         hint = "" if "--agent" in str(e) else (
             ". To write as an agent from outside its repo, pass --agent <slug>")

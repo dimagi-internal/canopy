@@ -2585,8 +2585,17 @@ def hosted_only(ident) -> bool:
 def hosted_only_note(ident) -> str:
     """The one sentence every skipped gog check says about a hosted-only agent."""
     return (f"{ident.account} is a mailbox canopy-web hosts, so mail needs no gog. Gmail, "
-            f"Drive and Docs are not connected — set \"google_account\" in config/agent.json "
-            f"when the agent needs them")
+            f"Drive and Docs run on an account lent to it (canopy-web's connect/google page), or on "
+            f"its own: \"google_account\" in config/agent.json")
+
+
+class NoGoogleAccountError(AgentEmailError):
+    """The agent has no Google account of its own (`ident`); one may have been lent to it
+    (`cred_cli.lent_google_token`)."""
+
+    def __init__(self, message: str, ident: EmailIdentity):
+        super().__init__(message)
+        self.ident = ident
 
 
 def require_google_account(ident: EmailIdentity) -> None:
@@ -2601,12 +2610,13 @@ def require_google_account(ident: EmailIdentity) -> None:
     the probe is quiet (an unreachable canopy-web lets gog try, as before)."""
     if not hosted_only(ident):
         return
-    raise AgentEmailError(
+    raise NoGoogleAccountError(
         f"{ident.account} is an SES address canopy-web hosts — it has no Google account, so "
-        f"gog (Gmail, Drive, Docs) cannot run as it. Set \"google_account\" in "
+        f"gog (Gmail, Drive, Docs) cannot run as it. Lend it one at "
+        f"/w/<workspace>/agents/{ident.slug}/connect/google (a person's, or another agent's by its "
+        f"owner), or set \"google_account\" in "
         f"{ident.repo / 'config' / 'agent.json' if ident.repo else 'config/agent.json'} to "
-        f"the agent's Google account (e.g. {ident.slug}@{GOOGLE_WORKSPACE_DOMAIN})."
-    )
+        f"an account of its own (e.g. {ident.slug}@{GOOGLE_WORKSPACE_DOMAIN}).", ident)
 
 
 # --------------------------------------------------------------------------------------

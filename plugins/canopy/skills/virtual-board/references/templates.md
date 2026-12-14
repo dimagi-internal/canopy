@@ -89,6 +89,11 @@ an advisor.
       "tool": "Bash",
       "pattern": "email\\s+forward\\b",
       "message": "BLOCKED: board material stays on its thread. An advisor never forwards."
+    },
+    {
+      "tool": "Bash",
+      "pattern": "(?:^|[\\n;&|(`]|\\s)(?:\\S*/)?gog(?!\\s+(?:drive\\s+(?:ls|search|get|download|tree)|docs\\s+(?:cat|info|export|list-tabs|structure)|sheets\\s+(?:get|metadata|export)|slides\\s+(?:info|export|list-slides|read-slide)|gmail\\s+(?:search|get|attachment|thread\\s+get)|calendar\\s+(?:events|event|search))(?:\\s|$))(?=\\s)",
+      "message": "BLOCKED: a lent Google account is for reading: `gog drive search|download`, `gog docs cat`, `gog sheets get`, `gog slides export`, `gog gmail search|get`, `gog calendar events`. An advisor changes, shares and sends nothing with it. Put the token in $GOG_ACCESS_TOKEN, so the command comes straight after `gog`."
     }
   ],
   "approve": []

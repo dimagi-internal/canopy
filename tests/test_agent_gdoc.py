@@ -853,3 +853,33 @@ def test_folder_contents_excludes_folders_and_never_raises():
         raise OSError("gog exploded")
     # advisory context must never take down a publish
     assert folder_contents(_ident(), "P", runner=boom) == []
+
+
+# --------------------------------------------------------------------------------------
+# an agent with no Google account of its own
+# --------------------------------------------------------------------------------------
+
+def test_docs_run_on_the_lent_account_and_mail_never_does(tmp_path, monkeypatch):
+    from orchestrator import agent_email, agent_gdoc, cred_cli
+    repo = _agent_repo(tmp_path, email="pg-ai@canopy.example", slug="pg-ai")
+    token = tmp_path / "eva.json"
+    token.write_text(json.dumps({"access_token": "lent", "expires_at": 1e12}))
+    monkeypatch.setattr(agent_email, "hosted_only", lambda ident: True)
+    monkeypatch.setattr(cred_cli, "lent_google_token", lambda slug: ("eva@dimagi-ai.com", token))
+    monkeypatch.setenv("GOG_ACCESS_TOKEN", "")
+
+    ident = agent_gdoc._gdoc_identity_from_opts(str(repo), None, None, None)
+    assert (ident.slug, ident.account) == ("pg-ai", "eva@dimagi-ai.com")
+    assert agent_gdoc.os.environ["GOG_ACCESS_TOKEN"] == "lent"
+
+    with pytest.raises(agent_email.NoGoogleAccountError):
+        agent_email._identity_from_opts(str(repo), None, None, None)
+
+
+def test_docs_with_nothing_lent_say_so_in_one_line(tmp_path, monkeypatch):
+    from orchestrator import agent_email, agent_gdoc
+    repo = _agent_repo(tmp_path, email="pg-ai@canopy.example", slug="pg-ai")
+    monkeypatch.setattr(agent_email, "hosted_only", lambda ident: True)
+    monkeypatch.delenv("CANOPY_DELEGATED_GOOGLE", raising=False)
+    with pytest.raises(AgentGdocError, match="connect/google"):
+        agent_gdoc._gdoc_identity_from_opts(str(repo), None, None, None)

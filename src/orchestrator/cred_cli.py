@@ -861,11 +861,12 @@ def google_token(slug: str, *, runner: Optional[Runner] = None,
     account (chrome-sales' Drive tools). The login is the one the runner
     already keeps for the agent's mailbox — `gog`, under the client `canopy email client`
     picks — so there is no second credential to provision. A runner turn may only ask for
-    its own agent's token; a person's session may ask for any agent whose login this
+    its own agent's token (an agent with no Google account gets the one lent to it,
+    `lent_google_token`); a person's session may ask for any agent whose login this
     machine holds, as it could already run gog as that agent. The token is reused while
     it has more than GOOGLE_TOKEN_MIN_LIFE seconds left."""
     from orchestrator.agent_email import (AgentEmailError, find_agent_repo,
-                                          reconcile_client, resolve_email_identity)
+                                          hosted_only, reconcile_client, resolve_email_identity)
 
     runner = runner or subprocess.run
     now = time.time() if now is None else now
@@ -883,6 +884,8 @@ def google_token(slug: str, *, runner: Optional[Runner] = None,
         ident = resolve_email_identity(find_agent_repo(slug))
     except AgentEmailError as e:
         raise CredError(f"no Google login known for agent '{slug}': {e}")
+    if hosted_only(ident):
+        return lent_google_token(slug)[1]
     rec = reconcile_client(ident, runner=runner, apply=False)
     data = _mint_google_token(ident.account, rec.client, runner=runner)
     out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -1035,6 +1038,21 @@ def stage_delegated_google_token(slug: str, account: str, *, token: Optional[str
         "scope": data.get("scope", ""),
     }))
     return out
+
+
+def lent_google_token(slug: str) -> tuple[str, Path]:
+    """`(account, path of its access token)` for an agent with no Google account of its own: the one
+    account lent to it for this turn. Refused when there is none, and when there are several, which
+    are named rather than guessed between."""
+    given = [a.strip().lower() for a in os.environ.get("CANOPY_DELEGATED_GOOGLE", "").split(",") if a.strip()]
+    if len(given) != 1:
+        raise CredError(
+            (f"'{slug}' has no Google account of its own, and several are lent to it ({', '.join(given)}): say which "
+             "with --delegated <account>") if given else
+            (f"'{slug}' has no Google account of its own and none is lent to it for this turn. Its person can lend "
+             f"one, theirs or another agent's they own, at /w/<workspace>/agents/{slug}/connect/google"),
+            EXIT_REFUSED)
+    return given[0], delegated_google_token(slug, given[0])
 
 
 def delegated_google_token(slug: str, account: str, *, now: Optional[float] = None) -> Path:
@@ -1507,7 +1525,7 @@ def google_token_cmd(agent, delegated, runner_mode):
 
     For tools that should act on Google as the agent instead of a shared service account.
     Reuses the file while it has 5+ minutes left. A runner turn may only ask for its own
-    agent.
+    agent. An agent with no Google account of its own gets the one account lent to it.
 
     `--delegated ACCOUNT`: a Google account a person lent the agent (canopy-web's
     connect/google page). In a turn on a runner that holds it, prints the path of the
