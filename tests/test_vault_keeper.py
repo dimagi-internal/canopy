@@ -879,3 +879,85 @@ def test_a_delegated_credential_follows_the_fleet_charter_in_the_agents_signed_r
     res = vault_keeper.keep_delegated(withdrawn, pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK),
                                       records=records, charters=charters)
     assert res.granted == []
+
+
+def _delegated_with_record(vk, data, **rec):
+    """A delegated credential's work carrying the agent vault's record, as canopy-web sends
+    it to a box that holds the vault key but had no vault work for it this pass."""
+    me = _ecdh(ME_KEY, ME_JWK)
+    record = {"kv": KV, "device_key": "dk-me",
+              "wrap": zk.wrap_ecdh_es(vk, ME_JWK, zk.device_info(AGENT_ID, KV, me.jkt)),
+              "pins": _sealed(vk, data), "withdrawn": [], "successions": {}, **rec}
+    return {**_delegated_work([BOX_JKT]), "record": record}
+
+
+def test_a_delegated_credential_reads_the_agents_signed_record_itself_when_the_pass_did_not(vk):
+    """The lender's box keeps no vault work for the agent (nobody waits for its key), yet
+    the chartered fleet machine gets the credential: the box opens the record with its own
+    copy of the vault key and verifies it as `keep_one` would."""
+    data = _signed({"7": JJ_ADMIN}, [_charter(JJ_KEY, BOX_JKT)])
+    call = Recorder()
+    records, charters = {}, {}
+    res = vault_keeper.keep_delegated(_delegated_with_record(vk, data), pins={}, call=call,
+                                      ecdh=_ecdh(ME_KEY, ME_JWK), records=records, charters=charters)
+    assert res.error == "" and len(res.granted) == 1, (res.error, res.skipped)
+    assert _opens_sealed(call.posts[0][2]["value_zk"], BOX_KEY, BOX_JWK) == "github_pat_jj"
+    assert [c["ecdh_jkt"] for c in charters[AGENT_ID]] == [BOX_JKT] and "7" in records[AGENT_ID]
+    # Run with no dicts at all (as a single call would): the same.
+    call = Recorder()
+    res = vault_keeper.keep_delegated(_delegated_with_record(vk, data), pins={}, call=call,
+                                      ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert len(res.granted) == 1
+
+
+def test_a_delegated_record_that_is_withdrawn_revoked_or_unsigned_counts_for_nothing(vk):
+    c = _charter(JJ_KEY, BOX_JKT)
+    member = _person(ED_KEY, "ed@dimagi.com", "member")
+    cases = [
+        (_signed({"7": JJ_ADMIN}, [c]), {"withdrawn": [c["sig"]]}, ""),
+        (_signed({"7": JJ_ADMIN}, [c], revoked=[c["sig"]]), {}, ""),
+        (_signed({"7": JJ_ADMIN, "9": member}, [_charter(ED_KEY, BOX_JKT, by="9")]), {}, ""),
+        (_signed({"7": JJ_ADMIN, "9": member}, [c], signer=ED_KEY, by="9"), {}, "cannot be trusted"),
+        (_signed({"7": JJ_ADMIN}, [c], binding="another-vault"), {}, "cannot be trusted"),
+    ]
+    for data, rec, err in cases:
+        call = Recorder()
+        res = vault_keeper.keep_delegated(_delegated_with_record(vk, data, **rec), pins={}, call=call,
+                                          ecdh=_ecdh(ME_KEY, ME_JWK))
+        assert res.granted == [] and call.posts == [], (data, rec)
+        assert err in res.error
+
+
+def test_a_delegated_record_under_a_key_this_box_cannot_open_grants_on_endorsements_only(vk):
+    """A wrap that is not to this box (or a record canopy-web made under another key) is no
+    record at all: only an endorsement by a pinned person can still let the machine in."""
+    data = _signed({"7": JJ_ADMIN}, [_charter(JJ_KEY, BOX_JKT)])
+    stranger = zk.wrap_ecdh_es(vk, STRANGER_JWK, zk.device_info(AGENT_ID, KV, zk.jwk_thumbprint(STRANGER_JWK)))
+    res = vault_keeper.keep_delegated(_delegated_with_record(vk, data, wrap=stranger), pins={},
+                                      call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and res.error == ""
+    other = os.urandom(32)
+    res = vault_keeper.keep_delegated({**_delegated_with_record(vk, data), "record": {
+        **_delegated_with_record(vk, data)["record"], "pins": _sealed(other, data)}},
+        pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.granted == [] and "does not open" in res.error
+
+
+def test_a_delegated_record_rolled_back_below_what_this_box_accepted_is_refused(vk, tmp_path):
+    chain = vault_record.Chain(tmp_path / "records.json")
+    c = _charter(JJ_KEY, BOX_JKT)
+    newer = _signed({"7": JJ_ADMIN}, [], seq=5)
+    chain.accept(AGENT_ID, vault_record.parse(newer, AGENT_ID))
+    res = vault_keeper.keep_delegated(_delegated_with_record(vk, _signed({"7": JJ_ADMIN}, [c], seq=2)),
+                                      pins={}, call=Recorder(), ecdh=_ecdh(ME_KEY, ME_JWK), chain=chain)
+    assert res.granted == [] and "cannot be trusted" in res.error
+
+
+def test_this_pass_s_record_wins_over_the_one_beside_the_credential(vk):
+    """When `keep_one` already read the vault, the copy sent beside the credential is not
+    read again (and cannot add a charter the pass's record lacks)."""
+    data = _signed({"7": JJ_ADMIN}, [_charter(JJ_KEY, BOX_JKT)])
+    records, charters = {AGENT_ID: {"7": JJ_PIN}}, {AGENT_ID: []}
+    res = vault_keeper.keep_delegated(_delegated_with_record(vk, data), pins={}, call=Recorder(),
+                                      ecdh=_ecdh(ME_KEY, ME_JWK), records=records, charters=charters)
+    assert res.granted == [] and charters[AGENT_ID] == []

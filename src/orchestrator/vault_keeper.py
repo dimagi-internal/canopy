@@ -44,6 +44,8 @@ box re-seals one it holds for a waiting machine under the same machine rule — 
 endorsement of its exact key, for that agent, by a pinned person, or a fleet charter in the
 agent vault's own signed record naming that key — and to nobody else
 (``keep_delegated``); if a person it is sealed to now is not pinned, it re-seals nothing.
+The record comes from this pass's vault work when there is any for that agent, and
+otherwise from the credential's own work, opened with this box's copy of the vault key.
 
 **Connections** (canopy-web's connections zero-knowledge design, §4.1, §4.5)
 are the same job under stricter rules, in ``connections.keep``: a box re-seals a connection
@@ -553,8 +555,42 @@ def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *,
     return res
 
 
+def _delegated_record(work: dict, *, ecdh, chain: Optional["vault_record.Chain"],
+                      records: Optional[dict], charters: Optional[dict]) -> Optional[str]:
+    """Read the agent vault's own signed record for a delegated credential, when this pass
+    did not (``keep_one`` reads it only for a vault someone is waiting for a key of).
+    canopy-web sends it with the work (``work["record"]``): this box's own copy of the
+    vault key, the record's ciphertext, the withdrawn charters and the key successions.
+    The record is opened and verified exactly as ``keep_one`` does (``_read_shared``,
+    against ``chain``), so a charter counts only from a record signed by an owner or admin
+    it names. Fills ``records`` and ``charters`` for the agent. Returns why it could not
+    be trusted (grant nothing), or None. A box that holds no copy of the key, or a copy
+    that does not open, simply has no record: only an endorsement counts then."""
+    agent_id = str(work["agent_id"])
+    rec = work.get("record")
+    if not isinstance(rec, dict) or not isinstance(rec.get("wrap"), dict) or records is None:
+        return None
+    sub = {"agent_id": agent_id, "kv": rec.get("kv"), "pins": rec.get("pins") or {},
+           "successions": rec.get("successions") or {}}
+    try:
+        vk = cred_resolve.unwrap_device_vk(rec["wrap"], agent_id=agent_id, kv=rec.get("kv"), ecdh=ecdh)
+    except (canopy_web.CanopyError, zk.ZkError):
+        return None
+    try:
+        out = _read_shared(sub, vk, chain or vault_record.Chain(memory=True))
+    except ZkCliError as e:
+        return str(e)
+    finally:
+        vk = b""  # noqa: F841
+    records[agent_id] = out.people
+    if charters is not None:
+        charters[agent_id] = list(out.charters)
+    return None
+
+
 def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict] = None,
-                   charters: Optional[dict] = None) -> KeepResult:
+                   charters: Optional[dict] = None,
+                   chain: Optional["vault_record.Chain"] = None) -> KeepResult:
     """Re-seal one credential a person delegated to an agent (canopy-web
     ``accounts.keeper_work``), which this box holds, for the machines that run the agent
     and wait for it. It goes to the readers it is sealed to now, and to each waiting
@@ -564,11 +600,24 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
     recipient too (``accounts.reseal``).
 
     Trust is this box's pin file merged with the agent's keepers' record when this pass
-    read it (``records``, from ``keep_one``). A person it is sealed to now whose key is not
-    pinned stops the re-seal: it is not sealed to a key canopy-web supplied, and nobody
-    who holds it now is dropped."""
+    read it (``records``, from ``keep_one``), or, for a vault this pass had no other work
+    for, the record canopy-web sends beside the credential, opened with this box's own
+    copy of the vault key and verified the same way (``_delegated_record``). A person it
+    is sealed to now whose key is not pinned stops the re-seal: it is not sealed to a key
+    canopy-web supplied, and nobody who holds it now is dropped."""
     agent_id, name = str(work["agent_id"]), str(work["name"])
     res = KeepResult(f"{work.get('agent') or ''} ({name})")
+    if records is None:
+        records = {}
+    if charters is None:
+        charters = {}
+    if agent_id not in records:
+        why = _delegated_record(work, ecdh=ecdh, chain=chain, records=records, charters=charters)
+        if why:
+            res.error = why
+            return res
+    rec = work.get("record") if isinstance(work.get("record"), dict) else {}
+    withdrawn = {"withdrawn": list(work.get("withdrawn") or []) + list(rec.get("withdrawn") or [])}
     stored = str(work.get("value_zk") or "")
     try:
         body = zk.parse_sealed(stored, name)
@@ -604,7 +653,7 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
             t = Target("device", target, {k: jwk[k] for k in ("kty", "crv", "x", "y")},
                        str(row.get("runner_name") or ""), thumb)
             if (_endorsed(t, thumb, endorsements, agent_id, trusted, res)
-                    or _chartered(thumb, (charters or {}).get(agent_id) or [], work, trusted, res)):
+                    or _chartered(thumb, charters.get(agent_id) or [], withdrawn, trusted, res)):
                 to.append(_delegated_reader(row, kind, target, jwk, endorsements, agent_id, trusted, res))
                 res.granted.append(f"{t.label or 'machine'} — ECDH key {thumb[:16]}…")
             else:
@@ -728,7 +777,7 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
                                     records=records, chain=chain, charters=charters))
             for d in delegated:
                 out.append(keep_delegated(d, pins=pins, call=call, ecdh=ecdh, records=records,
-                                          charters=charters))
+                                          charters=charters, chain=chain))
         status["refusals_reported"] = report_refusals(call, runner_id, out)
     except Exception:
         kept = trouble + connection_keep.keep_all(connections, runner_id=runner_id, call=machine_call, ecdh=ecdh)
