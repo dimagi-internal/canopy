@@ -182,6 +182,11 @@ Sibling agents run side by side, installed as plugins namespaced by slug (`echo:
 belongs to another agent's domain, invoke that sibling's skill directly or flag it to Ada (the fleet
 conductor). One lane per turn.
 
+**Need something from another agent? Ask it, never email its mailbox:** `canopy agent ask --slug <agent>
+--ask "<the whole question>" --wait`. It answers you directly, across the workspaces of your organisation;
+mail makes you an outside sender, and your question can end up in front of its owner. It reads and
+answers only: to hand over work, dispatch. If it is refused, tell the person you are working for.
+
 ## Step 1 — Preflight (readiness)
 Confirm the channels and config a turn needs are reachable (auth, `.env`, any board PAT).
 
