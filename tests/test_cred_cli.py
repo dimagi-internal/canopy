@@ -805,3 +805,44 @@ def test_delegated_google_token_returns_a_staged_token(monkeypatch, tmp_path):
     out.parent.mkdir(parents=True)
     out.write_text(json.dumps({"access_token": "x", "expires_at": 10_000.0}))
     assert cred_cli.delegated_google_token("lex", "person@dimagi.com", now=1000.0) == out
+
+
+def _lend(monkeypatch, *accounts):
+    monkeypatch.setenv("CANOPY_DELEGATED_GOOGLE", ",".join(accounts))
+    for account in accounts:
+        out = cred_cli.delegated_google_token_path("pg-ai", account)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps({"access_token": "lent", "expires_at": 1e12}))
+
+
+def test_an_agent_with_no_google_account_uses_the_one_lent_to_it(monkeypatch, tmp_path):
+    _delegated_cache(monkeypatch, tmp_path)
+    _lend(monkeypatch, "eva@dimagi-ai.com")
+    account, path = cred_cli.lent_google_token("pg-ai")
+    assert account == "eva@dimagi-ai.com"
+    assert path == cred_cli.delegated_google_token_path("pg-ai", "eva@dimagi-ai.com")
+
+
+def test_with_none_lent_it_says_where_to_lend_one(monkeypatch, tmp_path):
+    _delegated_cache(monkeypatch, tmp_path)
+    with pytest.raises(cred_cli.CredError) as e:
+        cred_cli.lent_google_token("pg-ai")
+    assert "/agents/pg-ai/connect/google" in str(e.value)
+
+
+def test_with_several_lent_it_names_them_and_picks_none(monkeypatch, tmp_path):
+    _delegated_cache(monkeypatch, tmp_path)
+    _lend(monkeypatch, "eva@dimagi-ai.com", "person@dimagi.com")
+    with pytest.raises(cred_cli.CredError) as e:
+        cred_cli.lent_google_token("pg-ai")
+    assert "eva@dimagi-ai.com, person@dimagi.com" in str(e.value)
+
+
+def test_a_turn_cannot_use_an_account_lent_to_another_agent(monkeypatch, tmp_path):
+    _delegated_cache(monkeypatch, tmp_path)
+    _lend(monkeypatch, "eva@dimagi-ai.com")
+    monkeypatch.setattr(cred_cli, "_turn_id", lambda: ("t-1", "$CANOPY_TURN_ID"))
+    monkeypatch.setenv("CANOPY_AGENT_SLUG", "ada")
+    with pytest.raises(cred_cli.CredError) as e:
+        cred_cli.lent_google_token("pg-ai")
+    assert e.value.exit_code == cred_cli.EXIT_REFUSED
