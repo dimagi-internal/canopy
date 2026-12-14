@@ -1531,6 +1531,31 @@
     "operationId": "get_session_context"
    }
   },
+  "/api/canopy-sessions/{session_id}/continue": {
+   "post": {
+    "operationId": "continue_session"
+   }
+  },
+  "/api/canopy-sessions/{session_id}/conversation-key/reseal": {
+   "post": {
+    "operationId": "reseal_conversation_messages"
+   }
+  },
+  "/api/canopy-sessions/{session_id}/conversation-key/reseal-attachment/{attachment_id}": {
+   "post": {
+    "operationId": "reseal_conversation_attachment"
+   }
+  },
+  "/api/canopy-sessions/{session_id}/conversation-key/rotate": {
+   "post": {
+    "operationId": "rotate_conversation_key"
+   }
+  },
+  "/api/canopy-sessions/{session_id}/conversation-key/rotation": {
+   "get": {
+    "operationId": "key_rotation_state"
+   }
+  },
   "/api/canopy-sessions/{session_id}/detach": {
    "post": {
     "operationId": "detach_session"
@@ -1810,6 +1835,11 @@
     "operationId": "record_coaching_fact"
    }
   },
+  "/api/coaching/workspaces/{slug}/coach-candidates/": {
+   "get": {
+    "operationId": "list_coach_candidates"
+   }
+  },
   "/api/coaching/workspaces/{slug}/coaches/": {
    "get": {
     "operationId": "list_coaches"
@@ -1836,6 +1866,14 @@
   "/api/connections/": {
    "get": {
     "operationId": "my_connections"
+   }
+  },
+  "/api/connections/choices": {
+   "get": {
+    "operationId": "get_connection_choices"
+   },
+   "patch": {
+    "operationId": "set_connection_choices"
    }
   },
   "/api/connections/operations": {
@@ -2065,6 +2103,39 @@
     "operationId": "patch_contact"
    }
   },
+  "/api/crypto/downgrade-readiness": {
+   "get": {
+    "operationId": "get_downgrade_readiness"
+   }
+  },
+  "/api/crypto/rotation-campaigns": {
+   "get": {
+    "operationId": "list_rotation_campaigns"
+   },
+   "post": {
+    "operationId": "start_rotation_campaign"
+   }
+  },
+  "/api/crypto/rotation-campaigns/{campaign_id}": {
+   "get": {
+    "operationId": "get_rotation_campaign"
+   }
+  },
+  "/api/crypto/rotation-campaigns/{campaign_id}/cancel": {
+   "post": {
+    "operationId": "cancel_rotation_campaign"
+   }
+  },
+  "/api/crypto/rotation-campaigns/{campaign_id}/check": {
+   "post": {
+    "operationId": "check_rotation_campaign"
+   }
+  },
+  "/api/crypto/rotation-entries/{entry_id}/report": {
+   "post": {
+    "operationId": "report_rotation_entry"
+   }
+  },
   "/api/ddd/narratives/": {
    "get": {
     "operationId": "list_narratives"
@@ -2166,6 +2237,11 @@
   "/api/embed/agents": {
    "get": {
     "operationId": "list_embeddable_agents"
+   }
+  },
+  "/api/embed/app-token": {
+   "post": {
+    "operationId": "embed_app_token"
    }
   },
   "/api/embed/default-agent": {
@@ -3036,6 +3112,11 @@
   "/api/harness/runners/{runner_id}/vault-keeper/refusals": {
    "put": {
     "operationId": "put_vault_keeper_refusals"
+   }
+  },
+  "/api/harness/runners/{runner_id}/vault-keeper/rotation-entries/{entry_id}/report": {
+   "post": {
+    "operationId": "post_vault_keeper_rotation_report"
    }
   },
   "/api/harness/runners/{runner_id}/vault-keeper/slot-secrets": {
@@ -4005,9 +4086,19 @@
     "operationId": "add_my_address"
    }
   },
+  "/api/people/me/addresses/confirm/": {
+   "post": {
+    "operationId": "confirm_my_address"
+   }
+  },
   "/api/people/me/addresses/{address_id}/": {
    "delete": {
     "operationId": "remove_my_address"
+   }
+  },
+  "/api/people/me/addresses/{address_id}/send-link/": {
+   "post": {
+    "operationId": "send_my_address_link"
    }
   },
   "/api/people/me/agent-memory/": {
@@ -4818,6 +4909,11 @@
    },
    "put": {
     "operationId": "put_vault_keyset"
+   }
+  },
+  "/api/vault/keyset/rsa": {
+   "post": {
+    "operationId": "add_vault_rsa_key"
    }
   },
   "/api/vault/setup": {

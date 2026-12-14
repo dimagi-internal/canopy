@@ -343,6 +343,9 @@ class ZkVault:
         out, notes = [], []
         for row in self.state().get("pending") or self.state().get("pending_targets") or []:
             t, why = target_from_row(row) if isinstance(row, dict) else (None, "not an object")
+            if t is not None and row.get("blocked"):
+                notes.append(f"waits: {t.describe()} — {row['blocked']}")
+                continue
             (out.append(t) if t else notes.append(f"skipped: {why}"))
         return out, notes
 
@@ -361,6 +364,11 @@ class ZkVault:
                 continue
             if _row_inactive(row) or t.key() in drop:
                 notes.append(f"dropped: {t.describe()}")
+                continue
+            # A rotation campaign (or the vault's floor after one) allows no alg this holder's
+            # keys take: it is left out, never given an older kind of copy.
+            if row.get("blocked"):
+                notes.append(f"left out of the new key: {t.describe()} — {row['blocked']}")
                 continue
             out.append(t)
         return out, notes
@@ -557,11 +565,50 @@ def run_grant(v: ZkVault, *, confirm: Optional[Confirm] = None) -> ZkResult:
     return res
 
 
+def _campaign_entry(st: dict, campaign: Optional[str]) -> Optional[str]:
+    """The rotation campaign's entry this rotation is for (``state.rotation``), or None. With
+    ``campaign`` named, the vault must be due for exactly that campaign."""
+    rot = st.get("rotation") if isinstance(st.get("rotation"), dict) else None
+    if campaign:
+        if not rot or str(rot.get("campaign")) != str(campaign):
+            raise ZkCliError(f"no rotation campaign {campaign} covers this vault now")
+        if not rot.get("due"):
+            raise ZkCliError(f"rotation campaign {campaign} is waiting for this vault's holders: "
+                             + "; ".join(f"{x.get('label')}: {x.get('detail')}" for x in rot.get("lacking") or []))
+    return str(rot["entry"]) if rot and rot.get("due") and rot.get("entry") else None
+
+
+def _report(v: "ZkVault", entry: Optional[str], outcome: str, detail: str = "") -> None:
+    """Best effort: tell the campaign this client is rotating its entry, or could not."""
+    if not entry:
+        return
+    try:
+        v.web("POST", f"/api/crypto/rotation-entries/{entry}/report", {"outcome": outcome, "detail": detail[:400]})
+    except (canopy_web.CanopyError, ZkCliError):
+        pass
+
+
 def run_rotate(v: ZkVault, *, drop: Optional[set] = None,
-               confirm: Optional[Confirm] = None) -> ZkResult:
+               confirm: Optional[Confirm] = None, campaign: Optional[str] = None) -> ZkResult:
     st = v.state()
     if not st.get("enabled"):
         raise ZkCliError(f"'{v.slug}' is not zero-knowledge — nothing to rotate")
+    entry = _campaign_entry(st, campaign)
+    if entry is None:
+        return _run_rotate(v, st, drop=drop, confirm=confirm)
+    _report(v, entry, "started")
+    try:
+        res = _run_rotate(v, st, drop=drop, confirm=confirm)
+    except ZkCliError as e:
+        _report(v, entry, "failed", str(e))
+        raise
+    res.actions.append(f"for rotation campaign {(st.get('rotation') or {}).get('campaign')}: "
+                       f"{(st.get('rotation') or {}).get('reason')}")
+    return res
+
+
+def _run_rotate(v: ZkVault, st: dict, *, drop: Optional[set] = None,
+                confirm: Optional[Confirm] = None) -> ZkResult:
     kv = st.get("kv")
     try:
         new_kv = int(kv) + 1
@@ -1131,9 +1178,13 @@ def grant_cmd(slug, vault_id, yes):
                    "(revoked devices and removed admins canopy-web marks inactive are "
                    "left out already).")
 @RECOVERY_FILE_OPT
-def rotate_cmd(slug, yes, drops, recovery_file):
+@click.option("--campaign", "campaign", default=None, metavar="ID",
+              help="Rotate for this rotation campaign (canopy-web names it on the vault); refused "
+                   "unless the campaign is due here. Holders it allows no key for are left out.")
+def rotate_cmd(slug, yes, drops, recovery_file, campaign):
     """A new vault key and kv: re-wrap for every remaining member, re-encrypt every value,
-    and a new recovery code. How access is REMOVED."""
+    and a new recovery code. How access is REMOVED. A rotation campaign due on the vault is
+    reported to it (``--campaign`` to insist on one)."""
     drop = set()
     for d in drops:
         kind, _, ident = d.partition(":")
@@ -1141,7 +1192,7 @@ def rotate_cmd(slug, yes, drops, recovery_file):
             raise ZkCliError(f"--drop {d!r}: use device:<key id> or member:<user id>")
         drop.add((kind, ident))
     _refuse_existing(recovery_file)
-    res = run_rotate(_vault(slug), drop=drop, confirm=None if yes else _ask)
+    res = run_rotate(_vault(slug), drop=drop, confirm=None if yes else _ask, campaign=campaign)
     click.echo(render(res))
     show_recovery_code(res, to_file=recovery_file)
 
