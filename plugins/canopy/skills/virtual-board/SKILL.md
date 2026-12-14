@@ -35,19 +35,23 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    `config/gating.json`, `CLAUDE.md`. The persona needs what they would attack first, where they
    would disagree with the OTHER advisors on this board, and where their thinking does not fit
    this organisation. Without the last two you get polite agreement.
-3. **Create it** (commit first; `--from` takes tracked files):
+3. **Get the person's yes to the access, before creating anything.** Tell them, per advisor: a canopy
+   account that is an editor in the workspace, with a login in its vault; read-and-write lines between
+   the advisors, so one's reply wakes the others; email replies sent without review; and who can email
+   it and read its sessions (the owner, the workspace's owners, its admins). Asking for a board is not that yes.
+   Nobody here to ask: prepare the files, ask in your reply, and stop.
+4. **Create it** (commit first; `--from` takes tracked files):
    ```bash
    canopy create-agent <name>-ai --name "<Name> (AI)" --mailbox <name>-ai@<hosted domain> \
      --mandate "Virtual board advisor modelled on <Name>'s published work. Not <Name>." \
      --stored --workspace <ws> --from <dir>
    ```
-   The workspace needs a canopy-hosted mail domain with agent addresses on (Settings → Email);
-   the address then exists at once. Confirm it with `list_mail_domains`.
-4. **Access.** Board material is confidential: read the agent's access list and tell the person who can
-   email it and read its sessions. Narrow it when that is wider than they want.
-5. **Turn mode `auto`** (`set_turn_mode`; an admin of the advisor, which its creator is). In
-   `manual` every reply waits for an approval and there is no conversation. Its only send is
-   reply-all on a thread a person started (`config/gating.json`).
+   The workspace needs a canopy-hosted mail domain with agent addresses on (Settings → Email).
+5. **Wire it up** (its admin, which its creator is). canopy-web takes 10 writes a minute:
+   `set_agent_mailbox` (the create does not set it), then `give_agent_canopy_login` (how it sends);
+   `add_access_line` kind `person`, role `read_write`, on each advisor for each other advisor's
+   address; `set_turn_mode_rule` source `email`, `auto` (the rest of the agent stays `manual`). Its
+   only send is reply-all on a thread a person started (`config/gating.json`).
 6. **Try it before handing it over**: a real question, sent to the new advisor and one other, with
    nothing confidential in it. Read what they send: is the position specific, is every quote in its
    source, did the exchange stop? Fix the persona and publish (`canopy agent definition edit`, then
