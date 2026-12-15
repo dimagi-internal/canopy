@@ -116,6 +116,10 @@ _QUOTED_LINE = re.compile(r"^(?:    |\t|[+-](?![+-])|>)")
 #: such as an email's subject quoting "Error: Not authenticated", unless its key is one of the
 #: record's own error fields (ERROR_FIELDS).
 _JSON_FIELD = re.compile(r'^\s*[{\[,]?\s*"([^"\\]{1,80})"\s*:')
+#: A row of a mail listing (`gog gmail search` prints `<hex id>  <YYYY-MM-DD HH:MM>  <from>
+#: <subject> …`): an email the command found, never the command's own error. Canopy's own alert
+#: mails carry the failure they report in their subject, so an inbox listing quotes it.
+_LISTING_ROW = re.compile(r"^\s*[0-9a-fA-F]{12,}\s+\d{4}-\d{2}-\d{2}\b")
 _ABORT_COMMAND = re.compile(r"^\s*(?:\S+/)?canopy\s+turn\s+abort\b")
 #: What may read the abort's own output: `… 2>&1 | tail -3`. A pure output filter, no file.
 _OUTPUT_FILTER = re.compile(r"^\s*(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?\s*$|^\s*cat\s*$")
@@ -248,7 +252,8 @@ def credential_failure(data: dict) -> str:
             answer = _answer_text(text)
             return tail if match(answer) else ""
         lines = [line for line in tail.splitlines()
-                 if not _QUOTED_LINE.match(line) and not _data_field(line)]
+                 if not _QUOTED_LINE.match(line) and not _data_field(line)
+                 and not _LISTING_ROW.match(line)]
         if failed:
             return tail if any(match(line) for line in lines) else ""
         # Exit 0 can still be a failure (`canopy email send … 2>&1 | tail -2`): judged only
