@@ -32,7 +32,8 @@ a CLI, a plugin, and a website. Here is the whole map:
 1. **Use it yourself in Claude Code** — no runner needed. `canopy agent use <slug>` once on
    your computer, then `/<slug>:turn` in a new session.
 2. **Let it run on its own** — a runner starts its turns (schedules, email, dispatches): your
-   Mac's runner app set **Private** (it does only your work), or a fleet cloud box. See §6.
+   Mac's runner app set to **Just me (a private runner)** (it does only your work), or a fleet
+   cloud box. See §6.
 
 ---
 
@@ -101,11 +102,9 @@ Restart Claude Code (or `/reload-plugins`) so the new commands register.
 It is idempotent — safe to re-run — and provisions the state directory and
 the `canopy` CLI, signs you in to canopy-web in the browser, and
 registers your one agent catalog `canopy-agents` (every agent in every workspace you
-belong to; auto-updating) — `canopy agents connect`. It installs no agents: it lists them
-with their install lines (e.g. `/plugin install ace@canopy-agents`); install the ones you
-want (each needs your own GitHub read access to its repo), then run each agent's own
-setup command (e.g. `/ace:setup`) — or simply run `canopy agent use <slug>`, which installs
-the plugin and does the rest. As an operator you continue below — hosting an agent (runners,
+belong to; auto-updating) — `canopy agents connect`. It installs no agent by itself: it lists
+the agents you can use and offers to run `canopy agent use <slug>` for the ones you pick, which
+installs the plugin and does the rest (each needs your own GitHub read access to its repo). As an operator you continue below — hosting an agent (runners,
 its canopy vault, `gog`) is not part of a user's setup.
 
 > To use canopy-web the product (board, sessions, settings) from claude.ai, add it as a
@@ -165,8 +164,8 @@ lowercase letters, digits and hyphens only, and it appears in every URL your tea
 Creating it makes you its **owner**. Only a domain-allowlisted account (any `@dimagi.com` address) or an
 existing workspace member may create a workspace: a purely invite-admitted user cannot, which is a
 deliberate security boundary (otherwise invite-admission would be delegable). To add someone, use the
-workspace's **Settings → Members** page, or the `create_invite` MCP tool (`role` is `viewer`, `editor`,
-`admin` or `owner`, default `viewer`). canopy emails them the invite link; it also comes back as `token`
+workspace's **Settings → Members** page, or the `create_invite` MCP tool (`role` defaults to `viewer`; the tool's schema lists the others, and you
+may grant only a role below your own unless you are an owner). canopy emails them the invite link; it also comes back as `token`
 (`https://canopy.dimagi.com/invite/<token>`) in case the email does not arrive. Deleting is owner-only and
 returns 409, naming what is in the way, while the workspace still owns agents: move or delete those first.
 </details>
@@ -188,10 +187,12 @@ This opens a browser, and writes the token to `~/.claude/canopy/workbench-token`
 
 > **The identity rule that will bite you later.** That file is *your human token*.
 > An **agent** gets its own token in `~/.<slug>/.env` as `CANOPY_WEB_PAT`. When you
-> run canopy tooling from inside an agent's repo, canopy prefers the agent's token
-> and falls back to yours **with a loud warning**. If you see
-> *"falling back to the operator's workbench-token"*, that is canopy telling you
-> the agent has no identity of its own yet — expected before §5, a problem after.
+> run canopy tooling from inside an agent's repo, canopy acts as the agent and **refuses**
+> to use your token (`AgentIdentityError`, `src/orchestrator/canopy_web.py::resolve_token`).
+> If you see *"this is agent '<slug>''s session, but … no PAT of its own resolved"*, the
+> agent has no identity of its own yet — expected before §5, a problem after. To work in the
+> repo as yourself on purpose, set `CANOPY_ALLOW_OPERATOR_IDENTITY=1`: canopy then uses your
+> token with a loud warning.
 >
 > **Giving the agent its token:** on the agent's Settings → Security tab in canopy-web,
 > press **Give it its canopy login**. canopy-web mints the agent's own token and stores it in
@@ -268,9 +269,10 @@ uv run --project "$CANOPY_ROOT" canopy agent doctor --repo .
 ```
 
 It prints one line per check (`src/orchestrator/agent_doctor.py` defines them) and, for anything failing,
-**the exact command that fixes it**. On a fresh scaffold, expect four failures: the plugin install, the
-email auth and auth client (no gog token yet), and the canopy-web setup check (the agent is not
-registered). They are the things the factory cannot do for you. Work them in this order:
+**the exact command that fixes it**. On a fresh scaffold, expect failures on the plugin install, the
+secrets (no `~/.<slug>/.env` yet), the email auth (no gog client or token yet) and the canopy-web
+setup check (the agent has no canopy-web login and is not registered). They are the things the factory
+cannot do for you. Work them in this order:
 
 1. **Plugin install** — makes `/scout:turn` invocable at all:
    `/plugin marketplace add dimagi-internal/scout` then `/plugin install scout@scout`.
@@ -335,8 +337,9 @@ Everything above works without a runner: you use the agent yourself in Claude Co
 Schedules fire from canopy-web, so any runner the agent routes to picks them up.
 
 - **Your own Mac** — install the Canopy runner app (**Add a runner** on canopy-web's Runners page) and pair
-  it. Set it **Private** (`canopy private-runner set private`) and it does only your work: your
-  pinned turns and your own sessions, never fleet work.
+  it. Choose **Just me (a private runner)** when you pair it, or later on the runner's Access tab
+  (`canopy private-runner set private` from that Mac), and it does only your work: your pinned turns
+  and your own sessions, never fleet work.
 - **A fleet cloud box** — already running; an admin routes the agent to it.
 
 Either way the runner opens the agent's canopy vault with its own device key, which an admin
@@ -404,7 +407,7 @@ Reach for these in order:
 | Email auth failing | `canopy email preflight --repo .` |
 | Using an agent on your own computer | `canopy agent use <slug>` — each step says ok / done / NEEDS YOU |
 | `/<slug>:...` commands missing | The plugin is not installed — see §5 step 1 |
-| "falling back to the operator's workbench-token" | The agent has no `CANOPY_WEB_PAT` — see §3b |
+| "this is agent '<slug>''s session, but … no PAT of its own resolved" | The agent has no `CANOPY_WEB_PAT` — see §3b |
 | An MCP server shows `Connection closed` | Read the MCP log — the real error is in the server's **stderr**, which `/mcp` does not show you (below) |
 
 **`Connection closed` is never the actual error.** Claude Code reports the symptom;

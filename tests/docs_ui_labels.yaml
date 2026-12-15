@@ -43,10 +43,10 @@
   pages: [docs/onboarding-a-new-operator.md]
   file: frontend/src/components/supervisor/RunnerRefresh.tsx
   needles: ["Refresh runner"]
-- label: "Private"
-  pages: [docs/onboarding-a-new-operator.md]
-  file: frontend/src/components/supervisor/RunnerPrivate.tsx
-  needles: ['label="Private"']
+- label: "Just me (a private runner)"
+  pages: [docs/onboarding-a-new-operator.md, docs/running-an-agent.md, docs/GLOSSARY.md]
+  file: frontend/src/components/supervisor/RunnerWhoItServes.tsx
+  needles: ["Just me (a private runner)"]
 - label: "install-runner.ps1"
   pages: [docs/onboarding-a-new-operator.md]
   file: runner/canopy_runner/scripts/install-runner.ps1
@@ -59,3 +59,7 @@
   pages: [docs/onboarding-a-new-operator.md]
   file: runner/canopy_runner/README.md
   needles: ["--remote-debugging-port=9222", "emdash4.db", "Emdash CDP"]
+- label: "Access"
+  pages: [docs/onboarding-a-new-operator.md]
+  file: frontend/src/pages/runner/RunnerPage.tsx
+  needles: ["label: 'Access'"]
