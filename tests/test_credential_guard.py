@@ -292,6 +292,25 @@ def test_a_long_output_cut_inside_the_indent_is_still_data():
     assert not g.credential_failure(data)
 
 
+def test_an_inbox_listing_quoting_an_alert_is_not_a_failure():
+    # `gog gmail search` prints a table; canopy's alert mails quote the failure in the subject.
+    listing = ("ID                DATE              FROM                SUBJECT  LABELS  THREAD\n"
+               "1a27bc3e4b7fff25  2026-12-15 22:53  bailey@marshellis.com  canopy-web: test accounts"
+               "  UNREAD,INBOX  [2 msgs]\n"
+               "1a275b9a170369eb  2026-12-15 19:19  Jonathan Jackson <jjackson@dimagi.com>  "
+               + SUBJECT + "  INBOX  [3 msgs]\n")
+    command = "gog gmail search 'in:inbox' --max 20"
+    ok = _post(tool="Bash", tool_input={"command": command},
+               response={"stdout": listing, "stderr": ""})
+    assert not g.credential_failure(ok)
+    failed = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+              "tool_input": {"command": command}, "error": "Exit code 1\n" + listing}
+    assert not g.credential_failure(failed)
+    # The command's own error after the listing still aborts.
+    real = dict(failed, error="Exit code 1\n" + listing + "Error: not authenticated (run gog login)")
+    assert g.credential_failure(real)
+
+
 def test_a_json_error_field_from_gog_is_still_a_failure():
     out = json.dumps({"error": "Not authenticated: run gog login"}, indent=2)
     ok = _post(tool="Bash", tool_input={"command": "gog gmail search x --json"},
