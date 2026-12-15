@@ -37,8 +37,8 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    this organisation. Without the last two you get polite agreement.
 3. **Get the person's yes to the access, before creating anything.** Tell them, per advisor: a canopy
    account that is a member of the board's team, with a login in its vault; email replies sent without
-   review; any Google account lent to it, and that this is everything that account can open; and who
-   can email it and read its sessions (the team). Asking for a board is not that yes.
+   review; any Google account lent to the team, and that this is everything that account can open; and
+   who can email it and read its sessions (the team). Asking for a board is not that yes.
    Nobody here to ask: prepare the files, ask in your reply, and stop.
    **Put the board in a team** (`create_team` in the workspace it belongs to, or that workspace's
    Settings → Teams): the person, whoever else they name, and the advisors. Every member of the place
@@ -57,17 +57,24 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    what makes it a member of the team, so one advisor's reply wakes the others); `set_turn_mode_rule`
    source `email`, `auto` (the rest of the agent stays `manual`). Its only send is reply-all on a
    thread a person started (`config/gating.json`).
-   **Google is optional.** An advisor has no Google account of its own. To open Drive links it needs one
-   lent to it, at `/w/<team>/agents/<slug>/connect/google`: a person lends theirs, or an agent's owner
-   lends that agent's. Whoever lends it signs in to that account once per advisor.
+   **Google is optional.** An advisor has no Google account of its own. To open Drive links the board
+   needs one LENT TO THE TEAM, once for every advisor, those added later included: an owner or admin
+   of the team signs in on the team's page (`/w/<team>/team`, "Lend a Google account"), with their own
+   account or that of an agent they own (e.g. Eva's, by Eva's owner). Lend only what the board should
+   read: everything that account can open, every advisor can. Withdraw it on the same page.
+   **One address for the whole board** (once per team): `save_mail_route` on the team's mail domain,
+   `{"local_part": "board", "kind": "team"}`, or the team's Settings → Email, "Whole team". Mail to it
+   reaches every advisor that has its own address; an advisor's reply-all keeps it, so the next round
+   reaches the whole board too.
 6. **Try it before handing it over**: a real question, sent to the new advisor and one other, with
    nothing confidential in it. Read what they send: is the position specific, is every quote in its
    source, did the exchange stop? Fix the persona and publish (`canopy agent definition edit`, then
    `publish`).
 
 ## Convene
-The person emails the advisors together, with the question in the body and the deck attached, or
-linked if the advisors have been lent a Google account that can open it. Two to four is a debate; more is noise.
+The person emails the board's address (or the advisors they want, together), with the question in
+the body and the deck attached, or linked if the team has been lent a Google account that can open
+it. Two to four is a debate; more is noise.
 - Each answers once, then may answer the others once. Then it stops until a person writes.
 - Naming one advisor in the body gets that one only.
 - canopy-web's `MAIL_AGENT_REPLIES_PER_PERSON` and the domain's daily send cap bound it as a whole.
