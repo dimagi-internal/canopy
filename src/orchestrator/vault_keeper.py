@@ -640,9 +640,11 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
     rec = work.get("record") if isinstance(work.get("record"), dict) else {}
     withdrawn = {"withdrawn": list(work.get("withdrawn") or []) + list(rec.get("withdrawn") or [])}
     stored = str(work.get("value_zk") or "")
+    # A credential lent to a team is sealed under the team's id; trust is still read from the agent's vault.
+    bound = str(work.get("binding_id") or agent_id)
     try:
         body = zk.parse_sealed(stored, name)
-        plaintext = cred_resolve.open_sealed_for_device(stored, agent_id=agent_id, name=name, ecdh=ecdh)
+        plaintext = cred_resolve.open_sealed_for_device(stored, agent_id=bound, name=name, ecdh=ecdh)
     except (zk.ZkError, canopy_web.CanopyError) as e:
         res.error = str(e)[:300]
         return res
@@ -682,7 +684,7 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
     if not res.granted:
         return res
     try:
-        value = zk.seal_to(agent_id, name, body["kv"], plaintext, to)
+        value = zk.seal_to(bound, name, body["kv"], plaintext, to)
     except zk.ZkError as e:
         res.granted = []
         res.error = f"not re-sealed: {e}"

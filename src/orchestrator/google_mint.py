@@ -306,8 +306,9 @@ def finish(work: dict, *, client_raw: Optional[str], vk: Optional[bytes], vk_kv=
     if delegated:
         # A person's own account: sealed to the readers canopy-web listed, never under
         # the vault key this box may hold — every member of the vault could open that.
-        kv, value_zk = encrypt_for_agent(plain, agent_id=agent_id, vk=None, kv=work.get("kv"),
-                                         recipients=work.get("recipients"), name=name)
+        # Lent to a team: bound to the team (`binding_id`), so every agent in it opens the one copy.
+        kv, value_zk = encrypt_for_agent(plain, agent_id=str(work.get("binding_id") or agent_id), vk=None,
+                                         kv=work.get("kv"), recipients=work.get("recipients"), name=name)
     else:
         kv, value_zk = encrypt_for_agent(plain, agent_id=agent_id, vk=vk,
                                          kv=vk_kv if vk is not None else work.get("kv"),
@@ -346,7 +347,7 @@ def run(slug: str, work: dict, *, token: Optional[str] = None, base_url: Optiona
             cred_resolve.require_opened(opened, item)
             client_raw = (opened.get("values") or {}).get(item)
         wrap, kv = body.get("wrap"), body.get("kv")
-        if isinstance(wrap, dict) and kv:
+        if isinstance(wrap, dict) and kv and not work.get("delegated"):  # a delegated token never uses the vault key
             vk = cred_resolve.unwrap_device_vk(wrap, agent_id=str(work.get("agent_id")), kv=kv, ecdh=ecdh)
             vk_kv = kv
     except cred_resolve.ZkUnlockError as e:

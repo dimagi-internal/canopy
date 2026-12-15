@@ -428,6 +428,36 @@ def test_resolve_opens_each_delegated_credential_sealed_to_this_device():
     assert list(errors) == ["sf"]
 
 
+def test_a_credential_lent_to_the_agents_team_opens_under_the_teams_id_only():
+    from orchestrator import cred_resolve
+
+    me = [("device", zk.jwk_thumbprint(ME_JWK), ME_JWK)]
+    lent = zk.seal_value("team:board-1a2b", "google-delegated-eva@x.com", KV, "tok", me)
+    opened, errors = cred_resolve.open_delegated(
+        {"google-delegated-eva@x.com": {"value_zk": lent, "binding_id": "team:board-1a2b"}}, agent_id=AGENT_ID,
+        ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert opened == {"google-delegated-eva@x.com": "tok"} and not errors
+    opened, errors = cred_resolve.open_delegated(  # without its binding, the agent's own id does not open it
+        {"google-delegated-eva@x.com": {"value_zk": lent}}, agent_id=AGENT_ID, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert not opened and list(errors) == ["google-delegated-eva@x.com"]
+
+
+def test_a_team_credential_is_resealed_under_the_teams_id_trusting_the_agents_endorsements():
+    box_jkt = zk.jwk_thumbprint(BOX_JWK)
+    me_jkt = zk.jwk_thumbprint(ME_JWK)
+    work = _delegated_work([box_jkt], endorsements=[_endorse(JJ_KEY, "device", box_jkt, box_jkt)])
+    work.update(binding_id="team:board-1a2b",
+                value_zk=zk.seal_value("team:board-1a2b", "github-token", KV, "github_pat_jj",
+                                       [("device", me_jkt, ME_JWK)]))
+    call = Recorder()
+    res = vault_keeper.keep_delegated(work, pins={"7": JJ_PIN}, call=call, ecdh=_ecdh(ME_KEY, ME_JWK))
+    assert res.error == "" and len(res.granted) == 1
+    value = call.posts[0][2]["value_zk"]
+    assert zk.open_sealed(value, "team:board-1a2b", "github-token", "device", box_jkt, BOX_KEY) == "github_pat_jj"
+    with pytest.raises(Exception):
+        _opens_sealed(value, BOX_KEY, BOX_JWK)  # never under the agent's own id
+
+
 def test_a_custodial_answer_with_a_delegated_credential_is_opened_too():
     """A delegated credential is sealed whatever the vault's mode: a custodial agent's
     answer still has to be opened, or its GitHub token reaches git as the envelope."""
