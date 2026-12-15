@@ -238,17 +238,6 @@ def test_a_delegated_account_is_sealed_under_its_own_name_never_under_the_vault_
     assert token["email"] == "gina@gmail.com" and token["refresh_token"] == "1//refresh"
 
 
-def test_an_account_lent_to_a_team_is_sealed_under_the_teams_id():
-    out = gm.finish(_delegated(binding_id="team:board-1a2b"), client_raw=CLIENT_FILE, vk=os.urandom(32), vk_kv=3,
-                    post=lambda u, d: _google(email="gina@gmail.com"))
-    token = json.loads(zk.open_sealed(out["value_zk"], "team:board-1a2b", "google-delegated-gina@gmail.com",
-                                      "device", zk.jwk_thumbprint(ME_JWK), ME_KEY))
-    assert token["email"] == "gina@gmail.com"
-    with pytest.raises(Exception):
-        zk.open_sealed(out["value_zk"], AGENT_ID, "google-delegated-gina@gmail.com", "device",
-                       zk.jwk_thumbprint(ME_JWK), ME_KEY)
-
-
 def test_a_delegated_sign_in_without_its_entry_name_is_refused():
     with pytest.raises(gm.MintError) as e:
         gm.finish(_delegated(name="gog-token"), client_raw=CLIENT_FILE, vk=None,

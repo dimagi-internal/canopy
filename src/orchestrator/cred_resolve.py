@@ -597,9 +597,8 @@ def open_zk(slug: str, body: dict, *, agent_id: str, ecdh=None, rsa=None) -> dic
 
 def open_delegated(entries: dict, *, agent_id: str, ecdh=None, rsa=None) -> tuple[dict, dict]:
     """``({name: plaintext}, {name: why})`` for the credentials people delegated to the agent
-    (canopy-web ``accounts``), or to its team: each sealed to the machines that run it, opened
-    here with this device's own key, under the id it is bound to (``binding_id``, a team's
-    "team:<slug>"; else the agent's). One that is not sealed to this device yet is reported, never a
+    (canopy-web ``accounts``): each sealed to the machines that run it, opened here with
+    this device's own key. One that is not sealed to this device yet is reported, never a
     failed resolve — a keeper that holds it re-seals it once this machine's person has
     confirmed the machine (canopy-web Settings → Device keys → Confirm access)."""
     from orchestrator import vault_zk as zk
@@ -609,10 +608,8 @@ def open_delegated(entries: dict, *, agent_id: str, ecdh=None, rsa=None) -> tupl
         if not zk.is_sealed_value(stored):
             errors[str(name)] = "not a sealed value"
             continue
-        # One lent to the agent's team is bound to the team (`binding_id`), not to the agent.
-        bound = str(entry.get("binding_id") or agent_id)
         try:
-            opened[str(name)] = open_sealed_for_device(str(stored), agent_id=bound, name=str(name),
+            opened[str(name)] = open_sealed_for_device(str(stored), agent_id=agent_id, name=str(name),
                                                        ecdh=ecdh, rsa=rsa)
         except ZkUnlockError as e:
             errors[str(name)] = str(e)[:300]

@@ -37,7 +37,7 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    this organisation. Without the last two you get polite agreement.
 3. **Get the person's yes to the access, before creating anything.** Tell them, per advisor: a canopy
    account that is a member of the board's team, with a login in its vault; email replies sent without
-   review; any Google account lent to the team, and that this is everything that account can open; and
+   review; any Google account lent to the advisors, and that this is everything that account can open; and
    who can email it and read its sessions (the team). Asking for a board is not that yes.
    Nobody here to ask: prepare the files, ask in your reply, and stop.
    **Put the board in a team** (`create_team` in the workspace it belongs to, or that workspace's
@@ -58,10 +58,13 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    source `email`, `auto` (the rest of the agent stays `manual`). Its only send is reply-all on a
    thread a person started (`config/gating.json`).
    **Google is optional.** An advisor has no Google account of its own. To open Drive links the board
-   needs one LENT TO THE TEAM, once for every advisor, those added later included: an owner or admin
-   of the team signs in on the team's page (`/w/<team>/team`, "Lend a Google account"), with their own
-   account or that of an agent they own (e.g. Eva's, by Eva's owner). Lend only what the board should
-   read: everything that account can open, every advisor can. Withdraw it on the same page.
+   is LENT A CONNECTION, canopy's one way to share an account with agents: the account's owner
+   connects Google under Connectors (their own in Settings, or an agent's on that agent's Connections,
+   e.g. Eva's by Eva's admin), then on its share screen ticks every advisor (one passkey). The team uses
+   its organisation's Google app, which must be shared with the workspaces below (Settings →
+   Connectors, "Workspaces below this one may use this app"). The share lists agents, so an advisor
+   added later is lent it by sharing again. Lend only what the board should read: everything that
+   account can open, every advisor can. Withdraw an advisor on the same share screen.
    **One address for the whole board** (once per team): `save_mail_route` on the team's mail domain,
    `{"local_part": "board", "kind": "team"}`, or the team's Settings → Email, "Whole team". Mail to it
    reaches every advisor that has its own address; an advisor's reply-all keeps it, so the next round
@@ -73,8 +76,8 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
 
 ## Convene
 The person emails the board's address (or the advisors they want, together), with the question in
-the body and the deck attached, or linked if the team has been lent a Google account that can open
-it. Two to four is a debate; more is noise.
+the body and the deck attached, or linked if the advisors have been lent a Google account that can
+open it. Two to four is a debate; more is noise.
 - Each answers once, then may answer the others once. Then it stops until a person writes.
 - Naming one advisor in the body gets that one only.
 - canopy-web's `MAIL_AGENT_REPLIES_PER_PERSON` and the domain's daily send cap bound it as a whole.
