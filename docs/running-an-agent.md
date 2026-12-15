@@ -12,7 +12,7 @@ There are two ways to run an agent. You can use both for the same agent.
 
 2. **Let it run on its own.** A runner starts its turns for you: on a schedule, when email
    arrives, or when someone dispatches one. The runner is either your own Mac's runner app (set
-   it **Private** and it does only your work) or a fleet cloud box.
+   to **Just me (a private runner)**, it does only your work) or a fleet cloud box.
 
 |  | Use it yourself | Let it run on its own |
 |---|---|---|
@@ -31,8 +31,8 @@ module docstring of `src/orchestrator/agent_use.py` (sign-in, device key, vault 
 env, the agent's Google login). A stored agent (no GitHub repo) is first cloned from canopy-web into
 `~/.canopy/agents/<slug>` and installed from there. Two steps are worth knowing before you run it:
 
-- A licence is requested automatically at your first session; an admin approves it unless the agent's
-  caller list already gives you the whole agent.
+- A licence is issued at your first session when the agent's access list gives you the whole agent.
+  Otherwise it is a request: an admin raises your role on the access list, then approves it.
 - For each credential a person delegated to the agent (their GitHub token), you sign in to your own
   account on this computer (`gh auth status`), because only the machines that run the agent get the
   delegated one. The agent's Google login reaches a licence holder only inside their own turn (imported

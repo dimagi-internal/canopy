@@ -40,7 +40,7 @@ never conflict on the version files.
   tip (five attempts). Two merges close together can share one bump.
 - **Between a merge and its bump** `main` carries the previous version. The updaters compare commit
   SHAs, so that commit still reaches installs; the bump restores the label.
-- **`uv run canopy version bump`** (`src/orchestrator/version_bump.py::bump`) still works by hand:
+- **`uv run canopy version bump`** (`src/orchestrator/version_bump.py::bump`) also runs by hand:
   `max(local, origin/main) + patch+1`, written to every version file (`VERSION`, `plugin.json`,
   `marketplace.json`, `pyproject.toml`). A PR that bumps by hand is bumped once more after it merges.
   Don't hand-edit a subset of the files.

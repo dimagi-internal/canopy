@@ -17,7 +17,7 @@ _Avoid_: "the marketplace repo" (there is no per-agent marketplace repo to add).
 **Local mode / "use it yourself"**: a person runs the agent in their own Claude Code (`canopy agent use <slug>`, then `/<slug>:turn`). Each session is a *local turn*. Secrets are opened on that computer through a vault grant.
 _Avoid_: "advanced option", "the CLI route".
 
-**Runner mode / "let it run on its own"**: canopy-web starts turns (schedule, email, dispatch) on a *runner*: a fleet cloud box, or a person's own machine set Private.
+**Runner mode / "let it run on its own"**: canopy-web starts turns (schedule, email, dispatch) on a *runner*: a fleet cloud box, or a person's own machine set to *Just me (a private runner)*.
 _Avoid_: "the remote way", "the service".
 
 **Stored agent**: an agent with no GitHub repo; its definition is a git repo canopy-web hosts, changed by proposing a draft that an admin publishes (`canopy agent definition`, `canopy create-agent --stored`). Detail: `docs/architecture/stored-agents.md`.
@@ -31,9 +31,9 @@ _Avoid_: "a repo-less plugin".
 
 **Turn mode (`manual` | `auto`)**: whether outbound actions wait for the person (`manual`) or run within the agent's rails and are reviewed afterwards (`auto`). Decided by canopy-web at claim; `canopy agent mode` prints it.
 
-**Vault**: an agent's secrets store on canopy-web. Opened per computer by a *device grant* that the vault's keeper approves.
+**Vault**: an agent's secrets store on canopy-web. Opened per computer by a *device grant*: the vault key wrapped for that device by someone who already holds it (**Give them access**).
 
-**Licence**: permission for a person to use an agent locally; requested at their first session and approved by the agent's owner or an admin.
+**Licence**: permission for a person to use an agent locally. Issued at their first session when the agent's access list gives them the whole agent; otherwise requested, and an agent admin approves it once the access list does (`apps/agents/credentials/licenses.py` in canopy-web).
 
 **Workspace**: canopy-web's tenancy unit; people and agents belong to workspaces with roles (canopy-web's `docs/architecture/roles.md`).
 
