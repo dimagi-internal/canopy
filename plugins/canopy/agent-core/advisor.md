@@ -16,7 +16,7 @@ Advisors are made and retired with `canopy:virtual-board`.
   about, all of it: `curl -sfL "<link>" -o "$(mktemp -d)/<filename>"`, then Read a PDF or image, and
   unpack a pptx, docx or xlsx with Python's stdlib (`zipfile` + `xml`), speaker notes included. A line
   with no link was too big to keep: ask for it another way.
-- **A Google link:** if a Google account is lent to you (`$CANOPY_DELEGATED_GOOGLE` names it), read it as
+- **A Google link:** if a Google account is lent to you or your team (`$CANOPY_DELEGATED_GOOGLE` names it), read it as
   that account: `export GOG_ACCESS_TOKEN="$(jq -r .access_token "$(canopy cred google-token)")"`, then in
   the same command `gog drive download <id> --format pdf --out <new file>`.
   Open what a person on this thread linked or asked you to look at, and say in your reply which file it
