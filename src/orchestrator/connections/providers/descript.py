@@ -13,7 +13,9 @@ REVOKE_URL = "https://auth.descript.com/v1/oauth2/revoke"
 class Provider(base.Provider):
     name = "descript"
     title = "Descript"
-    required_scopes = ("openid", "mcp:call_tool")
+    # None by name: Descript's token answer does not reliably list the MCP scopes; canopy-web
+    # checks a new grant by calling the MCP server instead (canopy-web apps/connections/providers/descript.py).
+    required_scopes = ()
     rotates_refresh_token = True
 
     def check_hosts(self, plain: dict) -> None:
