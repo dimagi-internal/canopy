@@ -41,7 +41,8 @@ def _run(script: str, *args: str, cwd: Path = ROOT):
 
 
 def test_every_entry_needs_a_tool_a_pattern_and_a_reason():
-    for bad in ("check_refs foo/bar.md", "check_refs foo/bar.md  #", "nope foo  # why", "check_refs  # why"):
+    for bad in ("check_refs foo/bar.md", "check_refs foo/bar.md  #", "check_ref foo  # why", "find_hist d.md  # why",
+                "check_refs  # why", "capability.yaml  #"):
         with pytest.raises(docs_ignore.IgnoreError):
             docs_ignore.parse(bad)
     ok = docs_ignore.parse("# comment\n\ncheck_refs a/b.md  # other repo\nfind_history d.md::2026-01-01  # record\n")
@@ -49,6 +50,25 @@ def test_every_entry_needs_a_tool_a_pattern_and_a_reason():
         ("check_refs", "*", "a/b.md", "other repo"),
         ("find_history", "d.md", "2026-01-01", "record"),
     ]
+
+
+def test_the_repo_form_is_a_check_refs_token_where_only_star_is_a_wildcard():
+    """canopy-web's `.docs-ignore` is `token  # reason`, read by its own docs test too."""
+    ign = docs_ignore.parse(
+        "# header\ncapability.yaml  # each capability's own repo\nconnect_labs/*  # another repo\n"
+        "a[b].py  # brackets are literal\ncheck_refs docs/x.md  # the tool form still works\n"
+    )
+    assert [(r.tool, r.doc_glob, r.pattern, r.star_only) for r in ign.rules] == [
+        ("check_refs", "*", "capability.yaml", True),
+        ("check_refs", "*", "connect_labs/*", True),
+        ("check_refs", "*", "a[b].py", True),
+        ("check_refs", "*", "docs/x.md", False),
+    ]
+    assert ign.ref("docs/any.md", "capability.yaml") and ign.ref("CLAUDE.md", "connect_labs/x/y.py")
+    assert ign.ref("d.md", "a[b].py") and not ign.ref("d.md", "ab.py")
+    assert not ign.history("d.md", "capability.yaml")  # the repo form is check_refs only
+    # The repo's own test polices its stale entries; check_refs does not report them.
+    assert [r.pattern for r in ign.unused("check_refs")] == ["docs/x.md"]
 
 
 def test_matching_scopes_to_doc_and_counts_hits():
@@ -78,6 +98,20 @@ def test_both_scripts_read_the_ignore_file(tmp_path):
     # --no-ignore shows the truth again
     assert _run("check_refs.py", "--no-ignore", "--root", str(tmp_path), str(doc)).returncode == 1
     assert _run("find_history.py", "--no-ignore", "--root", str(tmp_path), str(doc)).returncode == 1
+
+
+def test_scripts_run_on_a_repo_form_ignore_file(tmp_path):
+    (tmp_path / "docs").mkdir()
+    doc = tmp_path / "docs" / "a.md"
+    doc.write_text("See `.canopy/jobs.yaml` in the agent's repo.\nFixed in PR 12 on 2026-01-02.\n")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / ".canopy").mkdir()
+    (tmp_path / ".canopy" / "x.md").write_text("x\n")
+    (tmp_path / ".docs-ignore").write_text(".canopy/jobs.yaml  # a file in an agent's own repository\n")
+    r = _run("check_refs.py", "--root", str(tmp_path), str(doc))
+    assert r.returncode == 0 and "ignored 1" in r.stdout, r.stdout + r.stderr
+    r = _run("find_history.py", "--root", str(tmp_path), str(doc))
+    assert r.returncode == 1 and "Traceback" not in r.stderr, r.stdout + r.stderr
 
 
 def test_gits_own_files_are_not_references_in_a_worktree(tmp_path):

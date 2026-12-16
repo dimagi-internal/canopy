@@ -103,6 +103,81 @@ def test_non_references_are_skipped(tmp_path):
     assert "checked 0, broken 0" in result.stdout
 
 
+def _monorepo(tmp_path: Path) -> Path:
+    """Code under package roots, cited by paths relative to those roots."""
+    repo = _repo(tmp_path)
+    files = {
+        "apps/harness/__init__.py": "",
+        "apps/harness/ledger.py": "def append_transcript():\n    pass\n",
+        "apps/local_apps/__init__.py": "",
+        "apps/local_apps/services.py": "def menu_offers():\n    pass\n",
+        "sdk/python/src/canopy_sdk/__init__.py": "",
+        "sdk/python/src/canopy_sdk/site.py": "SITE_FACTS = {}\nKEY_SPEC, KEY_USE = 1, 2\n",
+        "frontend/src/pages/work/ProjectPage.tsx": "export const sectionOrder = [];\n",
+        # Two files share a suffix: either defining the symbol is enough.
+        "runner/a/update.py": "def other():\n    pass\n",
+        "runner/b/update.py": "class ClaimHold:\n    pass\n",
+        "runner/events.py": "emit('runner.fleet.scaled')\n",
+    }
+    for rel, body in files.items():
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text(body)
+    (repo / "local_apps").mkdir()  # a top-level dir of the same name, as in canopy-web
+    (repo / "local_apps" / "README.md").write_text("x\n")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "monorepo")
+    return repo
+
+
+def test_paths_relative_to_a_package_root_resolve_by_suffix(tmp_path):
+    repo = _monorepo(tmp_path)
+    result = _check(repo, (
+        "- `harness/ledger.py::append_transcript` and `harness/ledger.append_transcript`\n"
+        "- `pages/work/ProjectPage.tsx::sectionOrder`, `update.py::ClaimHold`\n"
+        "- `local_apps.services.menu_offers`, `canopy_sdk.site::SITE_FACTS`\n"
+        "- the event `runner.fleet.scaled`, and `file::symbol` is a word\n"
+        "- a bare filename `site.py::KEY_SPEC` (a tuple assignment)\n"
+    ))
+    assert result.returncode == 0, result.stdout
+    assert "checked 8, broken 0" in result.stdout, result.stdout
+
+
+def test_suffix_resolution_still_catches_rot(tmp_path):
+    repo = _monorepo(tmp_path)
+    result = _check(repo, (
+        "- `harness/ledger.py::gone`\n"
+        "- `harness/gone.py::append_transcript`\n"
+        "- `harness/ledger.gone`\n"
+        "- `local_apps.services.gone`\n"
+        "- `canopy_sdk.site::GONE` and `canopy_sdk.gone::X`\n"
+        "- `update.py::Gone`\n"
+        "- `apps.agents.gone.func`\n"
+    ))
+    out = result.stdout
+    assert result.returncode == 1
+    assert "SYMBOL docs/architecture/doc.md:1 `harness/ledger.py::gone` — gone not defined in apps/harness/ledger.py" in out
+    assert "MISSING docs/architecture/doc.md:2 `harness/gone.py::append_transcript`" in out
+    assert "MISSING docs/architecture/doc.md:5 `canopy_sdk.gone::X`" in out
+    assert "runner/a/update.py, runner/b/update.py" in out  # every candidate named
+    assert "checked 8, broken 8" in out, out
+
+
+def test_a_dotted_name_that_is_no_module_is_not_counted(tmp_path):
+    repo = _monorepo(tmp_path)
+    result = _check(repo, "- the event `runner.fleet.never_emitted`\n")
+    assert result.returncode == 0, result.stdout
+    assert "UNRESOLVED-DOTTED docs/architecture/doc.md:1 `runner.fleet.never_emitted`" in result.stdout
+    assert "checked 1, broken 0, unresolved 1 (not counted)" in result.stdout
+
+
+def test_claude_code_convention_files_are_not_this_repos(tmp_path):
+    repo = _repo(tmp_path)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "x.md").write_text("x\n")
+    result = _check(repo, "- each agent repo's `.claude/settings.json`\n")
+    assert result.returncode == 0 and "checked 0" in result.stdout, result.stdout
+
+
 # ---- find_history.py -------------------------------------------------------
 
 def test_history_found_by_date_pr_and_phrase(tmp_path):
