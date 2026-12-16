@@ -18,10 +18,18 @@ person says so once, in `.docs-ignore`, with the reason:
                           contain TEXT
   reason    required, after ` # `. An entry without one is an error.
 
+The repo form, for a repo whose own docs test already reads `.docs-ignore`
+(canopy-web's tests/test_docs_evidence.py): a line whose first word is not a
+tool name is `TOKEN  # reason`. It applies to check_refs, in every doc, and only
+`*` is a wildcard (any run of characters; brackets are literal), as that test
+reads it. A first word that is a near-miss of a tool name (`check_ref`) is still
+an error, so a typo is not silently read as a token.
+
 Paths are relative to the repo root, with `/`. Stdlib only.
 """
 from __future__ import annotations
 
+import difflib
 import fnmatch
 import re
 from dataclasses import dataclass
@@ -40,6 +48,16 @@ class Rule:
     reason: str
     line: int
     hits: int = 0
+    star_only: bool = False  # the repo form: only `*` is a wildcard
+
+    def match(self, text: str, pattern: str) -> bool:
+        if self.star_only:
+            rx = ".*".join(re.escape(part) for part in pattern.split("*"))
+            return re.fullmatch(rx, text) is not None
+        return fnmatch.fnmatchcase(text, pattern)
+
+    def shown(self) -> str:
+        return self.pattern if self.star_only else f"{self.doc_glob}::{self.pattern}"
 
 
 class IgnoreError(ValueError):
@@ -66,7 +84,7 @@ class Ignores:
         """True if check_refs should skip this token in this doc."""
         bare = token.strip().rstrip(".,;:)")
         for r in self._applies("check_refs", doc_rel):
-            if r.pattern and not any(fnmatch.fnmatchcase(t, r.pattern) for t in (token, bare)):
+            if r.pattern and not any(r.match(t, r.pattern) for t in (token, bare)):
                 continue
             r.hits += 1
             return True
@@ -82,7 +100,9 @@ class Ignores:
         return False
 
     def unused(self, tool: str) -> list[Rule]:
-        return [r for r in self.rules if r.tool in (tool, "*") and r.hits == 0]
+        # A repo-form entry may excuse a token only the repo's own test judges (a bare
+        # identifier), and that test already fails on a stale entry: not reported here.
+        return [r for r in self.rules if r.tool in (tool, "*") and r.hits == 0 and not r.star_only]
 
 
 def parse(text: str, root: Path | None = None) -> Ignores:
@@ -94,8 +114,15 @@ def parse(text: str, root: Path | None = None) -> Ignores:
         if not m:
             raise IgnoreError(f"{NAME}:{n}: every entry needs a reason after ' # ': {raw.strip()!r}")
         head = raw[: m.start()].split(None, 1)
+        if head and head[0] not in TOOLS and not difflib.get_close_matches(head[0], TOOLS - {"*"}, cutoff=0.75):
+            # The repo form: `TOKEN  # reason`, for check_refs in every doc.
+            rules.append(Rule("check_refs", "*", raw[: m.start()].strip(), m.group(1).strip(), n, star_only=True))
+            continue
         if len(head) != 2 or head[0] not in TOOLS:
-            raise IgnoreError(f"{NAME}:{n}: expected '<check_refs|find_history|*> <pattern>  # <reason>': {raw.strip()!r}")
+            raise IgnoreError(
+                f"{NAME}:{n}: expected '<check_refs|find_history|*> <pattern>  # <reason>' "
+                f"or 'TOKEN  # reason': {raw.strip()!r}"
+            )
         tool, spec = head[0], head[1].strip()
         doc_glob, sep, pattern = spec.partition("::")
         if tool == "check_refs" and not sep:
@@ -119,5 +146,5 @@ def report(ign: Ignores, tool: str) -> list[str]:
     if ign.rules:
         out.append(f"ignored {hits} (per {NAME})")
     for r in ign.unused(tool):
-        out.append(f"UNUSED {NAME}:{r.line} `{r.doc_glob}::{r.pattern}` — nothing matched; delete it if it is stale")
+        out.append(f"UNUSED {NAME}:{r.line} `{r.shown()}` — nothing matched; delete it if it is stale")
     return out
