@@ -78,7 +78,8 @@ set: `canopy:review-who-may-read` (who may read and who may hear), `canopy:revie
 `canopy:review-dry-run` (what "dry run" means for every reviewing agent). Those say *how to review*;
 the rubric stays the closed list of *what you coach on*. `canopy coach read` returns the WHOLE
 session (it asks canopy-web for `full=true` and refuses a partial one; the default read is only the
-tail, which hides what the person asked for). If a read shows a canopy defect, the *person* hears it,
+tail, which hides what the person asked for). `canopy coach list` also returns the direct sessions
+the person ticked into coaching (`kind: direct`; `policy.md`: only those, and no third party's content). If a read shows a canopy defect, the *person* hears it,
 as "this looks like a canopy problem, would you share the session?" (`canopy:review-route`:
 ask-to-share). Nothing from a coaching read goes to a board, an issue or an admin with their name or
 a quote.

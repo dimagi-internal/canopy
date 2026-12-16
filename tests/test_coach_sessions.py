@@ -69,6 +69,73 @@ def test_list_and_read_go_through_the_grant_and_the_agents_own_login(monkeypatch
         invoke("read", "other", "--person", "ana@dimagi.com")
 
 
+def _direct_canopy(monkeypatch, *, truncated=False):
+    """canopy-web with one canopy session and one included direct session for user 3."""
+    monkeypatch.setattr(S, "envelope", lambda: _env(relationship="owner", email="jj@dimagi.com"))
+    monkeypatch.setattr(coach_canopy, "agent_token", lambda: "agent-login")
+    seen = []
+
+    def call(method, path, body=None, *, token=None, **kw):
+        seen.append((method, path, token))
+        if path.endswith("/granted-to-me/"):
+            return {"people": [{"email": "ana@dimagi.com", "user_id": 3}]}
+        if path.startswith("/api/canopy-sessions/?"):
+            return [{"id": "s1", "title": "old", "created_at": "2026-10-01T09:00:00Z",
+                     "last_activity_at": "2026-10-02T09:00:00Z", "agent": "ada"}]
+        if path == "/api/people/session-reviewers/granted-to-me/3/direct-sessions/":
+            return {"sessions": [{"turn_id": "t-direct", "agent": "ada", "agent_name": "Ada", "workspace": "w",
+                                  "started_at": "2026-10-05T09:00:00Z", "last_activity_at": "2026-10-05T10:00:00Z",
+                                  "status": "succeeded", "title": "fix a bug", "folder": "repo", "part": 1,
+                                  "parts": 1, "included": True}]}
+        if path == "/api/harness/turns/t-direct/messages":
+            return {"messages": [{"turn_index": 0, "role": "user", "content": {}, "plaintext": "hi"}],
+                    "truncated": truncated}
+        if path.startswith("/api/canopy-sessions/s1"):
+            return {"id": "s1", "has_more_before": False}
+        pytest.fail(f"unexpected call {method} {path}")
+    monkeypatch.setattr(S.canopy_web, "call", call)
+    return seen
+
+
+def test_list_merges_included_direct_sessions_marked_by_kind(monkeypatch, capsys):
+    seen = _direct_canopy(monkeypatch)
+    invoke("list", "--person", "ana@dimagi.com")
+    rows = json.loads(capsys.readouterr().out)
+    assert [(r["kind"], r["id"]) for r in rows] == [("direct", "t-direct"), ("session", "s1")]
+    assert set(coach_cli.LIST_KEYS) <= set(rows[1]) and set(coach_cli.LIST_KEYS) <= set(rows[0])
+    assert rows[0]["title"] == "fix a bug" and rows[0]["created_at"] == "2026-10-05T09:00:00Z"
+    assert rows[0]["agent"] == "ada" and rows[0]["last_activity_at"] == "2026-10-05T10:00:00Z"
+    assert {t for _, _, t in seen} == {"agent-login"}
+    invoke("list", "--person", "ana@dimagi.com", "--since", "2026-10-06")     # the direct one is older
+    assert [r["kind"] for r in json.loads(capsys.readouterr().out)] == ["session"]
+    invoke("list", "--person", "ana@dimagi.com", "--limit", "1")
+    assert [r["id"] for r in json.loads(capsys.readouterr().out)] == ["t-direct"]
+
+
+def test_read_of_an_included_direct_session_goes_through_its_messages(monkeypatch, capsys):
+    seen = _direct_canopy(monkeypatch)
+    invoke("read", "t-direct", "--person", "ana@dimagi.com")
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["kind"] == "direct" and doc["id"] == "t-direct" and doc["truncated"] is False
+    assert doc["messages"][0]["plaintext"] == "hi"
+    assert seen[-1][1] == "/api/harness/turns/t-direct/messages"
+    invoke("read", "s1", "--person", "ana@dimagi.com")
+    assert json.loads(capsys.readouterr().out)["kind"] == "session"
+
+
+def test_a_turn_id_not_on_the_coachs_list_is_never_read(monkeypatch):
+    seen = _direct_canopy(monkeypatch)
+    with pytest.raises(SystemExit, match="not one of ana@dimagi.com's sessions coachbot may read"):
+        invoke("read", "t-someone-else", "--person", "ana@dimagi.com")
+    assert not any("/api/harness/" in p for _, p, _ in seen)
+
+
+def test_a_cut_short_direct_transcript_is_refused(monkeypatch):
+    _direct_canopy(monkeypatch, truncated=True)
+    with pytest.raises(SystemExit, match="partial transcript"):
+        invoke("read", "t-direct", "--person", "ana@dimagi.com")
+
+
 def test_a_colleague_cannot_list_someone_elses_sessions(monkeypatch):
     monkeypatch.setattr(S, "envelope", lambda: _env(email="bo@dimagi.com"))
     monkeypatch.setattr(S, "_call", lambda *a: pytest.fail("no call before the check"))

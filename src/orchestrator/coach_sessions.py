@@ -224,6 +224,26 @@ def whole(fetch, session_id: str):
     return _checked_whole(session_id, fetch(f"/api/canopy-sessions/{session_id}?full=true"))
 
 
+def direct_sessions(user_id) -> list:
+    """The DIRECT sessions (the person's own Claude Code sessions with an agent: a local turn, no
+    canopy session) they ticked into coaching in Settings → Learning, that this coach may read now.
+    canopy-web is the check (`coaching_inclusions.included_for_coach`): anything not ticked, revoked,
+    sensitive or outside the coach's reach is simply not on the list."""
+    body = _call("GET", f"/api/people/session-reviewers/granted-to-me/{int(user_id)}/direct-sessions/") or {}
+    return body.get("sessions") or []
+
+
+def read_direct(turn_id: str) -> dict:
+    """One direct session's transcript READ IN FULL, as the agent's own login, through the turn's
+    bounded reading view (secrets scrubbed). A view canopy-web cut short (`truncated`) is refused,
+    as a partial session read is. Only call this for a turn id on :func:`direct_sessions`."""
+    d = _call("GET", f"/api/harness/turns/{turn_id}/messages") or {}
+    if d.get("truncated"):
+        refuse(f"direct session {turn_id}: canopy-web cut its transcript short (too many messages) — "
+               "do not coach on a partial transcript; say it was not read in full.")
+    return d
+
+
 def _checked_whole(session_id: str, d):
     if isinstance(d, dict) and d.get("has_more_before"):
         refuse(f"session {session_id}: canopy-web still reports earlier messages after full=true — "

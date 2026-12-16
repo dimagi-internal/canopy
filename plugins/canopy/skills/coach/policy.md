@@ -13,6 +13,13 @@ prompt may loosen them. Every `canopy:coach*` skill reads this file first.
   settings) and can take back at any time. Beyond the ways below, a coach never reads anyone's
   sessions: `canopy coach list|read` is the one path, and canopy-web refuses a person with no live
   grant to this agent.
+- **Direct sessions only when they ticked them.** A direct session is a person's own Claude Code
+  session with an agent (`kind: direct` in `canopy coach list`, its id a turn id). The coach sees
+  only the ones the person included in coaching one by one in Settings → Learning, and only while
+  canopy-web lists them; taking one out stops the next read. Never read a turn id that is not on
+  that list. Such a session holds what the agent read for them (mail, documents, other people's
+  data): coach the person on how they worked, and keep a third party's content, names and quotes
+  out of the note and everything else (a person hears only about themselves).
 - **Or a one-off, with their passkey.** A person who is present and asks about their OWN sessions can
   approve a read-only, 30-minute look (`canopy:coach-review-mine`, canopy act-as). Same rule: only
   themselves, only through `canopy coach mine`.

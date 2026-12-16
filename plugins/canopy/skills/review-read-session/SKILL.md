@@ -20,7 +20,8 @@ reader returns a map, not the transcript.
   opening ask is where intent lives: use `full=true`; the result is saved to a file, so extract with
   `jq`/`python3 -I` instead of printing it. A turn's raw JSONL: `read_turn_transcript`; one turn's
   events: `read_turn_events`. The agent's own reader may wrap this (a coach reads through
-  `canopy coach read`, which asks for the whole session and refuses a partial one). If a read is
+  `canopy coach read`, which asks for the whole session and refuses a partial one; for a direct
+  session the person included in coaching it reads the turn's messages and refuses a cut-short view). If a read is
   still partial, say so under "not read", and nothing is coached or concluded about the part you did
   not see.
 

@@ -18,6 +18,10 @@ Who may do what (the asker is read from the turn's caller envelope, `coach_sessi
   * `mine`: only the verified person asking, reading their own sessions as themselves through
     `canopy act-as get`'s code (a read grant they approved in this turn), only session paths.
 A read is a whole session (`full=true`); one canopy-web still reports as partial is refused.
+`list`/`read --person` also cover the person's DIRECT sessions (their own Claude Code sessions with an
+agent; `kind: direct`, id = the turn id): only those they included in coaching and canopy-web lists for
+this coach, read through the turn's bounded messages view and refused when it is cut short. `mine`
+does not cover direct sessions: their person-side route answers only the person, never an act-as token.
 """
 from __future__ import annotations
 
@@ -78,14 +82,35 @@ def coachees_cmd(me):
     return 0
 
 
-def _person_rows(person: str, since: str, limit: int) -> list:
+def _person_rows(person: str, since: str, limit: int) -> "tuple[dict, list]":
+    """(their roster entry, their canopy sessions) — after the asker and grant checks."""
     sessions.coach()
     sessions.may_read(person)
     who = sessions.coachee(person)
     q = f"of_user={who['user_id']}&state=all&limit={_limit(limit)}"
     if since:
         q += f"&since={since}"
-    return sessions._call("GET", f"/api/canopy-sessions/?{q}") or []
+    return who, sessions._call("GET", f"/api/canopy-sessions/?{q}") or []
+
+
+def _session_row(r: dict) -> dict:
+    return {"kind": "session", **{k: r.get(k) for k in LIST_KEYS}}
+
+
+def _direct_row(d: dict) -> dict:
+    """A direct session (a local turn) in a session row's keys, so a caller reading `id`, `title` and
+    the dates needs no second shape; `kind` says which it is, and `read` takes either id."""
+    return {"kind": "direct", "id": str(d.get("turn_id") or ""), "title": d.get("title") or "",
+            "created_at": d.get("started_at"), "last_activity_at": d.get("last_activity_at"),
+            "updated_at": d.get("last_activity_at"), "source": "direct", "repo": d.get("folder") or None,
+            "agent": d.get("agent"), "status": d.get("status")}
+
+
+def _direct_rows(who: dict, since: str) -> list:
+    """The direct sessions they included in coaching that canopy-web lists for this coach, active on or
+    after `since` (the route takes no date, so the filter is here)."""
+    rows = [_direct_row(d) for d in sessions.direct_sessions(who["user_id"])]
+    return [r for r in rows if not since or str(r.get("last_activity_at") or "")[:10] >= since]
 
 
 @coach_group.command("list")
@@ -94,8 +119,12 @@ def _person_rows(person: str, since: str, limit: int) -> list:
 @click.option("--since", default="", help="YYYY-MM-DD.")
 @click.option("--limit", type=int, default=50, show_default=True, help="1-500.")
 def list_cmd(person, since, limit):
-    """A person's sessions this agent may read (ids, titles, dates) (JSON)."""
-    _emit([{k: r.get(k) for k in LIST_KEYS} for r in _person_rows(person, since, limit)])
+    """A person's sessions this agent may read (ids, titles, dates), latest activity first: their canopy
+    sessions (`kind: session`) and the direct sessions they included in coaching (`kind: direct`) (JSON)."""
+    who, rows = _person_rows(person, since, limit)
+    merged = [_session_row(r) for r in rows] + _direct_rows(who, since)
+    merged.sort(key=lambda r: str(r.get("last_activity_at") or r.get("created_at") or ""), reverse=True)
+    _emit(merged[:_limit(limit)])
     return 0
 
 
@@ -104,12 +133,20 @@ def list_cmd(person, since, limit):
 @click.argument("session_id")
 @click.option("--person", required=True, metavar="EMAIL")
 def read_cmd(session_id, person):
-    """One of a person's sessions, read in full (refuses a partial transcript) (JSON)."""
-    rows = _person_rows(person, "", 500)
-    if not any(str(r.get("id")) == session_id for r in rows):
+    """One of a person's sessions, read in full (refuses a partial transcript) (JSON). A direct session
+    is read only when it is on the list canopy-web gives this coach for them."""
+    who, rows = _person_rows(person, "", 500)
+    if any(str(r.get("id")) == session_id for r in rows):
+        doc = sessions.read_whole(session_id)
+        _emit({"kind": "session", **doc} if isinstance(doc, dict) else doc)
+        return 0
+    direct = next((r for r in _direct_rows(who, "") if r["id"] == session_id), None)
+    if direct is None:
         sessions.refuse(f"session {session_id} is not one of {person}'s sessions {sessions.coach()} may read "
-                        "(widen --since on `list` if it is older).")
-    _emit(sessions.read_whole(session_id))
+                        "(widen --since on `list` if it is older; a direct session is readable only once "
+                        "they include it in coaching, in Settings → Learning).")
+    body = sessions.read_direct(session_id)
+    _emit({**direct, "messages": body.get("messages") or [], "truncated": False})
     return 0
 
 

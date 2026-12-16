@@ -20,6 +20,37 @@
     "operationId": "extended_agent_card"
    }
   },
+  "/api/account-menu/": {
+   "get": {
+    "operationId": "get_account_menu"
+   }
+  },
+  "/api/account-menu/available/": {
+   "get": {
+    "operationId": "list_menu_available"
+   }
+  },
+  "/api/account-menu/entries/{entry_id}": {
+   "delete": {
+    "operationId": "remove_menu_entry"
+   },
+   "put": {
+    "operationId": "add_menu_entry"
+   }
+  },
+  "/api/account-menu/entries/{entry_id}/children": {
+   "get": {
+    "operationId": "list_menu_entry_children"
+   },
+   "put": {
+    "operationId": "set_menu_entry_children"
+   }
+  },
+  "/api/account-menu/order": {
+   "put": {
+    "operationId": "set_account_menu_order"
+   }
+  },
   "/api/agent-roster/": {
    "get": {
     "operationId": "agent_roster"
@@ -2452,6 +2483,11 @@
     "operationId": "retire_runner_fleet_tree"
    }
   },
+  "/api/harness/runner-fleets/trees/{tree_id}/rsa-key/approve": {
+   "post": {
+    "operationId": "approve_runner_fleet_tree_rsa_key"
+   }
+  },
   "/api/harness/runner-fleets/{fleet_id}": {
    "get": {
     "operationId": "get_runner_fleet"
@@ -2508,6 +2544,16 @@
   "/api/harness/runner-fleets/{fleet_id}/rotation": {
    "put": {
     "operationId": "set_runner_fleet_rotation"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/rsa-key": {
+   "post": {
+    "operationId": "add_runner_fleet_rsa_key"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/rsa-key/approve": {
+   "post": {
+    "operationId": "approve_runner_fleet_rsa_key"
    }
   },
   "/api/harness/runner-fleets/{fleet_id}/size": {
@@ -3576,21 +3622,6 @@
     "operationId": "accept_local_app_changes"
    }
   },
-  "/api/local-apps/menu/": {
-   "get": {
-    "operationId": "list_local_app_menu"
-   }
-  },
-  "/api/local-apps/menu/agents/": {
-   "get": {
-    "operationId": "list_local_app_menu_agents"
-   }
-  },
-  "/api/local-apps/menu/{app}/{item}/agents": {
-   "put": {
-    "operationId": "set_local_app_menu_agents"
-   }
-  },
   "/api/local-apps/runs/{run_id}/stop": {
    "post": {
     "operationId": "stop_local_app_run"
@@ -4106,6 +4137,19 @@
     "operationId": "set_my_agent_memory"
    }
   },
+  "/api/people/me/coaching/direct-sessions/": {
+   "get": {
+    "operationId": "list_my_direct_sessions"
+   }
+  },
+  "/api/people/me/coaching/direct-sessions/{turn_id}": {
+   "delete": {
+    "operationId": "exclude_my_direct_session"
+   },
+   "put": {
+    "operationId": "include_my_direct_session"
+   }
+  },
   "/api/people/me/default-agent/": {
    "get": {
     "operationId": "get_my_default_agent"
@@ -4214,6 +4258,11 @@
   "/api/people/session-reviewers/granted-to-me/": {
    "get": {
     "operationId": "list_session_granters"
+   }
+  },
+  "/api/people/session-reviewers/granted-to-me/{person_id}/direct-sessions/": {
+   "get": {
+    "operationId": "list_granter_direct_sessions"
    }
   },
   "/api/people/{person_id}/": {
@@ -5648,6 +5697,14 @@
     "operationId": "set_member_role"
    }
   },
+  "/api/workspaces/{slug}/members/{user_id}/apps/{app_key}": {
+   "delete": {
+    "operationId": "remove_app_member_app"
+   },
+   "put": {
+    "operationId": "set_app_member_app"
+   }
+  },
   "/api/workspaces/{slug}/members/{user_id}/profile/": {
    "get": {
     "operationId": "get_member"
@@ -5697,6 +5754,24 @@
   "/api/workspaces/{slug}/runner-topology": {
    "get": {
     "operationId": "runner_topology"
+   }
+  },
+  "/api/workspaces/{slug}/team": {
+   "get": {
+    "operationId": "get_team"
+   }
+  },
+  "/api/workspaces/{slug}/team-candidates": {
+   "get": {
+    "operationId": "list_team_candidates"
+   }
+  },
+  "/api/workspaces/{slug}/teams": {
+   "get": {
+    "operationId": "list_teams"
+   },
+   "post": {
+    "operationId": "create_team"
    }
   },
   "/api/workspaces/{slug}/vaults": {

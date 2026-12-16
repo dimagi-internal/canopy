@@ -8,7 +8,7 @@ either role.
 | Role | Granted on canopy-web | What it runs | Reads with |
 |---|---|---|---|
 | **Learning operator** | the learner's `operators` on the brain page (`/w/<ws>/brain`), for agents of that workspace and below; each target names which operator runs it | `/canopy:brain-learn` (the learner's entry), started by the target's schedule | `brain_read` only: what everyone in a session agreed to |
-| **Coach** | the workspace's coach list (`GET /api/coaching/workspaces/<slug>/coaches/`, kept by its owners) | `/canopy:coach` (the weekly pass, one person, one asked session, an explanation) | `canopy coach …`: only people who opted in to coaching |
+| **Coach** | the workspace's coach list (`GET /api/coaching/workspaces/<slug>/coaches/`, kept by its owners) | `/canopy:coach` (the weekly pass, one person, one asked session, an explanation) | `canopy coach …`: only people who opted in to coaching, and of their direct sessions only those they ticked in Settings → Learning |
 | **Reviewer** (an asked, one-off look) | nothing new: its own login, a coaching grant, or a step-up as the person asking | the `canopy:review-*` skills | the access path `canopy:review-who-may-read` picks |
 
 **An operator works only where it lives.** It runs a learner for its own workspace and those below
