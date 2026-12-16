@@ -101,3 +101,30 @@ def test_a_schema_file_is_the_answers_shape(http, tmp_path):
 @pytest.mark.parametrize("args", [(), ("--slug", "eva"), ("--ask", "q"), ("--id", "t1", "--slug", "eva")])
 def test_incomplete_asks_are_usage_errors(http, args):
     assert _run(*args).exit_code == 2 and not _asks(http[0])
+
+
+def test_an_agent_the_login_cannot_see_names_the_routes_that_work(http):
+    """A 404 for the agent is not the end: it says agents reach each other only inside one
+    organisation, warns off its mailbox, and names what the person can do."""
+    _, answers = http
+    answers[("POST", "agent-tasks/")] = [(404, {"title": "Not Found", "status": 404,
+                                                 "detail": "agent 'ada' not found"})]
+    out = _run("--slug", "ada", "--ask", "build test accounts")
+    assert out.exit_code != 0
+    assert "agent 'ada' not found" in out.output
+    assert "inside one organisation" in out.output
+    assert "Do not email its mailbox" in out.output
+    assert "canopy act-as" in out.output
+
+
+def test_the_hint_is_only_for_an_agent_not_found():
+    from orchestrator.agent_dispatch import unreachable_agent_hint
+
+    other = "POST /api/agent-tasks/ -> 422: Invalid output_schema"
+    assert unreachable_agent_hint("ada", other) == other
+    missing_task = "GET /api/agent-tasks/t1 -> 404: agent task t1 not found"
+    assert unreachable_agent_hint("ada", missing_task) == missing_task
+    hinted = unreachable_agent_hint(
+        "ada", "GET /api/agents/ada/tasks/ -> 404: {\"detail\":\"agent 'ada' not found\"}")
+    assert hinted.startswith("GET /api/agents/ada/tasks/ -> 404")
+    assert "canopy agent list" in hinted
