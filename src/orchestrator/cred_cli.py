@@ -33,7 +33,7 @@ Commands::
     canopy cred connection-token P --runner --agent X --runner-id R --turn T [--min-life S] [--refresh]
                                               (the runner) stage ~/.canopy/connections/X/P.json; exit 3
                                               when X has no P connection
-    canopy cred connection-token P --agent X --mcp-headers   (a harness's MCP headers helper) the staged
+    canopy cred connection-token P --agent X --mcp-headers --expect-account L   (a harness's MCP headers helper) the staged
                                               token as {"Authorization": "Bearer …"}; refused on a terminal
     canopy cred mcp-config --runner --agent X --runner-id R --turn T --staged P …
                                               (the runner) write Claude Code's --mcp-config for the turn's
@@ -1357,16 +1357,51 @@ def staged_connection_token(provider: str, slug: str, *, now: Optional[float] = 
     return out
 
 
-def mcp_headers(provider: str, slug: str, *, now: Optional[float] = None) -> dict:
-    """The TURN's harness asking for its bearer (`--mcp-headers`, a Claude Code `headersHelper`): the staged
-    token as `{"Authorization": "Bearer …"}`. No network; the runner keeps the file fresh, and Claude Code runs
-    the helper again after a 401."""
+def _staged_for_mcp(provider: str, slug: str, *, now: Optional[float] = None) -> dict:
+    """The staged token file as an MCP server may use it: never a turn's temporary token (the runner marks it;
+    MCP servers are offered only for an agent's own or lent connection, whose tool classes were decided for it)."""
     path = staged_connection_token(provider, slug, now=now)
     try:
-        token = json.loads(path.read_text(encoding="utf-8"))["access_token"]
+        body = json.loads(path.read_text(encoding="utf-8"))
+        body["access_token"]
     except (OSError, ValueError, KeyError, TypeError):
         raise CredError(f"the staged {provider} token for {slug} cannot be read") from None
-    return {"Authorization": f"Bearer {token}"}
+    if body.get("temporary"):
+        raise CredError(f"the staged {provider} token for {slug} is a turn's temporary one, not for MCP servers")
+    return body
+
+
+def mcp_headers(provider: str, slug: str, expect_account: str, *, now: Optional[float] = None) -> dict:
+    """The TURN's harness asking for its bearer (`--mcp-headers`, a Claude Code `headersHelper`): the staged
+    token as `{"Authorization": "Bearer …"}`, only while it is still `expect_account`'s (the account the turn's
+    tool classes were decided for; another turn of the agent may have staged another). No network; the runner
+    keeps the file fresh, and Claude Code runs the helper again after a 401."""
+    body = _staged_for_mcp(provider, slug, now=now)
+    if (body.get("account_label") or "") != expect_account:
+        raise CredError(f"the staged {provider} token for {slug} is no longer the account this server was given")
+    return {"Authorization": f"Bearer {body['access_token']}"}
+
+
+MCP_LIST_TIMEOUT = 10
+
+
+def _live_tool_names(url: str) -> Optional[list]:
+    """The tool names an MCP server answers `tools/list` with now (no credential needed), else None."""
+    import urllib.request
+    req = urllib.request.Request(url, method="POST", data=json.dumps(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}}).encode(),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    try:
+        with urllib.request.urlopen(req, timeout=MCP_LIST_TIMEOUT) as resp:  # noqa: S310 — https only (mcp_config)
+            text = resp.read().decode("utf-8", "replace")
+            if (resp.headers.get("Content-Type") or "").startswith("text/event-stream"):
+                text = next((ln[5:].strip() for ln in text.splitlines() if ln.startswith("data:")), "{}")
+        tools = (json.loads(text).get("result") or {}).get("tools")
+        if not isinstance(tools, list):
+            return None
+        return [t.get("name") if isinstance(t, dict) else None for t in tools]
+    except Exception:  # noqa: BLE001 — any failure leaves the server out
+        return None
 
 
 def mcp_config_path(slug: str, turn_id: str) -> Path:
@@ -1374,7 +1409,7 @@ def mcp_config_path(slug: str, turn_id: str) -> Path:
 
 
 def stage_mcp_config(slug: str, runner_id: str, turn_id: str, staged: list, *, token: Optional[str] = None,
-                     transport=None) -> dict:
+                     transport=None, live_tools=None) -> dict:
     """The RUNNER's half: read the turn's connection MCP manifest from canopy-web (generated there from its one
     model) and render Claude Code's config for the providers whose token is `staged` on this box
     (`connections.mcp_config.render_claude`). Writes the config 0600 to ~/.canopy/mcp/<slug>/<turn>.json and
@@ -1394,7 +1429,13 @@ def stage_mcp_config(slug: str, runner_id: str, turn_id: str, staged: list, *, t
         if _status_of(e) == 404:
             return {"config": "", "disallowed": [], "servers": []}
         raise CredError(f"could not read this turn's MCP servers: {e}") from None
-    config, disallowed = mcp_config.render_claude(manifest, slug, staged)
+    accounts = {}
+    for provider in staged:
+        try:
+            accounts[provider] = _staged_for_mcp(provider, slug).get("account_label") or ""
+        except CredError:
+            continue
+    config, disallowed = mcp_config.render_claude(manifest, slug, accounts, live_tools=live_tools or _live_tool_names)
     if not config["mcpServers"]:
         return {"config": "", "disallowed": [], "servers": []}
     out = mcp_config_path(slug, turn_id)
@@ -1639,10 +1680,12 @@ def _connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_lif
 @click.argument("provider")
 @_connection_token_options
 @click.option("--mcp-headers", "mcp_headers_mode", is_flag=True,
-              help="With --agent, for a harness's MCP headers helper only: print the staged token as "
-                   '{"Authorization": "Bearer …"} JSON. Refused on a terminal.')
+              help="With --agent and --expect-account, for a harness's MCP headers helper only: print the staged "
+                   'token as {"Authorization": "Bearer …"} JSON. Refused on a terminal.')
+@click.option("--expect-account", "expect_account", default=None,
+              help="With --mcp-headers: the account the server was given; refused if the staged token is another's.")
 def connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_life, refresh, workspace,
-                         mcp_headers_mode):
+                         mcp_headers_mode, expect_account):
     """Print the path of a short-lived access token file for a canopy-web connection (never the
     token): {access_token, instance_url, expires_at, account_label}, mode 0600. PROVIDER is the
     connection's key, e.g. `salesforce`.
@@ -1661,12 +1704,15 @@ def connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_life
     `--agent X --mcp-headers`: the one form that prints the token, as the MCP headers helper the runner
     configures for the turn's provider MCP servers (`cred mcp-config`); refused when stdout is a terminal."""
     if mcp_headers_mode:
-        if runner_mode or refresh or workspace is not None or min_life is not None or not agent:
-            raise CredError("--mcp-headers goes with --agent only", EXIT_USAGE)
+        if (runner_mode or refresh or workspace is not None or min_life is not None or not agent
+                or expect_account is None):
+            raise CredError("--mcp-headers goes with --agent and --expect-account only", EXIT_USAGE)
         if sys.stdout.isatty():
             raise CredError("--mcp-headers prints a token for a harness, never to a terminal", EXIT_USAGE)
-        click.echo(json.dumps(mcp_headers(provider, _require_agent(agent))))
+        click.echo(json.dumps(mcp_headers(provider, _require_agent(agent), expect_account)))
         return
+    if expect_account is not None:
+        raise CredError("--expect-account goes with --mcp-headers", EXIT_USAGE)
     _connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_life, refresh, workspace)
 
 
