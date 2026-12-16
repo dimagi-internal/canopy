@@ -846,3 +846,108 @@ def test_a_turn_cannot_use_an_account_lent_to_another_agent(monkeypatch, tmp_pat
     with pytest.raises(cred_cli.CredError) as e:
         cred_cli.lent_google_token("pg-ai")
     assert e.value.exit_code == cred_cli.EXIT_REFUSED
+
+
+# ── connection MCP servers: --mcp-headers and mcp-config (canopy-web docs/design/connection-mcp.md) ──────
+
+def _gserver(name="google-drive", **over):
+    return {"name": name, "provider": "google", "server": "drive",
+            "url": "https://drivemcp.googleapis.com/mcp/v1self", "allowed_tools": ["read_file_content"],
+            "denied_tools": ["share_file", "trash_file"], "tool_classes": ["read"], "account_label": "eva@x", **over}
+
+
+MANIFEST = {"servers": [
+    _gserver(),
+    {**_gserver("salesforce-api"), "provider": "salesforce", "url": "https://sf.example/mcp"},
+    _gserver("bad name"),
+    _gserver("google-plain", url="http://insecure"),
+    _gserver("google-odd", denied_tools=["share file"]),
+    _gserver("google-other", account_label="alice@x"),
+]}
+HELPER = "canopy cred connection-token google --agent pg-ai --mcp-headers --expect-account eva@x"
+
+
+def test_render_claude_keeps_staged_https_servers_of_the_staged_account():
+    from orchestrator.connections import mcp_config
+    config, disallowed = mcp_config.render_claude(MANIFEST, "pg-ai", {"google": "eva@x"})
+    assert list(config["mcpServers"]) == ["google-drive"]
+    assert config["mcpServers"]["google-drive"] == {
+        "type": "http", "url": "https://drivemcp.googleapis.com/mcp/v1self", "headersHelper": HELPER}
+    assert disallowed == ["mcp__google-drive__share_file", "mcp__google-drive__trash_file"]
+
+
+def test_render_claude_refuses_every_live_tool_not_allowed_and_drops_what_it_cannot_list():
+    from orchestrator.connections import mcp_config
+    live = {"https://drivemcp.googleapis.com/mcp/v1self": ["read_file_content", "share_file", "new_delete"]}
+    config, disallowed = mcp_config.render_claude(MANIFEST, "pg-ai", {"google": "eva@x"}, live_tools=live.get)
+    assert disallowed == ["mcp__google-drive__new_delete", "mcp__google-drive__share_file",
+                          "mcp__google-drive__trash_file"]
+    assert mcp_config.render_claude(MANIFEST, "pg-ai", {"google": "eva@x"}, live_tools=lambda u: None)[0] == {
+        "mcpServers": {}}
+    assert mcp_config.render_claude(MANIFEST, "pg-ai", {"google": "eva@x"},
+                                    live_tools=lambda u: ["odd name"])[0] == {"mcpServers": {}}
+
+
+def _stage_google(tmp_path, slug="eva", **extra):
+    p = tmp_path / "home" / ".canopy" / "connections" / slug / "google.json"
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(json.dumps({"access_token": "ya29.tok", "instance_url": "", "expires_at": time.time() + 1800,
+                             "account_label": "eva@x", **extra}))
+    return p
+
+
+def _headers(*extra):
+    return CliRunner().invoke(cred_cli.cred_group, ["connection-token", "google", "--agent", "eva", "--mcp-headers",
+                                                    *extra])
+
+
+def test_mcp_headers_prints_the_staged_bearer_for_its_account(sf, tmp_path):
+    _stage_google(tmp_path)
+    res = _headers("--expect-account", "eva@x")
+    assert res.exit_code == 0, res.output
+    assert json.loads(res.output) == {"Authorization": "Bearer ya29.tok"}
+    assert sf["calls"] == []
+
+
+def test_mcp_headers_refuses_another_account_or_a_temporary_token(sf, tmp_path):
+    _stage_google(tmp_path)
+    res = _headers("--expect-account", "alice@x")
+    assert res.exit_code != 0 and "ya29.tok" not in res.output
+    _stage_google(tmp_path, temporary=True)
+    res = _headers("--expect-account", "eva@x")
+    assert res.exit_code != 0 and "ya29.tok" not in res.output
+
+
+def test_mcp_headers_is_refused_without_an_account_an_agent_or_on_a_terminal(sf, tmp_path, monkeypatch):
+    _stage_google(tmp_path)
+    assert _headers().exit_code != 0
+    res = CliRunner().invoke(cred_cli.cred_group, ["connection-token", "google", "--mcp-headers",
+                                                   "--expect-account", "eva@x"])
+    assert res.exit_code != 0
+    monkeypatch.setattr(cred_cli.sys, "stdout", type("T", (), {"isatty": lambda self: True})())
+    with pytest.raises(cred_cli.CredError):
+        cred_cli.connection_token_cmd.callback("google", "eva", False, "", "", None, False, None, True, "eva@x")
+
+
+def test_mcp_config_writes_a_private_config_and_lists_what_to_deny(sf, tmp_path):
+    _stage_google(tmp_path, slug="pg-ai")
+    sf["reply"] = MANIFEST
+    out = cred_cli.stage_mcp_config("pg-ai", RID, TID, ["google"], token="rt",
+                                    live_tools=lambda u: ["read_file_content", "share_file"])
+    path = tmp_path / "home" / ".canopy" / "mcp" / "pg-ai" / f"{TID}.json"
+    assert out == {"config": str(path), "disallowed": ["mcp__google-drive__share_file",
+                                                       "mcp__google-drive__trash_file"], "servers": ["google-drive"]}
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert json.loads(path.read_text())["mcpServers"]["google-drive"]["headersHelper"] == HELPER
+    assert sf["calls"][-1]["path"] == f"/api/harness/runners/{RID}/turns/{TID}/connections/mcp"
+
+
+def test_mcp_config_gives_no_server_for_a_temporary_token_or_a_missing_route(sf, tmp_path):
+    _stage_google(tmp_path, slug="pg-ai", temporary=True)
+    sf["reply"] = MANIFEST
+    assert cred_cli.stage_mcp_config("pg-ai", RID, TID, ["google"], token="rt", live_tools=lambda u: [])["config"] == ""
+    assert cred_cli.stage_mcp_config("pg-ai", RID, TID, [], token="rt", live_tools=lambda u: [])["config"] == ""
+    sf["reply"] = cred_cli.canopy_web.CanopyError("GET /x -> 404: Not Found")
+    assert cred_cli.stage_mcp_config("pg-ai", RID, TID, ["google"], token="rt") == {
+        "config": "", "disallowed": [], "servers": []}
+    assert not (tmp_path / "home" / ".canopy" / "mcp").exists()

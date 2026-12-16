@@ -16,10 +16,11 @@ Advisors are made and retired with `canopy:virtual-board`.
   about, all of it: `curl -sfL "<link>" -o "$(mktemp -d)/<filename>"`, then Read a PDF or image, and
   unpack a pptx, docx or xlsx with Python's stdlib (`zipfile` + `xml`), speaker notes included. A line
   with no link was too big to keep: ask for it another way.
-- **A Google link:** if a Google connection is lent to you, read it as that account:
-  `tok="$(canopy cred connection-token google --agent "$CANOPY_AGENT")" && export GOG_ACCESS_TOKEN="$(jq -r .access_token "$tok")"`,
-  then in the same command `gog drive download <id> --format pdf --out <new file>`. No token (a non-zero exit)
-  means none is lent to you.
+- **A Google link:** if a Google connection is lent to you, your turn has Google's own MCP servers for it:
+  `mcp__google-drive__*` (`search_files`, `read_file_content`, `download_file_content`),
+  `mcp__google-docs__read_doc`, `mcp__google-sheets__get_values`, `mcp__google-slides__read_presentation`.
+  Pass the file id from the link. No such tools means none is lent to you (or its client is not yet marked
+  for agents); ask for the file as an attachment.
   Open what a person on this thread linked or asked you to look at, and say in your reply which file it
   was. Read only: never change, share, create or send anything there. The account is someone else's and
   holds much that is not this thread's: nothing else you see in it goes into an email.
