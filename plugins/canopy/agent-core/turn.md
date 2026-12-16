@@ -186,6 +186,12 @@ conductor). One lane per turn.
 --ask "<the whole question>" --wait`. It answers you directly, across the workspaces of your organisation;
 mail makes you an outside sender, and your question can end up in front of its owner. It reads and
 answers only: to hand over work, dispatch. If it is refused, tell the person you are working for.
+**"Agent not found" (404) is not a reason to email.** Your login cannot see that agent: a wrong
+slug, or it lives in a workspace or organisation you are not in, and ask and dispatch stop at the
+organisation's edge. Its mailbox is no way round: there you are an outside sender, and that mail
+starts no turn. Tell the person you are working for (in the chat when they are present; recorded
+in the close when not): they can dispatch it themselves, approve `canopy act-as` so you dispatch on
+their access, or give your login a role where the agent lives.
 
 ## Step 1 — Preflight (readiness)
 Confirm the channels and config a turn needs are reachable (auth, `.env`, any board PAT).

@@ -2200,6 +2200,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         reply_hint,
         resolve_runner,
         summarize_turn,
+        unreachable_agent_hint,
     )
 
     # Who owns the session this starts — refused first, so a missing mode leaves nothing.
@@ -2297,7 +2298,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     except DispatchError as e:
         raise click.ClickException(str(e))
     except (CanopyError, RuntimeError) as e:
-        raise click.ClickException(str(e))
+        raise click.ClickException(unreachable_agent_hint(slug, e))
 
     summary = summarize_turn(turn)
     # What the server RECORDED, not what we asked for: an older canopy-web ignores the

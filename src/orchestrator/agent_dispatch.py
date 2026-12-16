@@ -866,3 +866,29 @@ def reply_hint(turn_id) -> str:
     """The one line `dispatch` prints so the follow-up path is the obvious one."""
     return (f"  follow up: canopy agent reply {turn_id} --prompt \"...\"  (same session, keeps its "
             f"context; works once a runner has started the turn)")
+
+
+_AGENT_NOT_FOUND = re.compile(r"\b404\b.*\bagent '[^']*' not found|\bagent '[^']*' not found.*\b404\b",
+                              re.IGNORECASE | re.DOTALL)
+
+
+def unreachable_agent_hint(slug: str, error) -> str:
+    """The error, plus what to do, when canopy-web answers that `slug` does not exist.
+
+    canopy-web says 404 for an agent the caller's login cannot see, whatever the reason: a
+    typo, a workspace the login is not in, or another organisation (it never says which, so no
+    organisation learns another's agents). Agent-to-agent dispatch and ask stop at the
+    organisation's edge, and an agent left with the bare 404 reaches for the other agent's
+    mailbox, where it is an outside sender whose mail starts no turn. The hint names the routes
+    that work."""
+    text = str(error)
+    if not _AGENT_NOT_FOUND.search(text):
+        return text
+    return (f"{text}\n"
+            f"Your login cannot see agent '{slug}'. Check the slug (`canopy agent list`). If it is "
+            f"right, '{slug}' is in a workspace or organisation your login is not in: agents "
+            f"dispatch to and ask each other only inside one organisation. Do not email its "
+            f"mailbox (you would be an outside sender, and that mail starts no turn). Tell the "
+            f"person you are working for, in your reply: they can dispatch it themselves, or "
+            f"approve `canopy act-as` so you dispatch on their access, or grant your login a "
+            f"role where '{slug}' lives.")
