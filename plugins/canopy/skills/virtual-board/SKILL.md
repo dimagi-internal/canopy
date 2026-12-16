@@ -65,6 +65,13 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    Connectors, "Workspaces below this one may use this app"). The share lists agents, so an advisor
    added later is lent it by sharing again. Lend only what the board should read: everything that
    account can open, every advisor can. Withdraw an advisor on the same share screen.
+   In their turns the advisors get the account as Google's MCP servers (Drive, Docs, Sheets, Slides,
+   plus Gmail and Calendar only if the connection holds those scopes), with READ tools only: a new lend
+   gives the `read` class, and the connection's page widens it per agent. This needs the organisation's
+   Google app marked for AI agents (Settings → Connectors, "Marked for AI agents in Google Cloud", after
+   ticking that box on the OAuth client and enabling the `*mcp.googleapis.com` services). To keep the
+   board to reading, the account's connection should hold read-only scopes: that is the limit Google
+   enforces; the tool classes are a guardrail (canopy-web docs/design/connection-mcp.md).
    **One address for the whole board** (once per team): `save_mail_route` on the team's mail domain,
    `{"local_part": "board", "kind": "team"}`, or the team's Settings → Email, "Whole team". Mail to it
    reaches every advisor that has its own address; an advisor's reply-all keeps it, so the next round

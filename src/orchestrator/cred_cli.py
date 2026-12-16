@@ -33,6 +33,11 @@ Commands::
     canopy cred connection-token P --runner --agent X --runner-id R --turn T [--min-life S] [--refresh]
                                               (the runner) stage ~/.canopy/connections/X/P.json; exit 3
                                               when X has no P connection
+    canopy cred connection-token P --agent X --mcp-headers   (a harness's MCP headers helper) the staged
+                                              token as {"Authorization": "Bearer …"}; refused on a terminal
+    canopy cred mcp-config --runner --agent X --runner-id R --turn T --staged P …
+                                              (the runner) write Claude Code's --mcp-config for the turn's
+                                              connection MCP servers; prints {config, disallowed, servers}
     canopy cred salesforce-token …            = connection-token salesforce …
     canopy cred whoami [--json]               who this session is, and why
 
@@ -44,7 +49,8 @@ disconnected), 4 while a copy has yet to reach this box (`waiting`: try again th
 the turn, and 1 otherwise; a person's refusal (not enrolled, Use on my computers off, not connected) exits 2 with what to do.
 
 No command ever prints a secret value (google-token / connection-token print a path, not the token) — except
-`cred env --print-json`, whose caller is a runner process keeping the values in memory.
+`cred env --print-json`, whose caller is a runner process keeping the values in memory, and
+`connection-token P --agent X --mcp-headers`, a harness's MCP headers helper (refused on a terminal).
 """
 from __future__ import annotations
 
@@ -1351,6 +1357,54 @@ def staged_connection_token(provider: str, slug: str, *, now: Optional[float] = 
     return out
 
 
+def mcp_headers(provider: str, slug: str, *, now: Optional[float] = None) -> dict:
+    """The TURN's harness asking for its bearer (`--mcp-headers`, a Claude Code `headersHelper`): the staged
+    token as `{"Authorization": "Bearer …"}`. No network; the runner keeps the file fresh, and Claude Code runs
+    the helper again after a 401."""
+    path = staged_connection_token(provider, slug, now=now)
+    try:
+        token = json.loads(path.read_text(encoding="utf-8"))["access_token"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise CredError(f"the staged {provider} token for {slug} cannot be read") from None
+    return {"Authorization": f"Bearer {token}"}
+
+
+def mcp_config_path(slug: str, turn_id: str) -> Path:
+    return CACHE_DIR / "mcp" / slug / f"{turn_id}.json"
+
+
+def stage_mcp_config(slug: str, runner_id: str, turn_id: str, staged: list, *, token: Optional[str] = None,
+                     transport=None) -> dict:
+    """The RUNNER's half: read the turn's connection MCP manifest from canopy-web (generated there from its one
+    model) and render Claude Code's config for the providers whose token is `staged` on this box
+    (`connections.mcp_config.render_claude`). Writes the config 0600 to ~/.canopy/mcp/<slug>/<turn>.json and
+    answers `{"config": path or "", "disallowed": [...], "servers": [...]}`; no server, no file. A canopy-web
+    without the route (404) is no server."""
+    from orchestrator.connections import mcp_config
+
+    tok = _runner_bearer(token)
+    if not tok:
+        raise CredError("--runner needs the runner's bearer in $CANOPY_TOKEN", EXIT_USAGE)
+    if not runner_id or not turn_id:
+        raise CredError("--runner needs --runner-id and --turn", EXIT_USAGE)
+    try:
+        manifest = canopy_web.call("GET", f"/api/harness/runners/{runner_id}/turns/{turn_id}/connections/mcp",
+                                   token=tok, transport=transport or _timeout_transport(CONNECTION_CALL_TIMEOUT))
+    except canopy_web.CanopyError as e:
+        if _status_of(e) == 404:
+            return {"config": "", "disallowed": [], "servers": []}
+        raise CredError(f"could not read this turn's MCP servers: {e}") from None
+    config, disallowed = mcp_config.render_claude(manifest, slug, staged)
+    if not config["mcpServers"]:
+        return {"config": "", "disallowed": [], "servers": []}
+    out = mcp_config_path(slug, turn_id)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(out.parent, 0o700)
+    _write_private(out, json.dumps(config))
+    return {"config": str(out), "disallowed": disallowed, "servers": sorted(config["mcpServers"])}
+
+
 # ──────────────────────────────────────────────────────────────────────────────
 # CLI
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1584,7 +1638,11 @@ def _connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_lif
 @cred_group.command("connection-token")
 @click.argument("provider")
 @_connection_token_options
-def connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_life, refresh, workspace):
+@click.option("--mcp-headers", "mcp_headers_mode", is_flag=True,
+              help="With --agent, for a harness's MCP headers helper only: print the staged token as "
+                   '{"Authorization": "Bearer …"} JSON. Refused on a terminal.')
+def connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_life, refresh, workspace,
+                         mcp_headers_mode):
     """Print the path of a short-lived access token file for a canopy-web connection (never the
     token): {access_token, instance_url, expires_at, account_label}, mode 0600. PROVIDER is the
     connection's key, e.g. `salesforce`.
@@ -1598,8 +1656,33 @@ def connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_life
     `--refresh` forces a new token); exit 3 when X has no PROVIDER connection, exit 4 while no copy
     has reached this box yet (try again this turn). The token is opened
     and refreshed on this machine; canopy-web holds only sealed envelopes, so a person's computer
-    must be enrolled (`canopy vault device --enroll`) with Use on my computers turned on."""
+    must be enrolled (`canopy vault device --enroll`) with Use on my computers turned on.
+
+    `--agent X --mcp-headers`: the one form that prints the token, as the MCP headers helper the runner
+    configures for the turn's provider MCP servers (`cred mcp-config`); refused when stdout is a terminal."""
+    if mcp_headers_mode:
+        if runner_mode or refresh or workspace is not None or min_life is not None or not agent:
+            raise CredError("--mcp-headers goes with --agent only", EXIT_USAGE)
+        if sys.stdout.isatty():
+            raise CredError("--mcp-headers prints a token for a harness, never to a terminal", EXIT_USAGE)
+        click.echo(json.dumps(mcp_headers(provider, _require_agent(agent))))
+        return
     _connection_token_cmd(provider, agent, runner_mode, runner_id, turn, min_life, refresh, workspace)
+
+
+@cred_group.command("mcp-config")
+@click.option("--runner", "runner_mode", is_flag=True, required=True,
+              help="As the RUNNER (bearer in $CANOPY_TOKEN): render the turn's connection MCP servers.")
+@click.option("--agent", "agent", required=True, help="The turn's agent slug.")
+@click.option("--runner-id", "runner_id", required=True)
+@click.option("--turn", "turn", required=True)
+@click.option("--staged", "staged", multiple=True,
+              help="A provider whose token this box staged for the turn (repeat). Others get no server.")
+def mcp_config_cmd(runner_mode, agent, runner_id, turn, staged):
+    """Write Claude Code's --mcp-config for the provider MCP servers canopy-web gives this turn's agent (from
+    its one model: docs/design/connection-mcp.md in canopy-web) and print
+    {"config": path, "disallowed": [...], "servers": [...]} as JSON. No server: config "" and no file."""
+    click.echo(json.dumps(stage_mcp_config(_require_agent(agent), runner_id, turn, list(staged))))
 
 
 @cred_group.command("salesforce-token")
