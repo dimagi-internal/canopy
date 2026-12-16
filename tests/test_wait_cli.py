@@ -120,3 +120,11 @@ def test_run(gh):
     gh["answers"] = [run("completed", "failure")]
     code, out = wait("run", "99")
     assert code == 1 and "failure: ship" in out
+
+
+def test_gh_style_repo_and_timeout_flags_mean_repo_and_seconds(gh):
+    """`-R` (as gh spells it) and `--timeout` are what agents type first; both work."""
+    gh["answers"] = [[check("a", "SUCCESS", "pass")]]
+    code, out = wait("pr", "5", "-R", "o/r", "--timeout", "0")
+    assert code == 0 and "SUCCESS: 1" in out
+    assert gh["calls"][0][-2:] == ["--repo", "o/r"] and gh["now"] == 0

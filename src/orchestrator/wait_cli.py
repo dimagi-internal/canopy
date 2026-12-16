@@ -147,9 +147,10 @@ def _finish(code: int, text: str) -> None:
     raise SystemExit(code)
 
 
-_seconds = click.option("--seconds", type=click.IntRange(0, MAX_WAIT), default=DEFAULT_WAIT, show_default=True,
-                        help="Longest this call waits. 0 reads once.")
-_repo = click.option("--repo", default="", metavar="OWNER/REPO", help="Default: the current directory's repo.")
+# `--timeout` and `-R` are the names agents reach for first (gh uses `-R`); they mean the same.
+_seconds = click.option("--seconds", "--timeout", "seconds", type=click.IntRange(0, MAX_WAIT), default=DEFAULT_WAIT,
+                        show_default=True, help="Longest this call waits. 0 reads once.")
+_repo = click.option("--repo", "-R", default="", metavar="OWNER/REPO", help="Default: the current directory's repo.")
 
 
 @click.group("wait")
