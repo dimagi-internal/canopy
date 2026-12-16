@@ -99,7 +99,9 @@ Say "dry run" at the top of what you render.
 4. **Read.** One session at a time, whole (`canopy:review-read-session`: the person's words, outcome,
    friction, claims, each quote with its position). Here that is
    `canopy coach read <session_id> --person <email>`, which returns the WHOLE session and refuses a
-   partial one; the longest and the ones with errors or retries first, at most
+   partial one (a `kind: direct` row is a direct session they included in coaching: same command,
+   its `messages` carry each `turn_index`; it may hold other people's data the agent read, which
+   stays out of the note, `policy.md`); the longest and the ones with errors or retries first, at most
    `max_sessions_per_person`; skip sessions that are only an agent's own scheduled work. A session
    that is still partial is not coached on beyond the part you saw; say which part.
 5. **Find candidates.** Only the habits in the habit list in use (the router's loader rule) not

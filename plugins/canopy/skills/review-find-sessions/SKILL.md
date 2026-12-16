@@ -27,7 +27,8 @@ own sessions, an asked question about a window or an agent, a dry run, or a coac
 
 Never local disk: `~/.claude/projects` holds only what ran on one machine. MCP `search_sessions`
 (`list_my_sessions` for a person's own view; a coach lists a person's sessions with
-`canopy coach list --person <email>`). Pin a workspace: an agent in more than one organisation is
+`canopy coach list --person <email>`, which also returns the direct sessions they ticked into
+coaching as `kind: direct` rows). Pin a workspace: an agent in more than one organisation is
 refused an unpinned list (422 `workspace-required`); a parent workspace's pin also covers the
 workspaces under it.
 - Window: `since` and a frozen `until` = the moment the walk started. Page with `next_cursor` until

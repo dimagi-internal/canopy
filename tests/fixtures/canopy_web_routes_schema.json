@@ -4147,6 +4147,19 @@
     "operationId": "set_my_agent_memory"
    }
   },
+  "/api/people/me/coaching/direct-sessions/": {
+   "get": {
+    "operationId": "list_my_direct_sessions"
+   }
+  },
+  "/api/people/me/coaching/direct-sessions/{turn_id}": {
+   "delete": {
+    "operationId": "exclude_my_direct_session"
+   },
+   "put": {
+    "operationId": "include_my_direct_session"
+   }
+  },
   "/api/people/me/default-agent/": {
    "get": {
     "operationId": "get_my_default_agent"
@@ -4255,6 +4268,11 @@
   "/api/people/session-reviewers/granted-to-me/": {
    "get": {
     "operationId": "list_session_granters"
+   }
+  },
+  "/api/people/session-reviewers/granted-to-me/{person_id}/direct-sessions/": {
+   "get": {
+    "operationId": "list_granter_direct_sessions"
    }
   },
   "/api/people/{person_id}/": {
