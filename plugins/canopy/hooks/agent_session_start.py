@@ -53,8 +53,9 @@ def sync_env(canopy: str, slug: str) -> None:
     if os.environ.get("CANOPY_AGENT_ENV_FILE", "").strip():
         return
     try:
+        # Room for the one Gmail call that checks a Google login newly taken from the vault.
         r = subprocess.run([canopy, "cred", "sync", "--agent", slug], capture_output=True,
-                           text=True, timeout=25)
+                           text=True, timeout=75)
     except (OSError, subprocess.SubprocessError) as e:
         print(f"canopy: could not check {slug}'s env against its vault ({type(e).__name__})")
         return
@@ -63,6 +64,8 @@ def sync_env(canopy: str, slug: str) -> None:
         print(f"canopy: {slug}'s ~/.{slug}/.env may be stale — {last or 'cred sync failed'}")
     elif "re-injected from canopy-web" in last:
         print(f"canopy: {slug}'s credentials changed on canopy-web — re-wrote ~/.{slug}/.env")
+    if "Google login" in last:
+        print(f"canopy: {last.split('; ', 1)[-1]}")
 
 
 def google_login(canopy: str, slug: str) -> None:

@@ -549,7 +549,7 @@ def env_values(values: dict) -> tuple[dict, list]:
         if _ENV_NAME_RE.match(str(name)) and "\n" in val:
             val = _one_line_json(val)
         if not _ENV_NAME_RE.match(str(name)) or "\n" in val:
-            skipped.append(str(name))  # not an env var (e.g. gog-token): staged elsewhere
+            skipped.append(str(name))  # not an env var (gog-token: follow_google_token)
             continue
         usable[str(name)] = val
     return usable, skipped
@@ -779,12 +779,58 @@ def sync_env(slug: str, *, ttl: float = SYNC_TTL, now: Optional[float] = None) -
     left_out = sealed_skipped(slug)
     note = (f"; left out {len(left_out)} value(s) sealed to other devices: "
             + ", ".join(str(s.get("name")) for s in left_out)) if left_out else ""
+    google = follow_google_token(slug, values.get("gog-token"), prior.get("gog_token_at"))
+    note += google.get("note", "")
+    seen = {"gog_token_at": google["gog_token_at"]} if google.get("gog_token_at") else {}
     if out.is_file() and fingerprint == prior.get("fingerprint"):
-        record()
+        record(**seen)
         return "unchanged" + note
     write_env_from_values(slug, out, values)
-    record(fingerprint=fingerprint, injected_at=now)
+    record(fingerprint=fingerprint, injected_at=now, **seen)
     return "re-injected from canopy-web" + note
+
+
+def follow_google_token(slug: str, raw, seen_at) -> dict:
+    """Put the vault's `gog-token` into THIS machine's gog when it is not the one gog last
+    took from here, so reconnecting an agent's Google mailbox once reaches every machine
+    that runs it at its next session start.
+
+    gog's keyring is a per-machine copy of the vault's token, and every gog call reads that
+    copy, so without this a machine keeps a revoked token after the vault has a new one.
+    The import is canopy's one Google-login step (`Bootstrapper.google_login`): it imports
+    the token, maps the account to its client, checks it with one Gmail call and deletes a
+    token under the other fleet client that Google refuses. Runs only when the vault
+    token's `created_at` differs from `seen_at`, the one this machine last staged; nothing
+    is recorded on failure, so the next session tries again.
+    Returns {"gog_token_at": <created_at staged>} and/or {"note": "; …"}."""
+    if not raw:
+        return {}
+    try:
+        created = str((json.loads(raw) or {}).get("created_at") or "")
+    except (ValueError, TypeError, AttributeError):
+        return {}
+    if not created or created == seen_at:
+        return {}
+    try:
+        ok, line = stage_google_login(slug, raw)
+    except Exception as e:  # noqa: BLE001 — the env sync must not fail on this step
+        ok, line = False, f"{type(e).__name__}: {str(e).splitlines()[0][:200] if str(e) else ''}"
+    if ok:
+        return {"gog_token_at": created, "note": f"; Google login updated from the vault ({line})"}
+    return {"note": f"; the vault has a new Google login that is not in gog here yet: {line}"}
+
+
+def stage_google_login(slug: str, raw: str) -> tuple[bool, str]:
+    """(ok, one line): `slug`'s Google login on this machine from the vault token `raw`."""
+    from orchestrator.agent_bootstrap import Bootstrapper, hosted_identity
+    from orchestrator.agent_email import find_agent_repo
+
+    repo = find_agent_repo(slug)
+    if hosted_identity(repo) is not None:
+        return True, "mail is canopy-hosted"
+    boot = Bootstrapper(web_token=lambda _slug: (raw, ""), echo=lambda _line: None)
+    rep = boot.google_login(slug, repo, verify=True)
+    return rep.ok, f"token {rep.token}, gmail {rep.gmail}"
 
 
 # ──────────────────────────────────────────────────────────────────────────────
