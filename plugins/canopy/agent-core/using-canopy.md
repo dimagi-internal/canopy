@@ -62,8 +62,15 @@ with nobody involved. Never ask an owner to sign in as an account and paste you 
   (`POST /api/debug/mint-session/` with `Authorization: Bearer $<VAULT_NAME>`), set it in Playwright,
   and drive the real UI, the app's chat panel included (a test account's minted session may mint the
   panel token; nobody else's may).
-- **Google's own sign-in page is not drivable from a runner** (Google refuses scripted sign-ins).
-  That one step still needs a person at a browser; report it as not exercised, never as passed.
+- **Signing in as it with Google** (the real Google sign-in: gate, invites, "Different address",
+  first landing), never through Google's page: the owner delegates the account's Google sign-in to
+  you once (`/w/<ws>/agents/<you>/connect/google`, account = the test address, signing in to Google
+  as it). Then each run: `canopy cred google-token --delegated <address>` gives a file whose
+  `id_token` is Google's signed identity for it; POST it to `/accounts/google/login/token/` as form
+  fields `credential=<id_token>`, `g_csrf_token=<x>`, `next=<path>` with a cookie `g_csrf_token=<x>`
+  (Playwright: `context.request.post`, so the session lands in the browser). canopy-web takes this
+  only for an adopted test account; for a person it is refused. Its Drive and Docs: the same file's
+  `access_token`, with gog or the REST APIs.
 
 Verify against canopy-web [access.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/access.md)
 § Getting into a workspace and `list_test_people` before you claim a rule here.
