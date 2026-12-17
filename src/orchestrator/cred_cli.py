@@ -1037,12 +1037,19 @@ def stage_delegated_google_token(slug: str, account: str, *, token: Optional[str
     if not data.get("access_token"):
         raise CredError(f"Google returned no access token for {account}")
     out.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    _write_private(out, json.dumps({
+    staged = {
         "agent": slug, "account": account, "delegated": True,
         "access_token": data["access_token"],
         "expires_at": now + float(data.get("expires_in") or 3600),
         "scope": data.get("scope", ""),
-    }))
+    }
+    if data.get("id_token"):
+        # Google's signed identity for the account (the `openid` scope), as short-lived as the
+        # access token. canopy-web signs in with one ONLY an adopted test account (its Google
+        # ID-token sign-in, `/accounts/google/login/token/`): how an agent signs in as its test
+        # account with Google. For anyone else canopy-web refuses it.
+        staged["id_token"] = data["id_token"]
+    _write_private(out, json.dumps(staged))
     return out
 
 

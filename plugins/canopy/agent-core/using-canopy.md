@@ -42,6 +42,39 @@ If your recommendation contradicts a page you have just read, say so and reconci
   first way; they are not an alternative to it. The canopy README says "Agents are used by
   installing their plugin, not remotely."
 
+## Testing as a member: test accounts
+
+An agent tests a workspace as one of its people with a **test account**, set up once and driven
+with nobody involved. Never ask an owner to sign in as an account and paste you a token.
+
+- **A made test person** (no Google step, no invite): `POST /api/workspaces/<ws>/test-people/`
+  (`create_test_person`) with an address on the workspace's own verified mail domain, a role
+  (`app_member` + scope, viewer or editor) and a `vault_name`; its token lands in YOUR vault. Use it
+  for pages, app actions and the app's chat panel. It can never accept an invite or sign in with Google.
+- **An adopted real account** (to test invites, Google sign-in, "Different address", first landing):
+  `POST /api/workspaces/<ws>/test-people/adopt` with the existing account's `email`, a `vault_name`
+  and a `reason`. It files an approval; a workspace owner who administers you approves it once with
+  a passkey (send them the `approval_url`), and the token lands in your vault. The account keeps its
+  Google sign-in, invites and email.
+- **Keep it alive yourself:** `POST .../test-people/<user_id>/renew` before `expires_at` (at most 90
+  days). Deleting it removes a made one and only releases an adopted one.
+- **A browser as the account:** trade its token for a session cookie
+  (`POST /api/debug/mint-session/` with `Authorization: Bearer $<VAULT_NAME>`), set it in Playwright,
+  and drive the real UI, the app's chat panel included (a test account's minted session may mint the
+  panel token; nobody else's may).
+- **Signing in as it with Google** (the real Google sign-in: gate, invites, "Different address",
+  first landing), never through Google's page: the owner delegates the account's Google sign-in to
+  you once (`/w/<ws>/agents/<you>/connect/google`, account = the test address, signing in to Google
+  as it). Then each run: `canopy cred google-token --delegated <address>` gives a file whose
+  `id_token` is Google's signed identity for it; POST it to `/accounts/google/login/token/` as form
+  fields `credential=<id_token>`, `g_csrf_token=<x>`, `next=<path>` with a cookie `g_csrf_token=<x>`
+  (Playwright: `context.request.post`, so the session lands in the browser). canopy-web takes this
+  only for an adopted test account; for a person it is refused. Its Drive and Docs: the same file's
+  `access_token`, with gog or the REST APIs.
+
+Verify against canopy-web [access.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/access.md)
+§ Getting into a workspace and `list_test_people` before you claim a rule here.
+
 ## Where the truth is
 
 | Question | Read | Then verify with |

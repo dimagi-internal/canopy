@@ -951,3 +951,28 @@ def test_mcp_config_gives_no_server_for_a_temporary_token_or_a_missing_route(sf,
     assert cred_cli.stage_mcp_config("pg-ai", RID, TID, ["google"], token="rt") == {
         "config": "", "disallowed": [], "servers": []}
     assert not (tmp_path / "home" / ".canopy" / "mcp").exists()
+
+
+@pytest.mark.parametrize("id_token", ["eyJ.signed.by-google", ""])
+def test_staging_a_delegated_google_token_keeps_googles_id_token_beside_the_access_token(monkeypatch, tmp_path,
+                                                                                       id_token):
+    """The id_token is what an agent signs in to canopy-web with as its adopted test account
+    (`/accounts/google/login/token/`); the refresh token never reaches the staged file."""
+    from orchestrator import cred_resolve
+
+    _delegated_cache(monkeypatch, tmp_path)
+    account = "test-household@marshellis.com"
+    gog = {"email": account, "refresh_token": "1//refresh"}
+    monkeypatch.setattr(cred_resolve, "resolve", lambda *a, **k: {"agent_id": "a1", "delegated": {}})
+    monkeypatch.setattr(cred_resolve, "open_delegated",
+                        lambda d, **k: ({cred_cli.DELEGATED_GOOGLE_PREFIX + account: json.dumps(gog)}, {}))
+    monkeypatch.setattr(cred_resolve, "merge_vault_layers", lambda *a, **k: {
+        "values": {cred_cli.DELEGATED_GOOGLE_CLIENT_ITEM: json.dumps({"web": {"client_id": "c", "client_secret": "s"}})}})
+    answer = {"access_token": "ya29.x", "expires_in": 3599, "scope": "openid email"}
+    if id_token:
+        answer["id_token"] = id_token
+    out = cred_cli.stage_delegated_google_token("bailey", account, token="crt", post=lambda url, form: dict(answer),
+                                                now=1000.0)
+    staged = json.loads(out.read_text())
+    assert staged["access_token"] == "ya29.x" and "refresh_token" not in json.dumps(staged)
+    assert staged.get("id_token", "") == id_token
