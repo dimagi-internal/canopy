@@ -67,11 +67,14 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    account can open, every advisor can. Withdraw an advisor on the same share screen.
    In their turns the advisors get the account as Google's MCP servers (Drive, Docs, Sheets, Slides,
    plus Gmail and Calendar only if the connection holds those scopes), with READ tools only: a new lend
-   gives the `read` class, and the connection's page widens it per agent. This needs the organisation's
-   Google app marked for AI agents (Settings → Connectors, "Marked for AI agents in Google Cloud", after
-   ticking that box on the OAuth client and enabling the `*mcp.googleapis.com` services). To keep the
-   board to reading, the account's connection should hold read-only scopes: that is the limit Google
-   enforces; the tool classes are a guardrail (canopy-web docs/design/connection-mcp.md).
+   gives the `read` class, and the connection's page widens it per agent. Only an AGENT's own Google
+   connection gets them: it is made on that agent's Accounts tab ("Connect Google", beside any older gog
+   sign-in) with the organisation's "Google for agents" app (Settings → Connectors; its OAuth client
+   ticked "Use this client for an AI-powered agent", the `*mcp.googleapis.com` services enabled). A
+   person's own Google goes through the "Google for people" app and gets no MCP server when lent. To
+   keep the board to reading, the account's connection should hold read-only scopes: that is the limit
+   Google enforces; the tool classes are a guardrail (canopy-web docs/architecture/vault-connections.md
+   § People's client and agents' client).
    **One address for the whole board** (once per team): `save_mail_route` on the team's mail domain,
    `{"local_part": "board", "kind": "team"}`, or the team's Settings → Email, "Whole team". Mail to it
    reaches every advisor that has its own address; an advisor's reply-all keeps it, so the next round
