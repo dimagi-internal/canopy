@@ -460,3 +460,63 @@ def test_google_login_present_needs_both_the_mapping_and_the_client_file(tmp_pat
     data.mkdir(parents=True, exist_ok=True)
     (data / "credentials-canopy.json").write_text('{"installed":{}}')
     assert ab.google_login_present(repo, str(gog)) == "canopy"
+
+
+# ── a revoked token under the other fleet client ────────────────────────────
+
+class SiblingRunner(FakeRunner):
+    """gog holds this mailbox under both fleet clients; the `canopy` one answers `stale`."""
+
+    def __init__(self, stale_err, **kw):
+        super().__init__(**kw)
+        self.stale_err = stale_err
+        self.deleted: list[list[str]] = []
+
+    def __call__(self, argv, **kw):
+        if argv[:4] == ["gog", "auth", "tokens", "list"]:
+            self.calls.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"keys": [
+                "token:canopy:ace@dimagi-ai.com", "token:canopy-web:ace@dimagi-ai.com"]}), "")
+        if argv[:3] == ["gog", "gmail", "search"] and "canopy" == argv[argv.index("--client") + 1]:
+            self.calls.append(list(argv))
+            rc = 1 if self.stale_err else 0
+            return subprocess.CompletedProcess(argv, rc, "", self.stale_err)
+        if argv[:4] == ["gog", "auth", "tokens", "delete"]:
+            self.calls.append(list(argv))
+            self.deleted.append(list(argv))
+            return subprocess.CompletedProcess(argv, 0, "", "")
+        return super().__call__(argv, **kw)
+
+
+def test_a_revoked_token_under_the_declared_client_is_deleted_once_the_new_one_is_live(tmp_path):
+    repo = _repo(tmp_path)   # declares `canopy`, which reconcile_client keeps while it holds one
+    runner = SiblingRunner("oauth2: \"invalid_grant\" \"Token has been expired or revoked.\"")
+    b = _boot(tmp_path, runner, web={"ace": _tok(client="canopy-web")}, installed=("ace",))
+    rep = b.bootstrap_one("ace", repo)
+    assert runner.deleted == [["gog", "auth", "tokens", "delete", "ace@dimagi-ai.com",
+                               "--client", "canopy", "-y", "--no-input"]]
+    assert any("deleted the revoked canopy token" in n for n in rep.notes), rep.notes
+
+
+def test_a_working_sibling_token_is_kept(tmp_path):
+    repo = _repo(tmp_path)
+    runner = SiblingRunner("")
+    _boot(tmp_path, runner, web={"ace": _tok(client="canopy-web")}, installed=("ace",)) \
+        .bootstrap_one("ace", repo)
+    assert runner.deleted == []
+
+
+def test_a_sibling_failing_for_another_reason_is_kept(tmp_path):
+    repo = _repo(tmp_path)
+    runner = SiblingRunner("OAuth client credentials missing: credentials-canopy.json")
+    _boot(tmp_path, runner, web={"ace": _tok(client="canopy-web")}, installed=("ace",)) \
+        .bootstrap_one("ace", repo)
+    assert runner.deleted == []
+
+
+def test_nothing_is_deleted_when_the_imported_token_is_not_live(tmp_path):
+    repo = _repo(tmp_path)
+    runner = SiblingRunner("invalid_grant")
+    _boot(tmp_path, runner, web={"ace": _tok(client="canopy-web")}, installed=("ace",),
+          verify_ok=False).bootstrap_one("ace", repo)
+    assert runner.deleted == []
