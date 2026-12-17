@@ -37,6 +37,7 @@ from __future__ import annotations
 import calendar
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -66,9 +67,14 @@ from orchestrator.agent_email import (
     preflight,
     resolve_email_identity,
     is_fleet_client,
+    FLEET_CLIENTS,
+    token_pairs,
 )
 
 KNOWN_MARKETPLACES = "~/.claude/plugins/known_marketplaces.json"
+
+#: gog's error text for a refresh token Google refuses (expired or revoked).
+REVOKED_RE = re.compile(r"invalid_grant|expired or revoked", re.IGNORECASE)
 
 #: The fleet's two OAuth clients, by their item name in the workspace's canopy vault
 #: ("Shared": gog-oauth-client, gog-oauth-client-web). The ONLY place a client file is read
@@ -631,6 +637,37 @@ class Bootstrapper:
         tok.email = email
         return tok
 
+    def retire_dead_sibling(self, tok: Token, rep: AgentReport) -> None:
+        """Delete this mailbox's token under the OTHER fleet client when Google has revoked it.
+
+        `canopy email client` (`reconcile_client`) keeps the declared client whenever gog
+        holds ANY token under it, live or not, and every agent script passes that client to
+        gog. So once a mailbox is re-connected under the other fleet client, a revoked token
+        left under the declared one is the one every turn uses: this box reports the mailbox
+        live while each Drive or Gmail call dies with `invalid_grant`. Called only after the
+        imported token verified live, and it deletes only a token that Google itself refuses
+        as expired or revoked; a sibling that works, or fails for any other reason, stays."""
+        if not is_fleet_client(tok.client) or not tok.email:
+            return
+        pairs = token_pairs(runner=self._gog)
+        if not pairs:
+            return
+        for other in FLEET_CLIENTS:
+            if other == tok.client or (other, tok.email) not in pairs:
+                continue
+            r = self._gog(["gog", "gmail", "search", "--account", tok.email, "--client", other,
+                           "in:inbox", "--max", "1"], capture_output=True, text=True, timeout=30)
+            if r.returncode == 0 or not REVOKED_RE.search(r.stderr or ""):
+                continue
+            d = self._gog(["gog", "auth", "tokens", "delete", tok.email, "--client", other,
+                           "-y", "--no-input"], capture_output=True, text=True, timeout=30)
+            if d.returncode == 0:
+                rep.notes.append(f"token: deleted the revoked {other} token for {tok.email}; "
+                                 f"turns now use the live {tok.client} one")
+            else:
+                rep.fail(f"token: the {other} token for {tok.email} is revoked and turns still "
+                         f"pick it, but deleting it failed: {_first_line(d.stderr)}")
+
     def step_verify(self, repo: Path, tok: Token | None, rep: AgentReport) -> None:
         try:
             turn_client = resolve_email_identity(Path(repo)).client
@@ -652,6 +689,8 @@ class Bootstrapper:
             rep.gmail = f"LIVE ({tok.client})" if ok else "DEAD"
             if not ok:
                 rep.fail("gmail: " + " ".join(line.strip() for line in lines[:2]))
+            else:
+                self.retire_dead_sibling(tok, rep)
         if turn_client == tok.client:
             rep.turn = f"OK ({turn_client})"
         elif is_fleet_client(turn_client) and is_fleet_client(tok.client):
