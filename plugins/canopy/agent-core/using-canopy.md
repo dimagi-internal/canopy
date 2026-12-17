@@ -42,6 +42,32 @@ If your recommendation contradicts a page you have just read, say so and reconci
   first way; they are not an alternative to it. The canopy README says "Agents are used by
   installing their plugin, not remotely."
 
+## Testing as a member: test accounts
+
+An agent tests a workspace as one of its people with a **test account**, set up once and driven
+with nobody involved. Never ask an owner to sign in as an account and paste you a token.
+
+- **A made test person** (no Google step, no invite): `POST /api/workspaces/<ws>/test-people/`
+  (`create_test_person`) with an address on the workspace's own verified mail domain, a role
+  (`app_member` + scope, viewer or editor) and a `vault_name`; its token lands in YOUR vault. Use it
+  for pages, app actions and the app's chat panel. It can never accept an invite or sign in with Google.
+- **An adopted real account** (to test invites, Google sign-in, "Different address", first landing):
+  `POST /api/workspaces/<ws>/test-people/adopt` with the existing account's `email`, a `vault_name`
+  and a `reason`. It files an approval; a workspace owner who administers you approves it once with
+  a passkey (send them the `approval_url`), and the token lands in your vault. The account keeps its
+  Google sign-in, invites and email.
+- **Keep it alive yourself:** `POST .../test-people/<user_id>/renew` before `expires_at` (at most 90
+  days). Deleting it removes a made one and only releases an adopted one.
+- **A browser as the account:** trade its token for a session cookie
+  (`POST /api/debug/mint-session/` with `Authorization: Bearer $<VAULT_NAME>`), set it in Playwright,
+  and drive the real UI, the app's chat panel included (a test account's minted session may mint the
+  panel token; nobody else's may).
+- **Google's own sign-in page is not drivable from a runner** (Google refuses scripted sign-ins).
+  That one step still needs a person at a browser; report it as not exercised, never as passed.
+
+Verify against canopy-web [access.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/access.md)
+§ Getting into a workspace and `list_test_people` before you claim a rule here.
+
 ## Where the truth is
 
 | Question | Read | Then verify with |
