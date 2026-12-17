@@ -976,3 +976,47 @@ def test_staging_a_delegated_google_token_keeps_googles_id_token_beside_the_acce
     staged = json.loads(out.read_text())
     assert staged["access_token"] == "ya29.x" and "refresh_token" not in json.dumps(staged)
     assert staged.get("id_token", "") == id_token
+
+
+# ── cred sync follows the vault's Google login into this machine's gog ──────────
+
+def _gog_tok(created):
+    import json as _json
+    return _json.dumps({"email": "ace@dimagi-ai.com", "client": "canopy-web",
+                        "created_at": created, "refresh_token": "R"})
+
+
+def test_sync_stages_a_new_vault_google_login_once(synced, web, monkeypatch):
+    staged = []
+    monkeypatch.setattr(cred_cli, "stage_google_login",
+                        lambda slug, raw: (staged.append(raw), (True, "imported"))[1])
+    web["access"]["ace"] = {"may_resolve": True, "via": "admin"}
+    web["resolve"]["ace"] = {"values": {"SETTING_A": "v1", "gog-token": _gog_tok("2026-12-17T13:52:10Z")}}
+    assert "Google login updated" in cred_cli.sync_env("ace", now=1000)
+    assert len(staged) == 1
+    cred_cli.sync_env("ace", now=2000)
+    assert len(staged) == 1           # same vault token: gog is not touched again
+    web["resolve"]["ace"] = {"values": {"SETTING_A": "v1", "gog-token": _gog_tok("2026-12-18T09:00:00Z")}}
+    cred_cli.sync_env("ace", now=3000)
+    assert len(staged) == 2           # a reconnect reaches this machine at the next sync
+
+
+def test_a_failed_stage_is_retried_and_does_not_break_the_env(synced, web, monkeypatch):
+    calls = []
+    monkeypatch.setattr(cred_cli, "stage_google_login",
+                        lambda slug, raw: (calls.append(1), (False, "gmail DEAD"))[1])
+    web["access"]["ace"] = {"may_resolve": True, "via": "admin"}
+    web["resolve"]["ace"] = {"values": {"SETTING_A": "v1", "gog-token": _gog_tok("2026-12-17T13:52:10Z")}}
+    out = cred_cli.sync_env("ace", now=1000)
+    assert out.startswith("re-injected from canopy-web") and "not in gog here yet" in out
+    assert "SETTING_A=v1" in synced.read_text()
+    cred_cli.sync_env("ace", now=2000)
+    assert len(calls) == 2
+
+
+def test_an_agent_without_a_google_login_never_stages(synced, web, monkeypatch):
+    monkeypatch.setattr(cred_cli, "stage_google_login",
+                        lambda slug, raw: (_ for _ in ()).throw(AssertionError("staged")))
+    web["access"]["ace"] = {"may_resolve": True, "via": "admin"}
+    web["resolve"]["ace"] = {"values": {"SETTING_A": "v1"}}
+    assert cred_cli.sync_env("ace", now=1000) == "re-injected from canopy-web"
