@@ -1,5 +1,14 @@
 """`canopy sign-in` — a person signs an agent's session in to a third party, for this session only.
 
+**No live provider today.** Its one provider, Claude Design (``design``), is retired:
+standalone Claude Design (claude.ai/design) closed and became an artifact type in Claude, and
+Claude Code removed ``/design-login`` (the process this drove) in v2.1.349. ``/design-sync``
+now uses the session's ordinary claude.ai ``/login`` and syncs only from a LOCAL session;
+cloud and remote-control sessions cannot sync at all, so there is nothing to sign in to here.
+``start``/``code design`` fail fast and say so (``DESIGN_RETIRED``); ``status``/``stop`` and the
+SessionEnd sweep still clean up a sign-in made before the retirement. The machinery below is
+kept for a future provider that fits the shape.
+
 Some sign-ins cannot be done by an agent and should not be kept: Claude Design's OAuth only
 runs outside a Claude Code session, wants a browser the runner does not have, and its
 credential should not outlive the work. The person does the one thing only they can (approve on
@@ -25,8 +34,7 @@ leaves this process's memory and the output never prints a token.
 
 **Honest limits.** The credential sits where the provider's own CLI keeps it, so every session
 on this box can use it while it lives (it is the person's design access, not this session's).
-Removing it locally does not revoke it at the provider: ``/design-revoke`` does, from an
-interactive session. Providers are a table (``PROVIDERS``); only a provider whose sign-in is a
+Removing it locally does not revoke it at the provider. Providers are a table (``PROVIDERS``); only a provider whose sign-in is a
 separate process with a pasted-code leg fits. The code travels as a chat secret (`canopy secret`:
 sealed to this machine, opened here), so it never enters the transcript.
 
@@ -82,6 +90,7 @@ class Provider:
     clear: Callable[[], bool]  # remove it; True when something was removed
     what: str  # "Claude Design access" — for the person
     secret: str  # the chat-secret name the person puts the pasted code under
+    retired: str = ""  # non-empty: `start`/`code` refuse with this, before touching anything
 
 
 # --- Claude Design: the provider's CLI keeps `designOauth` in ~/.claude/.credentials.json -----
@@ -114,11 +123,20 @@ def _design_clear() -> bool:
     return True
 
 
+#: Why `design` is refused (Claude Code v2.1.349 removed `/design-login`; see the module doc).
+DESIGN_RETIRED = (
+    "Claude Design needs no separate sign-in any more: standalone Claude Design (claude.ai/design) "
+    "closed and is now an artifact type in Claude, and Claude Code removed `/design-login` in "
+    "v2.1.349. `/design-sync` uses the session's ordinary claude.ai `/login` and works only in a "
+    "LOCAL Claude Code session: a cloud runner or remote-control session cannot sync, and no "
+    "sign-in changes that. Ask the person to run `/design-sync` in a local session logged in "
+    "(`/login`) to an account that owns or can edit the design-system artifact.")
+
 PROVIDERS = {
     "design": Provider(
         name="design", argv=("design-login", "--json"), link_event="pages", link_field="manual_url",
         done_event="done", present=_design_present, clear=_design_clear,
-        what="Claude Design access", secret="CLAUDE_DESIGN_CODE"),
+        what="Claude Design access", secret="CLAUDE_DESIGN_CODE", retired=DESIGN_RETIRED),
 }
 
 
@@ -240,10 +258,13 @@ def _clean_env() -> dict:
     return {k: os.environ[k] for k in keep if k in os.environ}
 
 
-def _provider(name: str) -> Provider:
+def _provider(name: str, *, live: bool = False) -> Provider:
+    """The named provider; with ``live``, refuse a retired one (``status``/``stop`` still clean it up)."""
     p = PROVIDERS.get(name)
     if p is None:
         raise click.ClickException(f"no such sign-in: {name} (known: {', '.join(PROVIDERS)})")
+    if live and p.retired:
+        raise click.ClickException(p.retired)
     return p
 
 
@@ -272,11 +293,11 @@ def sign_in_group():
 @click.argument("provider_name", metavar="PROVIDER")
 def start_cmd(provider_name):
     """Start PROVIDER's sign-in and print the link for the person to open."""
-    prov = _provider(provider_name)
+    prov = _provider(provider_name, live=True)
     if sys.platform != "linux":
         raise click.ClickException(
             f"{prov.what}: on this machine the credential is in the OS keychain, which "
-            "`canopy sign-in` cannot take back out. Sign in yourself (`/design-login`).")
+            "`canopy sign-in` cannot take back out. Sign in yourself.")
     if act_as_cli.person_present() is False:
         raise click.ClickException(
             "nobody is in this conversation to open the link (an emailed or scheduled turn). "
@@ -400,7 +421,7 @@ def _deliver(prov: Provider, key: str, *, wait: bool) -> None:
               help="Wait for the person to add the secret (up to 4 minutes).")
 def code_cmd(provider_name, wait):
     """Hand PROVIDER the code from this chat's secrets now."""
-    prov = _provider(provider_name)
+    prov = _provider(provider_name, live=True)
     _deliver(prov, _key(), wait=wait)
     click.echo(f"Signed in: {prov.what} for up to {_fmt_left(LIFETIME)}.")
     click.echo(f"`canopy sign-in stop {prov.name}` the moment you are done.")
@@ -446,4 +467,4 @@ def stop_cmd(provider_name):
     cleared = _end(key, clear=True)
     click.echo("Signed out; the credential is removed from this box." if cleared
                else "Stopped; this sign-in had written no credential to remove.")
-    click.echo("It stays valid at the provider until revoked (`/design-revoke`).")
+    click.echo("It stays valid at the provider until revoked there.")

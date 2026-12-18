@@ -7,6 +7,10 @@ never regress: the process starts WITHOUT the session's environment; the code re
 if it looks like a code; the credential is removed again at stop, at session end and at expiry;
 a sign-in that was on the box before is never touched and the rest of the credentials file
 (mcpOAuth) survives; nothing prints a token.
+
+The `design` provider itself is retired (Claude Code v2.1.349 removed `/design-login`), so
+`start`/`code design` refuse up front; the `box` fixture un-retires a copy of it so the generic
+machinery keeps its coverage for a future provider, and the `retired_*` tests pin the refusal.
 """
 from __future__ import annotations
 
@@ -19,6 +23,8 @@ import sys
 import textwrap
 import time
 from pathlib import Path
+
+import dataclasses
 
 import click
 import pytest
@@ -79,6 +85,9 @@ def box(tmp_path, monkeypatch):
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESS)
     monkeypatch.setenv("CLAUDE_CODE_CHILD_SESSION", "1")  # what a real session exports
     monkeypatch.setattr(sys, "platform", "linux")
+    # Exercise the machinery with a live copy of the (retired) provider.
+    monkeypatch.setitem(sign_in_cli.PROVIDERS, "design",
+                        dataclasses.replace(sign_in_cli.PROVIDERS["design"], retired=""))
     if not Path("/proc").is_dir():
         # `_alive` reads /proc (sign-in runs only on Linux); a laptop has none, so ask pgrep the same question.
         monkeypatch.setattr(sign_in_cli, "_alive", _alive_by_pgrep)
@@ -305,3 +314,38 @@ def test_a_used_secret_is_not_taken_again(box, secrets):
     r = run("code", "design")
     assert r.exit_code != 0 and "not in this chat yet" in r.output
     assert "designOauth" not in creds(box)
+
+
+@pytest.fixture
+def retired_box(box, monkeypatch):
+    """The box with the real, retired `design` provider back in place."""
+    monkeypatch.setitem(sign_in_cli.PROVIDERS, "design",
+                        dataclasses.replace(sign_in_cli.PROVIDERS["design"],
+                                            retired=sign_in_cli.DESIGN_RETIRED))
+    return box
+
+
+@pytest.mark.parametrize("cmd", ["start", "code"])
+def test_retired_design_fails_fast_and_says_what_to_do(retired_box, cmd):
+    r = run(cmd, "design")
+    assert r.exit_code != 0
+    for must in ("/design-login", "v2.1.349", "/login", "LOCAL", "cannot sync", "/design-sync"):
+        assert must in r.output, (must, r.output)
+    # Nothing was started: no state, no process, no credential.
+    assert not (retired_box / ".canopy" / "sign-in").exists()
+    assert "designOauth" not in creds(retired_box)
+
+
+def test_retired_design_still_cleans_up_an_old_sign_in(retired_box):
+    """A sign-in made before the retirement is still stopped, and its credential removed."""
+    d = retired_box / ".canopy" / "sign-in"
+    d.mkdir(parents=True)
+    (d / f"{SESS}.json").write_text(json.dumps({
+        "provider": "design", "pid": None, "phase": "signed_in",
+        "expires_at": time.time() + 600, "made_credential": True}))
+    path = retired_box / ".claude" / ".credentials.json"
+    path.write_text(json.dumps({"designOauth": {"accessToken": TOKEN}, "mcpOAuth": {"keep": "me"}}))
+    assert json.loads(run("status", "design", "--json-output").output)["status"] == "signed_in"
+    r = run("stop", "design")
+    assert r.exit_code == 0 and "removed" in r.output and "/design-revoke" not in r.output
+    assert creds(retired_box) == {"mcpOAuth": {"keep": "me"}}

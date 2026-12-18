@@ -11,6 +11,8 @@ that would tear the sign-in down between the turn that starts it and the one tha
 The lifetime (30 minutes, never extended) and `canopy sign-in stop` are the ends. The credential removal mirrors
 ``sign_in_cli._design_clear`` (stdlib only here; ``tests/test_sign_in_cli.py`` runs both).
 
+Its only provider (``design``) is retired, so this now only sweeps sign-ins made before that.
+
 Inert when ``~/.canopy/sign-in`` does not exist: every other session pays one `stat`.
 Fail-open: never blocks the session from ending.
 """
