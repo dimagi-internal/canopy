@@ -587,3 +587,23 @@ def test_the_abort_pipe_allowance_stops_at_filters(roots, monkeypatch, capsys, p
     _lock(locks, filed=False)
     cmd = f'canopy turn abort --turn {TURN} --reason "x" {pipe}'
     assert _run(monkeypatch, capsys, _pre("Bash", command=cmd), "--pre")
+
+
+def test_the_abort_reason_quotes_the_matched_line_and_the_command():
+    """The reason is the only record of an abort on a laptop runner: it must name the line that
+    matched and what ran, not the head of the output (eva, 2026-12-18)."""
+    error = ("Login works again as of 12/18 (reads, Drive and sends verified on jj-mbp-cdp)\n"
+             "some other output line\n"
+             "Error: invalid_grant: Token has been expired or revoked.\n")
+    reason = g.summary("Bash", error, "cd /repo && canopy email inbox --repo . 2>&1 | tail -5")
+    assert "invalid_grant" in reason.split("[matched")[0]
+    assert "Login works again" not in reason
+    assert "[matched 'invalid_grant']" in reason
+    assert "(command: canopy email inbox --repo ." in reason
+    assert "cd /repo" not in reason and "tail" not in reason
+
+
+def test_the_abort_reason_without_a_command_is_unchanged_in_shape():
+    reason = g.summary(DRIVE, ACE_ERROR)
+    assert reason.startswith(f"{DRIVE} failed on the agent's credentials: Error: Method")
+    assert "(command:" not in reason

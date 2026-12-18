@@ -374,9 +374,34 @@ def read_lock(turn_id: str, *, root=None, now=time.time):
     return rec
 
 
-def summary(tool: str, error: str) -> str:
-    first = " ".join(error.split())[:300]
-    return f"{tool} failed on the agent's credentials: {first}"
+def _matched_line(error: str) -> str:
+    """The line the failure was judged on, else the start of the output.
+
+    The abort reason is the only record of WHY a turn was aborted (a laptop runner's transcript
+    never reaches canopy-web), so it must quote the line that matched, not whatever the output
+    happened to start with: eva's 2026-12-18 abort recorded only the head of a note it printed
+    back, and nobody could tell which line read as a credential failure."""
+    for line in error.splitlines():
+        if not _content_line(line) and match(line):
+            return " ".join(line.split())
+    return " ".join(error.split())
+
+
+def _credentialed_command(command: str) -> str:
+    """The first credentialed simple command in a Bash line (what ran the agent's login)."""
+    for seg in _segments(command):
+        if _credentialed_segment(seg):
+            return " ".join(seg.split())
+    return ""
+
+
+def summary(tool: str, error: str, command: str = "") -> str:
+    line = _matched_line(error)[:300]
+    m = match(line)
+    pattern = f" [matched {m.group(0)!r}]" if m else ""
+    ran = _credentialed_command(command)[:160]
+    where = f" (command: {ran})" if ran else ""
+    return f"{tool} failed on the agent's credentials: {line}{pattern}{where}"
 
 
 def run_abort(turn_id: str, tool: str, reason: str) -> bool:
@@ -417,7 +442,8 @@ def after_tool(data: dict) -> dict | None:
     if not turn_id or read_lock(turn_id):
         return None
     tool = str(data.get("tool_name") or "")
-    reason = summary(tool, error)
+    command = str((data.get("tool_input") or {}).get("command") or "") if tool == "Bash" else ""
+    reason = summary(tool, error, command)
     filed = run_abort(turn_id, tool, reason)
     write_lock(turn_id, tool, reason)
     if filed:
