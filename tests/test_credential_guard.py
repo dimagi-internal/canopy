@@ -322,6 +322,31 @@ def test_a_json_error_field_from_gog_is_still_a_failure():
     assert g.credential_failure(failed)
 
 
+NOTE = ("Login works again (reads, Drive and sends verified); the earlier gog calls failed "
+        "with invalid_grant and Error: not authenticated until the token was re-minted.")
+
+
+@pytest.mark.parametrize("event", ["PostToolUse", "PostToolUseFailure"])
+def test_the_agents_own_note_printed_back_is_not_a_failure(event):
+    # The agent writes a note about a credential problem it saw, and the command prints it back.
+    command = ("bin/eva-memory put cos/notes <<'EOF'\n" + NOTE + "\nEOF\n"
+               "bin/eva-memory get cos/notes")
+    data = {"hook_event_name": event, "tool_name": "Bash", "tool_input": {"command": command}}
+    if event == "PostToolUse":
+        data["tool_response"] = {"stdout": NOTE + "\n", "stderr": ""}
+    else:
+        data["error"] = "Exit code 1\n" + NOTE
+    assert not g.credential_failure(data)
+    # The same note read back by a command that does not carry it is still judged.
+    other = dict(data, tool_input={"command": "bin/eva-memory get cos/notes"})
+    assert g.credential_failure(other)
+    # A short error the command happens to carry is still the command's error.
+    short = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+             "tool_input": {"command": "gog gmail search 'Error: not authenticated'"},
+             "error": "Exit code 1\nError: not authenticated"}
+    assert g.credential_failure(short)
+
+
 # ── before a tool ──────────────────────────────────────────────────────────────────────
 
 
