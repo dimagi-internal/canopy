@@ -16,7 +16,7 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
-from orchestrator import aws_cli, aws_sealed, canopy_web, cred_resolve, device_key, vault_zk
+from orchestrator import aws_sealed, canopy_web, cred_resolve, device_key, vault_zk
 
 KEY = {"AccessKeyId": "AKIAIOSFODNN7EXAMPLE", "SecretAccessKey": "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"}
 WHEN = dt.datetime(2026, 11, 27, 15, 48, 32, tzinfo=dt.timezone.utc)
@@ -94,19 +94,15 @@ def test_a_value_sealed_to_another_machine_opens_nothing():
         aws_sealed.fetch("labs-readwrite", "ace", lambda *a: doc, opener=_opener(mine))
 
 
-def test_no_sealed_source_falls_back_to_canopy_web(tmp_path):
+def test_no_grant_is_none_and_never_a_fall_back_to_canopy_web():
     asked = []
 
     def call(method, path, body):
         asked.append(path)
-        if path.endswith("/sealed"):
-            raise canopy_web.CanopyError(f'{method} {path} -> 404: {{"error": "no_sealed_source"}}')
-        return {"Version": 1, "AccessKeyId": "ASIACUSTODIAL", "SecretAccessKey": "s", "SessionToken": "t",
-                "Expiration": "2099-01-01T00:00:00Z"}
+        raise canopy_web.CanopyError(f'{method} {path} -> 404: {{"error": "no_sealed_source"}}')
 
-    out = aws_cli.aws_credentials("labs-readwrite", "ace", cache_dir=tmp_path, call=call)
-    assert out["AccessKeyId"] == "ASIACUSTODIAL"
-    assert asked == ["/api/agents/ace/aws-credentials/sealed", "/api/agents/ace/aws-credentials"]
+    assert aws_sealed.fetch("labs-readwrite", "ace", call) is None
+    assert asked == ["/api/agents/ace/aws-credentials/sealed"]
 
 
 def test_a_grant_waiting_for_its_approver_says_so():
@@ -132,16 +128,3 @@ def test_sts_refusals_and_a_shorter_role_maximum():
 
     out = aws_sealed.assume_role(KEY, {**STS, "duration_seconds": 7200}, post=post, now=lambda: WHEN)
     assert out["AccessKeyId"] == "ASIAMINTED" and len(asked) == 2
-
-
-def test_request_asks_sealed_first_and_falls_back_when_the_role_has_no_sealed_key():
-    sent = []
-
-    def call(method, path, body):
-        sent.append(body.get("delivery", "custodial"))
-        if body.get("delivery") == "sealed":
-            raise canopy_web.CanopyError(f"{method} {path} -> 422: labs-readwrite has no sealed key yet")
-        return {"id": 1, "status": "pending"}
-
-    aws_cli.request_role("labs-readwrite", "why", 60, "ace", call=call)
-    assert sent == ["sealed", "custodial"]
