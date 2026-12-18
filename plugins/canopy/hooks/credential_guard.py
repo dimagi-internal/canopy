@@ -34,7 +34,8 @@ looks only where an error can be the answer, not content that merely quotes one:
   quotes the error, would otherwise be aborted itself);
 * Bash — only a call to the agent's credentialed commands (`canopy`, `gog`, `bin/<agent>-…`):
   a failed one's error, or a short output (exit 0 through a pipe) on a line reading as an error.
-  A line the command itself carries (`_own_words`) is the agent's own text printed back, not an error.
+  A line made of text the agent itself typed — in this command or an earlier tool call of the
+  session (`_own_words`) — is the agent's own note printed back, not an error.
 
 The turn is the one in `~/.canopy/caller/presence/<claude_session_id>.json` (caller_context
 writes it on every canopy-delivered prompt). No canopy turn — a person's own session, or the
@@ -124,6 +125,12 @@ _LISTING_ROW = re.compile(r"^\s*[0-9a-fA-F]{12,}\s+\d{4}-\d{2}-\d{2}\b")
 #: A line shorter than this is not judged as the agent's own words even when the command carries
 #: it: a bare error such as "Error: not authenticated" can be both a grep pattern and the answer.
 OWN_WORDS_MIN = 40
+#: A line counts as the agent's own words when it is pieced together from runs of at least this
+#: many characters of its own text: a note read back can join two writes (an `--append-notes`
+#: from an earlier call, a `sed` edit in this one), or start mid-sentence (`.notes[-400:]`).
+OWN_PIECE_MIN = 20
+#: How much of the session transcript's end is read for the agent's earlier tool calls.
+TRANSCRIPT_TAIL = 4 * 1024 * 1024
 _ABORT_COMMAND = re.compile(r"^\s*(?:\S+/)?canopy\s+turn\s+abort\b")
 #: What may read the abort's own output: `… 2>&1 | tail -3`. A pure output filter, no file.
 _OUTPUT_FILTER = re.compile(r"^\s*(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?\s*$|^\s*cat\s*$")
@@ -227,12 +234,78 @@ def _data_field(line: str) -> bool:
     return bool(m) and m.group(1).lower() not in ERROR_FIELDS
 
 
-def _own_words(line: str, command: str) -> bool:
-    """A line the command itself carries (a heredoc, a `--note`/`--body` argument) is the agent's
-    own words echoed back by the tool, never the tool's error. An agent writing a note about a
-    credential problem it has seen, and printing it back, is content."""
-    words = " ".join(line.split())
-    return len(words) >= OWN_WORDS_MIN and words in " ".join(command.split())
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _strings(value):
+    """Every string inside a tool call's input."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for v in value.values():
+            yield from _strings(v)
+    elif isinstance(value, list):
+        for v in value:
+            yield from _strings(v)
+
+
+def _earlier_inputs(transcript_path: str) -> list[str]:
+    """What the agent typed into its earlier tool calls this session (never their results, which
+    hold the errors this guard exists to catch), from the end of the Claude Code transcript."""
+    if not transcript_path:
+        return []
+    try:
+        with open(transcript_path, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            fh.seek(max(0, fh.tell() - TRANSCRIPT_TAIL))
+            raw = fh.read().decode("utf-8", "replace")
+    except OSError:
+        return []
+    texts = []
+    for row in raw.splitlines():
+        if '"tool_use"' not in row:
+            continue
+        try:
+            rec = json.loads(row)
+        except ValueError:
+            continue  # the first row, cut by the seek
+        message = rec.get("message") if isinstance(rec, dict) else None
+        content = message.get("content") if isinstance(message, dict) else None
+        for part in content if isinstance(content, list) else ():
+            if isinstance(part, dict) and part.get("type") == "tool_use":
+                texts.extend(_strings(part.get("input")))
+    return texts
+
+
+def _own_words(line: str, own: str) -> bool:
+    """True when the line is the agent's own text printed back: every part of it is a run of at
+    least OWN_PIECE_MIN characters of `own` (what the agent typed), and the line is at least
+    OWN_WORDS_MIN long. An agent writing a note about a credential problem it has seen, then
+    reading it back, prints content, never the tool's error."""
+    words = _flat(line)
+    if len(words) < OWN_WORDS_MIN:
+        return False
+    i = 0
+    while i < len(words):
+        lo, hi = 0, len(words) - i  # longest run from i that the agent typed (monotone in length)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if words[i:i + mid] in own:
+                lo = mid
+            else:
+                hi = mid - 1
+        if lo < OWN_PIECE_MIN:
+            return not any(ch.isalnum() for ch in words[i:])  # only punctuation is left
+        i += lo
+        while i < len(words) and words[i] == " ":
+            i += 1
+    return True
+
+
+def _content_line(line: str) -> bool:
+    """A line of data the command printed — quoted text, a JSON data field, a mail listing row."""
+    return bool(_QUOTED_LINE.match(line) or _data_field(line) or _LISTING_ROW.match(line))
 
 
 def credential_failure(data: dict) -> str:
@@ -259,20 +332,21 @@ def credential_failure(data: dict) -> str:
         if not runs_credentialed(command) or is_abort(command):
             return ""
         tail = text[-SHORT_RESULT:]
-        if not failed and len(text) <= SHORT_RESULT and _is_json(text):
-            # A whole JSON record (`gog … --json`) answers only in its error fields.
-            answer = _answer_text(text)
-            return tail if match(answer) else ""
-        lines = [line for line in tail.splitlines()
-                 if not _QUOTED_LINE.match(line) and not _data_field(line)
-                 and not _LISTING_ROW.match(line) and not _own_words(line, command)]
-        if failed:
-            return tail if any(match(line) for line in lines) else ""
-        # Exit 0 can still be a failure (`canopy email send … 2>&1 | tail -2`): judged only
-        # when short, and only on a line that itself reads as an error.
-        if len(text) > SHORT_RESULT:
+        if not failed:
+            # Exit 0 can still be a failure (`canopy email send … 2>&1 | tail -2`): judged only
+            # when short, and only on a line that itself reads as an error.
+            if len(text) > SHORT_RESULT:
+                return ""
+            if _is_json(text):  # a whole JSON record (`gog … --json`) answers in its error fields
+                return tail if match(_answer_text(text)) else ""
+        hits = [line for line in tail.splitlines()
+                if not _content_line(line) and match(line)
+                and (failed or _ERROR_LINE.search(line))]
+        if not hits:
             return ""
-        return tail if any(match(line) and _ERROR_LINE.search(line) for line in lines) else ""
+        own = "\n".join(_flat(t) for t in [command, *_earlier_inputs(
+            str(data.get("transcript_path") or ""))])
+        return tail if any(not _own_words(line, own) for line in hits) else ""
     return ""
 
 

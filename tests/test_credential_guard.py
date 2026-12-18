@@ -337,7 +337,8 @@ def test_the_agents_own_note_printed_back_is_not_a_failure(event):
     else:
         data["error"] = "Exit code 1\n" + NOTE
     assert not g.credential_failure(data)
-    # The same note read back by a command that does not carry it is still judged.
+    # The same note read back by a command that does not carry it, and that the agent never
+    # typed this session, is still judged.
     other = dict(data, tool_input={"command": "bin/eva-memory get cos/notes"})
     assert g.credential_failure(other)
     # A short error the command happens to carry is still the command's error.
@@ -345,6 +346,80 @@ def test_the_agents_own_note_printed_back_is_not_a_failure(event):
              "tool_input": {"command": "gog gmail search 'Error: not authenticated'"},
              "error": "Exit code 1\nError: not authenticated"}
     assert g.credential_failure(short)
+
+
+def _transcript(tmp_path, *inputs, results=()):
+    """A Claude Code transcript holding these earlier tool calls (and tool results)."""
+    rows = [{"type": "assistant", "message": {"role": "assistant", "content": [
+        {"type": "tool_use", "id": f"t{i}", "name": "Bash", "input": {"command": c}}]}}
+        for i, c in enumerate(inputs)]
+    rows += [{"type": "user", "message": {"role": "user", "content": [
+        {"type": "tool_result", "tool_use_id": "r", "content": r}]}} for r in results]
+    path = tmp_path / "session.jsonl"
+    path.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+    return str(path)
+
+
+# An agent's board note about its own login: written by an earlier call, edited by a `sed` in
+# this one, and its last 400 characters printed back.
+APPENDED = ("2026-12-18 CoS: verified fixed on jj-mbp-cdp. gog auth list shows eva@ under "
+            "canopy-web, added 2026-12-17T13:52Z. This turn's calendar reads, Drive memory "
+            "reads/writes and both briefing sends succeeded. The cloud runner was not checked "
+            "separately. Cost: the 12/17 05:35 turn died 14s in on invalid_grant, so neither "
+            "12/17 briefing was sent.")
+EDIT = ("canopy agent set --slug eva --task-id T141 --notes \"$(canopy agent task T141 --slug eva"
+        " | jq -r .notes | sed 's/gog auth list shows eva@ under canopy-web, added "
+        "2026-12-17T13:52Z. /gog auth list shows an eva@ token under canopy-web (created "
+        "2026-12-17T13:52Z, though failures continued to 14:54Z, so the exact fix time is "
+        "unknown). /')\"; canopy agent task T141 --slug eva | jq -r '.notes|.[-400:]'")
+PRINTED = (" eva@ token under canopy-web (created 2026-12-17T13:52Z, though failures continued "
+           "to 14:54Z, so the exact fix time is unknown). This turn's calendar reads, Drive "
+           "memory reads/writes and both briefing sends succeeded. The cloud runner was not "
+           "checked separately. Cost: the 12/17 05:35 turn died 14s in on invalid_grant, so "
+           "neither 12/17 briefing was sent.\n")
+
+
+def _read_back(transcript):
+    return _post(tool="Bash", tool_input={"command": EDIT}, transcript_path=transcript,
+                 response={"stdout": PRINTED, "stderr": ""})
+
+
+def test_a_note_written_by_an_earlier_call_and_read_back_is_not_a_failure(tmp_path):
+    first = f'canopy agent set --slug eva --task-id T141 --append-notes "{APPENDED}"'
+    assert not g.credential_failure(_read_back(_transcript(tmp_path, first)))
+    # Without the earlier write, the agent never typed the second half: still judged.
+    assert g.credential_failure(_read_back(_transcript(tmp_path)))
+    assert g.credential_failure(_read_back(str(tmp_path / "missing.jsonl")))
+
+
+def test_an_error_in_an_earlier_tool_result_is_not_the_agents_own_words(tmp_path):
+    # Only what the agent TYPED counts: an earlier result that printed the same error does not.
+    error = "gog: oauth2: \"invalid_grant\" \"Token has been expired or revoked.\" for eva@dimagi-ai.com"
+    data = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "tool_input": {"command": "gog gmail search 'in:inbox' -a eva@dimagi-ai.com"},
+            "transcript_path": _transcript(tmp_path, "gog auth list", results=[error]),
+            "error": "Exit code 1\n" + error}
+    assert g.credential_failure(data)
+
+
+def test_a_real_error_after_a_note_about_the_old_one_still_aborts(tmp_path):
+    # The agent wrote prose about an old failure; the command's own fresh error is not that prose.
+    note = 'canopy agent set --slug eva --task-id T141 --append-notes "Cost: the 12/17 turn died on invalid_grant, so no briefing was sent."'
+    data = {"hook_event_name": "PostToolUseFailure", "tool_name": "Bash",
+            "tool_input": {"command": "gog gmail send --to j@x -a eva@dimagi-ai.com"},
+            "transcript_path": _transcript(tmp_path, note),
+            "error": "Exit code 1\nError: oauth2: \"invalid_grant\" \"Token has been expired or revoked.\""}
+    assert g.credential_failure(data)
+
+
+@pytest.mark.parametrize("line, own, expected", [
+    ("x" * 30 + " " + "y" * 30, "x" * 30 + "\n" + "y" * 30, True),   # two writes joined
+    ("x" * 30 + " " + "y" * 30 + ".", "x" * 30 + "\n" + "y" * 30, True),  # trailing punctuation
+    ("x" * 30 + " invalid_grant", "x" * 30 + "\ninvalid_grant", False),  # a short run is not enough
+    ("x" * 30, "x" * 30, False),                                      # under OWN_WORDS_MIN
+])
+def test_own_words_needs_every_part_in_long_runs(line, own, expected):
+    assert g._own_words(line, own) is expected
 
 
 # ── before a tool ──────────────────────────────────────────────────────────────────────
