@@ -39,6 +39,7 @@ gh pr merge <n> --auto        # no strategy flag: the merge queue sets it
 - **A PR does not bump the version.** `auto-version-bump.yml` bumps it on main after every merge. → `docs/architecture/releasing.md`
 - After merging: `/canopy:update`, then `/reload-plugins`, or this session keeps running the old plugin and CLI.
 - Keep PRs scoped and the body honest about what was and wasn't verified.
+- **canopy is public**: no customer, partner or person names, PII or secrets in commits, PR titles or bodies (edits keep history). → `plugins/canopy/agent-core/shipping.md`
 - Direct merge to main is the fallback only, for no `gh` or a conflict that needs hand-resolving.
 
 ## Git worktrees

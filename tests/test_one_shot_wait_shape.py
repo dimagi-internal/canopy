@@ -118,3 +118,11 @@ def test_the_guard_counts_the_wait_the_cli_makes():
     from orchestrator import wait_cli
     assert sleep_cap.wait_seconds("canopy wait pr 1") == wait_cli.DEFAULT_WAIT
     assert wait_cli.MAX_WAIT == sleep_cap.DEFAULT_CAP_S
+
+
+def test_shipping_carries_the_public_repo_hygiene_rule():
+    """Every agent reads shipping.md, so the public-repo rule reaches the fleet, not just canopy."""
+    shipping = (ROOT / "plugins/canopy/agent-core/shipping.md").read_text()
+    assert "## Public repos — what never goes in commits, PR titles or PR bodies" in shipping
+    for needle in ("customer, partner, funder or person names", "No PII, and no secrets", "edit history"):
+        assert needle in shipping

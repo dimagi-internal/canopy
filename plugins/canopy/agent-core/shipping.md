@@ -26,6 +26,20 @@ you (canopy-web `AgentDelegation`): `GH_TOKEN`/`GITHUB_TOKEN`, a git credential 
   (no variable), take it from the caller envelope (`who_is_asking`) when someone other than your
   owner caused the work. Nobody in particular (a schedule, your own backlog) = no trailer.
 
+## Public repos — what never goes in commits, PR titles or PR bodies
+
+canopy and canopy-web are **public**, and so are many agent repos. Check with
+`gh repo view --json visibility -q .visibility` and don't assume. In a public repo:
+
+- **No customer, partner, funder or person names.** Say "a partner org", "an operator",
+  "one machine"; describe the bug class and the fix.
+- **No PII, and no secrets**: no emails, phone numbers, tokens, keys, internal URLs carrying
+  tokens, transcripts or log excerpts with user data. No working exploit payloads either.
+- **An edit is not a delete.** GitHub keeps PR and issue edit history and anyone can read it, so
+  get the text right before you post it. Something that leaked needs the owner, not a quiet edit.
+
+The identity lines above (git author, `Requested-by:`) are the deliberate exception.
+
 ## Step 0 — is there anything to wait FOR?
 
 **This is the step that pays**, because most of the time the answer removes the wait entirely. One
