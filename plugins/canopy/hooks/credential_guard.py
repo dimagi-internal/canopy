@@ -378,9 +378,8 @@ def _matched_line(error: str) -> str:
     """The line the failure was judged on, else the start of the output.
 
     The abort reason is the only record of WHY a turn was aborted (a laptop runner's transcript
-    never reaches canopy-web), so it must quote the line that matched, not whatever the output
-    happened to start with: eva's 2026-12-18 abort recorded only the head of a note it printed
-    back, and nobody could tell which line read as a credential failure."""
+    never reaches canopy-web), so it quotes the line that matched, not whatever the output
+    happens to start with."""
     for line in error.splitlines():
         if not _content_line(line) and match(line):
             return " ".join(line.split())

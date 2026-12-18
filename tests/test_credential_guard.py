@@ -591,7 +591,7 @@ def test_the_abort_pipe_allowance_stops_at_filters(roots, monkeypatch, capsys, p
 
 def test_the_abort_reason_quotes_the_matched_line_and_the_command():
     """The reason is the only record of an abort on a laptop runner: it must name the line that
-    matched and what ran, not the head of the output (eva, 2026-12-18)."""
+    matched and what ran, not the head of the output."""
     error = ("Login works again as of 12/18 (reads, Drive and sends verified on jj-mbp-cdp)\n"
              "some other output line\n"
              "Error: invalid_grant: Token has been expired or revoked.\n")
