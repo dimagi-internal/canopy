@@ -34,6 +34,7 @@ looks only where an error can be the answer, not content that merely quotes one:
   quotes the error, would otherwise be aborted itself);
 * Bash — only a call to the agent's credentialed commands (`canopy`, `gog`, `bin/<agent>-…`):
   a failed one's error, or a short output (exit 0 through a pipe) on a line reading as an error.
+  A line the command itself carries (`_own_words`) is the agent's own text printed back, not an error.
 
 The turn is the one in `~/.canopy/caller/presence/<claude_session_id>.json` (caller_context
 writes it on every canopy-delivered prompt). No canopy turn — a person's own session, or the
@@ -120,6 +121,9 @@ _JSON_FIELD = re.compile(r'^\s*[{\[,]?\s*"([^"\\]{1,80})"\s*:')
 #: <subject> …`): an email the command found, never the command's own error. Canopy's own alert
 #: mails carry the failure they report in their subject, so an inbox listing quotes it.
 _LISTING_ROW = re.compile(r"^\s*[0-9a-fA-F]{12,}\s+\d{4}-\d{2}-\d{2}\b")
+#: A line shorter than this is not judged as the agent's own words even when the command carries
+#: it: a bare error such as "Error: not authenticated" can be both a grep pattern and the answer.
+OWN_WORDS_MIN = 40
 _ABORT_COMMAND = re.compile(r"^\s*(?:\S+/)?canopy\s+turn\s+abort\b")
 #: What may read the abort's own output: `… 2>&1 | tail -3`. A pure output filter, no file.
 _OUTPUT_FILTER = re.compile(r"^\s*(?:tail|head)(?:\s+-n)?(?:\s+-?\d+)?\s*$|^\s*cat\s*$")
@@ -223,6 +227,14 @@ def _data_field(line: str) -> bool:
     return bool(m) and m.group(1).lower() not in ERROR_FIELDS
 
 
+def _own_words(line: str, command: str) -> bool:
+    """A line the command itself carries (a heredoc, a `--note`/`--body` argument) is the agent's
+    own words echoed back by the tool, never the tool's error. An agent writing a note about a
+    credential problem it has seen, and printing it back, is content."""
+    words = " ".join(line.split())
+    return len(words) >= OWN_WORDS_MIN and words in " ".join(command.split())
+
+
 def credential_failure(data: dict) -> str:
     """The error text when this tool call failed on the agent's credentials, else ""."""
     tool = str(data.get("tool_name") or "")
@@ -253,7 +265,7 @@ def credential_failure(data: dict) -> str:
             return tail if match(answer) else ""
         lines = [line for line in tail.splitlines()
                  if not _QUOTED_LINE.match(line) and not _data_field(line)
-                 and not _LISTING_ROW.match(line)]
+                 and not _LISTING_ROW.match(line) and not _own_words(line, command)]
         if failed:
             return tail if any(match(line) for line in lines) else ""
         # Exit 0 can still be a failure (`canopy email send … 2>&1 | tail -2`): judged only
