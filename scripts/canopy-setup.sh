@@ -246,9 +246,9 @@ elif ! command -v npm >/dev/null 2>&1; then
   echo "[7/7] gws MCP deps    : SKIP — npm not installed (needed for the canopy-gws MCP server)"
   NEXT_STEPS+=(
     "Install Node/npm, then install the canopy-gws MCP deps:"
-    "  (cd $GWS_PLUGIN_DIR && npm install --no-audit --no-fund)"
+    "  (cd $GWS_PLUGIN_DIR && npm install --ignore-scripts --no-audit --no-fund)"
   )
-elif (cd "$GWS_PLUGIN_DIR" && npm install --no-audit --no-fund >/dev/null 2>&1); then
+elif (cd "$GWS_PLUGIN_DIR" && npm install --ignore-scripts --no-audit --no-fund >/dev/null 2>&1); then
   echo "[7/7] gws MCP deps    : INSTALLED (npm install in $GWS_PLUGIN_DIR)"
 else
   echo "[7/7] gws MCP deps    : SKIP — \`npm install\` failed in $GWS_PLUGIN_DIR (run it by hand to see why)"
