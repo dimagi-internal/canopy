@@ -28,7 +28,6 @@ from orchestrator.wait_cli import wait_group
 from orchestrator.people_cli import people_group
 from orchestrator.act_as_cli import act_as_group
 from orchestrator.coach_cli import coach_group
-from orchestrator.sign_in_cli import sign_in_group
 from orchestrator.slack_ingest_cli import slack_group
 from orchestrator.aws_cli import aws_group
 from orchestrator.cred_cli import cred_group
@@ -141,7 +140,6 @@ main.add_command(wait_group)
 main.add_command(people_group)
 main.add_command(act_as_group)
 main.add_command(coach_group)
-main.add_command(sign_in_group)
 main.add_command(slack_group)
 main.add_command(aws_group)
 main.add_command(cred_group)
