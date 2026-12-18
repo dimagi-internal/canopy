@@ -1,0 +1,16 @@
+# Keeps the SHA-pinned GitHub Actions in .github/workflows/ current. Actions only:
+# npm and pip updates would be PR noise here. One grouped PR a month, and a
+# release must be 7 days old before it is proposed (a fresh compromised tag
+# usually gets yanked within that window).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
