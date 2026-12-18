@@ -489,6 +489,28 @@ def test_sync_cache_mirrors_runtime_and_patches_registry(tmp_path, monkeypatch):
     assert entry["gitCommitSha"] == _rev(clone)
 
 
+def test_sync_cache_installs_node_deps_without_running_their_scripts(tmp_path, monkeypatch):
+    """A dependency's install/postinstall would otherwise run as the operator on every machine."""
+    clone = _clone_with_plugin(tmp_path)
+    (clone / "plugins" / "canopy" / "package.json").write_text("{}", encoding="utf-8")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-qm", "pkg")
+    monkeypatch.setattr(flu, "PLUGINS_DIR", tmp_path / "plugins")
+    monkeypatch.setattr(flu, "REGISTRY", _registry(tmp_path))
+    monkeypatch.setattr(flu.shutil, "which", lambda n: "/usr/bin/npm" if n == "npm" else None)
+    real_run, npm_calls = flu.run, []
+
+    def fake_run(cmd, timeout, cwd=None):
+        if cmd[0] == "npm":
+            npm_calls.append(cmd)
+            return 0, "", ""
+        return real_run(cmd, timeout, cwd=cwd)
+
+    monkeypatch.setattr(flu, "run", fake_run)
+    assert flu.sync_cache(str(clone), "9.9.9") == 0
+    assert npm_calls == [["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]]
+
+
 def test_sync_cache_delete_pass_clears_a_reused_version_dir(tmp_path, monkeypatch):
     """Version numbers get reused; the OTHER commit's files must not survive in the cache."""
     clone = _clone_with_plugin(tmp_path)
@@ -589,7 +611,7 @@ def test_install_node_deps_falls_back_to_npm_when_the_installer_fails(tmp_path, 
     monkeypatch.setattr(flu, "run", lambda cmd, timeout, cwd=None: calls.append(cmd) or (1 if cmd[0] == "bash" else 0, "", ""))
     monkeypatch.setattr(flu.shutil, "which", lambda n: f"/usr/bin/{n}")
     flu.install_node_deps("ace", cache)
-    assert calls[-1] == ["npm", "install", "--no-audit", "--no-fund"]
+    assert calls[-1] == ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]
 
 
 def test_install_node_deps_without_an_installer_is_the_plain_npm_install(tmp_path, monkeypatch):
@@ -598,7 +620,7 @@ def test_install_node_deps_without_an_installer_is_the_plain_npm_install(tmp_pat
     monkeypatch.setattr(flu, "run", lambda cmd, timeout, cwd=None: calls.append(cmd) or (0, "", ""))
     monkeypatch.setattr(flu.shutil, "which", lambda n: f"/usr/bin/{n}")
     flu.install_node_deps("eva", cache)
-    assert calls == [["npm", "install", "--no-audit", "--no-fund"]]
+    assert calls == [["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]]
 
 
 # ── the canopy CLI follows the plugin ───────────────────────────────────────

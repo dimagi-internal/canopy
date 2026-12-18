@@ -106,7 +106,7 @@ each one pulls the marketplace clone, builds the new version in `~/.claude/plugi
   dangling symlink. An agent's directory marketplace is its working clone, so a subagent worktree there is
   a stale whole-repo checkout, and one dangling link in one would abort every update. `node_modules` is
   hard-linked, never copied: the version keeps its own, or links the clone's, and the plugin's installer
-  (`bin/<name>-install-deps`, else `npm install`) brings it to the lockfile. A cloud runner reports
+  (`bin/<name>-install-deps`, else `npm install --ignore-scripts`) brings it to the lockfile. A cloud runner reports
   a plugin that lags its clone in its `plugins` health check.
 - **At once, for one plugin: `--refresh <name> --clone <path>`.** The session-start run is `async`, so a
   session loads the version installed before it began. `--refresh` installs the clone's HEAD now, without

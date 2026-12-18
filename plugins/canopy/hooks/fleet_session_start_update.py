@@ -92,6 +92,13 @@ DISABLE_FILE = CANOPY_DIR / "fleet-autoupdate-disabled"
 FETCH_TIMEOUT = 60
 PULL_TIMEOUT = 60
 NPM_TIMEOUT = 180
+# `--ignore-scripts`: this install runs on every operator's machine for every new plugin version,
+# so a compromised transitive dependency's install/postinstall script would run as the operator.
+# Nothing the fleet's plugins load needs one: esbuild (via tsx) and sharp both fall back to their
+# prebuilt optional-dependency binaries. `npm install`, not `npm ci`: it still follows the shipped
+# lockfile, but keeps the node_modules a same-version swap carries over and does not fail hard
+# when a plugin's lock has drifted from its package.json.
+NPM_INSTALL = ["npm", "install", "--ignore-scripts", "--no-audit", "--no-fund"]
 
 
 def _falsey(val: str) -> bool:
@@ -515,11 +522,7 @@ def install_node_deps(name: str, cache_dir: Path) -> None:
         if rc == 0:
             return
     if (cache_dir / "package.json").exists() and shutil.which("npm"):
-        run(
-            ["npm", "install", "--no-audit", "--no-fund"],
-            NPM_TIMEOUT,
-            cwd=str(cache_dir),
-        )
+        run(NPM_INSTALL, NPM_TIMEOUT, cwd=str(cache_dir))
 
 
 def update_one(target: dict) -> dict:
@@ -1661,10 +1664,10 @@ def sync_cache(clone: str, version: str, name: str = "canopy", marketplace: str 
 
     if (cache_dir / "package.json").exists():
         if shutil.which("npm"):
-            rc, _out, _err = run(["npm", "install", "--no-audit", "--no-fund"], NPM_TIMEOUT, cwd=str(cache_dir))
+            rc, _out, _err = run(NPM_INSTALL, NPM_TIMEOUT, cwd=str(cache_dir))
             print(f"GWS DEPS: {'installed' if rc == 0 else 'skipped (npm install failed)'}")
         else:
-            print(f"GWS DEPS: skipped (npm missing — canopy-gws MCP needs: cd {cache_dir} && npm install)")
+            print(f"GWS DEPS: skipped (npm missing — canopy-gws MCP needs: cd {cache_dir} && npm install --ignore-scripts)")
 
     rc, sha, err_txt = run(["git", "rev-parse", "HEAD"], 20, cwd=str(clone_path))
     if rc != 0 or not sha:
