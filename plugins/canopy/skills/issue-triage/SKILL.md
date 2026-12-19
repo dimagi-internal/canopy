@@ -388,7 +388,7 @@ Then assign one:
 
 | Symptom in the log | The one-line fix |
 |---|---|
-| `N plugin file(s) changed but VERSION did not advance` | run the repo's documented version-bump command on the branch (canopy family: `canopy version bump`, per that repo's CLAUDE.md), commit, push — never hand-edit the version files |
+| `N plugin file(s) changed but VERSION did not advance` | run the repo's documented version-bump command on the branch (per that repo's CLAUDE.md; canopy itself bumps after merge, so its PRs never need this), commit, push — never hand-edit the version files |
 | `docs-sync gate failed: <src> missing <SKILL.md>` | Either teach the SKILL.md the new surface, **or** — only when the change is genuinely engine-internal — add `Docs-not-needed: <reason>` to the PR body |
 | Branch is behind base / merge conflict in a lockfile-ish file | rebase or merge base in, push |
 | A lint/format check only | run the formatter, commit |

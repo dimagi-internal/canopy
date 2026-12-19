@@ -37,30 +37,14 @@ hand-edit `installed_plugins.json`.** That's "local patching" — it bypasses th
 plugin system, creates version mismatches, and makes bugs miserable to diagnose.
 If you feel the urge, stop and run `/canopy:update`.
 
-## ⛔ The #1 mistake: forgetting to bump the version
+## Versions: a PR never bumps them
 
-If you change **anything** under `plugins/canopy/` (skills, commands, agents, even
-the `plugin.json` description), you **must** bump the version:
-
-```
-uv run canopy version bump
-```
-
-This advances all three version files together — `VERSION`,
-`plugins/canopy/.claude-plugin/plugin.json`, and both fields in
-`.claude-plugin/marketplace.json`. **Do not edit them by hand** — partial bumps are
-exactly how those files drift. Always bump the **patch** (last) number.
-
-**Why it matters:** the version bump is the *only* signal that tells installed
-sessions there's new work to pick up. Skip it and `/canopy:update` reports
-`UP_TO_DATE` forever, every existing session keeps running the old cached copy, and
-**your PR effectively didn't ship** even though it merged. CI flags this, but on
-this private repo the merge button isn't gated on CI — so discipline is the real
-defense. A `PreToolUse` guard hook also blocks the push if you forgot (override
-with `CANOPY_ALLOW_PUSH_NO_BUMP=1`, almost always wrong).
-
-Changes **outside** `plugins/canopy/` (this file, the README, the orchestrator
-under `src/`) do **not** need a version bump.
+`.github/workflows/auto-version-bump.yml` runs `canopy version bump` on `main` after
+every merge and commits `VERSION`, `pyproject.toml`,
+`plugins/canopy/.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json`
+together (`chore: bump version to X [skip bump]`). So a PR leaves those files alone,
+and concurrent PRs never conflict on them. The `check-version` CI job only checks
+that the files agree. Never edit them by hand. → `docs/architecture/releasing.md`
 
 ## The ship flow — always PR, then self-merge
 
@@ -68,10 +52,10 @@ The maintainer does **not** review canopy PRs. Opening one and waiting for revie
 just strands the work — you open *and merge* your own.
 
 ```bash
-# from your worktree branch, work committed (+ version bumped if plugins/ changed):
+# from your worktree branch, work committed (no version bump):
 git push -u origin <branch>
 gh pr create --title "..." --body "...\n\nCloses #<issue>"
-gh pr merge <n> --merge          # don't wait for review
+gh pr merge <n> --auto           # no strategy flag: the merge queue sets it
 ```
 
 The PR is a record-keeping + CI step, not a review gate. The **real** gate (since
