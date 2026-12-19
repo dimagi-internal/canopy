@@ -98,6 +98,9 @@ Then loop:
 5. **Stop when `done` is true** and no `next_index` is set. That is the only "finished reading", and it only comes
    on an answer that serves nothing: keep asking until it does. `done` with `budget.stopped` set means the run's
    budget ended it: emit what you have (§3) and end; the rest is read by a later run.
+6. **Stopping before `done`** (§6: the turn is running low): call `brain_read` once more with `after` (and
+   `index`) from the last answer and `limit: 0`. It serves nothing and counts that last page as read; without it the
+   page's sources you did not quote count as unread, and the run's health is `partial`.
 
 A run that reads nothing (`done` on the first call with no sources) emits nothing. Say so and end.
 
@@ -369,7 +372,8 @@ make what you would not want flagged.
 - **One run, one target.** Write about the run's subject only. Never name or profile another person in a system or
   project output, and never carry anything from one run into another or into the agent's memory.
 - **Stop cleanly.** When the turn's budget is running low, `brain_read` says the run's budget ended the reading,
-  or `brain_emit` reports a rate limit (a run has its own write budget), stop reading. Emit the qualified outputs you still hold, most severe first, as far as the limit
+  or `brain_emit` reports a rate limit (a run has its own write budget), stop reading. Stopping before `done`, first
+  pass the last position back with `limit: 0` (§2 step 6). Emit the qualified outputs you still hold, most severe first, as far as the limit
   allows, then end. On a rate limit, don't retry in a loop.
 - **A refusal to read ends the reading.** If `brain_read` answers 403 (learning reads off where the run reads, the
   learner disabled, the run no longer open) or 404 (no learning run here), stop reading and don't retry. A 404 for a
