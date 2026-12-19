@@ -99,9 +99,9 @@ Canopy targets Python 3.11+ (dependencies are in `pyproject.toml`).
   (`fleet-align`), walkthrough rendering and eval, and the website builder. Skill descriptions are surfaced in the Claude Code system prompt, so
   canopy enforces description and naming budgets (see `canopy skills budget`,
   `canopy skills dropped`, and `canopy structure-drift`).
-- **Always-PR shipping.** Changes ship as pull requests, and any change under
-  `plugins/canopy/` must be accompanied by a version bump (`canopy version bump`)
-  — the bump is what keeps the installed version label honest about which code a
+- **Always-PR shipping.** Changes ship as pull requests. A PR never bumps the
+  version: `.github/workflows/auto-version-bump.yml` bumps it on `main` after
+  every merge, which keeps the installed version label honest about which code a
   machine has. The full discipline lives in `CLAUDE.md` and
   `docs/architecture/releasing.md`.
 

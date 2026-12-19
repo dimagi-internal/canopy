@@ -224,7 +224,8 @@ def agent_materialize(slug, dest, revision, runner_mode):
               help="url of a deliverable produced this turn (repeatable).")
 @click.option("--source", default="turn")
 @click.option("--session-id", "cli_session_id", default="",
-              help="Claude session id (the dedup key); auto-derived with --upload.")
+              help="Claude session id (the dedup key). Default: the uploaded transcript's "
+                   "id with --upload, else $CLAUDE_CODE_SESSION_ID / $CLAUDE_SESSION_ID.")
 @click.option("--upload", is_flag=True,
               help="Reduce + upload the transcript and link it to the turn (optional).")
 @click.option("--transcript", type=click.Path(exists=True), default=None,
@@ -262,8 +263,12 @@ def agent_turn(slug, title, summary, task_ext_ids, work_product_urls, source,
             share_token = body.get("share_token", "") or ""
             cli_session_id = cli_session_id or body.get("cli_session_id", "") or path.stem
         if not cli_session_id:
+            cli_session_id = next((os.environ[e].strip() for e in ("CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID")
+                                   if os.environ.get(e, "").strip()), "")
+        if not cli_session_id:
             raise click.ClickException(
-                "pass --session-id (the Claude session id), or --upload to derive it from the transcript")
+                "no session id: pass --session-id (the Claude session id), or --upload to derive "
+                "it from the transcript; inside Claude Code $CLAUDE_CODE_SESSION_ID supplies it")
         client = _client(slug)
         _emit(client.post_turn(
             cli_session_id=cli_session_id, title=title, summary=summary,

@@ -391,7 +391,7 @@ is "unverified", not "passes locally".
 ## Version collision — the failure that ONLY happens because you waited
 
 A long wait is itself a hazard on any repo whose CI asserts the VERSION advances past `main`
-(`ace`, `canopy`). While your PR sits unmerged, a sibling PR merges *your* version number, and the
+(`ace`; not `canopy`, which bumps after merge). While your PR sits unmerged, a sibling PR merges *your* version number, and the
 gate that then fails is not about your change at all:
 
 ```

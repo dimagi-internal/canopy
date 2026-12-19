@@ -90,3 +90,40 @@ def test_unknown_project_is_skipped(fake_http):
     calls, _ = fake_http
     assert _turn("--project", "P99").exit_code == 0
     assert not _puts(calls)
+
+
+def _turn_without_session_id(*extra):
+    return CliRunner().invoke(main, ["agent", "turn", "--slug", "hal",
+                                     "--title", "built the stock view", *extra])
+
+
+@pytest.mark.parametrize("env", ["CLAUDE_CODE_SESSION_ID", "CLAUDE_SESSION_ID"])
+def test_session_id_defaults_from_the_claude_env(fake_http, monkeypatch, env):
+    """Agents reach for `canopy agent turn` without `--session-id`; inside Claude Code the
+    session id is already in the environment, so it is used."""
+    calls, _ = fake_http
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    monkeypatch.setenv(env, "env-sid")
+    r = _turn_without_session_id()
+    assert r.exit_code == 0, r.output
+    [post] = [c for c in calls if c[0] == "POST"]
+    assert post[2]["cli_session_id"] == "env-sid"
+
+
+def test_explicit_session_id_beats_the_env(fake_http, monkeypatch):
+    calls, _ = fake_http
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "env-sid")
+    assert _turn().exit_code == 0
+    [post] = [c for c in calls if c[0] == "POST"]
+    assert post[2]["cli_session_id"] == "cs1"
+
+
+def test_no_session_id_anywhere_is_refused(fake_http, monkeypatch):
+    calls, _ = fake_http
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CLAUDE_SESSION_ID", raising=False)
+    r = _turn_without_session_id()
+    assert r.exit_code != 0
+    assert "--session-id" in r.output
+    assert not calls

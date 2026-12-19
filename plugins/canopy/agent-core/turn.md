@@ -826,12 +826,12 @@ asks to publish/share:
 - **Package / share this turn:**
   ```
   canopy agent turn --slug <slug> --title "<what this turn did>" \
-    --session-id <claude-session-id> \       # REQUIRED — one of --session-id or --upload
+    [--session-id <claude-session-id>] \     # default: $CLAUDE_CODE_SESSION_ID (set inside Claude Code)
     --task <ext_id> [--task <ext_id> …]      # the board task(s) this turn advanced
     [--project <handle>]                     # the project this turn worked on (its own conversation only)
     # --upload   publishes a /share/<token> link of the transcript (an outbound action; rides the
-    #            same approval gate as a send). Use ONLY if the human asked to share; pass it OR
-    #            --session-id, never neither.
+    #            same approval gate as a send). Use ONLY if the human asked to share. Outside
+    #            Claude Code (no session env) pass --session-id or --upload.
   ```
 Turn recency is not a readiness signal (`canopy agent health` reports it as info only). The board at
 `/agents/<slug>` stays the shared trigger + approval surface regardless of publishing.
