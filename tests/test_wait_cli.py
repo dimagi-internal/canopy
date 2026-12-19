@@ -73,9 +73,9 @@ def test_no_checks_is_never_good(gh):
 
 
 def test_unreadable_is_its_own_answer_and_a_blip_is_retried(gh):
-    gh["answers"] = ["GraphQL: Resource not accessible by personal access token"]
+    gh["answers"] = ["HTTP 401: Bad credentials"]
     code, out = wait("pr", "5")
-    assert code == 4 and "Resource not accessible" in out and gh["now"] == 0
+    assert code == 4 and "Bad credentials" in out and gh["now"] == 0
     gh["answers"] = [[check("b", "IN_PROGRESS", "pending")], "HTTP 503", [check("b", "SUCCESS", "pass")]]
     assert wait("pr", "5")[0] == 0
 
@@ -128,3 +128,33 @@ def test_gh_style_repo_and_timeout_flags_mean_repo_and_seconds(gh):
     code, out = wait("pr", "5", "-R", "o/r", "--timeout", "0")
     assert code == 0 and "SUCCESS: 1" in out
     assert gh["calls"][0][-2:] == ["--repo", "o/r"] and gh["now"] == 0
+
+
+REFUSED = "GraphQL: Resource not accessible by personal access token (statusCheckRollup)"
+
+
+def test_a_token_that_may_not_read_checks_reads_actions_runs_and_statuses_instead(gh):
+    """A fine-grained PAT cannot be given Checks, so the rollup is always refused for it."""
+    head = {"headRefOid": "abc123"}
+    running = {"workflow_runs": [{"name": "Tests", "status": "in_progress", "conclusion": None}]}
+    done = {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "success"},
+                              {"name": "Lint", "status": "completed", "conclusion": "skipped"}]}
+    no_status = {"statuses": []}
+    gh["answers"] = [REFUSED, head, running, no_status, REFUSED, head, done, no_status]
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 0 and "from Actions runs" in out and "SUCCESS: 1" in out
+    assert ["api", "repos/o/r/actions/runs?head_sha=abc123&per_page=100"] == gh["calls"][2][1:]
+
+
+def test_through_actions_a_failed_run_or_status_is_bad(gh):
+    gh["answers"] = [REFUSED, {"headRefOid": "s"},
+                     {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "failure"}]},
+                     {"statuses": [{"context": "ci/x", "state": "success"}]}]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 1 and "FAILURE: 1  (Tests)" in out
+
+
+def test_through_actions_no_runs_is_never_good(gh):
+    gh["answers"] = [REFUSED, {"headRefOid": "s"}, {"workflow_runs": []}, {"statuses": []}]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 3 and "no checks reported" in out

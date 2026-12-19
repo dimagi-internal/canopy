@@ -55,14 +55,47 @@ def gh_json(args: list, timeout: float = 30):
         raise Unreadable((r.stderr or r.stdout).strip()[:300] or f"gh exited {r.returncode}") from None
 
 
+#: What GitHub says when a token may not read check runs. A fine-grained PAT cannot be granted
+#: Checks at all, so for an agent lent one, `gh pr checks` (statusCheckRollup) is always refused.
+_TOKEN_REFUSED = "Resource not accessible by personal access token"
+
+
+def _rows_from_actions(number: int, repo: str) -> list:
+    """The PR head's workflow runs and commit statuses, as `gh pr checks` rows. Both are readable
+    with a fine-grained token. Check runs posted by other GitHub Apps are not in either."""
+    sha = gh_json(["pr", "view", str(number), "--json", "headRefOid",
+                   *(["--repo", repo] if repo else [])])["headRefOid"]
+    where = repo or "{owner}/{repo}"   # gh fills the placeholders from the checkout
+    runs = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"]).get("workflow_runs") or []
+    statuses = gh_json(["api", f"repos/{where}/commits/{sha}/status"]).get("statuses") or []
+    rows = []
+    for run in runs:
+        if run.get("status") != "completed":
+            rows.append({"name": run.get("name"), "state": (run.get("status") or "PENDING").upper(), "bucket": "pending"})
+        else:
+            c = (run.get("conclusion") or "").lower()
+            bucket = "pass" if c == "success" else "skipping" if c in ("skipped", "neutral") else "cancel" if c == "cancelled" else "fail"
+            rows.append({"name": run.get("name"), "state": c.upper() or "UNKNOWN", "bucket": bucket})
+    for s in statuses:
+        state = s.get("state") or "pending"
+        bucket = {"success": "pass", "pending": "pending"}.get(state, "fail")
+        rows.append({"name": s.get("context"), "state": state.upper(), "bucket": bucket})
+    return rows
+
+
 def read_checks(number: int, repo: str) -> Reading:
     args = ["pr", "checks", str(number), "--json", "name,state,bucket"]
+    via = ""
     try:
         rows = gh_json(args + (["--repo", repo] if repo else []))
     except Unreadable as exc:
-        if _NO_CHECKS not in str(exc):
+        if _TOKEN_REFUSED in str(exc):
+            rows = _rows_from_actions(number, repo)
+            via = " (from Actions runs + commit statuses: this token may not read check runs)"
+        elif _NO_CHECKS in str(exc):
+            rows = []
+        else:
             raise
-        rows = []
     if not rows:
         return None, f"PR #{number}: no checks reported (none here, or a dropped event: shipping.md Step 0)"
     by_state: dict = {}
@@ -72,7 +105,7 @@ def read_checks(number: int, repo: str) -> Reading:
              for state, names in sorted(by_state.items())]
     buckets = {row["bucket"] for row in rows}
     verdict = None if "pending" in buckets else BAD if buckets & {"fail", "cancel"} else 0
-    return verdict, "\n".join([f"PR #{number} checks", *table])
+    return verdict, "\n".join([f"PR #{number} checks{via}", *table])
 
 
 def _ejection(pr: dict) -> str:
