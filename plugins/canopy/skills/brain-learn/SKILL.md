@@ -1,6 +1,6 @@
 ---
 name: brain-learn
-description: "The entry of a Canopy Brain learning run (a learner's `entry` on canopy-web, `/canopy:brain-learn`). canopy-web starts the run as a full-profile turn of the learner's operator and sets up its context, which `who_is_asking` returns as `brain_run` (learner, target, accountable person, run id, sessions due). The skill reads the sessions due only through `brain_read`, in full, until done, honours `revoked` and `directives`, and records what it learned with `brain_emit` (findings are the default record), each output citing the sources and message indexes it came from. Then, when a qualified finding calls for it and the agent's turn mode and rails allow, it may act with the agent's tools (a task, a PR, a draft). Everything the turn makes in canopy, and every link it reports, is recorded against the sessions it read. Lenses for system, individual, project and project links are written in. Use it only when a learning run's prompt names it."
+description: "The entry of a Canopy Brain learning run (a learner's `entry` on canopy-web, `/canopy:brain-learn`). canopy-web starts the run as a full-profile turn of the learner's operator and sets up its context, which `who_is_asking` returns as `brain_run` (learner, target, accountable person, run id, sessions due). The skill reads the sessions due only through `brain_read`, in full, until done, honours `revoked` and `directives`, and records what it learned with `brain_emit` (findings are the default record), each output citing the sources and message indexes it came from. Then, when a qualified finding calls for it and the agent's turn mode and rails allow, it may act with the agent's tools (a task, a PR, a draft). Everything the turn makes in canopy, and every link it reports, is recorded against the sessions it read. Lenses for system, system patterns (aggregate), individual, project and project links are written in. Use it only when a learning run's prompt names it."
 ---
 
 # Brain learn: one learning run, read then emit, then act within your rails
@@ -217,6 +217,7 @@ output. Never re-cite a source the reason excludes.
 
 | The run says | Lens | Kind(s) it emits |
 |---|---|---|
+| learner `system-patterns` (purpose class `aggregate`), checked FIRST | **System patterns** | `pattern` |
 | `subject_type: system` (e.g. `system-learning`, purpose `improve`) | **System** | `finding` |
 | `subject_type: person`, purpose `coach` or `review` (e.g. `coaching`) | **Individual** | `coaching_note`, `pattern`, `practice` |
 | `subject_type: project`, purpose `learn` (e.g. `project-learning`) | **Project** | `idea`, `task`, `update_draft`, `contributor_page`, `risk` |
@@ -289,6 +290,24 @@ or the "failure" was the system correctly refusing something it should refuse.
   already shipped. Say so: whoever routes the finding checks before acting.
 - Never quote a secret, a credential or a person's private detail as evidence, even scrubbed. Quote
   the error or the agent's line instead. A person in a system finding is "the requester", not a name.
+
+### System patterns lens: what goes wrong for many people at once (aggregate)
+
+The people whose sessions this run reads agreed to `aggregate`: their sessions count only toward patterns
+seen across many people, nothing they said is quoted, and nobody can tell a pattern came from them. canopy-web
+enforces each of these at `brain_emit` (`apps/brain/aggregate.py`) and refuses the emit otherwise, so write to
+pass it the first time:
+
+- A `pattern` is one thing that went wrong (the system lens's kinds) in sessions **started by at least five
+  different people** (and at least five sessions). Cite every session it holds in; fewer than five people is
+  not a pattern here: emit nothing.
+- Body: `{"pattern", "type", "why_it_matters", "suggested_fix"}`, all short strings, **in your own words**.
+  No `evidence`, no quotes, no session or message ids, no links: §3's evidence rule does not apply to this lens.
+  Never repeat a run of eight or more words from any session, never name or describe a person (no names,
+  roles that identify one, emails, times or places), and keep any one session's specifics out.
+- `type` is one of the system lens's words (friction, failure, permission, ...).
+- **Don't emit when:** it rests on one person's habit, it is in fewer than five people's sessions, or it can only
+  be told with someone's own words.
 
 ### Individual lens: one person, coaching
 
