@@ -54,6 +54,12 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  same choice Claude Code makes from $CLAUDE_CODE_SHELL / $SHELL — zsh on a Mac).
                  For rails about zsh behaviour that is harmless under bash (NOMATCH), so a Linux
                  runner is not refused a command that works there.
+  command_position  test the pattern (anchored, `re.match`) at the COMMAND WORD of each simple
+                 command (`_command_lines`): wrappers like sudo/env/exec/time and VAR=value
+                 prefixes dropped, quotes removed, heredoc bodies skipped, `$(…)` and
+                 `bash -c '…'` scanned as commands. For rails about RUNNING a command, so naming
+                 it — a grep regex, a commit message, an echo, a heredoc line, `cat` of the
+                 script — never fires. Implies per_statement.
   unquoted       match the shell subject with its quoted strings ('…', "…") blanked out first, so
                  a rail about a COMMAND does not fire on a commit message or echo that only
                  mentions it (and a `;` inside quotes does not split a statement).
@@ -100,17 +106,107 @@ import os
 import re
 import sys
 
-# Statement separators in a Bash command line. Splitting here is approximate (it does not
-# understand quoting or heredocs), which is exactly why it is only ever used to make a rail
-# MORE precise, never less: a violation contained in one statement still matches that
-# statement, and anything the split gets wrong stays inside a single chunk and still matches.
-_STATEMENT_SPLIT = re.compile(r"[\n;]|&&|\|\||[|&]")
+# Statement separators in a Bash command line, found only OUTSIDE quotes, `$(…)`, backticks and
+# heredoc bodies: a `;` or `|` inside a commit message, a grep regex or a heredoc is text, not a
+# statement break. Splitting at it made a quoted mention (`git commit -m "x; ssh-keygen -t …"`,
+# `grep -E 'a|ssh-keygen'`) look like a statement that STARTS with the command, so a rail
+# anchored at the statement start fired on prose. Every piece is still raw text (quotes kept),
+# and a statement is never smaller than a real one, so a violation inside one still matches it.
+_HEREDOC_HEAD = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\2")
+_SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh")
+
+
+def _quoted_end(text, i):
+    """The index just past the quoted string or backtick span starting at `text[i]`."""
+    q, n = text[i], len(text)
+    if q == "'":
+        j = text.find("'", i + 1)
+        return n if j < 0 else j + 1
+    j = i + 1
+    while j < n and text[j] != q:
+        if text[j] == "\\":
+            j += 2
+        elif q == '"' and text.startswith("$(", j):
+            j = _substitution_end(text, j + 2) + 1
+        else:
+            j += 1
+    return min(n, j + 1)
 
 
 def _statements(subject):
-    """The subject split into individual shell statements, plus the whole string."""
-    parts = [p.strip() for p in _STATEMENT_SPLIT.split(subject)]
-    return [p for p in parts if p]
+    """The subject split into individual shell statements (raw text, quotes kept).
+
+    A heredoc body is data (a file being written, a PR body), so it is no statement of its
+    own; the exception is a body fed to a shell (`bash <<EOF`), whose lines are statements."""
+    out, cur, pending = [], [], []
+    i, n = 0, len(subject)
+
+    def flush():
+        s = "".join(cur).strip()
+        if s:
+            out.append(s)
+        cur.clear()
+
+    while i < n:
+        c = subject[i]
+        if c == "\\":
+            cur.append(subject[i:i + 2]); i += 2; continue
+        if c in "'\"`":
+            j = _quoted_end(subject, i)
+            cur.append(subject[i:j]); i = j; continue
+        if subject.startswith("$(", i):
+            j = min(n, _substitution_end(subject, i + 2) + 1)
+            cur.append(subject[i:j]); i = j; continue
+        if subject.startswith("<<", i) and not subject.startswith("<<<", i):
+            m = _HEREDOC_HEAD.match(subject, i)
+            if m:
+                head = "".join(cur).split()
+                fed_to_shell = bool(head) and os.path.basename(head[0]) in _SHELL_NAMES
+                pending.append((m.group(3), fed_to_shell))
+                cur.append(m.group(0)); i = m.end(); continue
+        if c == "\n":
+            flush(); i += 1
+            for delim, fed_to_shell in pending:
+                body = []
+                while i < n:
+                    j = subject.find("\n", i)
+                    j = n if j < 0 else j
+                    line, i = subject[i:j], j + 1
+                    if line.strip() == delim:
+                        break
+                    body.append(line)
+                if fed_to_shell:
+                    out.extend(_statements("\n".join(body)))
+            pending = []
+            continue
+        if c in ";|":
+            flush(); i += 1; continue
+        if c == "&" and not (subject[i - 1:i] in ("<", ">") or subject[i + 1:i + 2] == ">"):
+            flush(); i += 1; continue
+        cur.append(c); i += 1
+    flush()
+    return out
+
+
+def _command_lines(subject, depth=0):
+    """Each simple command in `subject`, from its COMMAND WORD on, as one line of words.
+
+    Leading env assignments and wrappers (sudo, env, exec, time, nohup, nice, timeout, xargs,
+    then/do/else …) are dropped, quotes are removed, heredoc bodies are skipped, and `$(…)`,
+    backticks and `bash -c '…'` are scanned as commands of their own — so `^gh\\s+workflow`
+    sees `sudo gh workflow …` but never `git commit -m "… gh workflow …"`."""
+    lines = []
+    commands = (words for stmt in _statements(subject) for words in _scan_commands(stmt))
+    for words in commands:
+        words = [w for w in _strip_wrappers(words) if w != _OPAQUE_ARGS]
+        if not words:
+            continue
+        lines.append(" ".join(words))
+        if depth < 3 and os.path.basename(words[0]) in _SHELL_NAMES and "-c" in words[1:]:
+            k = words.index("-c", 1)
+            if k + 1 < len(words):
+                lines.extend(_command_lines(words[k + 1], depth + 1))
+    return lines
 
 
 def config_path(repo_dir):
@@ -361,8 +457,8 @@ def matches(rule, tool_name, subject):
         return False
     if rule.get("zsh_only") and not bash_tool_is_zsh():
         return False
-    if rule.get("unquoted") and tool_name in SHELL_TOOLS:
-        subject = _unquoted(subject)
+    shell = tool_name in SHELL_TOOLS
+    unquote = rule.get("unquoted") and shell
     tpat = rule.get("tool_pattern")
     if tpat:
         try:
@@ -380,9 +476,12 @@ def matches(rule, tool_name, subject):
         # unrelated -X POST in the next satisfied every lookahead and blocked a legitimate read
         # (a compound command, or a python heredoc that merely quoted the pattern's own example
         # strings). Default stays whole-string.
+        if rule.get("command_position") and shell:
+            return any(re.match(pat, line) is not None for line in _command_lines(subject))
         if rule.get("per_statement"):
-            return any(re.search(pat, s) is not None for s in _statements(subject))
-        return re.search(pat, subject) is not None
+            return any(re.search(pat, _unquoted(s) if unquote else s) is not None
+                       for s in _statements(subject))
+        return re.search(pat, _unquoted(subject) if unquote else subject) is not None
     except re.error:
         return False
 

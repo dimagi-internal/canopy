@@ -133,8 +133,9 @@ def test_ace_session_applies_ace_rails(guard, fleet):
 
 # ---------------------------------------------------------------- nobody's session
 
-def test_no_agent_repo_gets_channel_independent_baseline_only(guard, fleet):
+def test_no_agent_repo_gets_channel_independent_baseline_only(guard, fleet, monkeypatch):
     env = {"CLAUDE_PROJECT_DIR": fleet["plain"]}
+    monkeypatch.setattr(guard, "bash_tool_is_zsh", lambda env=None: True)  # the EQUALS rail is zsh's
     assert session(guard, bash(PR_CREATE), **env) == 0          # no ACE rail
     assert session(guard, bash("ada-forbidden now"), **env) == 0  # no Ada rail
     assert session(guard, bash(RAW_SEND), **env) == 0           # channel rails name an agent's path
