@@ -125,3 +125,12 @@ def test_describes_dismissals_triage_and_grounded_evidence() -> None:
     for word in ("`dismissed_findings`", "`triage`", "pass `source`", "`{source, index, quote}`",
                  "Plain-string evidence is refused", "`single session`", "`pattern`", "come back"):
         assert word in body, word
+
+
+def test_a_run_stopping_before_done_passes_its_last_position_back() -> None:
+    """canopy-web counts a served page as read only when its position comes back (`reading.acknowledge`); a run that
+    stops before `done` does that with `brain_read` `limit: 0`, which serves nothing."""
+    _meta, _front, body = _parts()
+    assert "**Stopping before `done`**" in body
+    assert "`limit: 0`" in body
+    assert "partial" in body
