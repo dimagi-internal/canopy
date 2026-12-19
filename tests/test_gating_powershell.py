@@ -133,8 +133,9 @@ def test_the_cmdlet_rail_is_powershell_only(repo):
 # bash_only — rails about the SHELL, not the command
 # --------------------------------------------------------------------------------------
 
-def test_zsh_equals_rail_stays_bash_only(repo):
+def test_zsh_equals_rail_stays_bash_only(repo, monkeypatch):
     """EQUALS expansion is zsh behaviour. In PowerShell `echo =====` just prints."""
+    monkeypatch.setattr(engine, "bash_tool_is_zsh", lambda env=None: True)
     assert code(repo, "Bash", "echo =====; git status") == 2
     assert code(repo, "PowerShell", "echo =====; git status") == 0
 

@@ -42,6 +42,12 @@ engine = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(engine)
 
 
+@pytest.fixture(autouse=True)
+def zsh(monkeypatch):
+    """A Mac: the Bash tool runs zsh, the only shell with EQUALS."""
+    monkeypatch.setattr(engine, "bash_tool_is_zsh", lambda env=None: True)
+
+
 def blocks(cmd: str) -> bool:
     subject = engine.subject_for("Bash", {"command": cmd})
     return any(engine.matches(r, "Bash", subject) for r in RAILS)
@@ -51,6 +57,7 @@ def test_the_rail_exists():
     assert len(RAILS) == 1, "no zsh-EQUALS rail in `always` — the whole file is vacuous without it"
     rail = RAILS[0]
     assert rail.get("per_statement") is True
+    assert rail.get("bash_only") is True and rail.get("zsh_only") is True
     # `always` means everyone: a requires_path would silently exempt some agents.
     assert "requires_path" not in rail
 
@@ -135,3 +142,24 @@ def test_the_message_names_the_remedy_and_the_cause():
 ])
 def test_legitimate_equals_is_allowed(cmd):
     assert not blocks(cmd), cmd
+
+
+def test_under_bash_the_rail_stays_out_of_the_way(monkeypatch):
+    """A Linux runner's Bash tool runs bash, where `echo =====` just prints `=====`: refusing it
+    cost a retry of every other statement in the call for a failure bash cannot have."""
+    monkeypatch.setattr(engine, "bash_tool_is_zsh", lambda env=None: False)
+    assert not blocks("git status && echo ==== && git log -3")
+    assert not blocks("cat a.txt\necho =====\ncat b.txt")
+
+
+@pytest.mark.parametrize("cmd", [
+    # a heredoc body is data: a script or PR body being written, not run
+    "cat > notes.sh <<'EOF'\necho =====\nEOF\nchmod +x notes.sh",
+    "gh pr create --title t --body-file - <<'EOF'\nfor f in x; do echo =====; done\nEOF",
+])
+def test_a_heredoc_body_is_not_a_statement(cmd):
+    assert not blocks(cmd), cmd
+
+
+def test_a_heredoc_fed_to_the_shell_is_still_statements():
+    assert blocks("zsh <<'EOF'\nls\necho =====\nEOF")

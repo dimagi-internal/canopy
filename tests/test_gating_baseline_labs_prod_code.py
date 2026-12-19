@@ -70,6 +70,13 @@ def call(monkeypatch, tmp_path):
     "--overrides '{\"containerOverrides\":[{\"name\":\"web\",\"command\":[\"python\",\"manage.py\",\"dumpdata\"]}]}'",
     f"psql postgresql://app@{RDS}:5432/labs -c 'select 1'",
     f"DATABASE_URL=postgres://app@{RDS}/labs python manage.py dbshell",
+    # command position sees through wrappers, quotes and nested shells
+    f"sudo -E env PYTHONPATH=. python3 {TOOL} dumpdata",
+    f"uv run {TOOL} dumpdata",
+    f"bash -c 'python {TOOL} dumpdata'",
+    "out=$(bin/hal-labs-prod-" + "read q.py)",
+    f'git status && gh workflow run "{WF}.yml" -f command=dumpdata',
+    f"cd x; time {TOOL} dumpdata",
 ])
 def test_free_form_code_on_labs_prod_is_blocked_and_names_the_path(call, cmd):
     code, _, err = call(cmd)
@@ -87,6 +94,16 @@ def test_free_form_code_on_labs_prod_is_blocked_and_names_the_path(call, cmd):
     "aws ecs execute-command --cluster dev-cluster --task abc --command bash",
     "aws ecs describe-services --cluster labs-jj-cluster --services labs-jj-web",
     "aws logs tail /ecs/labs-jj-web --profile labs-observe --since 10m",
+    # NAMING the workflow, the script or the wrapper is not running it: a grep, a read of the
+    # file, a commit message, an echo, a heredoc body.
+    f"grep -rn 'run_labs_command.py\\|hal-labs-prod-read' . | head",
+    f"grep -rnE '{WF}|ecs execute-command' docs",
+    f"cat {TOOL}; git log --oneline -- {TOOL}",
+    f"git rm {TOOL} bin/hal-labs-prod-" + "read",
+    f'git commit -m "retire bin/hal-labs-prod-read; agents never {DISPATCH}" && git push',
+    f"echo 'never run python {TOOL} or aws ecs execute-command --cluster labs-x'",
+    f"cat > notes.md <<'EOF'\npython {TOOL} dumpdata\naws ecs execute-command --cluster labs-x\nEOF",
+    f"gh pr create --title 'drop {WF}' --body 'aws ecs run-task --overrides x --cluster labs'",
 ])
 def test_everything_else_passes(call, cmd):
     code, _, err = call(cmd)

@@ -27,6 +27,10 @@ wait actually runs:
 Only waits are judged. A 10-minute test suite has no sleep in it and is never touched;
 `run_in_background: true` commands are allowed (they don't hold the session).
 
+A refusal stops the whole call, so when the wait is one statement of many it also names the
+statements that did not run, before and after the wait, and says to split the call
+(`rest_of_call`).
+
 The right patterns, named in the refusal: `canopy wait pr|run` for GitHub; run the work in the
 background and wait on its completion notification; poll in steps of <= 270 s.
 
@@ -354,6 +358,137 @@ def wait_seconds(cmd: str) -> float:
 
 
 # ---------------------------------------------------------------------------------------
+# The rest of a refused call
+# ---------------------------------------------------------------------------------------
+# A refusal stops the WHOLE call, so when the wait is one statement of many (a build, then a
+# 300 s wait, then commit + push + PR) the agent has to learn that nothing ran and what to
+# re-run. Capping only the wait would mean rewriting the command (PreToolUse `updatedInput`),
+# which takes effect only with an `allow` that skips the session's own permission checks, so the
+# refusal names the statements instead.
+
+_OPENERS = {"for", "while", "until", "if", "case", "select", "{", "("}
+_CLOSERS = {"done", "fi", "esac", "}", ")"}
+_RESTART = {"do", "then", "else", "elif", "{", "(", "!", "time"}
+
+
+def top_statements(cmd: str):
+    """`cmd` split into its top-level statements (raw text). Separators inside quotes, `$(…)`,
+    backticks, heredoc bodies and a loop / if / case / group body do not split it."""
+    out, cur, word = [], [], []
+    depth, at_start, pending = 0, True, []
+    i, n = 0, len(cmd)
+
+    def end_word():
+        nonlocal depth, at_start
+        w = "".join(word)
+        word.clear()
+        if not w:
+            return
+        if at_start and w in _OPENERS:
+            depth += 1
+        elif at_start and w in _CLOSERS:
+            depth = max(0, depth - 1)
+        at_start = at_start and (w in _RESTART or w in _OPENERS)
+
+    def flush():
+        end_word()
+        text = "".join(cur).strip()
+        if text:
+            out.append(text)
+        cur.clear()
+
+    while i < n:
+        c = cmd[i]
+        if c == "\\":
+            cur.append(cmd[i:i + 2]); word.append("x"); i += 2; continue
+        if c in "'\"`" or cmd.startswith("$(", i):
+            j = i + 2 if c == "$" else i + 1
+            close = ")" if c == "$" else c
+            nest = 1
+            while j < n:
+                if cmd[j] == "\\" and close != "'":
+                    j += 2; continue
+                if close == ")" and cmd[j] == "(":
+                    nest += 1
+                elif cmd[j] == close:
+                    nest -= 1
+                    if close != ")" or not nest:
+                        break
+                j += 1
+            cur.append(cmd[i:j + 1]); word.append("x"); i = j + 1; continue
+        if cmd.startswith("<<", i) and not cmd.startswith("<<<", i):
+            m = re.match(r"<<-?[ \t]*(['\"]?)(\w+)\1", cmd[i:])
+            if m:
+                pending.append(m.group(2))
+                cur.append(m.group(0)); i += m.end(); continue
+        if c == "\n" and pending:
+            j = i + 1
+            for delim in pending:
+                while j < n:
+                    k = cmd.find("\n", j)
+                    k = n if k < 0 else k
+                    line, j = cmd[j:k], k + 1
+                    if line.strip() == delim:
+                        break
+            cur.append(cmd[i:min(j, n)].rstrip("\n"))
+            pending, i = [], j
+            if not depth:
+                flush()  # the line after the body starts a new statement
+            at_start = True
+            continue
+        if c in " \t":
+            end_word(); cur.append(c); i += 1; continue
+        sep = 2 if cmd.startswith(("&&", "||"), i) else 1 if c in ";\n|&" else 0
+        if sep and c == "&" and (cmd[i - 1:i] in ("<", ">") or cmd[i + 1:i + 2] == ">"):
+            sep = 0
+        if sep:
+            end_word()
+            if depth:
+                cur.append(cmd[i:i + sep])
+            else:
+                flush()
+            at_start = True
+            i += sep
+            continue
+        cur.append(c); word.append(c); i += 1
+    flush()
+    return out
+
+
+def _short(text: str, width: int = 70) -> str:
+    one = " ".join(text.split())
+    return "`" + (one if len(one) <= width else one[:width - 3] + "...") + "`"
+
+
+def _listing(stmts, limit=4):
+    shown = ", ".join(_short(s) for s in stmts[:limit])
+    return shown + (f" and {len(stmts) - limit} more" if len(stmts) > limit else "")
+
+
+def rest_of_call(cmd: str) -> str:
+    """'' when the wait is the whole call; else which statements the refusal also stopped."""
+    try:
+        stmts = top_statements(cmd)
+        waits = [k for k, st in enumerate(stmts) if wait_seconds(st) > 0]
+    except Exception:
+        return ""
+    if not waits or len(stmts) < 2:
+        return ""
+    before = [st for st in stmts[:waits[0]]]
+    after = [st for k, st in enumerate(stmts) if k > waits[0] and k not in waits]
+    if not before and not after:
+        return ""
+    parts = [" NOTHING in this call ran, not only the wait"]
+    if before:
+        parts.append(f"; before the wait: {_listing(before)}")
+    if after:
+        parts.append(f"; after it: {_listing(after)}")
+    parts.append(". Split the call: run the statements before the wait in a Bash call of their "
+                 "own now, wait in a separate call, then run what came after it.")
+    return "".join(parts)
+
+
+# ---------------------------------------------------------------------------------------
 # Hook
 # ---------------------------------------------------------------------------------------
 
@@ -388,7 +523,14 @@ def _one_shot(env) -> bool:
 
 
 def decide(tool: str, tool_input: dict, env=None):
-    """None to allow, else the refusal text."""
+    """None to allow, else the refusal text (naming the rest of the call it also stopped)."""
+    reason = _decide(tool, tool_input, env)
+    if reason and tool == "Bash":
+        reason += rest_of_call(tool_input.get("command") or "")
+    return reason
+
+
+def _decide(tool: str, tool_input: dict, env=None):
     env = os.environ if env is None else env
     if tool not in SHELL_TOOLS or not isinstance(tool_input, dict):
         return None

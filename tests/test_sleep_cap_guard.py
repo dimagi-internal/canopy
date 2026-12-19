@@ -163,3 +163,40 @@ def test_an_exponent_bomb_in_arithmetic_returns_at_once():
     g.decide("Bash", _bash("sleep $((9**9**9**9))"), env={})
     g.decide("Bash", _bash("sleep $((" + "9*" * 200 + "9))"), env={})
     assert time.monotonic() - start < 2
+
+
+# A refusal stops the WHOLE call: when one statement of a build or a commit + push + PR chain
+# is a long wait, none of it runs. The refusal names what it also stopped, before and after the
+# wait, and says to split the call.
+
+def test_a_refused_chain_names_the_statements_that_did_not_run():
+    cmd = ("cat > build.sh <<'EOF'\nmake all; sleep 1\nEOF\n"
+           "sleep 300 && git commit -am 'fix: a; b' && git push && gh pr create --fill")
+    reason = g.decide("Bash", _bash(cmd), env={})
+    assert reason and "NOTHING in this call ran" in reason
+    assert "before the wait: `cat > build.sh <<'EOF' make all; sleep 1 EOF`" in reason
+    assert "after it: `git commit -am 'fix: a; b'`, `git push`, `gh pr create --fill`" in reason
+    assert "Split the call" in reason and "canopy wait pr" in reason
+
+
+def test_a_one_shot_refusal_names_them_too():
+    reason = g.decide("Bash", _bash("git push && sleep 400 && gh pr merge 3"),
+                      env={"CANOPY_REQUESTED_BY": ""})
+    assert "before the wait: `git push`" in reason and "after it: `gh pr merge 3`" in reason
+
+
+def test_a_lone_wait_or_a_poll_loop_says_nothing_extra():
+    assert "NOTHING" not in g.decide("Bash", _bash("sleep 600"), env={})
+    loop = "for i in $(seq 1 20); do gh pr checks 3 && break; sleep 30; done"
+    assert "NOTHING" not in g.decide("Bash", _bash(loop), env={})
+
+
+@pytest.mark.parametrize("cmd, stmts", [
+    ("a && sleep 300 || b; c | d", ["a", "sleep 300", "b", "c", "d"]),
+    ("echo 'x; y' \"p && q\" $(e; f)", ["echo 'x; y' \"p && q\" $(e; f)"]),
+    ("for i in 1 2; do a; sleep 9; done; b", ["for i in 1 2; do a; sleep 9; done", "b"]),
+    ("if x; then sleep 300; fi\nmake 2>&1", ["if x; then sleep 300; fi", "make 2>&1"]),
+    ("cat <<EOF\nsleep 600; x\nEOF\ny", ["cat <<EOF\nsleep 600; x\nEOF", "y"]),
+])
+def test_top_statements_keep_quotes_loops_and_heredocs_whole(cmd, stmts):
+    assert g.top_statements(cmd) == stmts
