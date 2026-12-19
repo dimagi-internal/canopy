@@ -1445,7 +1445,7 @@ server.tool(
   'Execute raw Google Docs API batchUpdate requests. Supports all 40 request types: insertText, replaceAllText, deleteContentRange, insertTable, updateTextStyle, etc. See https://developers.google.com/docs/api/reference/rest/v1/documents/request for the full request schema.',
   {
     documentId: z.string().describe('The Google Doc ID'),
-    requests: z.array(z.record(z.unknown())).describe('Array of Docs API request objects, e.g. [{"insertText": {"location": {"index": 1}, "text": "Hello"}}]'),
+    requests: z.array(z.record(z.string(), z.unknown())).describe('Array of Docs API request objects, e.g. [{"insertText": {"location": {"index": 1}, "text": "Hello"}}]'),
   },
   async ({ documentId, requests }) => {
     try {
@@ -1471,7 +1471,7 @@ server.tool(
   {
     templateDocId: z.string().describe('The template Google Doc ID to copy'),
     title: z.string().describe('Title for the new document'),
-    replacements: z.record(z.string()).optional().describe('Key-value map of placeholder text to replace, e.g. {"{{PROJECT_NAME}}": "Example Pilot", "{{PARTNER_NAME}}": "Example Health Partners"}'),
+    replacements: z.record(z.string(), z.string()).optional().describe('Key-value map of placeholder text to replace, e.g. {"{{PROJECT_NAME}}": "Example Pilot", "{{PARTNER_NAME}}": "Example Health Partners"}'),
     parentFolderId: z.string().optional().describe('Destination folder ID (omit to create in same location as template)'),
   },
   async ({ templateDocId, title, replacements, parentFolderId }) => {
@@ -1677,7 +1677,7 @@ server.tool(
   'Execute raw Google Slides API batchUpdate requests. Supports all request types: createSlide, insertText, createImage, updatePageElementTransform, updateSpeakerNotesProperties, etc. See https://developers.google.com/slides/api/reference/rest/v1/presentations/request for the full schema. For template-driven decks, the typical sequence is: createSlide (with layout) → createShape/createImage → insertText → optionally updateTextStyle.',
   {
     presentationId: z.string().describe('The Google Slides presentation ID'),
-    requests: z.array(z.record(z.unknown())).describe('Array of Slides API request objects, e.g. [{"createSlide": {"objectId": "slide1", "slideLayoutReference": {"predefinedLayout": "TITLE_AND_BODY"}}}]'),
+    requests: z.array(z.record(z.string(), z.unknown())).describe('Array of Slides API request objects, e.g. [{"createSlide": {"objectId": "slide1", "slideLayoutReference": {"predefinedLayout": "TITLE_AND_BODY"}}}]'),
   },
   async ({ presentationId, requests }) => {
     try {
@@ -1703,7 +1703,7 @@ server.tool(
     templatePresentationId: z.string().describe('The template Google Slides presentation ID to copy'),
     title: z.string().describe('Title for the new presentation'),
     parentFolderId: z.string().describe('Destination Shared-Drive folder ID. REQUIRED — Service Accounts cannot write to My Drive.'),
-    replacements: z.record(z.string()).optional().describe('Optional deck-wide replaceAllText map, e.g. {"{{PROJECT_NAME}}": "Example Survey"}. For per-slide-scoped replacements use slides_batch_update with pageObjectIds.'),
+    replacements: z.record(z.string(), z.string()).optional().describe('Optional deck-wide replaceAllText map, e.g. {"{{PROJECT_NAME}}": "Example Survey"}. For per-slide-scoped replacements use slides_batch_update with pageObjectIds.'),
   },
   async ({ templatePresentationId, title, parentFolderId, replacements }) => {
     try {
