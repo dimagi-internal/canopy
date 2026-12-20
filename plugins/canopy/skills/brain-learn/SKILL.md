@@ -282,7 +282,8 @@ or the "failure" was the system correctly refusing something it should refuse.
   "evidence": [{"source": 1234, "index": 57, "quote": "verbatim, short"}],
   "suggested_fix": "the change that stops it recurring: a rail, a code or skill change, a clearer error. Not a reminder.",
   "success_measure": "how the next run can tell it is fixed",
-  "not_checked": "what this run could not check, e.g. whether it is already fixed on main"
+  "not_checked": "what this run could not check, e.g. whether it is already fixed on main",
+  "facts": [{"predicate": "affects", "object": "agent:hal"}, {"predicate": "belongs_to", "object": "repo:canopy-web"}]
 }
 ```
 
@@ -291,6 +292,9 @@ or the "failure" was the system correctly refusing something it should refuse.
 - **Where the fix belongs:** the one place it gets fixed. A friction seen in more than one agent is
   canopy's (a shared fix beats N local ones); one agent's skill or persona is that agent's repo. Name
   the repo and skill as the source shows them. Leave a field empty rather than guess.
+- **`facts` (optional, at most 10):** what else the finding touches, beyond `fix_belongs`, for canopy's knowledge
+  graph: `affects` an `agent:<slug>`, `belongs_to` a `repo:<name>`, `about` a `project:<id>` or `group:<id>`. Only
+  what the evidence shows. Never a person: the emit is refused. An aggregate pattern takes none.
 - **`not_checked` is always set.** This run cannot read any repo, so it cannot tell whether a fix
   already shipped. Say so: whoever routes the finding checks before acting.
 - Never quote a secret, a credential or a person's private detail as evidence, even scrubbed. Quote
