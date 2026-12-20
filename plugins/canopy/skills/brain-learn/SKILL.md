@@ -282,6 +282,7 @@ or the "failure" was the system correctly refusing something it should refuse.
   "evidence": [{"source": 1234, "index": 57, "quote": "verbatim, short"}],
   "suggested_fix": "the change that stops it recurring: a rail, a code or skill change, a clearer error. Not a reminder.",
   "success_measure": "how the next run can tell it is fixed",
+  "outcome_signal": "optional: agent_failed_runs:<agent slug> | mcp_tool_errors:<tool name, or prefix*>",
   "not_checked": "what this run could not check, e.g. whether it is already fixed on main",
   "facts": [{"predicate": "affects", "object": "agent:hal"}, {"predicate": "belongs_to", "object": "repo:canopy-web"}]
 }
@@ -295,6 +296,13 @@ or the "failure" was the system correctly refusing something it should refuse.
 - **`facts` (optional, at most 10):** what else the finding touches, beyond `fix_belongs`, for canopy's knowledge
   graph: `affects` an `agent:<slug>`, `belongs_to` a `repo:<name>`, `about` a `project:<id>` or `group:<id>`. Only
   what the evidence shows. Never a person: the emit is refused. An aggregate pattern takes none.
+- **`outcome_signal` (optional):** the one number the fix should move, from a closed list, so canopy-web can tell
+  without anyone's label whether it did: `agent_failed_runs:<agent slug>` (that agent's failed or lost runs over its
+  finished runs) or `mcp_tool_errors:<tool>` (errors over calls to that MCP tool; `<prefix>*` for every tool starting
+  with it). Name it only when the finding's cost shows up as one of those; anything else is refused at emit (an
+  unknown signal, or an agent that does not exist). It is not `signal` (the category word above). Once the finding is
+  done, canopy-web compares the 14 days before the fix with the 14 after and shows whether it improved. With no
+  `outcome_signal`, a done finding whose `fix_belongs.agent` is a real agent is read as that agent's failed runs.
 - **`not_checked` is always set.** This run cannot read any repo, so it cannot tell whether a fix
   already shipped. Say so: whoever routes the finding checks before acting.
 - Never quote a secret, a credential or a person's private detail as evidence, even scrubbed. Quote
@@ -398,7 +406,10 @@ force a tier.
 The record of what was learned is the `brain_emit` output. A finding nobody acts on teaches nothing, so **do the next
 step of each finding you routed `act`**, most severe first, as far as the turn allows: check on main that it is not
 already fixed, then ship the fix as a pull request where it belongs, or, when it is more than a small change, file one
-task on the board of the agent that owns that repo. Then emit the same output once more with `link` set in
+task on the board of the agent that owns that repo. When the problem is in code or tooling, the fix starts with a
+regression test that fails because of it, and the pull request makes it pass. Whoever marks the finding done
+(`set_output_status`, `done`) gives the pull request in `refs`, that test beside it as
+`test:<owner>/<repo>:<path>[::<test id>]`, and the finding's `outcome_signal` if it has none yet. Then emit the same output once more with `link` set in
 its judgment (a full `https://` address, never a path): that adds the link and counts no sighting. Send the same
 title and body, not a shorter one. One that turns out to be fixed already gets that PR as its
 link. Never act on `owner`, `hold` or
