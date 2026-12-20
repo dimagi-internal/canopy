@@ -55,7 +55,14 @@ ACCESS_KEYS = frozenset({"v", "access_token", "expires_at", "instance_url", "acc
 
 _STATEMENT_KEYS = frozenset({"account_id", "agents", "connection", "endorsers", "my_computers", "v", "version"})
 #: Optional: the thumbprint of the canopy-web instance's key the owner lets serve this connection.
-_OPTIONAL_STATEMENT_KEYS = frozenset({"canopy_web"})
+_OPTIONAL_STATEMENT_KEYS = frozenset({"canopy_web", "charters"})
+#: Exactly the fields of each fleet charter a statement carries (``charters``): the charter as
+#: canopy-web's ``fleet_charters`` signs it (``vault_zk.charter_msg``), its signer's key thumbprint
+#: and the signature. A charter counts only when its signer is the owner (``trust._chartered``).
+CHARTER_KEYS = frozenset({"tree_root", "fleet_id", "ecdh_jkt", "aws_account", "role_arn", "owner", "issued_at",
+                          "by_jkt", "sig"})
+#: At most this many charters in one statement.
+MAX_CHARTERS = 16
 _SIG_KEYS = frozenset({"by", "expect", "macs"})
 _BY_KEYS = frozenset({"kind", "target", "public_jwk"})
 _JWK_KEYS = frozenset({"kty", "crv", "x", "y"})
@@ -69,6 +76,10 @@ _ACCOUNT_ID = re.compile(r'[\x21\x23-\x5b\x5d-\x7e]{1,255}')
 _DECIMAL_ID = re.compile(r"[1-9][0-9]*")
 #: An RFC 7638 thumbprint, and a P-256 coordinate: b64u of 32 bytes.
 _B64U_32 = re.compile(r"[A-Za-z0-9_-]{43}")
+#: A P-256 P1363 signature: b64u of 64 bytes.
+_B64U_64 = re.compile(r"[A-Za-z0-9_-]{86}")
+#: A charter's text fields: printable ASCII without '"', '\' or '|' (the charter message's separator).
+_CHARTER_TEXT = re.compile(r'[\x21\x23-\x5b\x5d-\x7b\x7d\x7e]{0,255}')
 _B64U = re.compile(r"[A-Za-z0-9_-]*")
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -188,7 +199,30 @@ def _statement_shape(st) -> dict:
     _sorted_unique(st["agents"], _DECIMAL_ID, "agents")
     _sorted_unique(st["my_computers"], _B64U_32, "my_computers")
     _sorted_unique(st["endorsers"], _B64U_32, "endorsers")
+    if "charters" in st:
+        _charters_shape(st["charters"])
     return st
+
+
+def _charters_shape(charters) -> None:
+    """The optional ``charters``: at most :data:`MAX_CHARTERS` fleet charters, each exactly
+    :data:`CHARTER_KEYS` of strings, sorted by ``sig`` with no repeats. Whether one counts is
+    ``trust._chartered``'s to say."""
+    if not isinstance(charters, list) or len(charters) > MAX_CHARTERS:
+        raise _bad_statement(f"charters must be a list of at most {MAX_CHARTERS}")
+    for c in charters:
+        if not isinstance(c, dict) or set(c) != CHARTER_KEYS or not all(isinstance(v, str) for v in c.values()):
+            raise _bad_statement(f"each charter must be an object of strings with exactly {sorted(CHARTER_KEYS)}")
+        if not (_B64U_32.fullmatch(c["ecdh_jkt"]) and _B64U_32.fullmatch(c["by_jkt"])
+                and _B64U_64.fullmatch(c["sig"])):
+            raise _bad_statement("a charter's ecdh_jkt, by_jkt or sig is of the wrong form")
+        if not all(_CHARTER_TEXT.fullmatch(c[k]) for k in ("tree_root", "fleet_id", "aws_account", "role_arn",
+                                                              "owner", "issued_at")) \
+                or not (c["tree_root"] and c["fleet_id"] and c["role_arn"] and c["issued_at"]):
+            raise _bad_statement("a charter has a field of the wrong form")
+    sigs = [c["sig"] for c in charters]
+    if sigs != sorted(set(sigs)):
+        raise _bad_statement("charters must be sorted by sig with no repeats")
 
 
 def check_statement(st: dict, *, connection_id: str, account_id: str) -> dict:

@@ -21,9 +21,12 @@ it never names cannot be sealed to, and one it names counts only if it passes he
   box with no pin. The two floors are checked against the statement separately: a removed
   device can forge a ``refresh`` with a low one, not the real ``access``, and an ``access``
   from before a share stays readable with a lower floor than ``refresh``.
-* Allowed are the owner's member key, the devices in ``my_computers``, and a device with a
+* Allowed are the owner's member key, the devices in ``my_computers``, a device with a
   zk-v1 §7 endorsement of its exact ECDH key, for an agent the statement lists, signed by
-  the owner's key or a key the statement lists in ``endorsers``.
+  the owner's key or a key the statement lists in ``endorsers``, and a fleet machine whose
+  exact ECDH key a fleet charter in the statement (``charters``) names, signed by the owner's
+  key and not withdrawn (``_chartered``). A box whose canopy predates ``charters`` refuses
+  such a statement whole, so canopy-web sends one only to machines that read it.
 
 The statement alone says who may vouch. The person pins the vault keeper uses
 (``vault_keeper._trust_person``) play no part here: they are a vault's record of its
@@ -260,9 +263,30 @@ def _vouched_for(jkt: str, material: dict, statement: dict, owner_jkt: str) -> b
     return False
 
 
+def _chartered(jkt: str, material: dict, statement: dict, owner_jkt: str) -> bool:
+    """A fleet charter of exactly this ECDH key in the owner's signed statement (``charters``),
+    signed by the owner's own key (the one the envelope names) and not one canopy-web says was
+    withdrawn (``withdrawn_charters``: taking trust away needs no proof). The statement's
+    signature covers the charter, so canopy-web can neither add one nor carry one here from a
+    vault's record; the charter's own signature says the owner approved that fleet key."""
+    owner_key = _owner_key(material, owner_jkt)
+    if owner_key is None:
+        return False
+    withdrawn = {str(s) for s in _listed(material, "withdrawn_charters")}
+    for c in statement.get("charters") or []:
+        if not isinstance(c, dict) or c.get("ecdh_jkt") != jkt or c.get("by_jkt") != owner_jkt:
+            continue
+        if str(c.get("sig")) in withdrawn:
+            continue
+        if zk.verify_charter(c, owner_key):
+            return True
+    return False
+
+
 def _device_allowed(jkt: str, material: dict, statement: dict, owner_jkt: str) -> bool:
     return (jkt in statement["my_computers"] or jkt == statement.get("canopy_web")
-            or _vouched_for(jkt, material, statement, owner_jkt))
+            or _vouched_for(jkt, material, statement, owner_jkt)
+            or _chartered(jkt, material, statement, owner_jkt))
 
 
 def _who(row: dict) -> str:
