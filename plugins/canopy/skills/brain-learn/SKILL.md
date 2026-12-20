@@ -1,6 +1,6 @@
 ---
 name: brain-learn
-description: "The entry of a Canopy Brain learning run (a learner's `entry` on canopy-web, `/canopy:brain-learn`). canopy-web starts the run as a full-profile turn of the learner's operator and sets up its context, which `who_is_asking` returns as `brain_run` (learner, target, accountable person, run id, sessions due). The skill reads the sessions due only through `brain_read`, in full, until done, honours `revoked` and `directives`, and records what it learned with `brain_emit` (findings are the default record), each output citing the sources and message indexes it came from. Then, when a qualified finding calls for it and the agent's turn mode and rails allow, it may act with the agent's tools (a task, a PR, a draft). Everything the turn makes in canopy, and every link it reports, is recorded against the sessions it read. Lenses for system, system patterns (aggregate), individual, project and project links are written in. Use it only when a learning run's prompt names it."
+description: "The entry of a Canopy Brain learning run (a learner's `entry` on canopy-web, `/canopy:brain-learn`). canopy-web starts the run as a full-profile turn of the learner's operator and sets up its context, which `who_is_asking` returns as `brain_run` (learner, target, accountable person, run id, sessions due). The skill reads the sessions due only through `brain_read`, in full, until done, honours `revoked` and `directives`, and records what it learned with `brain_emit` (findings are the default record), each output citing the sources and message indexes it came from. Then, when a qualified finding calls for it and the agent's turn mode and rails allow, it may act with the agent's tools (a task, a PR, a draft). Everything the turn makes in canopy, and every link it reports, is recorded against the sessions it read. Lenses for system (a workspace or one agent), system patterns (aggregate), individual, project, team and project links are written in. Use it only when a learning run's prompt names it."
 ---
 
 # Brain learn: one learning run, read then emit, then act within your rails
@@ -33,8 +33,9 @@ Call `who_is_asking` with the `turn_id` the Turn Context at the top of the conve
 - `run`, `learner`, `learner_name`, `purpose_class`, `purpose`, `entry`, `output_kinds`: what is learning, and the
   kinds `brain_emit` accepts for it.
 - `subject_type`, `subject`, `scope`: what the run is about and the workspace whose subtree it reads.
-- `target`: `{id, kind (workspace | project | group), workspace, project, group, schedule_id}`. Write about the target
-  only. For a `group` target, `group` is `{handle, name, about, projects}`: a **learning group** (§4, Project lens).
+- `target`: `{id, kind (workspace | project | group | agent | person), workspace, project, agent, group, schedule_id}`.
+  Write about the target only. An `agent` target names the agent (`agent`, a slug) whose sessions the run reads; a
+  `person` target never names its person (the run's `subject` is their id). For a `group` target, `group` is `{handle, name, about, projects}`: a **learning group** (§4, Project lens).
 - `accountable`: `{email, name}`, the person the run answers to. Your outbound work under §5 is on their behalf, under
   the agent's turn mode: anything that needs their approval on an ordinary turn needs it here.
 - `sessions_due` and `source_ids_due`: how many sources this run may still read, and their ids, best first. Ids only;
@@ -221,9 +222,11 @@ output. Never re-cite a source the reason excludes.
 |---|---|---|
 | learner `system-patterns` (purpose class `aggregate`), checked FIRST | **System patterns** | `pattern` |
 | `subject_type: system` (e.g. `system-learning`, purpose `improve`) | **System** | `finding` |
+| `subject_type: agent` (a system learner aimed at one agent) | **System**, about that agent | `finding` |
 | `subject_type: person`, purpose `coach` or `review` (e.g. `coaching`) | **Individual** | `coaching_note`, `pattern`, `practice` |
 | `subject_type: project`, purpose `learn` (e.g. `project-learning`) | **Project** | `idea`, `task`, `update_draft`, `contributor_page`, `risk` |
 | `subject_type: project`, purpose `judge` (`project-link-judge`) | **Project link** | `link` |
+| `subject_type: project`, purpose `team` (`team-learning`) | **Team** | `pattern`, `practice`, `risk` |
 
 A run that fits none of these (a `person` run with purpose `remember`, a new learner) emits nothing:
 end and say that this entry has no lens for it. A refused kind means the learner declares other kinds.
@@ -293,6 +296,13 @@ or the "failure" was the system correctly refusing something it should refuse.
 - Never quote a secret, a credential or a person's private detail as evidence, even scrubbed. Quote
   the error or the agent's line instead. A person in a system finding is "the requester", not a name.
 
+**One agent (`subject_type: agent`, `target.kind` is `agent`).** The run reads only that agent's sessions: its own
+scheduled and dispatched work, and the sessions people had with it. Use the system lens, asked of that agent: where it
+fails, drops a step, over-claims, drifts from what was asked or costs someone a round trip, and what in its own repo,
+skills or rails would stop it recurring. Set `fix_belongs.agent` to it on every finding (another agent only when the
+fix plainly belongs there). A problem of canopy itself that this agent merely met is still a finding, with
+`fix_belongs` where the fix is.
+
 ### System patterns lens: what goes wrong for many people at once (aggregate)
 
 The people whose sessions this run reads agreed to `aggregate`: their sessions count only toward patterns
@@ -352,6 +362,25 @@ that project alone.
   two projects about to build the same thing, or to pull a shared tool in opposite directions (a `risk`).
 - **Don't emit** one project's own work, a topic they merely both mention, or a comparison of the teams or the people.
 - Finding nothing that spans them is a good result. Say so and finish.
+
+### Team lens: how a project's people and agents work together
+
+The subject is one workspace project seen as a team: the people and agents whose sessions are tied to it. The project's
+readers read these outputs. This lens is about how the work moves between them, never about the project's content (the
+project lens covers that) and never a judgment of a person.
+
+- Look for: a **handoff** that lost something (a brief that did not stand alone, a decision made in one session and
+  unknown in the next); **waiting** (work stalled on an answer, an approval or another agent's turn, and for how long the
+  sources show); **who unblocks whom** (the one person or agent everything waits on); **duplicated effort** (two of them
+  doing the same thing unaware); a **working rhythm** that helps (a check-in that keeps everyone current).
+- A `pattern` is one of these seen more than once, with evidence from two or more sources. A `practice` is one concrete
+  change to how the team works, tied to a pattern (who does what differently). A `risk` is a dependency that could stall
+  the project (one unblocker, a handoff nobody owns).
+- Body: `{"summary", "evidence": [{"source", "index", "quote"}], "who": ["the people or agents involved, as the
+  sources name them"], "proof"}`. Name roles and agents; name a person only where the sources do and only for the
+  part they played in the work.
+- **Don't emit when:** it happened once and cost nothing, it is a product defect (a system matter, not emitted here),
+  or it would rank or compare the people.
 
 **Project link (purpose `judge`).** Each source is served as its title and opening lines, with the
 project's `outcome` and `open_tasks` beside them. Emit one `link` per source you can judge, citing
