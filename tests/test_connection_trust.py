@@ -824,3 +824,108 @@ def test_a_malformed_canopy_web_admits_nobody(bad, res):
     with pytest.raises(TrustError):
         _allowed(m, res)
     assert not trust.writer_allowed(_by("device", CW, CW_JWK), m, st, owner_jkt=O)
+
+
+# ── fleet charters in the statement ──────────────────────────────────────────────────
+
+_, FLEET_JWK = _key()
+FLEET = zk.jwk_thumbprint(FLEET_JWK)
+FLEET_ROW = {"kind": "device", "target": FLEET, "public_jwk": FLEET_JWK, "runner_name": "fleet-1-i-0abc"}
+
+
+def _charter(*, jkt=FLEET, signer=OWNER_KEY, signer_jwk=OWNER_JWK, **over) -> dict:
+    c = {"tree_root": "acme", "fleet_id": "a1d180ca-9542-4a8b-a3e8-0dc346d6cf3b", "ecdh_jkt": jkt,
+         "aws_account": "123456789012", "role_arn": "arn:aws:iam::123456789012:role/fleet",
+         "owner": "ops@example.org", "issued_at": "2026-12-19T10:00:00Z", **over}
+    c["by_jkt"] = zk.jwk_thumbprint(signer_jwk)
+    c["sig"] = _sig(signer, zk.charter_msg(c).encode())
+    return c
+
+
+def _chartered_material(charters, *, withdrawn=None, statement_over=None) -> dict:
+    st = _statement(charters=sorted(charters, key=lambda c: c["sig"]), **(statement_over or {}))
+    m = _material(st)
+    m["recipients"].append(FLEET_ROW)
+    if withdrawn is not None:
+        m["withdrawn_charters"] = withdrawn
+    return m
+
+
+def test_a_charter_signed_by_the_owner_in_the_statement_admits_the_fleet_key(res):
+    m = _chartered_material([_charter()])
+    trust.verified_statement(m, owner_jkt=O, pins={})
+    assert ("device", FLEET) in _allowed(m, res)
+    assert trust.writer_allowed({"kind": "device", "target": FLEET, "public_jwk": FLEET_JWK}, m,
+                                m["statement"], owner_jkt=O)
+
+
+def test_without_a_charter_the_fleet_key_is_refused(material, res):
+    material["recipients"].append(FLEET_ROW)
+    assert ("device", FLEET) not in _allowed(material, res)
+    assert not trust.writer_allowed({"kind": "device", "target": FLEET, "public_jwk": FLEET_JWK}, material,
+                                    material["statement"], owner_jkt=O)
+
+
+def test_a_charter_canopy_web_adds_outside_the_signed_statement_breaks_the_signature(res):
+    m = _material()
+    m["statement"] = {**m["statement"], "charters": [_charter()]}  # signature was over the statement without it
+    with pytest.raises(TrustError) as e:
+        trust.verified_statement(m, owner_jkt=O, pins={})
+    assert e.value.code == "bad-statement-sig"
+
+
+def test_a_charter_signed_by_someone_else_admits_nothing(res):
+    # An endorser the statement trusts for endorsements still does not sign charters here,
+    # nor does an attacker who claims the owner's thumbprint.
+    by_endorser = _charter(signer=ENDORSER_KEY, signer_jwk=ENDORSER_JWK)
+    claimed = {**_charter(signer=ATTACKER_KEY, signer_jwk=ATTACKER_JWK), "by_jkt": O}
+    for c in (by_endorser, claimed):
+        m = _chartered_material([c])
+        assert ("device", FLEET) not in _allowed(m, vault_keeper.KeepResult("conn"))
+
+
+def test_a_forged_or_altered_charter_admits_nothing(res):
+    c = _charter()
+    for bad in ({**c, "sig": c["sig"][:-2] + ("AA" if c["sig"][-2:] != "AA" else "BB")},
+                {**c, "tree_root": "elsewhere"}, {**c, "issued_at": "2026-12-19T10:00:01Z"}):
+        m = _chartered_material([bad])
+        assert ("device", FLEET) not in _allowed(m, vault_keeper.KeepResult("conn"))
+
+
+def test_a_charter_of_another_key_does_not_cover_this_one(res):
+    m = _chartered_material([_charter(jkt=STRANGER)])
+    assert ("device", FLEET) not in _allowed(m, res)
+
+
+def test_a_withdrawn_charter_admits_nothing(res):
+    c = _charter()
+    m = _chartered_material([c], withdrawn=[c["sig"]])
+    assert ("device", FLEET) not in _allowed(m, res)
+    assert not trust.writer_allowed({"kind": "device", "target": FLEET, "public_jwk": FLEET_JWK}, m,
+                                    m["statement"], owner_jkt=O)
+    # A list of the wrong type withdraws nothing, and admits nothing more either.
+    m = _chartered_material([c], withdrawn="junk")
+    assert ("device", FLEET) in _allowed(m, vault_keeper.KeepResult("conn"))
+
+
+@pytest.mark.parametrize("charters", [
+    "x", [{"tree_root": "acme"}], [{**_charter(), "extra": "1"}], [{**_charter(), "tree_root": "a|b"}],
+    [{**_charter(), "sig": "short"}], [{**_charter(), "tree_root": ""}],
+])
+def test_a_malformed_charters_member_refuses_the_statement(charters):
+    with pytest.raises(wire.WireError):
+        wire.check_statement(_statement(charters=charters), connection_id=CONN, account_id=ACCOUNT)
+
+
+def test_charters_must_be_sorted_and_unique():
+    a, b = sorted([_charter(), _charter(jkt=STRANGER)], key=lambda c: c["sig"])
+    wire.check_statement(_statement(charters=[a, b]), connection_id=CONN, account_id=ACCOUNT)
+    for bad in ([b, a], [a, a]):
+        with pytest.raises(wire.WireError):
+            wire.check_statement(_statement(charters=bad), connection_id=CONN, account_id=ACCOUNT)
+
+
+def test_a_statement_without_charters_reads_as_before(material, res):
+    assert "charters" not in material["statement"]
+    trust.verified_statement(material, owner_jkt=O, pins={})
+    assert set(_allowed(material, res)) == {("member", OWNER_ID), ("device", MY_BOX), ("device", AGENT_BOX)}
