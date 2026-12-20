@@ -792,6 +792,18 @@ what you did.
   load-bearing for everything else, and say so explicitly. Never re-issue the identical call, never
   escalate the whole turn over one refusal, never end on `⏸ Session paused` naming the denial.
 
+### Say what you are handing back: `asks` or `finished`
+**When a turn ends by handing the conversation back to its person, say which kind of handback it
+is: call canopy-web's `set_handback` tool (`POST /api/canopy-sessions/lineage/handback`) with your
+`turn_id` and `kind: "asks"` when you need an answer or a decision before you can go on, or
+`kind: "finished"` when the work is done and they only need to glance and close.** It is how /ide,
+the supervisor feed and the phone tell "your move: it asks" from "your move: finished" without
+parsing your prose, so a person working their list top to bottom can trust it. Say `asks` whenever
+your last message holds a question, even alongside a report: a question shown as "finished" is the
+worst miss this signal can make. Saying nothing is safe (the session reads plain "your move"); a
+wrong `finished` is not. It counts for this turn only, and the next turn clears it. A managed child
+still reports back to its parent (`report_back_to_parent`); that is what makes it done.
+
 ### Close-out requirements
 **REQUIRED close-out line: `projects: <audit summary | clean>`.** Run `canopy agent project-audit
 --slug <slug>` (read-only, always exits 0; `--json` for the full result) and carry its last line
