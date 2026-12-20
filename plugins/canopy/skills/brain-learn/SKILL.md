@@ -78,7 +78,9 @@ Then loop:
    skim. Sources come as a digest: a tool call or result shows only its head (an error more), and a very
    long line is cut, each marked `clipped`. When a cut row matters (the error behind a failure, the command
    that caused it), look closer: `brain_read` with `source`, `index` set to that row's index minus 1 and
-   `whole: true` serves its rows whole (only a source this run already read; it costs no budget). Take
+   `whole: true` serves its rows whole (only a source this run already read; it costs no budget). A closer
+   look leaves your reading where it was: its `next_after` is the `after` you sent, it has no top-level
+   `next_index`, and the source's own `next_index` pages the closer look. Carry your loop's position on. Take
    notes as you go: candidate observations, each with the `source` id, the message `index` and a short
    verbatim quote.
 2. **Honour `directives`.** They are words the people in that source asked every reader to see (for
