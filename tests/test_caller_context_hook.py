@@ -1018,6 +1018,28 @@ def test_a_managed_child_is_told_to_report_back(tmp_path):
     assert "- managed child:" not in cc.summarize(ENV, str(tmp_path / "e"), TID)
 
 
+def test_a_managed_child_is_told_to_send_a_blocked_report_not_ask_on_its_page(tmp_path):
+    env = {**ENV, "managed_child": {"session_id": "s", "parent_session_id": "p", "reported_back": False}}
+    text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+    assert 'kind="blocked"' in text and "not ask a person on this session's own page" in text
+
+
+def test_the_managing_conversation_sees_where_each_child_stands(tmp_path):
+    env = {**ENV, "managed_children": {
+        "children": [{"session_id": "c1", "title": "Field study", "state": "waiting_on_a_decision",
+                      "question": "Past or January?"},
+                     {"session_id": "c2", "title": "Transplant", "state": "silent"},
+                     {"session_id": "c3", "title": "Targeting", "state": "finished"}],
+        "do": "Close one as soon as its work is finished (close_session)."}}
+    text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+    assert "- managing 3 session(s):" in text
+    assert "Field study (c1) — WAITING ON A DECISION: \u201cPast or January?\u201d" in text
+    assert "Transplant (c2) — idle with NO report" in text and "Targeting (c3) — finished" in text
+    assert "close_session" in text
+    assert "- managing" not in cc.summarize(ENV, str(tmp_path / "e"), TID)
+    assert "- managing" not in cc.summarize({**ENV, "managed_children": None}, str(tmp_path / "f"), TID)
+
+
 def test_a_carried_approval_is_stated_with_its_scope(tmp_path):
     env = {**ENV, "dispatch_approval": {"approved_by": "jj@x.org", "parent_turn": "t1",
                                         "scope": "build and deploy the labs fixes"}}
