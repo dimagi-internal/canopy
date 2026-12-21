@@ -33,7 +33,7 @@ canopy-web chat with no agent asks with its conversation's caller token instead.
 can only ASK: the credential exists once the person approves that request with their passkey.
 
 **The credential is explicit-only.** It is kept at ``~/.canopy/act-as/<claude session>.token``
-(0600, dir 0700) and used ONLY by ``canopy act-as get|call``; ``canopy_web.resolve_token``,
+(0600, dir 0700) and used ONLY by ``canopy act-as get|call|add-credentials``; ``canopy_web.resolve_token``,
 the MCP headers helper and every other canopy call keep acting as the agent. It is never
 printed. It is ignored (and deleted) once its ``expires_at`` passes, deleted by
 ``stop``, and deleted when the Claude session ends (``hooks/act_as_cleanup.py``).
@@ -827,6 +827,74 @@ def call_cmd(method, path, body, body_file, workspace):
         except ValueError as exc:
             raise click.BadParameter(f"not JSON: {exc}", param_hint="--json") from None
     _as_person(method, path, parsed, workspace)
+
+
+def under_own_vault_key(slug: str, values: dict, *, resolve=None) -> "tuple[Optional[int], dict]":
+    """``values`` ({name: plaintext}) ready for ``PUT /api/agents/<slug>/credentials``: each ``zk1``
+    under the agent's vault key, encrypted HERE with the copy this machine holds, and the key
+    version they are at. canopy-web takes a value only that way once the vault has a key: one
+    sealed to today's readers would stay unreadable to every machine approved later
+    (canopy-web docs/architecture/vault.md § How a value enters a vault). Before the vault has
+    a key (kv 0) there is nothing to encrypt under: ``(None, values)``, sent as they are and
+    sealed by canopy-web. Never prints, logs or returns a plaintext once encrypted."""
+    from orchestrator import cred_resolve, vault_zk
+
+    names = sorted(values)
+    resolve = resolve or cred_resolve.resolve
+    try:
+        body = resolve(slug, refs=names, raw=True, fallback=False)
+    except canopy_web.CanopyError as e:
+        raise click.ClickException(
+            f"could not read {slug}'s vault key on this machine ({str(e)[:300]}) — run this on a machine "
+            "that runs the agent and holds a copy of its key; nothing was sent") from None
+    kv = int(body.get("kv") or 0)
+    if kv == 0:
+        return None, dict(values)
+    agent_id, wrap = str(body.get("agent_id") or ""), body.get("wrap")
+    if not agent_id or not isinstance(wrap, dict):
+        raise click.ClickException(
+            f"this machine holds no copy of {slug}'s vault key at kv {kv}, so it cannot store a value "
+            "under it — ask an admin of the vault to grant this machine; nothing was sent")
+    try:
+        vk = cred_resolve.unwrap_device_vk(wrap, agent_id=agent_id, kv=kv)
+    except canopy_web.CanopyError as e:
+        raise click.ClickException(f"{str(e)[:300]}; nothing was sent") from None
+    try:
+        return kv, {n: vault_zk.encrypt_value(vk, agent_id, n, kv, str(values[n])) for n in names}
+    except vault_zk.ZkError as e:
+        raise click.ClickException(f"could not encrypt under the vault key: {e}; nothing was sent") from None
+    finally:
+        vk = None  # noqa: F841
+
+
+@act_as_group.command("add-credentials")
+@click.option("--json-file", "body_file", type=click.File("r", encoding="utf-8"), required=True,
+              help='{"NAME": "value", ...} (or {"values": {...}}) from a file, or - for stdin, so a '
+                   "secret never sits on the command line or in the transcript.")
+@click.option("--workspace", default=None, help="Workspace slug (default: $CANOPY_WEB_WORKSPACE).")
+def add_credentials_cmd(body_file, workspace):
+    """Store NEW credentials in this agent's own vault, with a grant from
+    `canopy act-as request --add-credentials`. Each value is encrypted here under the vault key
+    this machine holds a copy of, and only that ciphertext is sent. Prints names, never values."""
+    slug = canopy_web.agent_context_slug() or ""
+    if not slug:
+        raise click.ClickException("which agent? run this in the agent's own turn (its vault only)")
+    try:
+        doc = json.loads(body_file.read())
+    except ValueError:
+        raise click.BadParameter("the file is not JSON", param_hint="--json-file") from None
+    values = doc.get("values") if isinstance(doc, dict) and isinstance(doc.get("values"), dict) else doc
+    if (not isinstance(values, dict) or not values
+            or not all(isinstance(k, str) and isinstance(v, str) and v.strip() for k, v in values.items())):
+        raise click.BadParameter('give {"NAME": "value", ...}: names and non-empty string values',
+                                 param_hint="--json-file")
+    _held_token()  # no grant, no read of the vault key
+    kv, sent = under_own_vault_key(slug, values)
+    values = doc = None  # noqa: F841 — drop our references to the plaintext
+    body = {"values": sent, **({"kv": kv} if kv is not None else {})}
+    as_person("PUT", f"/api/agents/{slug}/credentials", body, workspace)
+    how = f"under its vault key (kv {kv})" if kv is not None else "sealed to its readers (no vault key yet)"
+    click.echo(f"stored in {slug}'s vault {how}: {', '.join(sorted(sent))}")
 
 
 if __name__ == "__main__":  # pragma: no cover

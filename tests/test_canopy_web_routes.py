@@ -39,7 +39,7 @@ UNRESOLVED_CEILING = {
     "src/orchestrator/project_history.py": 1,
     "src/orchestrator/secret_cli.py": 1,
     "src/orchestrator/vault_keeper.py": 4,     # paths in the keeper's work items (grant, reseal, rotate)
-    "src/orchestrator/vault_zk_cli.py": 8,
+    "src/orchestrator/vault_zk_cli.py": 7,
     "src/orchestrator/workspace_cli.py": 1,
 }
 

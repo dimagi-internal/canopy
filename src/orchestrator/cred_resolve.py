@@ -29,8 +29,8 @@ custodial one. ``agent_id`` is canopy-web's Agent primary key: the resolve body'
 ``zk_wrap_missing`` (this device was never granted the current key version) becomes an error
 that says to ask an admin to grant this device. A body without ``zk`` takes the old path,
 untouched — unless a value in it is ``zks1:`` (sealed by canopy-web to this device's ECDH
-key, before a vault-key holder settled it), which opens here too (:func:`open_zk`). Pass
-``raw=True`` to get the stored ciphertext instead (``canopy vault zk settle``).
+key, a value made before it entered under the vault key), which opens here too
+(:func:`open_zk`). Pass ``raw=True`` to get the stored ciphertext instead.
 """
 from __future__ import annotations
 
@@ -389,7 +389,7 @@ def open_sealed_for_device(stored: str, *, agent_id: str, name: str, ecdh=None, 
             return _open_sealed_v3(stored, agent_id=agent_id, name=name, ecdh=ecdh, rsa=rsa)
         except (zk.ZkError, device_key.DeviceKeyError) as e:
             raise ZkUnlockError(f"this device could not open the sealed value ({e}) — "
-                                f"{SETTLE_HINT}") from None
+                                f"{LOCKED_HINT}") from None
     ecdh = _device_ecdh(ecdh)
     try:
         entry, _ = zk.sealed_entry(stored, name, "device", ecdh.jkt)
@@ -397,13 +397,15 @@ def open_sealed_for_device(stored: str, *, agent_id: str, name: str, ecdh=None, 
         return zk.open_sealed_with_z(stored, agent_id, name, "device", ecdh.jkt, z)
     except (zk.ZkError, device_key.DeviceKeyError) as e:
         raise ZkUnlockError(f"this device could not open the sealed value ({e}) — "
-                            f"{SETTLE_HINT}") from None
+                            f"{LOCKED_HINT}") from None
 
 
-#: What fixes a sealed value a device is not a recipient of, with its price: settling
-#: re-encrypts it under the vault key, so EVERY member of the vault can read it after.
-SETTLE_HINT = ("an admin can settle it (`canopy vault zk settle`), which makes it readable "
-               "by every member of the vault, not just this device")
+#: What fixes a sealed value a device is not a recipient of, with its price: re-locking it under
+#: the vault key (canopy-web's /settings/vault-grants, one passkey touch) makes it readable by
+#: EVERY member of the vault and machine they approve, not just its first readers.
+LOCKED_HINT = ("an admin of the vault it was sealed to re-locks it under the vault key in canopy-web "
+               "(Settings → /settings/vault-grants), which makes it readable by every member of the "
+               "vault and their machines, not just this device")
 
 
 def sealed_for_device(stored: str, *kids: str) -> bool:
@@ -427,7 +429,7 @@ def skipped_why(stored: str, name: str) -> str:
         n = len(zk.parse_any_sealed(stored, name)["r"])
     except zk.ZkError:
         n = 0
-    return (f"{name} is sealed to {n} other device(s), not this one — {SETTLE_HINT}")
+    return (f"{name} is sealed to {n} other device(s), not this one — {LOCKED_HINT}")
 
 
 def require_opened(body: dict, name: str) -> None:
@@ -544,8 +546,8 @@ def merge_vault_layers(slug: str, body: dict, *, ecdh=None, rsa=None) -> dict:
 def open_zk(slug: str, body: dict, *, agent_id: str, ecdh=None, rsa=None) -> dict:
     """A ZK resolve answer → the same body with plaintext ``values`` (``wrap`` dropped).
     ``zk1:`` values open under the vault key (unwrapped from this device's wrap);
-    ``zks1:`` values — sealed by canopy-web to named devices, before anyone settled them
-    under the vault key — open with this device's own ECDH key; zk-v3's ``zks3:`` with
+    ``zks1:`` values — sealed to named devices rather than under the vault key (before the
+    vault had a key, or locked to their first readers) — open with this device's own ECDH key; zk-v3's ``zks3:`` with
     whichever of its keys (ECDH or RSA-4096) its entry names, and the wrap with the key its
     ``alg`` needs. A custodial answer that carries a sealed value is opened the same way. A
     sealed value with no entry for this device is left out of ``values`` and named in
