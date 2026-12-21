@@ -443,6 +443,7 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
     lines.extend(_apps_lines(env.get("apps")))
     lines.extend(_parent_lines(env, tid))
     lines.extend(_managed_child_lines(env.get("managed_child"), tid))
+    lines.extend(_managed_children_lines(env.get("managed_children")))
     lines.extend(_dispatch_approval_lines(env.get("dispatch_approval")))
     lines.extend(_situational_lines(env.get("situational_tools"), tid))
     lines.extend(person_lines(env.get("person"), turn_id=tid))
@@ -481,10 +482,43 @@ def _managed_child_lines(block, tid: str) -> list:
     if not isinstance(block, dict) or not block.get("parent_session_id"):
         return []
     done = " (a final report is already recorded)" if block.get("reported_back") else ""
-    return [f"- managed child: you own this work to done. When it is finished, report its outcome to "
-            f"the conversation it came from: report_back_to_parent(turn_id={tid}, summary=…) "
-            f"(final=false for an interim update){done}. Going quiet without reporting back gets it "
-            "flagged for a decision."]
+    return [f"- managed child: you own this work to done, and the conversation it came from is the one "
+            f"you answer to: report_back_to_parent(turn_id={tid}, summary=…, kind=…){done}. "
+            "kind=\"blocked\" the moment you need a decision (say what, and the options) — send it there, "
+            "do not ask a person on this session's own page; kind=\"decided\" when a call is made; "
+            "\"progress\" for an update; \"final\" when the work is finished. Messages to other sessions "
+            "are not reports, and a turn that ends without one is told to that conversation."]
+
+
+#: How canopy-web's `managed_children` states read to the managing agent.
+_CHILD_STATE = {
+    "waiting_on_a_decision": "WAITING ON A DECISION",
+    "working": "working",
+    "finished": "finished (reported) — close it",
+    "reported": "idle after an update",
+    "silent": "idle with NO report",
+    "needs_judgment": "flagged for a decision",
+}
+
+
+def _managed_children_lines(block) -> list:
+    """The sessions this conversation is managing (canopy-web `managed_children`), each with
+    where it stands, so the managing agent never has to remember to look."""
+    children = block.get("children") if isinstance(block, dict) else None
+    if not isinstance(children, list) or not children:
+        return []
+    rows = []
+    for c in children[:10]:
+        if not isinstance(c, dict):
+            continue
+        state = _CHILD_STATE.get(str(c.get("state") or ""), _clean(c.get("state"), 40))
+        ask = f": \u201c{_clean(c.get('question'), 200)}\u201d" if c.get("question") else ""
+        rows.append(f"{_clean(c.get('title'), 80) or _clean(c.get('session_id'), 40)} "
+                    f"({_clean(c.get('session_id'), 40)}) — {state}{ask}")
+    if not rows:
+        return []
+    return [f"- managing {len(rows)} session(s): " + "; ".join(rows) + ". "
+            + _clean(block.get("do"), 400)]
 
 
 def _dispatch_approval_lines(block) -> list:

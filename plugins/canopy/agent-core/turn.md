@@ -920,9 +920,12 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
 `--handoff`, and canopy-web refuses an agent's create with no mode (`ownership_required`).
 - **`--managed` — AI-managed: an agent drives it to done, and it reports back.** The child owns
   its work to the end and, when finished, reports the outcome to the conversation it came from
-  (`report_back_to_parent` with its turn_id; its envelope says so). You read its result and
+  (`report_back_to_parent` with its turn_id and a `kind`: `blocked` the moment it needs a decision,
+  rather than asking a person on its own page; `decided`, `progress`, `final`). You read its result and
   **close it** (`canopy sessions close <id>`), or hand it off if it turns out to need a person. People see it collapsed under your
-  session. Huddle rounds and thread messages are managed by the conductor. **Background work
+  session. canopy tells your conversation, as a turn there, when a child you manage asks a question
+  (answer it with `answer_menu`, or put it to the person), when a person answers it, and when a child
+  turn ends with no report; your envelope's `managed_children` says where each one stands. Huddle rounds and thread messages are managed by the conductor. **Background work
   that will still be running when your turn ends is managed too**: a fan-out of unattended runs,
   a long job whose output lands in a file, Sheet or PR. Leave it running (below); if you need
   its result, say in your close which later turn collects it.
