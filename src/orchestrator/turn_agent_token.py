@@ -47,6 +47,8 @@ _ID = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 #: Per agent, why the last `resolve` in this process gave no login: (reason, whether
 #: canopy-web answered and refused).
 _MISS: "dict[str, tuple[str, bool]]" = {}
+#: Per agent, the same as a short code for `X-Canopy-Login-Fallback` (`miss_code`).
+_CODE: "dict[str, str]" = {}
 
 
 def _expires(value) -> float:
@@ -97,24 +99,41 @@ def resolve(slug: str, *, base_url: Optional[str] = None, transport=None,
 
     Never raises: "" means "use what you used before" (the stored PAT)."""
     _MISS.pop(slug, None)
-    if not slug or os.environ.get("CANOPY_TURN_AGENT_TOKEN", "1").strip() == "0":
+    if not slug:
+        return ""
+    if os.environ.get("CANOPY_TURN_AGENT_TOKEN", "1").strip() == "0":
+        _CODE[slug] = "opted-out"
         return ""
     try:
         return _resolve(slug, base_url=base_url, transport=transport, now=now(),
                         session_only=session_only)
     except Exception as e:  # noqa: BLE001 — identity lookup must never crash a call
-        return _missed(slug, f"asking for this turn's login failed ({type(e).__name__})")
+        return _missed(slug, f"asking for this turn's login failed ({type(e).__name__})",
+                       code="turn-token-error")
 
 
-def _missed(slug: str, reason: str, refused: bool = False) -> str:
+def _missed(slug: str, reason: str, refused: bool = False, *, code: str = "") -> str:
     _MISS[slug] = (reason, refused)
+    _CODE[slug] = code
     return ""
 
 
 def _refused(slug: str, turn_id: str, status) -> str:
     answer = (f"HTTP {status}" if not str(status).startswith("2")
               else f"HTTP {status}, with no login for '{slug}'")
-    return _missed(slug, f"canopy-web refused this turn's login (turn {turn_id}, {answer})", True)
+    try:
+        code = int(status)
+    except (TypeError, ValueError):
+        code = 0
+    return _missed(slug, f"canopy-web refused this turn's login (turn {turn_id}, {answer})", True,
+                   code=f"turn-token-refused-{code}" if 400 <= code < 500 else "turn-token-error")
+
+
+def miss_code(slug: str) -> str:
+    """Why the last `resolve` for ``slug`` in this process gave no login, as a short code
+    for `X-Canopy-Login-Fallback` (``no-turn``, ``admin-local``, ``no-runner-token``,
+    ``turn-token-refused-<status>``, ``turn-token-error``, ``opted-out``); "" when unknown."""
+    return _CODE.get(slug, "")
 
 
 def miss(slug: str) -> "tuple[str, bool]":
@@ -166,13 +185,15 @@ def _resolve(slug: str, *, base_url, transport, now: float, session_only: bool =
     from orchestrator import canopy_web, device_key, provenance, runner_session
 
     turn_id = provenance.resolve_parent().get("turn_id") or ""
-    if not _ID.match(turn_id):
-        return _missed(slug, "no canopy turn is recorded for this session")
     runner_id = (device_key.runner_id_from_config()
                  or str(device_key.read_status().get("runner") or "").strip())
+    if not _ID.match(turn_id):
+        # Outside any turn: a script or cron on a box, or a person's own machine.
+        return _missed(slug, "no canopy turn is recorded for this session",
+                       code="no-turn" if runner_id else "admin-local")
     if not runner_id:
         # nothing holds the turn here
-        return _missed(slug, "this machine is not set up as a canopy runner")
+        return _missed(slug, "this machine is not set up as a canopy runner", code="admin-local")
     base = canopy_web.resolve_base_url(base_url)
     key = f"{turn_id}.session" if session_only else turn_id
     cached = _read_cache(key, slug, base, now)
@@ -186,7 +207,7 @@ def _resolve(slug: str, *, base_url, transport, now: float, session_only: bool =
     if not rtok:
         # not remembered: the key may be approved soon
         return _missed(slug, "this runner got no session of its own from canopy-web (no "
-                             "approved device key, or no answer)")
+                             "approved device key, or no answer)", code="no-runner-token")
     status, body = _ask(transport, base, runner_id, turn_id, rtok, "session")
     why = str(body.get("detail") or "") if status == 409 else ""
     if not body.get("token") and not session_only and status != 401:

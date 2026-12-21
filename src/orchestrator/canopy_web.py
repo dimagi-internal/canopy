@@ -448,6 +448,18 @@ def _local_turn_token(slug: str) -> str:
         raise RuntimeError(f"this is a local turn, which acts as you, but {e.message}") from None
 
 
+def _note_stored_login_fallback(slug: str) -> None:
+    """Why this process acts with agent ``slug``'s stored login (`provenance.login_fallback`)."""
+    from orchestrator import provenance
+
+    reason = ""
+    if slug:
+        from orchestrator import turn_agent_token
+
+        reason = turn_agent_token.miss_code(slug)
+    provenance.note_login_fallback(reason or "no-turn")
+
+
 def resolve_token(token: Optional[str], *, agent_strict: bool = False) -> str:
     """The canopy-web PAT this process acts with.
 
@@ -505,12 +517,18 @@ def resolve_token(token: Optional[str], *, agent_strict: bool = False) -> str:
 
         turn_tok = turn_agent_token.resolve(slug)
         if turn_tok:
+            from orchestrator import provenance
+
+            provenance.note_login_fallback("")
             return turn_tok
     # Then the agent's own PAT, so an agent acts as ITSELF rather than as whoever
     # owns TOKEN_FILE. This must come BEFORE the global file — that file exists on
     # every operator laptop, so checking it first is exactly what masked the bug.
     agent_pat = _slug_env_pat(slug) or _agent_env_pat()
     if agent_pat:
+        # The agent's STORED login, not its turn's or session's own: canopy-web records
+        # every use of it, and each request says why in `X-Canopy-Login-Fallback`.
+        _note_stored_login_fallback(slug)
         return agent_pat
     if slug and not allow_operator:
         from orchestrator import turn_agent_token

@@ -70,6 +70,15 @@ HEADER_ACTS_AS = "X-Canopy-Acts-As"
 HEADER_TURN = "X-Canopy-Parent-Turn"
 HEADER_SESSION = "X-Canopy-Parent-Session"
 HEADER_CLAUDE = "X-Canopy-Claude-Session"
+#: Why this process acts with its agent's STORED canopy login instead of the login
+#: canopy-web issues for its turn or session: canopy-web records every use of the stored
+#: login, with this reason, while that fallback is under review.
+HEADER_LOGIN_FALLBACK = "X-Canopy-Login-Fallback"
+#: The cloud runner's reason for a turn it gave no turn login (`cloud_runner._agent_token_env`).
+LOGIN_FALLBACK_ENV = "CANOPY_LOGIN_FALLBACK"
+_LOGIN_FALLBACK_CODE = re.compile(r"^[a-z0-9._:-]{1,64}$")
+#: Set by `canopy_web.resolve_token` when it resolved the agent's stored login itself.
+_login_fallback = ""
 
 
 def caller_root() -> Path:
@@ -287,12 +296,35 @@ def provenance_headers(client: str = DEFAULT_CLIENT, *, cwd: Optional[str] = Non
     try:
         p = resolve_parent(cwd)
     except Exception:  # noqa: BLE001 — provenance is best-effort, the request is not
-        return _with_acts_as(headers)
+        return _with_login_fallback(_with_acts_as(headers))
     for key, header in (("turn_id", HEADER_TURN), ("session_id", HEADER_SESSION),
                         ("claude_session_id", HEADER_CLAUDE)):
         if p.get(key):
             headers[header] = p[key]
-    return _with_acts_as(headers)
+    return _with_login_fallback(_with_acts_as(headers))
+
+
+def note_login_fallback(reason: str) -> None:
+    """Remember why this process uses its agent's stored login ("" when it does not):
+    every later request says so in `X-Canopy-Login-Fallback`."""
+    global _login_fallback
+    _login_fallback = (reason or "").strip().lower()
+
+
+def login_fallback() -> str:
+    """The reason this process acts with its agent's stored login, or "": its own
+    (`note_login_fallback`), else the runner's (`CANOPY_LOGIN_FALLBACK`)."""
+    reason = _login_fallback or os.environ.get(LOGIN_FALLBACK_ENV, "").strip().lower()
+    return reason if _LOGIN_FALLBACK_CODE.match(reason) else ""
+
+
+def _with_login_fallback(headers: dict) -> dict:
+    """Sent on every request while the process acts with a stored login; canopy-web
+    records it only on a use of an agent's stored login, so other tokens carry it harmlessly."""
+    reason = login_fallback()
+    if reason:
+        headers[HEADER_LOGIN_FALLBACK] = reason
+    return headers
 
 
 def _with_acts_as(headers: dict) -> dict:
