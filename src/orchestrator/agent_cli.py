@@ -982,7 +982,11 @@ OPEN_TASK_STATUSES = ("suggested", "backlog", "todo", "in_progress")
 @click.option("--status", "statuses", multiple=True,
               help="Only tasks with this status (repeatable). Accepts human spellings "
                    '("in progress") as well as canonical tokens ("in_progress").')
-def agent_tasks(slug, open_only, statuses):
+@click.option("--stale", is_flag=True,
+              help="Only cards whose own account is behind (`stale_reason`): work ran for it "
+                   "after it was last reported on, or it has waited on a person for days. "
+                   "Re-check each against live state before trusting what it says.")
+def agent_tasks(slug, open_only, statuses, stale):
     """List the agent's board tasks (JSON) — e.g. to compute the next ext_id.
 
     Unfiltered by default, because computing the next ext_id needs the FULL set including
@@ -999,6 +1003,8 @@ def agent_tasks(slug, open_only, statuses):
         tasks = _client(slug).list_tasks()
         if wanted:
             tasks = [t for t in tasks if normalize_task_status(t.get("status")) in wanted]
+        if stale:
+            tasks = [t for t in tasks if t.get("stale_reason")]
         _emit(tasks)
     except (CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
@@ -1441,6 +1447,16 @@ def _no_such_task(ref):
               help="The single concrete next step, verb-first. Max 300 chars — over-length "
                    "is REJECTED, never truncated.")
 @click.option("--owner", default=None, help="The human who owns the outcome. Max 120 chars.")
+@click.option("--done-when", default=None,
+              help="The check that proves this card done: a command, a URL that loads, a "
+                   "state anyone can read (\"aws rds describe-db-instances shows "
+                   "StorageEncrypted true\"). A card is a claim; this is how to test it.")
+@click.option("--verified", "verified_state", default=None,
+              type=click.Choice(["pass", "fail", "unknown", ""]),
+              help="What running --done-when found just now: pass, fail, or unknown (could not "
+                   "run it, and say why in --verified-note). Stamps when. \"\" clears it.")
+@click.option("--verified-note", default=None,
+              help="What the check showed: the output, the URL, or why it could not run.")
 @click.option("--notes", default=None,
               help="REPLACE the card's notes wholesale. To add a turn's log without "
                    "restating the history, use --append-notes.")
@@ -1841,6 +1857,8 @@ def next_task_ext_id(tasks):
 @click.option("--assigned", default="",
               help="Who the next action waits on (the agent, or a person). Max 120 chars.")
 @click.option("--confidence", default="", help="high / low, for suggested items.")
+@click.option("--done-when", default="",
+              help="The check that proves this card done (a command, a URL, a readable state).")
 @click.option("--due", default=None, help="YYYY-MM-DD.")
 @click.option("--links", default="", help='"label|url, label2|url2" (bare urls OK).')
 @click.option("--notes", default="")
@@ -1858,7 +1876,7 @@ def next_task_ext_id(tasks):
               help="Who said the --quote / --append-quote: \"Name <email>\", a bare email or a name.")
 @click.option("--quote-url", default="", help="Where they said it: the thread, doc comment or session.")
 @click.option("--quote-at", default="", help="When they said it (ISO date or datetime).")
-def agent_add(slug, title, ext_id, next_action, status, owner, assigned, confidence, due,
+def agent_add(slug, title, ext_id, next_action, status, owner, assigned, confidence, done_when, due,
               links, notes, project, parent, quote, quote_by, quote_url, quote_at):
     """Create ONE task on the board (auto-assigns the next T<N>).
 
@@ -1898,6 +1916,8 @@ def agent_add(slug, title, ext_id, next_action, status, owner, assigned, confide
         }
         if parent.strip():
             task["parent"] = parent.strip()
+        if done_when.strip():
+            task["done_when"] = done_when.strip()
         if human_why:
             task["human_why"] = human_why
         created = client.create_tasks([task])

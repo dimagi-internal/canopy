@@ -347,3 +347,14 @@ def test_audit_reports_shipped_and_github_unchecked_in_closeout():
     assert r["shipped_tasks"] is None
     assert r["closeout"] == "projects: clean (GitHub unchecked)"
     assert "(f) Open tasks whose GitHub work is finished: skipped" in pa.render(r)
+
+
+def test_shipped_check_reads_the_last_report_not_any_touch():
+    """A rank move after the PRs merged bumps `updated_at` but says nothing about the card:
+    only `reported_at` (a status, next step, notes or check written) keeps it off (f)."""
+    refs = {"dimagi-internal/canopy-web#1712": {"state": "MERGED", "closed_at": "2026-10-19T22:57:15Z"}}
+    urls = [f"{GH}/canopy-web/pull/1712"]
+    moved = task("T7", link_urls=urls, updated="2026-10-20T10:00:00Z") | {"reported_at": "2026-10-19T20:00:00Z"}
+    reported = task("T8", link_urls=urls, updated="2026-10-20T10:00:00Z") | {"reported_at": "2026-10-20T09:00:00Z"}
+    never = task("T9", link_urls=urls, updated="2026-10-20T10:00:00Z") | {"reported_at": None}
+    assert [h["ext_id"] for h in pa.check_shipped_tasks([moved, reported, never], refs)] == ["T7", "T9"]

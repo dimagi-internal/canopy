@@ -328,6 +328,18 @@ def _last_closed(refs, github_states) -> datetime | None:
     return None if not times or None in times else max(times)
 
 
+def _last_report(task: dict) -> datetime | None:
+    """When someone last said where the card stands: canopy-web's `reported_at`.
+
+    Not `updated_at`, which a rank move, a label or a snooze bumps: with it, any such touch
+    after the PRs merged exempted a finished card from (f) for good. A server that does not
+    send `reported_at` yet (the key is absent) falls back to `updated_at`; a card nobody has
+    reported on since it was filed (`null`) has no report to exempt it."""
+    if "reported_at" in task:
+        return _parse_ts(task.get("reported_at"))
+    return _parse_ts(task.get("updated_at"))
+
+
 def check_shipped_tasks(tasks, github_states) -> list[dict]:
     """(f) open tasks whose every referenced GitHub issue/PR is CLOSED or MERGED, and
     that nobody has touched since the last of them closed."""
@@ -339,9 +351,9 @@ def check_shipped_tasks(tasks, github_states) -> list[dict]:
         if not refs or not all(_ref_state(github_states.get(r)) in DONE_GITHUB_STATES
                                for r in refs):
             continue
-        last_closed, updated = _last_closed(refs, github_states), _parse_ts(t.get("updated_at"))
+        last_closed, updated = _last_closed(refs, github_states), _last_report(t)
         if last_closed and updated and updated > last_closed:
-            continue  # card was touched after its work closed and deliberately kept open
+            continue  # card was reported on after its work closed and deliberately kept open
         out.append({"ext_id": str(t.get("ext_id") or t.get("id")),
                     "title": t.get("title") or "",
                     "refs": [f"{r} {_ref_state(github_states[r])}" for r in refs]})

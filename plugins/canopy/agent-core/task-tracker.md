@@ -22,24 +22,34 @@ canopy CLI (`canopy agent --help`: `add`, `set`, `tasks`, `actions`, `applied`, 
   or `backlog` (accepted, not now) → `in_progress` → `done` / `declined`. A person moves your
   suggestion to `todo`/`backlog` when they accept it without starting it: treat `todo` as
   yours to start when you have room, `backlog` as parked until someone moves it. There is no
-  "blocked": *waiting on a person* is expressed by **Assigned**.
+  "blocked": *waiting on a person* is `waiting_on_email` (or an open ask), below.
 - **Assignee** — a task is assigned to an agent or to a person (`agent_slug` /
   `assignee_email`). Your board lists the tasks you are assigned plus those you filed that no
   agent has; a task you filed but assigned to a person is theirs to do — follow it, do not work it.
 - **`[MANUAL — …]`** — a **Next action** beginning with this literal marker means the human has
   taken the task **off your queue entirely**: they are doing it themselves. It is NOT the same as
-  Assigned. Assigned says *"you're next after they move"*; `[MANUAL — …]` says *"stop bringing
-  this to me at all."* A marked task is invisible to your turn: do not work it, do not propose
-  next steps on it, do not list it in a close-out recommendation, and **do not run the drain-time
-  blocker re-check on it**. It stays `in_progress` because it is still live *for the human* —
+  a wait. A wait says *"you're next after they move"*; `[MANUAL — …]` says *"stop bringing
+  this to me at all."* Do not work a marked task, propose next steps on it, or list it in a
+  close-out recommendation. **One thing still runs: its `done_when` check**, when it has one and the
+  card shows in `agent tasks --stale` or has not been reported on for a week. If it passes, the
+  human finished: mark it `done --verified pass` with what you saw. That is bookkeeping, not
+  working it, and it stops a finished task reading as live forever. It stays `in_progress` because it is still live *for the human* —
   `declined` would be a lie that invites a later turn to close the underlying issue. Only a
   direct request re-opens it; when one comes, drop the marker. Set it with the human's words in
   the card's Notes so the reason survives:
   `canopy agent set --slug <slug> --task-id <T> --next-action "[MANUAL — <who> handles this] …"`
   (`src/orchestrator/project_audit.py::_is_manual` is the check the tooling uses).
 - **Owner** — the human stakeholder who owns the outcome — **never the agent**.
-- **Assigned** — who the next action waits on: you, or the person it's on (renders as
-  an amber "Waiting on X" on the board).
+- **Assigned** — a free-text label for who has the ball. It reaches nobody's page; a wait on a
+  person is `waiting_on_email`. A wait you do not restate ends when you write a new next action
+  or `assigned` (canopy-web drops it), so restate `--waiting-on-email` if they still owe the new step.
+- **Done when** (`--done-when`) — the check that proves the card done: a command, a URL that loads,
+  a state anyone can read. Write it when you file the card. **Verified** (`--verified pass|fail|unknown`
+  plus `--verified-note`) records what that check last found; canopy stamps when. A card is a
+  claim about the world: these let the next reader test it instead of trusting it.
+- **Stale** — canopy-web marks a live card `stale_reason`: `newer_work` (a turn for it ran after it
+  was last reported on) or `wait_aging` (it has waited on a person for days with no word).
+  `canopy agent tasks --slug <slug> --stale` lists them; re-check each before you repeat it.
 - **Confidence** — `high` / `low`, for suggested tasks (how sure you are).
 - **Due** — `YYYY-MM-DD`; past-due un-done tasks are flagged on the board.
 - **Links** — every stable artifact: the thread, the doc, PRs, the project folder. Working state
@@ -85,7 +95,11 @@ The board at `/agents/<slug>` is a **control surface**: a person acts on a task 
 - **reply** from an editor on a live task enqueues a short turn carrying the note — answer it on
   the task (`set --append-notes`) and fold it into the work. A **viewer's** note still lands on
   your queue as a pending row.
-- **decline** closes the task; read the comment, record anything worth keeping.
+- **decline** or **done** by a person closes the task and leaves a pending row on your queue (from
+  the board or an edit); read the comment, record anything worth keeping, then mark it applied.
+- **handback** ("Did my part") means the person the card waited on says they did their step. The
+  wait is gone and a turn starts (`HANDED BACK BY …`): check that their step landed (the card's
+  `done_when`, or live state), then carry on. Do not ask them again for what they say they did.
 
 **At the start of every turn, drain what is still queued** — viewer notes, anything a turn did
 not already carry: `canopy agent actions --slug <slug>` (pending actions, oldest first), do the
