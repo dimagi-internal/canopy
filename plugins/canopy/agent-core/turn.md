@@ -695,9 +695,15 @@ Before you start:
    is the owner's (`waiting_on_email` set, an open ask, a next action saying "waiting on <owner>" /
    "needs <owner>'s OK"). Each goes at the top of your summary, written for someone who has not seen
    the task: what it is, why they'd care, exactly what to do, and what happens if they do nothing.
-   Check any fact you repeat from a card against live state. Set `waiting_on_email` on any that only
-   say so in text, so they reach the owner's page. **Never write "nothing waiting on you" while such
-   a task is open** — check the list, don't recall it.
+   **A card is a claim, not a fact: re-check each one before you repeat it.** Run its `done_when`
+   when it has one, read the PR, page or state it names, and look at `canopy agent tasks --slug
+   <slug> --stale` (work ran after the card was last reported on, or it has waited for days). Already
+   done? Close it with the evidence (`set --status done --verified pass --verified-note …`). The
+   owner's part done? Drop the wait (`--waiting-on-email ""`) and carry on. Still really theirs?
+   Only then set `waiting_on_email` on one that says so only in text, so it reaches their page, and
+   record what you checked (`--verified-note`). Never promote a card's text to a wait unchecked: that
+   is how finished work sat on an owner's page as an ask. **Never write "nothing waiting on you"
+   while such a task is open**: check the list, don't recall it.
 2. **Rank the top three candidates by what each moves for the owner** (a launch it unblocks, a person
    it unsticks, a risk it closes) over effort. Skip `[MANUAL` and parked/snoozed tasks. Pick the
    winner and say in one line in the summary why it beat the other two.
