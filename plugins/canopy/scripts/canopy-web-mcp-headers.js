@@ -464,18 +464,38 @@ function operatorToken() {
   return agentSession() ? "" : fileToken();
 }
 
+// WHY AN AGENT'S STORED LOGIN WAS USED. canopy-web records every use of an agent's stored
+// canopy-pat while that fallback is under review, with the reason a client sends in
+// X-Canopy-Login-Fallback (a short code). The cloud runner names its own in
+// CANOPY_LOGIN_FALLBACK; otherwise this helper says what it missed. Sent only when the
+// token came from a stored-login tier; canopy-web ignores it on any other token.
+function loginFallbackReason() {
+  const runner = (process.env.CANOPY_LOGIN_FALLBACK || "").trim().toLowerCase();
+  if (/^[a-z0-9._:-]{1,64}$/.test(runner)) return runner;
+  if (process.env.CANOPY_TURN_AGENT_TOKEN === "0") return "opted-out";
+  if (/^[0-9a-fA-F-]{8,64}$/.test((process.env.CANOPY_TURN_ID || "").trim())) return "turn-token-file-miss";
+  if ((process.env.CANOPY_AGENT || "").trim()) return "session-token-miss";
+  return "no-turn";
+}
+
 let headers = {};
 try {
+  let fallback = "";
+  const stored = (t) => {
+    if (t) fallback = loginFallbackReason();
+    return t;
+  };
   const token =
     scoped.token ||
     turnAgentToken() ||
     sessionAgentToken() ||
-    (process.env.CANOPY_WEB_PAT || "").trim() ||
-    slugEnvPat(process.env.CANOPY_AGENT) ||
-    agentEnvPat() ||
+    stored((process.env.CANOPY_WEB_PAT || "").trim()) ||
+    stored(slugEnvPat(process.env.CANOPY_AGENT)) ||
+    stored(agentEnvPat()) ||
     operatorToken();
   if (token) {
     headers = { ...provenanceHeaders(), Authorization: `Bearer ${token}` };
+    if (fallback) headers["X-Canopy-Login-Fallback"] = fallback;
     const key = chatKey();
     if (key) headers["X-Canopy-Chat-Key"] = key;
   }

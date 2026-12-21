@@ -27,6 +27,10 @@ An MCP server that acts as an agent (canopy-gws, the agent repos' Drive servers)
 
 **Shared integration keys are for people, not agents.** A tool that signs in to Google with a shared service account acts as the session's agent when there is one: `canopy cred google-token` hands it a short-lived token for that agent's own Google login, so the agent reads and writes exactly what was shared with it. `google-token --delegated ACCOUNT` does the same for a Google account a person delegated to the agent (the vault entry `google-delegated-<account>`, sealed only to the machines that run the agent); the runner stages it before each turn (`cred_cli.py`, `$CANOPY_DELEGATED_GOOGLE`).
 
+## An agent's stored canopy login is a recorded fallback
+
+An agent session acts with the login canopy-web issues for its turn or session (`turn_agent_token.py`); its stored `CANOPY_WEB_PAT` is the fallback, used outright outside any turn. canopy-web records every use of the stored login while that fallback is under review, so a client using it says why in `X-Canopy-Login-Fallback` (a short code): the cloud runner's `CANOPY_LOGIN_FALLBACK`, else what `canopy_web.resolve_token` missed (`turn_agent_token.miss_code`) or, in the MCP headers helper, which tier it fell to. Logging only: which token is used does not change. Tests: `tests/test_login_fallback_header.py`.
+
 ## What keeps one agent's secrets from another
 
 What each layer actually enforces, and what it does not:
