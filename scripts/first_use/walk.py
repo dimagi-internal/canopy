@@ -44,7 +44,6 @@ import json
 import os
 import pathlib
 import re
-import subprocess
 import sys
 from urllib.parse import urlparse
 
@@ -412,23 +411,17 @@ async def with_bearer(ctx, urls: list[str], token: str) -> None:
     await ctx.route("**/*", add)
 
 
-MISSING_BROWSER = "Executable doesn't exist"
+MISSING_BROWSER = "Executable doesn't exist"  # same string as _lib/browser_launch.py
 
 
 def install_chromium() -> bool:
     """Download the Chromium build this Playwright expects. The runtime's browser cache
     is per machine and is cleared or outdated whenever canopy updates Playwright, so a
-    walk on a fresh or updated runner otherwise dies before its first page."""
-    print("first-use-walk: Chromium is missing for this Playwright; installing it (one time)…", file=sys.stderr)
-    try:
-        done = subprocess.run([sys.executable, "-m", "playwright", "install", "chromium"],
-                              capture_output=True, text=True, timeout=600)
-    except (subprocess.TimeoutExpired, OSError) as exc:
-        print(f"first-use-walk: install failed: {exc}", file=sys.stderr)
-        return False
-    if done.returncode != 0:
-        print(f"first-use-walk: install failed: {(done.stderr or done.stdout)[-400:]}", file=sys.stderr)
-    return done.returncode == 0
+    walk on a fresh or updated runner otherwise dies before its first page. The sync
+    walkthrough scripts share the same installer (`_lib/browser_launch.py`)."""
+    from scripts.walkthrough._lib.browser_launch import install_browser  # noqa: PLC0415
+
+    return install_browser("chromium", tag="first-use-walk")
 
 
 async def launch_chromium(p):
