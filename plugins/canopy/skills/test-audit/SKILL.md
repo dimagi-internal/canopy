@@ -51,10 +51,33 @@ uv run --project "$CANOPY_ROOT" canopy test-audit collect .
 (`uv run --project` does not change the working directory — `collect .` still
 operates on the repo you're standing in.)
 
-Add `--reruns 2` if the user mentions flaky tests. Add `--no-run` to skip
-the test runner (faster, but misses flakiness and env-fragile tests — only
-use if the suite takes >10 min to run or the user asks). Add
+Add `--reruns 2` if the user mentions flaky tests. Add
 `--framework=vitest` if auto-detection picked the wrong backend.
+
+**A suite too big to run where you are: take runtime from CI (`--junit`).**
+The runner is one serial `pytest` capped at 10 minutes. A suite CI shards
+across machines (canopy-web: ~19k tests, three 4-vCPU jobs) cannot finish
+that way, least of all on a shared fleet box, and the audit then has no
+runtime at all: no slow list, no failing tests. If CI keeps junit XML as
+artifacts, pass those instead (pytest only). Give one `--junit` per shard; the
+results are merged:
+
+```bash
+gh run download <run-id> -R <owner/repo> -p '<junit artifact glob>' -D "$JUNIT_DIR"
+uv run --project "$CANOPY_ROOT" canopy test-audit collect . \
+  $(for f in "$JUNIT_DIR"/*/*.xml; do printf -- '--junit %s ' "$f"; done)
+```
+
+Tests CI does not run in those jobs (a repo's separately-run sub-suites) keep
+`runtime: null`: count them before reading "no runtime" as a finding.
+`--no-run` (static only) is the last resort; it loses flakiness,
+env-fragility and every speed signal.
+
+**The stamp dir is written inside the repo** (`.canopy/test-audits/<stamp>/`).
+Its `corpus.yaml` holds every test's source, tens of thousands of lines, and a
+repo guard that walks the tree scans it too: canopy-web's code-text guard
+failed on one. Move the stamp dir out, or don't run the repo's tests while it
+is there, and never `git add` it.
 
 The CLI prints `stamp_dir:`, `corpus:`, and `framework:` paths. Note them —
 the framework determines how step 7 will behave.
@@ -308,7 +331,28 @@ architecture:
   mock_density: [...]         # per-file: total_mocks, total_assertions, ratio
   overmocked_files: [...]     # files where mocks > assertions, n>=2
   slow_tests: [...]           # tests above 1s, sorted descending
+  slow_files: [...]           # test files by total seconds: file, seconds, tests
 ```
+
+**When the question is "the suite is too slow", start from `slow_files`, not
+the prune list.** Pruning weak tests rarely moves a slow suite. On canopy-web,
+18.7k tests held ~2,350 test-seconds with no file above 92s; the waits were
+elsewhere. Rank by `slow_files`, then look for the shapes that do cost time:
+
+- **Tests that walk a migration graph** (`MigrationExecutor`, a
+  `needs_migrations` marker, `*_migration.py`): about a minute each, and
+  worthless once their migration has run in production. Prune them with that
+  reason (`slow-and-low-value`), after checking the migration is in the
+  deployed commit. Look also at the CI step that runs them: if it is outside
+  the junit you were given, its time is not in `slow_files` at all.
+- **A per-test fixture that seeds a world**: a wall of near-equal setup
+  times in one file. Refactor to a class-scoped seed; never prune for it.
+- **A source-walking guard** (parses every file of the repo): gate the parse
+  on a cheap regex over the raw text that is a strict superset of what the
+  guard matches, and prove the result is the same against the unfiltered scan.
+- **Defaults that make one-file runs slow**: time a bare `pytest
+  tests/<one file>` with no flags. If it replays migrations or rebuilds a DB,
+  the fix is in `addopts`/conftest, and it belongs in the report's top 3.
 
 Then **read the actual config + setup files** in the repo. For pytest:
 Glob `**/conftest.py`, Read `pyproject.toml`/`pytest.ini`. For vitest:

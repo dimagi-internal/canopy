@@ -200,6 +200,21 @@ def mock_density_by_file(items: list[TestItem],
     ]
 
 
+def slow_files(runtimes: dict[str, TestResult], limit: int = 25) -> list[dict]:
+    """Test files by total seconds, slowest first: where a slow suite's time actually is.
+
+    A suite is rarely slow because of one test: it is a file of a thousand cheap ones, a
+    fixture that seeds a world per test, or a handful of migration walks. Ranking files
+    finds all three; ranking tests finds only the last."""
+    by_file: dict[str, list[int]] = defaultdict(lambda: [0, 0])
+    for r in runtimes.values():
+        f = by_file[r.nodeid.split("::")[0]]
+        f[0] += r.duration_ms
+        f[1] += 1
+    ranked = sorted(by_file.items(), key=lambda kv: -kv[1][0])[:limit]
+    return [{"file": f, "seconds": round(ms / 1000, 1), "tests": n} for f, (ms, n) in ranked]
+
+
 def slow_tests(runtimes: dict[str, TestResult], threshold_ms: int = 1000,
                limit: int = 20) -> list[SlowTest]:
     """Top tests above `threshold_ms`, sorted descending by duration."""

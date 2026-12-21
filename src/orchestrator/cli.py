@@ -606,7 +606,11 @@ def test_audit():
               help="Comma-separated list of repo-relative source directories "
                    "to scan for the module inventory (e.g. 'lib,mcp'). "
                    "Defaults to the framework's conventional layout.")
-def test_audit_collect(repo, no_run, reruns, framework, source_roots):
+@click.option("--junit", "junit", multiple=True,
+              type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Take runtime from this junit XML (repeatable: one per CI shard) "
+                   "instead of running the suite. For a suite too big to run here.")
+def test_audit_collect(repo, no_run, reruns, framework, source_roots, junit):
     """Build the audit corpus (test inventory + source + runtime) for an agent to read."""
     from orchestrator.test_audit import collect_corpus
 
@@ -615,7 +619,7 @@ def test_audit_collect(repo, no_run, reruns, framework, source_roots):
     if roots:
         roots = [r for r in roots if r]
     result = collect_corpus(Path(repo), run_tests=not no_run, reruns=reruns,
-                            framework=fw, source_roots=roots)
+                            framework=fw, source_roots=roots, junit_paths=list(junit) or None)
     click.echo(f"corpus: {result.corpus_path}")
     click.echo(f"stamp_dir: {result.stamp_dir}")
     click.echo(f"framework: {result.framework}")
