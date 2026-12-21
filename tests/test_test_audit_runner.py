@@ -101,3 +101,15 @@ def test_missing_pytest_binary_names_the_venv(tmp_path, monkeypatch):
 
     with _pytest.raises(RuntimeError, match="virtualenv"):
         runner.run_pytest(tmp_path)
+
+
+def test_load_junit_merges_shards_worst_status_and_summed_time(tmp_path):
+    from orchestrator.test_audit.runner import load_junit
+
+    a, b = tmp_path / "a.xml", tmp_path / "b.xml"
+    a.write_text('<testsuites><testsuite><testcase classname="tests.test_foo" name="test_x[1]" time="1"/>'
+                 '</testsuite></testsuites>')
+    b.write_text('<testsuites><testsuite><testcase classname="tests.test_foo" name="test_x[2]" time="2">'
+                 '<error message="db"/></testcase></testsuite></testsuites>')
+    [r] = load_junit([a, b]).values()
+    assert (r.nodeid, r.status, r.duration_ms) == ("tests/test_foo.py::test_x", "error", 3000)

@@ -93,6 +93,29 @@ def _parse_junit(xml_path: Path) -> dict[str, TestResult]:
     return out
 
 
+def load_junit(paths: list[Path]) -> dict[str, TestResult]:
+    """Runtime from junit XML a run already wrote (CI's artifacts), instead of running.
+
+    A sharded CI run writes one file per shard: the results are merged, and a nodeid in
+    two files (parametrize split across shards) keeps the worse status and the summed
+    time, as `_parse_junit` does within one file. A missing file is an error, not an
+    empty result: an audit that silently read no timings reports a suite with no slow
+    tests."""
+    out: dict[str, TestResult] = {}
+    for p in paths:
+        if not p.exists():
+            raise FileNotFoundError(f"junit file not found: {p}")
+        for nodeid, r in _parse_junit(p).items():
+            existing = out.get(nodeid)
+            if existing is None:
+                out[nodeid] = r
+                continue
+            if _STATUS_RANK.get(r.status, 0) > _STATUS_RANK.get(existing.status, 0):
+                existing.status, existing.error = r.status, r.error or existing.error
+            existing.duration_ms += r.duration_ms
+    return out
+
+
 def run_pytest(repo: Path, reruns: int = 0, extra_args: list[str] | None = None,
                timeout: int = 600) -> dict[str, TestResult]:
     """Run pytest in `repo`, parse junit XML, return nodeid -> TestResult.

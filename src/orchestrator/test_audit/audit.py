@@ -27,7 +27,8 @@ class CollectResult:
 
 def collect_corpus(repo: Path, run_tests: bool = True, reruns: int = 0,
                    framework: str | None = None,
-                   source_roots: list[str] | None = None) -> CollectResult:
+                   source_roots: list[str] | None = None,
+                   junit_paths: list[Path] | None = None) -> CollectResult:
     """Build the audit corpus and write it to `<repo>/.canopy/test-audits/<stamp>/corpus.yaml`.
 
     `source_roots` overrides the adapter's default source-root discovery
@@ -39,12 +40,13 @@ def collect_corpus(repo: Path, run_tests: bool = True, reruns: int = 0,
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     out_dir = repo / ".canopy" / "test-audits" / stamp
     path, corpus = write_corpus(repo, out_dir, run_tests=run_tests, reruns=reruns,
-                                adapter=adapter, source_roots=source_roots)
+                                adapter=adapter, source_roots=source_roots,
+                                junit_paths=junit_paths)
     return CollectResult(
         stamp_dir=out_dir,
         corpus_path=path,
         test_count=corpus["test_count"],
-        ran_tests=run_tests,
+        ran_tests=corpus["ran_tests"],
         framework=adapter.name,
     )
 

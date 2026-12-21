@@ -84,3 +84,37 @@ def test_corpus_includes_architecture_key(tmp_path):
     assert "slow_tests" in arch
     # Synthetic suite has no src/ directory, so module inventory is empty.
     assert arch["modules"] == []
+
+
+def _shard(path: Path, cases: str) -> Path:
+    path.write_text(f'<?xml version="1.0"?><testsuites><testsuite name="pytest">{cases}</testsuite></testsuites>')
+    return path
+
+
+def test_runtime_comes_from_ci_junit_without_running_the_suite(tmp_path):
+    """A suite too big to run where the audit runs (canopy-web: 19k tests, three CI
+    shards) still gets runtime: from the shards' junit files, merged."""
+    repo = _make_repo(tmp_path)
+    one = _shard(tmp_path / "s1.xml",
+                 '<testcase classname="tests.test_calculator" name="test_add_returns_sum" time="2.5"/>'
+                 '<testcase classname="tests.test_calculator" name="test_always_passes" time="0.01"/>')
+    two = _shard(tmp_path / "s2.xml",
+                 '<testcase classname="tests.test_calculator" name="test_subtraction_works" time="1.5">'
+                 '<failure message="boom"/></testcase>')
+    corpus = build_corpus(repo, run_tests=False, junit_paths=[one, two])
+    by_name = {t["name"]: t for t in corpus["tests"]}
+    assert by_name["test_add_returns_sum"]["runtime"]["duration_ms"] == 2500
+    assert by_name["test_subtraction_works"]["runtime"]["status"] == "failed"
+    assert corpus["ran_tests"] is True and corpus["runtime_from"] == [str(one), str(two)]
+    slow = corpus["architecture"]["slow_tests"]
+    assert [s["nodeid"].split("::")[1] for s in slow] == ["test_add_returns_sum", "test_subtraction_works"]
+    assert corpus["architecture"]["slow_files"] == [
+        {"file": "tests/test_calculator.py", "seconds": 4.0, "tests": 3}]
+
+
+def test_a_missing_junit_file_is_an_error_not_a_suite_with_no_slow_tests(tmp_path):
+    import pytest
+
+    repo = _make_repo(tmp_path)
+    with pytest.raises(FileNotFoundError):
+        build_corpus(repo, run_tests=False, junit_paths=[tmp_path / "nope.xml"])
