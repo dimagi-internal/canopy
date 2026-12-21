@@ -81,16 +81,17 @@ def ask_and_store(method: str, path: str, body=None, *, token: str | None = None
         stored = canopy_web.call("PUT", store, {"kv": mint["kv"], "value_zk": value_zk}, token=token,
                                  base_url=base_url, transport=transport, headers=_proof("PUT", store, base_url))
     except Exception as e:  # noqa: BLE001 — whatever failed, give the value up before saying so
-        undone = _give_up(store, token=token, base_url=base_url, transport=transport)
+        undone = _give_up(mint["agent"], mint["id"], token=token, base_url=base_url, transport=transport)
         raise MintError(f"{mint['name']} was not stored ({str(e)[:300]}); {undone}") from None
     public = {k: v for k, v in mint.items() if k not in ("value_sealed", "wrap")}
     out = {k: v for k, v in answer.items() if k != "mint"}
     return {**out, "mint": public, "stored": stored}
 
 
-def _give_up(store: str, *, token, base_url, transport) -> str:
+def _give_up(agent: str, mint_id: str, *, token, base_url, transport) -> str:
     try:
-        canopy_web.call("DELETE", store, token=token, base_url=base_url, transport=transport)
+        canopy_web.call("DELETE", f"/api/agents/{agent}/vault/mints/{mint_id}", token=token, base_url=base_url,
+                        transport=transport)
     except canopy_web.CanopyError as e:
         return (f"giving it up failed too ({str(e)[:160]}); canopy-web undoes it by itself when the "
                 "record expires in a few minutes")

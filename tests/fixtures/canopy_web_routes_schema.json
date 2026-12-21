@@ -345,6 +345,11 @@
     "operationId": "withdraw_credential_change"
    }
   },
+  "/api/agents/{slug}/credential-requests/{request_id}/sealed": {
+   "get": {
+    "operationId": "get_credential_change_sealed"
+   }
+  },
   "/api/agents/{slug}/credentials": {
    "put": {
     "operationId": "set_agent_credentials"
@@ -985,6 +990,14 @@
     "operationId": "remove_agent_vault_member"
    }
   },
+  "/api/agents/{slug}/vault/mints/{mint_id}": {
+   "delete": {
+    "operationId": "abandon_agent_vault_mint"
+   },
+   "put": {
+    "operationId": "store_agent_vault_mint"
+   }
+  },
   "/api/agents/{slug}/vault/zk": {
    "get": {
     "operationId": "get_agent_zk_state"
@@ -1119,6 +1132,16 @@
     "operationId": "invite_beta_request"
    }
   },
+  "/api/brain/audits": {
+   "get": {
+    "operationId": "my_audits"
+   }
+  },
+  "/api/brain/audits/{audit_id}/label": {
+   "post": {
+    "operationId": "label_audit"
+   }
+  },
   "/api/brain/capabilities/": {
    "get": {
     "operationId": "list_capabilities"
@@ -1145,6 +1168,41 @@
     "operationId": "acknowledge_learning_flag"
    }
   },
+  "/api/brain/knowledge/about": {
+   "get": {
+    "operationId": "knowledge_about"
+   }
+  },
+  "/api/brain/knowledge/counts": {
+   "get": {
+    "operationId": "knowledge_counts"
+   }
+  },
+  "/api/brain/knowledge/health": {
+   "get": {
+    "operationId": "knowledge_health"
+   }
+  },
+  "/api/brain/knowledge/learned": {
+   "post": {
+    "operationId": "knowledge_learned"
+   }
+  },
+  "/api/brain/knowledge/proposals": {
+   "get": {
+    "operationId": "knowledge_proposals"
+   }
+  },
+  "/api/brain/knowledge/proposals/{proposal_id}": {
+   "post": {
+    "operationId": "decide_knowledge_proposal"
+   }
+  },
+  "/api/brain/knowledge/search": {
+   "get": {
+    "operationId": "knowledge_search"
+   }
+  },
   "/api/brain/learners/{slug}/": {
    "patch": {
     "operationId": "configure_learner"
@@ -1153,6 +1211,11 @@
   "/api/brain/learning-reads": {
    "put": {
     "operationId": "set_learning_reads"
+   }
+  },
+  "/api/brain/levels": {
+   "get": {
+    "operationId": "brain_levels"
    }
   },
   "/api/brain/outputs/": {
@@ -1173,6 +1236,11 @@
     "operationId": "merge_outputs"
    }
   },
+  "/api/brain/outputs/{output_id}/refs": {
+   "post": {
+    "operationId": "add_output_fix_refs"
+   }
+  },
   "/api/brain/outputs/{output_id}/restate": {
    "post": {
     "operationId": "restate_output"
@@ -1181,6 +1249,11 @@
   "/api/brain/outputs/{output_id}/status": {
    "post": {
     "operationId": "set_output_status"
+   }
+  },
+  "/api/brain/review": {
+   "get": {
+    "operationId": "review_queue"
    }
   },
   "/api/brain/run/emit": {
@@ -1371,6 +1444,11 @@
   "/api/canopy-sessions/lineage-stats": {
    "get": {
     "operationId": "lineage_stats"
+   }
+  },
+  "/api/canopy-sessions/lineage/handback": {
+   "post": {
+    "operationId": "set_handback"
    }
   },
   "/api/canopy-sessions/lineage/report-back": {
@@ -1922,6 +2000,11 @@
     "operationId": "disconnect_mine"
    }
   },
+  "/api/connections/{connection_id}/grants/{agent}": {
+   "delete": {
+    "operationId": "remove_connection_grant"
+   }
+  },
   "/api/connections/{connection_id}/grants/{agent}/tools": {
    "put": {
     "operationId": "set_grant_tools"
@@ -1956,6 +2039,16 @@
   "/api/connections/{connection_id}/surface-shares/{share_id}": {
    "delete": {
     "operationId": "stop_surface_share"
+   }
+  },
+  "/api/connections/{connection_id}/teams/{team}": {
+   "delete": {
+    "operationId": "remove_connection_team"
+   }
+  },
+  "/api/connections/{connection_id}/teams/{team}/tools": {
+   "put": {
+    "operationId": "set_team_tools"
    }
   },
   "/api/connections/{provider}/request": {
@@ -2414,6 +2507,11 @@
     "operationId": "resolve_failure_investigation"
    }
   },
+  "/api/harness/failure-investigations/{investigation_id}/view": {
+   "get": {
+    "operationId": "investigation_view"
+   }
+  },
   "/api/harness/fleet-hold": {
    "get": {
     "operationId": "get_fleet_hold"
@@ -2447,17 +2545,17 @@
     "operationId": "renew_local_turn"
    }
   },
-  "/api/harness/runner-credential-sets/": {
+  "/api/harness/runner-account-lists/": {
    "get": {
-    "operationId": "list_runner_credential_sets"
+    "operationId": "list_runner_account_lists"
    },
    "post": {
-    "operationId": "create_runner_credential_set"
+    "operationId": "create_runner_account_list"
    }
   },
-  "/api/harness/runner-credential-sets/runners/{runner_id}": {
+  "/api/harness/runner-account-lists/runners/{runner_id}": {
    "put": {
-    "operationId": "set_runner_credential_set"
+    "operationId": "set_runner_account_list"
    }
   },
   "/api/harness/runner-fleets/": {
@@ -2481,6 +2579,11 @@
   "/api/harness/runner-fleets/trees/{tree_id}/approve": {
    "post": {
     "operationId": "approve_runner_fleet_tree"
+   }
+  },
+  "/api/harness/runner-fleets/trees/{tree_id}/name": {
+   "put": {
+    "operationId": "rename_runner_fleet_tree"
    }
   },
   "/api/harness/runner-fleets/trees/{tree_id}/retire": {
@@ -2685,6 +2788,11 @@
   "/api/harness/runners/{runner_id}/backfills": {
    "get": {
     "operationId": "list_backfills"
+   }
+  },
+  "/api/harness/runners/{runner_id}/box-features": {
+   "put": {
+    "operationId": "set_runner_box_features"
    }
   },
   "/api/harness/runners/{runner_id}/claim": {
@@ -3020,6 +3128,11 @@
     "operationId": "retire_runner"
    }
   },
+  "/api/harness/runners/{runner_id}/retire-into-fleet": {
+   "post": {
+    "operationId": "retire_runner_into_fleet"
+   }
+  },
   "/api/harness/runners/{runner_id}/session-backfill": {
    "post": {
     "operationId": "post_session_backfill"
@@ -3148,6 +3261,11 @@
   "/api/harness/runners/{runner_id}/vault": {
    "post": {
     "operationId": "create_runner_vault"
+   }
+  },
+  "/api/harness/runners/{runner_id}/vault-diagnosis": {
+   "get": {
+    "operationId": "runner_vault_diagnosis"
    }
   },
   "/api/harness/runners/{runner_id}/vault-keeper": {
@@ -4824,6 +4942,11 @@
     "operationId": "public_stats"
    }
   },
+  "/api/system/pulse": {
+   "get": {
+    "operationId": "system_pulse"
+   }
+  },
   "/api/system/{kind}/{name}": {
    "get": {
     "operationId": "detail"
@@ -4947,6 +5070,11 @@
     "operationId": "list_triage"
    }
   },
+  "/api/vault-grants/mine": {
+   "get": {
+    "operationId": "my_vault_grants"
+   }
+  },
   "/api/vault-waits/mine": {
    "get": {
     "operationId": "my_vault_waits"
@@ -4991,6 +5119,9 @@
   "/api/vaults/{vault_id}": {
    "get": {
     "operationId": "get_workspace_vault"
+   },
+   "patch": {
+    "operationId": "rename_workspace_vault"
    }
   },
   "/api/vaults/{vault_id}/attachments": {
@@ -5730,6 +5861,11 @@
     "operationId": "set_workspace_parent"
    }
   },
+  "/api/workspaces/{slug}/pulse": {
+   "get": {
+    "operationId": "workspace_pulse"
+   }
+  },
   "/api/workspaces/{slug}/retention": {
    "get": {
     "operationId": "get_retention"
@@ -5782,6 +5918,44 @@
    },
    "post": {
     "operationId": "create_team"
+   }
+  },
+  "/api/workspaces/{slug}/test-people/": {
+   "get": {
+    "operationId": "list_test_people"
+   },
+   "post": {
+    "operationId": "create_test_person"
+   }
+  },
+  "/api/workspaces/{slug}/test-people/adopt": {
+   "post": {
+    "operationId": "adopt_test_account"
+   }
+  },
+  "/api/workspaces/{slug}/test-people/{user_id}": {
+   "delete": {
+    "operationId": "delete_test_person"
+   }
+  },
+  "/api/workspaces/{slug}/test-people/{user_id}/google": {
+   "post": {
+    "operationId": "start_test_account_google"
+   }
+  },
+  "/api/workspaces/{slug}/test-people/{user_id}/google/{mint_id}": {
+   "get": {
+    "operationId": "get_test_account_google"
+   }
+  },
+  "/api/workspaces/{slug}/test-people/{user_id}/renew": {
+   "post": {
+    "operationId": "renew_test_person"
+   }
+  },
+  "/api/workspaces/{slug}/test-people/{user_id}/token": {
+   "post": {
+    "operationId": "issue_test_person_token"
    }
   },
   "/api/workspaces/{slug}/vaults": {
