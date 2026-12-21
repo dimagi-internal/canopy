@@ -52,6 +52,7 @@ import time
 from pathlib import Path
 from typing import Any
 
+from scripts.walkthrough._lib import browser_launch
 from scripts.walkthrough._lib.orchestrator import _looks_like_auth_url
 from scripts.walkthrough._lib.page_guards import page_reading, text_expectation_error
 
@@ -403,7 +404,7 @@ def run_batch(shots: list[dict], *, fail_fast: bool = False) -> dict:
     results: list[dict] = []
     with sync_playwright() as pw:
         try:
-            browser = pw.chromium.launch()
+            browser = browser_launch.launch(pw.chromium, tag="walkthrough-still")
         except Exception as exc:  # noqa: BLE001
             msg = (f"could not launch chromium ({exc}); run `uv run --extra browser python -m "
                    "playwright install chromium` in the canopy runtime")

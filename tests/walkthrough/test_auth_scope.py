@@ -5,7 +5,7 @@ from __future__ import annotations
 import subprocess
 
 from scripts.first_use import walk as fw
-from scripts.walkthrough._lib import auth_scope, orchestrator, targets
+from scripts.walkthrough._lib import auth_scope, browser_launch, orchestrator, targets
 
 BASE = "https://canopy.dimagi.com"
 
@@ -102,5 +102,5 @@ def test_a_chromium_install_that_times_out_is_a_failed_install(monkeypatch):
     def hang(*a, **kw):
         raise subprocess.TimeoutExpired(cmd="playwright install", timeout=600)
 
-    monkeypatch.setattr(fw.subprocess, "run", hang)
+    monkeypatch.setattr(browser_launch.subprocess, "run", hang)
     assert fw.install_chromium() is False

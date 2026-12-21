@@ -73,6 +73,7 @@ try:
 except ImportError:
     sys.exit("ERROR: pyyaml not installed. Run: pip install pyyaml")
 
+from scripts.walkthrough._lib import browser_launch
 from scripts.walkthrough._lib.auth_scope import wants_auth
 from scripts.walkthrough._lib.capture_mode import snapshot_full_page
 from scripts.walkthrough._lib.geolocation import geolocation_context_kwargs
@@ -1164,7 +1165,9 @@ def main() -> None:
             # leaving a blank canvas the cursor clicks into (a map `draw` then
             # places no vertices). SwiftShader is Chromium's CPU GL backend; the
             # explicit flag is required since Chrome dropped the auto-fallback.
-            browser = p.chromium.launch(
+            browser = browser_launch.launch(
+                p.chromium,
+                tag="walkthrough-video",
                 headless=True,
                 args=[
                     "--enable-unsafe-swiftshader",
