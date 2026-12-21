@@ -55,8 +55,9 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
 5. **Wire it up** (its admin, which its creator is). canopy-web takes 10 writes a minute:
    `set_agent_mailbox` (the create does not set it), then `give_agent_canopy_login` (how it sends, and
    what makes it a member of the team, so one advisor's reply wakes the others); `set_turn_mode_rule`
-   source `email`, `auto` (the rest of the agent stays `manual`). Its only send is reply-all on a
-   thread a person started (`config/gating.json`).
+   source `email`, `auto` (the rest of the agent stays `manual`); `set_general_purpose` false, so
+   the advisor stays out of the new-chat and new-session pickers: people reach it by email. Its only
+   send is reply-all on a thread a person started (`config/gating.json`).
    **Google is optional.** An advisor has no Google account of its own. To open Drive links the board
    is LENT A CONNECTION, canopy's one way to share an account with agents: the account's owner
    connects Google under Connectors (their own in Settings, or an agent's on that agent's Connections,
@@ -76,7 +77,8 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    Google enforces; the tool classes are a guardrail (canopy-web docs/architecture/vault-connections.md
    § People's client and agents' client).
    **One address for the whole board** (once per team): `save_mail_route` on the team's mail domain,
-   `{"local_part": "board", "kind": "team"}`, or the team's Settings → Email, "Whole team". Mail to it
+   `{"local_part": "virtual-board", "kind": "team"}`, or the team's Settings → Email, "Whole team".
+   Name it for the board, never a bare `board@`, which reads as the organisation's real board. Mail to it
    reaches every advisor that has its own address; an advisor's reply-all keeps it, so the next round
    reaches the whole board too.
 6. **Try it before handing it over**: a real question, sent to the new advisor and one other, with
