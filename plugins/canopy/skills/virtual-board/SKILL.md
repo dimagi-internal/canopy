@@ -1,8 +1,8 @@
 ---
 name: virtual-board
 description: >
-  Create, convene, change or retire virtual advisors: AI board members modelled on a public
-  writer's published work (e.g. Paul Graham, Ben Horowitz, Eric Ries), each a canopy agent with
+  Create, convene, change or retire virtual advisors: AI board members who write as a public
+  writer would, from their published work (e.g. Paul Graham, Ben Horowitz, Eric Ries), each a canopy agent with
   its own email address, who review decks and argue with each other by reply-all. Use for "create a
   virtual <expert>", "add <writer> to my board", "virtual board", "have the board review this
   deck", "retire <advisor>".
@@ -30,8 +30,12 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    pieces across their range, recent ones included: people change their minds, and the latest work may matter more
    than the famous book. Check every link returns the piece. Summarise in your own words. Never copy
    a piece or a book chapter into the agent.
+   **Then find how they talk to one person**, which is not how they write essays, and which matters more: published
+   emails, forum comments and AMAs (Hacker News: `hn.algolia.com/api/v1/search_by_date?tags=comment,author_<id>`),
+   interview transcripts. Note length, openings, what they joke about, how they disagree, what bores
+   them. Look also for the episodes from their own life they tell in public that fit this organisation's situation.
 2. **Write the files** from [references/templates.md](references/templates.md) into a new git repo
-   (`mktemp -d`): `persona.md`, `skills/advise/sources.md`, `skills/turn/SKILL.md`,
+   (`mktemp -d`): `persona.md`, `skills/advise/voice.md`, `skills/advise/sources.md`, `skills/turn/SKILL.md`,
    `config/gating.json`, `CLAUDE.md`. The persona needs what they would attack first, where they
    would disagree with the OTHER advisors on this board, and where their thinking does not fit
    this organisation. Without the last two you get polite agreement.
@@ -81,10 +85,15 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    Name it for the board, never a bare `board@`, which reads as the organisation's real board. Mail to it
    reaches every advisor that has its own address; an advisor's reply-all keeps it, so the next round
    reaches the whole board too.
-6. **Try it before handing it over**: a real question, sent to the new advisor and one other, with
-   nothing confidential in it. Read what they send: is the position specific, is every quote in its
-   source, did the exchange stop? Fix the persona and publish (`canopy agent definition edit`, then
-   `publish`).
+6. **Try it before handing it over**, in three steps:
+   - **Cold drafts, nothing sent.** One fresh subagent per advisor, given only the protocol, that advisor's files and
+     a real question; none sees another's answer. Then a second round where each sees the others'.
+   - **A blind judge.** Another subagent, given real samples of the person's informal writing and the drafts, not
+     told which is new: how believable is each, 1 to 10, which phrases would the person never write, and are
+     these different people or one writer in costume? Below 7, fix `voice.md` and go again. Accurate but
+     interchangeable is a fail.
+   - **Then one real email** to the new advisor and one other, with nothing confidential in it. Are the facts and
+     episodes right, and did the exchange stop? Publish fixes (`canopy agent definition edit`, then `publish`).
 
 ## Convene
 The person emails the board's address (or the advisors they want, together), with the question in
@@ -96,6 +105,6 @@ open it. Two to four is a debate; more is noise.
 
 ## Change or retire
 Change: `canopy agent definition edit --slug <slug> --set persona.md <file> -m "<why>"`, then
-publish. When the PROTOCOL is wrong (too long, too agreeable, too many messages), fix
+publish. When the PROTOCOL is wrong (they sound alike, too agreeable, too many messages), fix
 `agent-core/advisor.md` so every advisor gets it. Retire: confirm with the person, then delete the
 agent on canopy-web; its address goes with it.
