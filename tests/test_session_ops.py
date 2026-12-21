@@ -181,6 +181,10 @@ class FakeWeb:
         self.closed = []
         self.ownership, self.handoff_to = "managed", None
         self.never = False   # the runner never reports a session
+        # canopy-web's `staleness.unseen_q`: a finished auto-mode cloud child (it ran on its
+        # own) is out of `state=active` the moment its turn is done — derived, nothing written.
+        self.derived_retire = False
+        self.ownership_log = []
 
     def child(self):
         return {"id": KID, "title": "Smoke", "status": self.child_status, "running": False,
@@ -207,11 +211,13 @@ class FakeWeb:
                 out["canopy_session_id"] = KID
             return 200, out
         if method == "GET" and path.startswith("/api/canopy-sessions/?parent_turn="):
+            if self.derived_retire and "state=all" not in path:
+                return 200, []
             return 200, [self.child()] if self.turn_polls > 2 and not self.never else []
         if method == "GET" and path.startswith("/api/canopy-sessions/?limit="):
             return 200, [{"id": PSESS, "status": "active"}]
         if method == "GET" and path == f"/api/canopy-sessions/{KID}/info":
-            return 200, {"session": self.child(), "ownership_log": []}
+            return 200, {"session": self.child(), "ownership_log": self.ownership_log}
         if method == "POST" and path == "/api/canopy-sessions/reaper/run":
             assert body == {"dry_run": True, "session_ids": [KID], "ignore_ttl": True}
             rows = [{"id": KID, "action": "archive", "why": "inert"}] if self.reap_row else []
@@ -256,6 +262,31 @@ def test_smoke_passes_end_to_end_and_closes_its_child(monkeypatch, in_turn):
     assert len(real) == 1 and real[0]["origin_ref"]["thread_key"].startswith("smoke-")
     assert "Smoke test: reply 'ok'" in real[0]["prompt"]
     assert web.closed == [KID]
+
+
+def test_smoke_stop_hook_holds_a_finished_child_the_open_list_retired(monkeypatch, in_turn):
+    """A finished auto-mode cloud child drops out of `state=active` at once, so a parent
+    asking with the list's default would see no children and the Stop hook would never ask
+    for the close. The parent asks with `state=all`."""
+    web = FakeWeb()
+    web.derived_retire = True
+    r = _smoke(monkeypatch, web)
+    assert r.exit_code == 0, r.output
+    assert "[PASS] f.stop-hook" in r.output and f"includes {KID}" in r.output
+    assert "[PASS] e.not-top-level" in r.output
+    assert web.closed == [KID]
+
+
+def test_smoke_stop_hook_failure_says_what_closed_the_child(monkeypatch, in_turn):
+    """When f fails, the next trace gets who closed the child and when (canopy-web's
+    ownership_log), not a bare status=archived."""
+    web = FakeWeb()
+    web.child_status = "archived"
+    web.ownership_log = [{"kind": "reaped", "at": "2026-12-21T19:10:00Z", "actor": "reaper"}]
+    r = _smoke(monkeypatch, web)
+    assert "[FAIL] f.stop-hook" in r.output
+    assert "written status='archived'" in r.output
+    assert "reaped by reaper at 2026-12-21T19:10:00Z" in r.output
 
 
 def test_smoke_fails_loudly_and_still_cleans_up(monkeypatch, in_turn):

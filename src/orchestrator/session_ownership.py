@@ -120,10 +120,20 @@ def list_children(turn_id: str, *, ownership: str = "") -> list[dict]:
 
     Filtered here as well as on the server: a canopy-web that ignores `parent_turn` would
     otherwise hand back every session the caller can see, and the Stop hook would hold the
-    turn for sessions that are not its children."""
+    turn for sessions that are not its children.
+
+    Asked with `state=all`, and whether a child is still open is decided HERE from what was
+    written (`is_open`: status / archived_at). The list's default, `state=active`, also
+    drops a DERIVED retirement: canopy-web's `staleness.unseen_q` retires a cloud-held
+    session that ran on its own (auto mode, started by an agent) the moment no turn on it is
+    in flight. It writes nothing; it only stops listing it. That is every auto-mode managed
+    child on a cloud box: asked that way, the parent would stop seeing it the instant it
+    finished, and the Stop hook would never ask for the close agent-core/turn.md requires
+    (`canopy sessions smoke` step f checks it). The parent's question is "what did I start
+    that nobody has closed", not "what would the open-sessions list show"."""
     from orchestrator import canopy_web
 
-    q = {"parent_turn": turn_id}
+    q = {"parent_turn": turn_id, "state": "all"}
     if ownership:
         q["ownership"] = ownership
     rows = _rows(canopy_web.call("GET", SESSIONS_PATH + "?" + urlencode(q)))
@@ -181,7 +191,13 @@ def summarize(row: dict, closed: set = frozenset()) -> dict:
 
 def needs_action(child: dict) -> bool:
     """A managed child the parent must close or hand off before it ends: open, not running,
-    and not already closed from here. A RUNNING one may be left — the reaper owns it then."""
+    and not already closed from here. A RUNNING one may be left — the reaper owns it then.
+
+    Open means not closed in WRITING (`is_open`). A finished cloud child that canopy-web's
+    open list has already retired by derivation (`list_children`) still counts: the derived
+    rule is a list heuristic that writes nothing and reverses on the next turn, not a close,
+    and it leaves no record of who finished the child. Closing it (`sessions close`) does:
+    canopy-web archives it and logs the close in the session's `ownership_log`."""
     return child["ownership"] == "managed" and child["state"] in ("idle", "waiting")
 
 

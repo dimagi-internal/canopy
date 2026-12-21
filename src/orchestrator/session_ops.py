@@ -540,7 +540,10 @@ def smoke_cmd(slug, keep, timeout, poll, as_json):
                               + (f" (expected {me_agent})" if me_agent and owner != me_agent else ""))
 
         # (e) the raw filter finds it, and the /ide rule would not show it top-level.
-        listed, lerr = _raw("GET", SESSIONS_PATH + "?" + urlencode({"parent_turn": turn_id}))
+        # `state=all`: a fast child may already have finished, and a finished auto-mode cloud
+        # child is out of `state=active` at once (session_ownership.list_children).
+        listed, lerr = _raw("GET", SESSIONS_PATH + "?" + urlencode({"parent_turn": turn_id,
+                                                                     "state": "all"}))
         found = sid in {str(r.get("id")) for r in _session_rows(listed)}
         info = _info(sid)
         psid = str(info.get("parent_session_id") or "")
@@ -565,9 +568,12 @@ def smoke_cmd(slug, keep, timeout, poll, as_json):
             predicate, name = _hook_predicate()
             kids = [summarize(r, closed_here(turn_id)) for r in list_children(turn_id, ownership="managed")]
             held = [k["id"] for k in predicate({"children": kids})]
-            (s.ok if sid in held else s.fail)(
-                "f.stop-hook", f"{name} lists {len(held)} child(ren) to finish; "
-                               f"{'includes' if sid in held else 'does NOT include'} {sid}")
+            if sid in held:
+                s.ok("f.stop-hook", f"{name} lists {len(held)} child(ren) to finish; "
+                                    f"includes {sid}")
+            else:
+                s.fail("f.stop-hook", f"{name} lists {len(held)} child(ren) to finish; does "
+                                      f"NOT include {sid}; {_why_not_held(sid, kids)}")
 
         # (g) the reaper classifies it (dry run: changes nothing).
         out, err = _raw("POST", REAPER_RUN, {"dry_run": True, "session_ids": [sid],
@@ -587,6 +593,25 @@ def smoke_cmd(slug, keep, timeout, poll, as_json):
         if not keep and not closed:
             _cleanup(sid, child_turn)
         _finish(s, as_json)
+
+
+def _why_not_held(sid: str, kids: list[dict]) -> str:
+    """What the next trace needs when step f fails: what the parent saw, what is WRITTEN on the
+    child, and who closed it and when (canopy-web's `ownership_log`), so it does not stop at
+    "status=archived"."""
+    mine = [k for k in kids if k.get("id") == sid]
+    seen = (f"listed as state={mine[0]['state']} running={mine[0]['running']}" if mine
+            else "not in this turn's children at all")
+    body, err = _raw("GET", f"{SESSIONS_PATH}{quote(sid)}/info")
+    if not isinstance(body, dict):
+        return f"{seen}; /info unreadable: {err[:120]}"
+    row = body.get("session") if isinstance(body.get("session"), dict) else body
+    closes = [e for e in (body.get("ownership_log") or [])
+              if isinstance(e, dict) and e.get("kind") in ("closed", "reaped")]
+    who = (f"{closes[-1]['kind']} by {closes[-1].get('actor') or '?'} at {closes[-1].get('at')}"
+           if closes else "no close or reap logged (a derived retirement writes nothing)")
+    return (f"{seen}; written status={row.get('status')!r} "
+            f"archived_at={row.get('archived_at')!r} reap_state={row.get('reap_state')!r}; {who}")
 
 
 def _children_raw(turn_id: str) -> list[dict]:
