@@ -565,40 +565,11 @@ def test_raw_resolve_hands_back_the_ciphertext(server):
     assert body["values"]["KINDORA_SERVICE_KEY"].startswith("zk1:") and "wrap" in body
 
 
-def test_settle_re_encrypts_sealed_values_under_the_vault_key(server, me):
-    _enable(server)
-    server.zk_values["gog-token"] = _seal_for(server, "gog-token", GMAIL,
-                                              [("device", me.jkt, me.public_jwk)])
-    res = vault_zk_cli.run_settle(_vault(server))
-    assert server.zk_values["gog-token"].startswith("zk1:")
-    assert "rt_SECRET" not in _sent(server)
-    # now every member reads it — the owner's keyset never was a seal recipient
-    assert server.plaintexts(server.vk_for("member", 7, USER_KEY))["gog-token"] == GMAIL
-    assert any("settled 1" in a for a in res.actions)
-    assert vault_zk_cli.run_settle(_vault(server)).actions == [
-        "nothing to settle — no sealed (zks1) values"]
-
-
-def test_settle_leaves_a_value_sealed_to_other_devices_alone(server):
-    _enable(server)
-    sealed = _seal_for(server, "gog-token", GMAIL,
-                       [("device", zk.jkt(DEV9_KEY.public_key()), DEV9_JWK)])
-    server.zk_values["gog-token"] = sealed
-    res = vault_zk_cli.run_settle(_vault(server))
-    assert server.zk_values["gog-token"] == sealed
-    assert any("gog-token: left sealed" in n for n in res.notes)
-    assert not [c for c in server.calls if c[0] == "PUT"]
-
-
-def test_switch_settles_on_the_way(server, me, monkeypatch):
-    _enable(server)
-    server.zk_values["gog-token"] = _seal_for(server, "gog-token", GMAIL,
-                                              [("device", me.jkt, me.public_jwk)])
-    notes = vault_zk_cli.settle_quietly("eva", token="person-pat", transport=server)
-    assert any("settled 1" in n for n in notes)
-    assert server.zk_values["gog-token"].startswith("zk1:")
-    server.enabled = False
-    assert vault_zk_cli.settle_quietly("eva", token="person-pat", transport=server) == []
+def test_there_is_no_settle_command_any_more():
+    """Every value enters under the vault key when it is made; one left locked to its first
+    readers is re-locked in canopy-web (/settings/vault-grants), not by a CLI."""
+    assert "settle" not in vault_zk_cli.zk_group.commands
+    assert not hasattr(vault_zk_cli, "run_settle") and not hasattr(vault_zk_cli, "settle_quietly")
 
 
 # ── set --sealed: give an agent a secret, sealed to ENDORSED readers (zk-v1 §6 + §7) ──
@@ -632,8 +603,8 @@ def _recipient(kind, target, jwk, label=""):
 class FakeSealServer:
     """Only what canopy-web serves: public keys, endorsements, ciphertext."""
 
-    def __init__(self, recipients, endorsements, *, request_name="GITHUB_TOKEN"):
-        self.recipients, self.endorsements = recipients, endorsements
+    def __init__(self, recipients, endorsements, *, request_name="GITHUB_TOKEN", kv=0):
+        self.recipients, self.endorsements, self.kv = recipients, endorsements, kv
         self.request_name = request_name
         self.calls: list = []
         self.stored: dict = {}
@@ -646,7 +617,7 @@ class FakeSealServer:
         self.calls.append((method, path, body, query))
         base = "/api/agents/bailey"
         if (method, path) == ("GET", f"{base}/vault/zk/recipients"):
-            return 200, json.dumps({"agent": "bailey", "agent_id": str(AGENT_ID), "kv": 0,
+            return 200, json.dumps({"agent": "bailey", "agent_id": str(AGENT_ID), "kv": self.kv,
                                     "recipients": self.recipients,
                                     "endorsements": self.endorsements,
                                     "declared": ["GITHUB_TOKEN"], "stored": []})
@@ -754,6 +725,22 @@ def test_a_server_swapped_key_is_not_sealed_to(home, monkeypatch):
             lambda: SEALED_SECRET)
         assert _targets(s.stored["GITHUB_TOKEN"]) == {("member", "7")}
         assert line == "GITHUB_TOKEN stored for bailey (sealed to 1 reader)"
+
+
+def test_once_the_vault_has_a_key_a_sealed_value_goes_only_through_a_secret_request(home, monkeypatch):
+    """Sealed to today's readers a value stays unreadable to machines approved later, so once
+    the vault has a key canopy-web takes one only as a secret request's answer."""
+    _pin_jon(home)
+    rows = ([_recipient("member", 7, JON_JWK)], [_endorse(JON_KEY, AGENT_ID, "member", "7", zk.jwk_thumbprint(JON_JWK))])
+    s = _seal_server(monkeypatch, *rows, kv=2)
+    read = []
+    with pytest.raises(vault_zk_cli.ZkCliError, match="has a vault key"):
+        vault_zk_cli.run_set_sealed(vault_zk_cli.ZkVault("bailey", token="person-pat", transport=s),
+                                    "GITHUB_TOKEN", lambda: read.append(1) or SEALED_SECRET)
+    assert read == [] and s.puts() == []
+    plan, line = vault_zk_cli.run_set_sealed(vault_zk_cli.ZkVault("bailey", token="person-pat", transport=s),
+                                             "", lambda: SEALED_SECRET, request_id=REQ_ID)
+    assert s.fulfilled["kv"] == 2 and line.startswith("GITHUB_TOKEN stored for bailey")
 
 
 def test_an_unpinned_endorser_is_shown_then_pinned_on_yes(home, monkeypatch):

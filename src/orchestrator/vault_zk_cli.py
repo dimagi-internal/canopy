@@ -10,12 +10,12 @@ device wrap (the vault key VK wrapped to its ECDH key — `device_key.load_ecdh`
     canopy vault zk set    --agent X NAME         one value, read from stdin / a hidden prompt
     canopy vault zk set    --agent X NAME --sealed [--request ID] [--yes]
                                                   seal it (zks1) to the recipients a PINNED
-                                                  person endorsed — no vault key needed
+                                                  person endorsed — no vault key needed: an
+                                                  answer to a secret request, or an agent
+                                                  with no vault key yet
     canopy vault zk grant  --agent X [--yes]      wrap VK for every pending target
     canopy vault zk rotate --agent X [--drop K:T] new VK + kv, re-wrap the rest, re-encrypt,
                                                   new recovery code
-    canopy vault zk settle --agent X              re-encrypt canopy-web's sealed (zks1) values
-                                                  under the vault key
     canopy vault zk status|enable|set|grant --vault ID   the same, for a workspace vault
     canopy vault zk keep                          pass on every vault key this runner holds to
                                                   whoever waits and is trusted (`vault_keeper`)
@@ -503,7 +503,7 @@ def run_seal_to_readers(v: ZkVault, values: dict) -> ZkResult:
     until a machine is approved for it — or a legacy agent that never stored one): each
     is sealed HERE (``zks1``) to every reader canopy-web lists as pending, and only the
     ciphertext is sent: canopy-web never receives a value it can read. The first holder
-    of the vault key settles them into ``zk1``.
+    of the vault key re-encrypts them as ``zk1`` (``enable``).
 
     The readers are the server's list, as for a grant: each key's thumbprint is
     recomputed here (``target_from_row``), and a key that does not parse is skipped. Each
@@ -645,61 +645,6 @@ def _run_rotate(v: ZkVault, st: dict, *, drop: Optional[set] = None,
     res.actions.append(f"rotated {v.slug} to kv {new_kv}: {len(payload['values'])} value(s) "
                        f"re-encrypted, {len(targets)} target(s) re-wrapped + a new recovery code")
     return res
-
-
-def run_settle(v: ZkVault) -> ZkResult:
-    """Re-encrypt every ``zks1:`` value — sealed by canopy-web to the devices it knew when
-    it minted the value — as ``zk1:`` under the vault key, so every member can read it.
-    Opens each with THIS device's entry; a value not sealed to this device is reported,
-    not touched."""
-    if not v.state().get("enabled"):
-        raise ZkCliError(f"'{v.slug}' is not zero-knowledge — nothing to settle")
-    res = ZkResult(v.slug)
-    try:
-        body = cred_resolve.resolve(v.slug, token=v.token, transport=v.transport, raw=True)
-    except canopy_web.CanopyError as e:
-        raise ZkCliError(f"could not read '{v.slug}'s stored values: {str(e)[:300]}") from None
-    sealed = {str(n): str(s) for n, s in (body.get("values") or {}).items()
-              if zk.is_sealed_value(s)}
-    if not sealed:
-        res.actions.append("nothing to settle — no sealed (zks1) values")
-        return res
-    plain = {}
-    for name, stored in sorted(sealed.items()):
-        try:
-            plain[name] = cred_resolve.open_sealed_for_device(
-                stored, agent_id=v.agent_id(), name=name, ecdh=v.ecdh())
-        except canopy_web.CanopyError as e:
-            res.notes.append(f"{name}: left sealed — {str(e)[:200]}")
-    if not plain:
-        return res
-    vk, kv = v.vk()
-    payload = {"kv": kv, "values": v.encrypt(vk, kv, plain)}
-    vk = b""  # noqa: F841
-    plain = {}  # noqa: F841
-    v.web("PUT", f"{v.base}/values", payload)
-    res.kv = kv
-    names = ", ".join(p["name"] for p in payload["values"])
-    res.actions.append(f"settled {len(payload['values'])} sealed value(s) under the vault key "
-                       f"at kv {kv}: {names}")
-    return res
-
-
-def settle_quietly(slug: str, *, token: str, transport=None,
-                   vault: Optional[ZkVault] = None) -> list[str]:
-    """`run_settle` as a side step of import/switch: never raises, returns lines to report.
-    Silent when the agent is not zero-knowledge or has nothing sealed."""
-    v = vault or ZkVault(slug, token=token, transport=transport)
-    try:
-        if not v.state().get("enabled"):
-            return []
-    except Exception:  # noqa: BLE001 — cannot even tell whether it is ZK: nothing to say
-        return []
-    try:
-        res = run_settle(v)
-    except Exception as e:  # noqa: BLE001 — opportunistic: the caller's job already succeeded
-        return [f"settle skipped: {str(e)[:200]}"]
-    return [a for a in res.actions if not a.startswith("nothing to settle")] + res.notes
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -927,7 +872,7 @@ def plan_sealed(body: dict, *, pins: dict,
             plan.readers.append(r)
         else:
             plan.skipped.append(f"{r.describe()}: not confirmed by a person you trust yet — "
-                                "it gets the value when an admin next settles the vault")
+                                "it cannot read this value; once it is confirmed, answer again")
     if not plan.readers:
         raise ZkCliError("no recipient is endorsed by a person you trust — nothing sealed "
                          "(an admin can confirm who can read this agent in canopy-web, "
@@ -939,7 +884,7 @@ def run_set_sealed(v: ZkVault, name: str, read_value: Callable[[], str], *,
                    request_id: str = "", confirm: Optional[ConfirmEndorsers] = None,
                    pins_file: Optional[Path] = None) -> tuple[SealPlan, str]:
     """Seal ``name``'s value (from ``read_value``, called only once the readers are
-    settled) to the endorsed recipients and store it — through the secret request when
+    decided) to the endorsed recipients and store it — through the secret request when
     ``request_id`` is given. Returns (plan, the one line to print). Never the value."""
     agent_base = f"/api/agents/{v.slug}"
     if request_id:
@@ -957,6 +902,12 @@ def run_set_sealed(v: ZkVault, name: str, read_value: Callable[[], str], *,
     plan = plan_sealed(body, pins=pins, confirm=confirm)
     if plan.pinned:
         save_pins(pins, pins_file)
+    if not request_id and int(plan.kv or 0) > 0:
+        # Once the vault has a key a value enters under it: sealed to today's readers it would
+        # stay unreadable to every machine approved later, so canopy-web refuses it.
+        raise ZkCliError(f"'{v.slug}' has a vault key: a holder stores {name} under it "
+                         f"(`canopy vault zk set --agent {v.slug} {name}`), or ask for it with a "
+                         "secret request and answer that sealed (--request ID); nothing was read")
     value = read_value()
     if not value:
         raise ZkCliError("refusing to store an empty value")
@@ -1195,15 +1146,6 @@ def rotate_cmd(slug, yes, drops, recovery_file, campaign):
     res = run_rotate(_vault(slug), drop=drop, confirm=None if yes else _ask, campaign=campaign)
     click.echo(render(res))
     show_recovery_code(res, to_file=recovery_file)
-
-
-@zk_group.command("settle")
-@AGENT_OPT
-def settle_cmd(slug):
-    """Re-encrypt values canopy-web sealed to this device (``zks1:`` — a Gmail token from
-    Connect Google, a rotated canopy-pat) under the vault key, so every member and
-    device can read them. Import and switch do this on their own."""
-    click.echo(render(run_settle(_vault(slug))))
 
 
 @zk_group.command("keep")

@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 
 from orchestrator import agent_use as au
+from orchestrator import cred_resolve
 from orchestrator.canopy_web import CanopyError
 
 BASE = "https://canopy.example"
@@ -447,12 +448,11 @@ def test_a_sync_failure_needs_you_with_the_refresh_line(w, tmp_path):
 
 def test_a_value_sealed_to_other_devices_is_a_skip_not_needs_you(w, tmp_path):
     """A value sealed before this device existed is named as a skip with the
-    price of settling it; the person is ready to go and nobody is asked to act."""
+    price of re-locking it; the person is ready to go and nobody is asked to act."""
     w.access.update(may_resolve=True)
     w.skipped = [{"name": "SALESFORCE_LOGIN_PASSWORD",
                   "why": "SALESFORCE_LOGIN_PASSWORD is sealed to 10 other device(s), not this one — "
-                         "an admin can settle it (`canopy vault zk settle`), which makes it readable "
-                         "by every member of the vault, not just this device"}]
+                         + cred_resolve.LOCKED_HINT}]
     rep = _run(w, tmp_path)
     assert not rep.needs
     s = _step(rep, "env SALESFORCE_LOGIN_PASSWORD")

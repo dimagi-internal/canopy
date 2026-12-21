@@ -11,6 +11,7 @@ import datetime as dt
 import importlib.machinery
 import importlib.util
 import json
+import os
 import stat
 import subprocess
 import sys
@@ -413,6 +414,7 @@ def test_rail_blocks_file_tools(guard):
     "canopy act-as get /api/sessions/4328/",
     "canopy act-as call POST /api/x/ --json '{}'",
     "canopy act-as stop",
+    "canopy act-as add-credentials --json-file /tmp/v.json",
     'grep -rn "' + STORE.lstrip("/") + '" src/',
     "cat plugins/canopy/skills/act-as-you/SKILL.md",
 ])
@@ -424,7 +426,7 @@ def test_rail_lets_the_cli_and_repo_greps_pass(guard, cmd):
 
 def test_skill_names_every_verb():
     text = (PLUGIN / "skills" / "act-as-you" / "SKILL.md").read_text()
-    for verb in ("request", "status", "stop", "get", "call"):
+    for verb in ("request", "status", "stop", "get", "call", "add-credentials"):
         assert f"canopy act-as {verb}" in text, verb
         assert verb in act_as_cli.act_as_group.commands, verb
     assert "as <person>" in text
@@ -740,3 +742,75 @@ def test_call_reads_the_body_from_stdin_so_a_value_stays_off_the_command_line(en
     assert srv.calls[-1] == ("PUT", "/api/agents/ada/credentials", f"Bearer {SECRET}",
                              {"values": {"IHME_GBD_EMAIL": "hidden-value"}})
     assert "hidden-value" not in r.output
+
+
+# --- add-credentials: the machine writes zk1 under the vault key it holds a copy of ------------
+
+PUT_CREDS = ("PUT", "/api/agents/ada/credentials")
+ADD1 = {"kind": "agent_credentials_add", "agent": "ada", "keys": ["IHME_GBD_EMAIL"]}
+ONLY1 = "add new credentials IHME_GBD_EMAIL to ada's vault (cannot change existing ones)"
+
+
+def _resolver(kv, vk, agent_id="42", calls=None):
+    """A `cred_resolve.resolve` stand-in: the machine's copy of the vault key, as resolve answers."""
+    from orchestrator import cred_resolve
+
+    def resolve(slug, **kw):
+        if calls is not None:
+            calls.append((slug, kw))
+        return {"kv": kv, "agent_id": agent_id, "values": {}, "wrap": {"vk": vk} if kv else None}
+    return resolve, cred_resolve
+
+
+def test_add_credentials_encrypts_under_the_vault_key_and_sends_only_ciphertext(env, monkeypatch, tmp_path):
+    from orchestrator import vault_zk
+    c = env.clock
+    srv = env({POST: bound_pending(c, actions=(ADD1,), summary=ONLY1), GET: approved(c, scope="write"),
+               PUT_CREDS: (200, [])})
+    vk, calls = os.urandom(32), []
+    resolve, cred_resolve = _resolver(3, vk, calls=calls)
+    monkeypatch.setattr(cred_resolve, "resolve", resolve)
+    monkeypatch.setattr(cred_resolve, "unwrap_device_vk", lambda wrap, **kw: wrap["vk"])
+    assert run("request", "--reason", "Store the IHME account I created",
+               "--add-credentials", "IHME_GBD_EMAIL").exit_code == 0
+    f = tmp_path / "v.json"
+    f.write_text(json.dumps({"IHME_GBD_EMAIL": "me@x.org"}))
+    r = run("add-credentials", "--json-file", str(f))
+    assert r.exit_code == 0, r.output
+    assert "me@x.org" not in r.output and "IHME_GBD_EMAIL" in r.output and "kv 3" in r.output
+    assert calls == [("ada", {"refs": ["IHME_GBD_EMAIL"], "raw": True, "fallback": False})]
+    method, path, auth, body = srv.calls[-1]
+    assert (method, path, auth, body["kv"]) == ("PUT", PUT_CREDS[1], f"Bearer {SECRET}", 3)
+    value = body["values"]["IHME_GBD_EMAIL"]
+    assert value.startswith("zk1:") and "me@x.org" not in json.dumps(body)
+    assert vault_zk.decrypt_value(vk, "42", "IHME_GBD_EMAIL", 3, value) == "me@x.org"
+
+
+def test_add_credentials_before_the_vault_has_a_key_sends_plaintext_for_canopy_web_to_seal(env, monkeypatch, tmp_path):
+    c = env.clock
+    srv = env({POST: bound_pending(c, actions=(ADD1,), summary=ONLY1), GET: approved(c, scope="write"),
+               PUT_CREDS: (200, [])})
+    resolve, cred_resolve = _resolver(0, None)
+    monkeypatch.setattr(cred_resolve, "resolve", resolve)
+    assert run("request", "--reason", "Store the IHME account I created",
+               "--add-credentials", "IHME_GBD_EMAIL").exit_code == 0
+    f = tmp_path / "v.json"
+    f.write_text(json.dumps({"values": {"IHME_GBD_EMAIL": "me@x.org"}}))
+    r = run("add-credentials", "--json-file", str(f))
+    assert r.exit_code == 0, r.output
+    assert srv.calls[-1][3] == {"values": {"IHME_GBD_EMAIL": "me@x.org"}}
+
+
+def test_add_credentials_without_a_copy_of_the_key_sends_nothing(env, monkeypatch, tmp_path):
+    c = env.clock
+    srv = env({POST: bound_pending(c, actions=(ADD1,), summary=ONLY1), GET: approved(c, scope="write"),
+               PUT_CREDS: (200, [])})
+    from orchestrator import cred_resolve
+    monkeypatch.setattr(cred_resolve, "resolve", lambda slug, **kw: {"kv": 2, "agent_id": "42", "wrap": None})
+    assert run("request", "--reason", "Store the IHME account I created",
+               "--add-credentials", "IHME_GBD_EMAIL").exit_code == 0
+    f = tmp_path / "v.json"
+    f.write_text(json.dumps({"IHME_GBD_EMAIL": "me@x.org"}))
+    r = run("add-credentials", "--json-file", str(f))
+    assert r.exit_code == 1 and "no copy" in r.output and "me@x.org" not in r.output
+    assert not [x for x in srv.calls if x[0] == "PUT"]

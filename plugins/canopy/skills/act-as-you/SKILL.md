@@ -137,9 +137,14 @@ refused, saying what it is bound to).
       --add-credentials IHME_GBD_EMAIL,IHME_GBD_PASSWORD --no-wait
   # say the link, `canopy act-as status --wait`, then send the values from a file or stdin,
   # never on the command line (it lands in the transcript):
-  canopy act-as call PUT /api/agents/<you>/credentials --json-file /path/to/values.json
+  canopy act-as add-credentials --json-file /path/to/values.json   # {"NAME": "value", ...}
   canopy act-as stop
   ```
+
+  `add-credentials` encrypts each value on this machine under your vault key (the copy your
+  machine holds) and sends only that: once your vault has a key canopy-web takes nothing else,
+  because a value sealed to today's readers would stay unreadable to every machine approved
+  later. Run it on a machine that runs you. Do not hand-roll it with `act-as call`.
 
 - **To narrow any request to exact routes**, `--bind 'METHOD /api/path'` (repeatable). It unlocks
   nothing a general request cannot reach; it only promises the person less.
