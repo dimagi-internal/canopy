@@ -161,6 +161,29 @@ def test_children_lists_and_flags_what_needs_finishing(monkeypatch):
     assert [k["state"] for k in out["children"]] == ["idle", "running", "idle"]
 
 
+def test_children_keeps_a_finished_child_the_open_list_retired(monkeypatch):
+    """canopy-web's `state=active` (the list's default) drops a finished auto-mode cloud child
+    at once — a derived retirement that writes nothing. The parent must still see it, idle and
+    to close, until someone closes it in writing; a child closed in writing reads closed."""
+    calls = []
+    gone = "5f0c1a2e-0000-4000-8000-000000000005"
+
+    def transport(method, url, headers, data):
+        calls.append((method, url, None))
+        if "state=all" not in url:          # what `state=active` serves
+            return 200, json.dumps([])
+        return 200, json.dumps([_row(KID), _row(gone, status="archived")])
+
+    monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", transport)
+    r = CliRunner().invoke(main, ["sessions", "children", "--turn", TURN,
+                                  "--ownership", "managed", "--json-output"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert "state=all" in calls[0][1]
+    assert {k["id"]: k["state"] for k in out["children"]} == {KID: "idle", gone: "closed"}
+    assert out["needs_action"] == [KID]
+
+
 def test_children_defaults_to_this_turn_and_refuses_outside_one(monkeypatch):
     calls = []
     _patch(monkeypatch, calls, {})
