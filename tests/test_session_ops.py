@@ -265,9 +265,9 @@ def test_smoke_passes_end_to_end_and_closes_its_child(monkeypatch, in_turn):
 
 
 def test_smoke_stop_hook_holds_a_finished_child_the_open_list_retired(monkeypatch, in_turn):
-    """Ada's f.stop-hook failure (2026-12): a finished auto-mode cloud child drops out of
-    `state=active` at once, so a parent asking with the list's default saw no children and
-    the Stop hook never asked for the close. The parent asks with `state=all`."""
+    """A finished auto-mode cloud child drops out of `state=active` at once, so a parent
+    asking with the list's default would see no children and the Stop hook would never ask
+    for the close. The parent asks with `state=all`."""
     web = FakeWeb()
     web.derived_retire = True
     r = _smoke(monkeypatch, web)

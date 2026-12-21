@@ -127,10 +127,10 @@ def list_children(turn_id: str, *, ownership: str = "") -> list[dict]:
     drops a DERIVED retirement: canopy-web's `staleness.unseen_q` retires a cloud-held
     session that ran on its own (auto mode, started by an agent) the moment no turn on it is
     in flight. It writes nothing; it only stops listing it. That is every auto-mode managed
-    child on a cloud box, so the parent stopped seeing it at the instant it finished and the
-    Stop hook never asked for the close agent-core/turn.md requires (canopy `sessions smoke`
-    step f failed on every Ada run, 2026-12). The parent's question is "what did I start that
-    nobody has closed", not "what would the open-sessions list show"."""
+    child on a cloud box: asked that way, the parent would stop seeing it the instant it
+    finished, and the Stop hook would never ask for the close agent-core/turn.md requires
+    (`canopy sessions smoke` step f checks it). The parent's question is "what did I start
+    that nobody has closed", not "what would the open-sessions list show"."""
     from orchestrator import canopy_web
 
     q = {"parent_turn": turn_id, "state": "all"}
