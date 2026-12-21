@@ -238,11 +238,12 @@ section. A workspace's own review skills (Dimagi's `review-*`) may refine these 
 run and for whoever routes a finding, never replace them. A new lens is a new learner plus a row and paragraph
 here (canopy-web `docs/architecture/brain.md`, "Adding a learner"), never a new pipeline.
 
-### System lens: where canopy's agents and tools fail
+### System lens: where canopy's agents and tools fail, and where they could be better
 
 The subject is canopy itself: its agents (Ada, Ace, Echo, Eva, Hal and the rest), its CLI and plugin,
-canopy-web, the runner and the rails. A finding is something that, fixed once, stops a failure
-recurring. Look for:
+canopy-web, the runner and the rails, and the product areas they serve. A finding is either something
+that, fixed once, stops a failure recurring, or a genuine improvement to something that already works.
+Weigh both: a run that only reports failures misses half of what the sessions show. Look for:
 
 - **Agent or tool failure.** An error, a non-zero exit, a 4xx or 5xx, a timeout, a crash. It counts
   when the session did not recover cleanly, or recovered only at a cost.
@@ -265,6 +266,13 @@ recurring. Look for:
   should be a skill, a CLI verb or a rail.
 - **A wrong fact about canopy.** The agent says how canopy behaves, or cites an issue or PR, from
   memory, and the session shows it is wrong.
+- **An improvement.** Nothing broke, but the sessions show how it could be clearly better: a person
+  reaching for a capability that does not exist yet, a workflow that works in five steps and could in
+  one, an output people keep reshaping by hand, a power user leaning hard on an area in a way the product
+  could meet directly, or something that worked unusually well and should become the default elsewhere.
+  It counts when the evidence shows the need (what people did or asked), not when it is only a nice idea.
+  `signal` is `improvement` and `type` is `design` (how it is built) or `skill` (how an agent works).
+  `suggested_fix` is the change; `success_measure` is what use or effort it should move.
 
 **Don't emit when:** it was a one-off that recovered cleanly and cost nothing; a rail did its job once;
 the cause is a person's habit (that is the individual lens, never a system finding that names them);
@@ -276,7 +284,7 @@ or the "failure" was the system correctly refusing something it should refuse.
 {
   "severity": "high | medium | low",
   "type": "defect | design | skill | provision",
-  "signal": "failure | dropped_step | over_claim | intent_drift | friction | permission | repeated_manual_work | wrong_fact",
+  "signal": "failure | dropped_step | over_claim | intent_drift | friction | permission | repeated_manual_work | wrong_fact | improvement",
   "fix_belongs": {"repo": "e.g. canopy, canopy-web, or the agent's repo", "skill": "skill or module, if known", "agent": "agent slug, if one agent"},
   "what_happened": "two or three sentences: what failed, for whom, what it cost",
   "evidence": [{"source": 1234, "index": 57, "quote": "verbatim, short"}],
@@ -289,7 +297,9 @@ or the "failure" was the system correctly refusing something it should refuse.
 ```
 
 - **Severity:** `high` = a request failed or shipped wrong, or a new user or agent is blocked;
-  `medium` = friction that costs a round trip every time; `low` = a grounded nit.
+  `medium` = friction that costs a round trip every time; `low` = a grounded nit. For an improvement,
+  `high` = it would change how much an area is used or what it can do; `medium` = it saves a round trip
+  every time; `low` = polish.
 - **Where the fix belongs:** the one place it gets fixed. A friction seen in more than one agent is
   canopy's (a shared fix beats N local ones); one agent's skill or persona is that agent's repo. Name
   the repo and skill as the source shows them. Leave a field empty rather than guess.
