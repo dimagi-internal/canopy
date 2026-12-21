@@ -33,6 +33,7 @@ from orchestrator.aws_cli import aws_group
 from orchestrator.cred_cli import cred_group
 from orchestrator.local_cli import local_group, private_runner_group
 from orchestrator.vault_cli import vault_group
+from orchestrator.vault_mint_cli import rotate_own_login_cmd, test_person_group
 from orchestrator.google_account import google_account_group
 from orchestrator.workspace_cli import agents_group, workspace_group
 from orchestrator.kb_cli import kb_group, mcp_headers_cmd
@@ -120,7 +121,9 @@ def main():
 
 
 agent_group.add_command(agent_cred_group)
+agent_group.add_command(rotate_own_login_cmd)
 main.add_command(agent_group)
+main.add_command(test_person_group)
 main.add_command(email_group)
 main.add_command(caller_group)
 main.add_command(gdoc_group)

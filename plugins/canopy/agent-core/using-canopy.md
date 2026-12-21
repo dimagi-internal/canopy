@@ -47,17 +47,22 @@ If your recommendation contradicts a page you have just read, say so and reconci
 An agent tests a workspace as one of its people with a **test account**, set up once and driven
 with nobody involved. Never ask an owner to sign in as an account and paste you a token.
 
-- **A made test person** (no Google step, no invite): `POST /api/workspaces/<ws>/test-people/`
-  (`create_test_person`) with an address on the workspace's own verified mail domain, a role
-  (`app_member` + scope, viewer or editor) and a `vault_name`; its token lands in YOUR vault. Use it
-  for pages, app actions and the app's chat panel. It can never accept an invite or sign in with Google.
+- **A made test person** (no Google step, no invite): `canopy test-person create --workspace <ws>
+  --email <address> --role <app_member|viewer|editor> [--scope '<json>'] --vault-name <NAME>`, run on
+  a machine that runs you (your runner, in a turn). The address is on the workspace's own verified
+  mail domain. canopy-web locks the token to that machine and the command stores it in YOUR vault
+  under your vault key, in one step (the `create_test_person` tool cannot: it answers
+  `cli_required`). Use it for pages, app actions and the app's chat panel. It can never accept an
+  invite or sign in with Google.
 - **An adopted real account** (to test invites, Google sign-in, "Different address", first landing):
-  `POST /api/workspaces/<ws>/test-people/adopt` with the existing account's `email`, a `vault_name`
-  and a `reason`. It files an approval; a workspace owner who administers you approves it once with
-  a passkey (send them the `approval_url`), and the token lands in your vault. The account keeps its
+  `canopy test-person adopt --workspace <ws> --email <existing> --vault-name <NAME> --reason "..."`
+  (or the `adopt_test_account` tool). It files an approval; a workspace owner who administers you
+  approves it once with a passkey (send them the `approval_url`). Then `canopy test-person token
+  --workspace <ws> <user_id>` makes its token and stores it in your vault. The account keeps its
   Google sign-in, invites and email.
-- **Keep it alive yourself:** `POST .../test-people/<user_id>/renew` before `expires_at` (at most 90
-  days). Deleting it removes a made one and only releases an adopted one.
+- **Keep it alive yourself:** `canopy test-person renew --workspace <ws> <user_id>` (or
+  `renew_test_person`) before `expires_at` (at most 90 days). `canopy test-person delete` removes a
+  made one and only releases an adopted one.
 - **A browser as the account:** trade its token for a session cookie
   (`POST /api/debug/mint-session/` with `Authorization: Bearer $<VAULT_NAME>`), set it in Playwright,
   and drive the real UI, the app's chat panel included (a test account's minted session may mint the
