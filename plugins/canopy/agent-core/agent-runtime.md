@@ -142,13 +142,16 @@ a file another agent or person can read. Do not weigh the odds that anyone saw i
 can only shorten the old one's life, so it is never a decision that needs a human; waiting for one
 is the failure.
 
-- **Your canopy token (`CANOPY_WEB_PAT`)** — rotate it yourself: the `rotate_own_pat` tool
-  (`POST /api/agents/<slug>/pat-rotation/own {"reason": "<where it went>"}`, as your own login).
-  The new token goes into your stored `CANOPY_WEB_PAT`; the old one keeps working 24 h so your other
-  boxes don't break, then is revoked. Then `canopy cred sync` (or `canopy agent env`) on this box,
-  and confirm a call with the new token works.
+- **Your canopy token (`CANOPY_WEB_PAT`)** — rotate it yourself, on a machine that runs you (your
+  runner, in a turn): `canopy agent rotate-own-login --reason "<where it went>"`. canopy-web locks
+  the new token to that machine and the command stores it as your `CANOPY_WEB_PAT` under your vault
+  key (the `rotate_own_pat` tool cannot store it: it answers `cli_required` and changes nothing).
+  Once stored, the old one keeps working 24 h so your other boxes don't break, then is revoked; if
+  the command fails, nothing changed, so run it again. Then `canopy cred sync` (or `canopy agent
+  env`) on this box, and confirm a call with the new token works.
   **A rotation is not done until the LEAKED token is dead or dying — check, don't assume.** Read
-  the response: `old_token_revoked_after` null means no revocation was scheduled for the old token. Then list your tokens
+  your rotation history (`GET /api/agents/<slug>/pat-rotation`, as an admin, or ask your owner): a
+  `self` row whose detail says "nothing revoked" means no revocation was scheduled. Then list your tokens
   (`GET /api/tokens/`), find the leaked one (the long-lived one, not the new `<slug> agent
   (rotated …)`), revoke it (`DELETE /api/tokens/<id>/`), and confirm the leaked value now gets
   401. canopy-web retires the token you called with, but verify either way.
