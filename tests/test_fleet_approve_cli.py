@@ -4,7 +4,9 @@ carries the KMS key; the stored approval is checked against the person's vault k
 from __future__ import annotations
 
 import base64
+import json
 import subprocess
+from pathlib import Path
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
@@ -18,6 +20,10 @@ FLEET_KEY = ec.generate_private_key(ec.SECP256R1())
 FLEET_JKT = zk.jkt(FLEET_KEY.public_key())
 TREE_KEY = ec.generate_private_key(ec.SECP256R1())
 ME = ec.generate_private_key(ec.SECP256R1())
+_IN = json.loads((Path(__file__).parent / "fixtures" / "vault_zk" / "zk_v3_vectors.json").read_text())["inputs"]
+RSA_KEY = serialization.load_der_private_key(zk.unb64u(_IN["rsa_device_pkcs8_b64u"]), password=None)
+OTHER_RSA = serialization.load_der_private_key(zk.unb64u(_IN["rsa_user_pkcs8_b64u"]), password=None)
+RSA_KID = _IN["rsa_device_kid"]
 ROLE = "arn:aws:iam::123456789012:role/canopy-fleet-dimagi"
 
 
@@ -27,8 +33,9 @@ def _der(key) -> str:
 
 
 class FakeAws:
-    def __init__(self, account="123456789012", role=ROLE, key=FLEET_KEY, tree_key=TREE_KEY):
-        self.account, self.role, self.key, self.tree_key, self.calls = account, role, key, tree_key, []
+    def __init__(self, account="123456789012", role=ROLE, key=FLEET_KEY, tree_key=TREE_KEY, rsa=RSA_KEY):
+        self.account, self.role, self.key, self.tree_key, self.rsa, self.calls = (
+            account, role, key, tree_key, rsa, [])
 
     def __call__(self, argv, **_):
         self.calls.append(argv)
@@ -38,8 +45,10 @@ class FakeAws:
         elif argv[1:3] == ["cloudformation", "describe-stacks"]:
             stack = argv[argv.index("--stack-name") + 1]
             out = "arn:aws:kms:us-east-1:123456789012:key/k1" if stack.endswith("-ecdh") else self.role
+            out = "arn:aws:kms:us-east-1:123456789012:key/rsa1" if "RsaKeyArn" in " ".join(argv) else out
         elif argv[1:3] == ["kms", "get-public-key"]:
-            out = _der(self.tree_key if argv[argv.index("--key-id") + 1].startswith("alias/") else self.key)
+            key_id = argv[argv.index("--key-id") + 1]
+            out = _der(self.rsa if "rsa" in key_id else self.tree_key if key_id.startswith("alias/") else self.key)
         return subprocess.CompletedProcess(argv, 0, out + "\n", "")
 
 
@@ -111,3 +120,33 @@ def test_the_stored_approval_must_be_signed_by_my_vault_key_for_the_kms_key():
     assert fa.stored_approval(c, Web([_offer(mine=_signed_mine(ME))]), mine)["issued_at"] == "t1"
     with pytest.raises(fa.ApproveError, match="not your vault key"):
         fa.stored_approval(c, Web([_offer(mine=_signed_mine(ec.generate_private_key(ec.SECP256R1())))]), mine)
+
+
+def test_an_offered_rsa_key_is_checked_against_kms_too():
+    c = _check([_offer(rsa_kid=RSA_KID)])
+    assert c.kms_rsa == RSA_KID and c.url.endswith(f"&tree=own&kmsrsa={RSA_KID}")
+    aws = FakeAws()
+    _check([_offer(tree="t2", tree_root="marshellis", ecdh_jkt=zk.jkt(TREE_KEY.public_key()), rsa_kid=RSA_KID)],
+           aws=aws)
+    assert "alias/canopy-runner-rsa/canopy-fleet-dimagi/marshellis" in [
+        a[a.index("--key-id") + 1] for a in aws.calls if a[1:3] == ["kms", "get-public-key"]]
+    with pytest.raises(fa.ApproveError, match="RSA key for this fleet is NOT"):
+        _check([_offer(rsa_kid=RSA_KID)], aws=FakeAws(rsa=OTHER_RSA))
+
+
+def _rsa_signed(signer, mine, kid=RSA_KID):
+    c = {**{k: _offer()[k] for k in ("tree_root", "fleet_id")}, **mine, "rsa_kid": kid}
+    r, s = decode_dss_signature(signer.sign(zk.charter_rsa_msg(c).encode(), ec.ECDSA(hashes.SHA256())))
+    return {**mine, "rsa_kid": kid, "rsa_sig": zk.b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))}
+
+
+def test_it_waits_until_the_approval_covers_the_rsa_key_and_checks_that_signature():
+    offer = _offer(rsa_kid=RSA_KID)
+    c, me, mine = _check([offer]), zk.jwk(ME.public_key()), _signed_mine(ME)
+    # An approval from before the fleet had an RSA key is not yet what was asked for.
+    assert fa.stored_approval(c, Web([{**offer, "mine": mine}]), me) is None
+    done = _rsa_signed(ME, mine)
+    assert fa.stored_approval(c, Web([{**offer, "mine": done}]), me) == done
+    stranger = ec.generate_private_key(ec.SECP256R1())
+    with pytest.raises(fa.ApproveError, match="not your vault key"):
+        fa.stored_approval(c, Web([{**offer, "mine": _rsa_signed(stranger, mine)}]), me)

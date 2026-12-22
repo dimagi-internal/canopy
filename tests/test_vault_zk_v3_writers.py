@@ -444,6 +444,73 @@ def test_an_rsa_endorsement_by_someone_untrusted_does_not_count():
     assert call.posts[0][2]["wraps"][0]["wrap"]["alg"] == "ecdh-es"
 
 
+# ── a keeper: RSA to a chartered fleet's machine only when the charter names its RSA key ─
+
+def _charter(rsa_kid=None, rsa_signer=None, **over):
+    """JJ's fleet charter for the box's ECDH key; ``rsa_kid`` adds the second signature."""
+    c = {"tree_root": "dimagi", "fleet_id": "f1", "ecdh_jkt": I["se_device_kid"], "aws_account": "1",
+         "role_arn": "arn:aws:iam::1:role/f", "owner": "jj@x", "issued_at": "2026-12-10T00:00:00Z",
+         "scope": "tree", "by": "5", "by_email": "jj@x", "by_jkt": zk.jkt(JJ.public_key()),
+         "by_public_jwk": zk.jwk(JJ.public_key())}
+    c["sig"] = _es256(JJ, zk.charter_msg(c))
+    if rsa_kid:
+        c["rsa_kid"] = rsa_kid
+        c["rsa_sig"] = _es256(rsa_signer or JJ, zk.charter_rsa_msg(c))
+    return {**c, **over}
+
+
+def _planned(charters, endorsements=(), withdrawn=()):
+    work = {**_keeper_work(list(endorsements)), "withdrawn": list(withdrawn)}
+    targets, _ = vault_keeper.plan(work, PINS, charters=charters)
+    return [t.rsa_jwk is not None and t.rsa_ok for t in targets]
+
+
+def test_a_charter_that_names_the_rsa_key_lets_a_keeper_wrap_rsa_with_no_endorsement():
+    assert _planned([_charter(I["rsa_device_kid"])]) == [True]
+
+
+def test_the_rsa_statement_is_the_one_canopy_web_and_the_browser_build():
+    # The same literal is pinned in canopy-web's tests/test_fleet_charters.py and charter.test.ts.
+    c = {"tree_root": "dimagi", "fleet_id": "f1", "ecdh_jkt": "EC", "rsa_kid": "RK", "sig": "S1"}
+    assert zk.charter_rsa_msg(c) == "canopy-vault/v3/charter|dimagi|f1|EC|rsa-oaep-4096|RK|es256|S1"
+
+
+def test_a_charter_without_the_second_signature_stays_p256():
+    assert _planned([_charter()]) == [False]
+
+
+def test_a_second_signature_counts_only_for_its_own_key_charter_and_signer():
+    good = _charter(I["rsa_device_kid"])
+    other_key = _charter(I["rsa_user_kid"])
+    stranger = _charter(I["rsa_device_kid"], rsa_signer=ME)
+    # Carried onto another charter by the same person: the statement names the first one's signature.
+    replayed = {**_charter(), "rsa_kid": good["rsa_kid"], "rsa_sig": good["rsa_sig"]}
+    renamed = {**other_key, "rsa_kid": I["rsa_device_kid"]}
+    for c in (other_key, stranger, replayed, renamed, {**good, "rsa_sig": None}, {**good, "rsa_sig": "!"}):
+        assert _planned([c]) == [False]
+
+
+def test_a_withdrawn_charter_ends_its_rsa_key_too():
+    c = _charter(I["rsa_device_kid"])
+    v1 = _endorse_v1(JJ, "device", I["se_device_kid"], I["se_device_kid"])
+    assert _planned([c], withdrawn=[c["sig"]]) == []
+    # A machine someone also endorsed on its own keeps its copy, by its P-256 key only.
+    assert _planned([c], [v1], withdrawn=[c["sig"]]) == [False]
+    assert _planned([c], [v1]) == [True]
+
+
+def test_the_whole_grant_opens_with_the_machines_rsa_key(monkeypatch):
+    """Through ``keep_one``: the record's charter, then an RSA wrap the fleet can open."""
+    real = vault_keeper.plan
+    monkeypatch.setattr(vault_keeper, "plan", lambda work, pins, **kw: real(
+        work, pins, **{**kw, "charters": [_charter(I["rsa_device_kid"])]}))
+    call = Rec()
+    res = vault_keeper.keep_one(_keeper_work([]), pins=PINS, call=call, ecdh=_hw(ME, dk.KIND_SOFTWARE))
+    assert res.error == "" and len(res.granted) == 1
+    [w] = call.posts[0][2]["wraps"]
+    assert REF.unwrap_vk(w["wrap"], RSA_DEVICE, O["device_wrap_info"]) == VK
+
+
 # ── `vault zk set --sealed`: RSA to a reader only when trusted ────────────────
 
 def _recipients_body(ends):

@@ -10,12 +10,17 @@ use. canopy-web names that key; this command checks it instead of a person:
 2. with YOUR AWS sign-in (``--profile``), checks you are in the fleet's AWS account, that
    the fleet's stack names the role the offer names, and reads the fleet key from KMS
    (the fleet's own tree: the ``<stack>-ecdh`` stack's ``EcdhKeyArn``; another tree:
-   ``alias/canopy-runner-ecdh/<stack>/<workspace>``, as ``fleet.sh`` makes them);
-3. refuses when canopy-web's key is not that key;
-4. opens the fleet's page with the key's thumbprint (``?kms=&tree=``): the page approves
-   only that key, signed with your passkey, and writes the approval into every vault you
+   ``alias/canopy-runner-ecdh/<stack>/<workspace>``, as ``fleet.sh`` makes them), and the
+   fleet's RSA-4096 key when the offer names one (``RsaKeyArn``, or
+   ``alias/canopy-runner-rsa/<stack>/<workspace>``);
+3. refuses when either of canopy-web's keys is not that key;
+4. opens the fleet's page with the keys' thumbprints (``?kms=&tree=&kmsrsa=``): the page
+   approves only those keys, signed with your passkey, and writes the approval into every vault you
    hold (the passkey never reaches a terminal);
-5. waits for the stored approval and checks its signature against your vault key.
+5. waits for the stored approval and checks its signatures against your vault key.
+
+A fleet approved before it had an RSA key is approved again the same way: the page then
+signs only for the RSA key, and the approval you already gave stays as it is.
 
 Run it yourself: an agent never approves a fleet for anyone.
 """
@@ -64,18 +69,34 @@ class Aws:
         return (r.stdout or "").strip()
 
 
-def jwk_of_der(der_b64: str) -> dict:
-    """A KMS ``PublicKey`` (base64 DER SubjectPublicKeyInfo) as a P-256 public JWK."""
-    from cryptography.hazmat.primitives.asymmetric import ec
+def _key_of_der(der_b64: str):
+    """A KMS ``PublicKey`` (base64 DER SubjectPublicKeyInfo)."""
     from cryptography.hazmat.primitives.serialization import load_der_public_key
 
     try:
-        key = load_der_public_key(base64.b64decode(der_b64.strip()))
+        return load_der_public_key(base64.b64decode(der_b64.strip()))
     except ValueError as e:
         raise ApproveError(f"KMS returned a key that does not read: {e}") from None
+
+
+def jwk_of_der(der_b64: str) -> dict:
+    """A KMS ``PublicKey`` as a P-256 public JWK."""
+    from cryptography.hazmat.primitives.asymmetric import ec
+
+    key = _key_of_der(der_b64)
     if not isinstance(key, ec.EllipticCurvePublicKey) or key.curve.name != "secp256r1":
         raise ApproveError("the fleet's KMS key is not a P-256 key")
     return zk.jwk(key)
+
+
+def rsa_kid_of_der(der_b64: str) -> str:
+    """The name of the RSA-4096 key in a KMS ``PublicKey``."""
+    key = _key_of_der(der_b64)
+    try:
+        zk.check_rsa_key(key)
+    except zk.ZkError as e:
+        raise ApproveError(f"the fleet's KMS RSA key: {e}") from None
+    return zk.kid(zk.rsa_jwk(key))
 
 
 def stack_output(aws: Aws, stack: str, key: str) -> str:
@@ -91,6 +112,13 @@ def kms_key_jwk(aws: Aws, stack: str, workspace: Optional[str]) -> dict:
     key_id = (stack_output(aws, f"{stack}-ecdh", "EcdhKeyArn") if workspace is None
               else f"alias/canopy-runner-ecdh/{stack}/{workspace}")
     return jwk_of_der(aws("kms", "get-public-key", "--key-id", key_id, "--query", "PublicKey"))
+
+
+def kms_rsa_kid(aws: Aws, stack: str, workspace: Optional[str]) -> str:
+    """The fleet's RSA key beside that one, from KMS, by its name."""
+    key_id = (stack_output(aws, f"{stack}-ecdh", "RsaKeyArn") if workspace is None
+              else f"alias/canopy-runner-rsa/{stack}/{workspace}")
+    return rsa_kid_of_der(aws("kms", "get-public-key", "--key-id", key_id, "--query", "PublicKey"))
 
 
 def _fleet(name_or_id: str, call) -> dict:
@@ -126,6 +154,7 @@ class Checked:
     offer: dict
     kms_jkt: str
     url: str
+    kms_rsa: str = ""  # "" = the offer names no RSA key
 
 
 def check(name_or_id: str, *, tree: Optional[str], aws: Aws, stack: str = "", call=None,
@@ -154,15 +183,20 @@ def check(name_or_id: str, *, tree: Optional[str], aws: Aws, stack: str = "", ca
     if kms_jkt != offer.get("ecdh_jkt"):
         raise ApproveError("canopy-web's key for this fleet is NOT the key in the fleet's KMS key. Do not "
                            f"approve it; tell the fleet's owner (KMS {kms_jkt}, canopy-web {offer.get('ecdh_jkt')})")
+    kms_rsa = kms_rsa_kid(aws, stack, workspace) if offer.get("rsa_kid") else ""
+    if kms_rsa and kms_rsa != offer["rsa_kid"]:
+        raise ApproveError("canopy-web's RSA key for this fleet is NOT the key in the fleet's KMS key. Do not "
+                           f"approve it; tell the fleet's owner (KMS {kms_rsa}, canopy-web {offer['rsa_kid']})")
     base = canopy_web.resolve_base_url(base_url).rstrip("/")
-    query = urllib.parse.urlencode({"kms": kms_jkt, "tree": str(offer.get("tree") or "own")})
+    query = urllib.parse.urlencode({"kms": kms_jkt, "tree": str(offer.get("tree") or "own"),
+                                    **({"kmsrsa": kms_rsa} if kms_rsa else {})})
     url = f"{base}/w/{fleet['workspace']}/settings/topology/fleets/{fleet['id']}?{query}"
-    return Checked(fleet, offer, kms_jkt, url)
+    return Checked(fleet, offer, kms_jkt, url, kms_rsa)
 
 
 def stored_approval(c: Checked, call, my_jwk: dict) -> Optional[dict]:
-    """Step 5: my stored approval of exactly the KMS key, with a signature my vault key made
-    over the offer's statement; None until there is one."""
+    """Step 5: my stored approval of exactly the KMS keys, with signatures my vault key made
+    over the offer's statements; None until there is one."""
     offers = call("GET", f"{FLEETS}/{c.fleet['id']}/charter") or []
     for o in offers:
         if str(o.get("tree") or "") != str(c.offer.get("tree") or ""):
@@ -172,9 +206,14 @@ def stored_approval(c: Checked, call, my_jwk: dict) -> Optional[dict]:
             continue
         charter = {**{k: o.get(k) for k in ("tree_root", "fleet_id", "aws_account", "role_arn", "owner")},
                    "ecdh_jkt": c.kms_jkt, "issued_at": mine.get("issued_at"), "by_jkt": mine.get("by_jkt"),
-                   "sig": mine.get("sig")}
+                   "sig": mine.get("sig"), "rsa_kid": mine.get("rsa_kid"), "rsa_sig": mine.get("rsa_sig")}
         if zk.verify_charter(charter, my_jwk):
-            return mine
+            if not c.kms_rsa:
+                return mine
+            if mine.get("rsa_kid") != c.kms_rsa or not mine.get("rsa_sig"):
+                continue
+            if zk.verify_charter_rsa(charter, my_jwk):
+                return mine
         raise ApproveError("the stored approval's signature is not your vault key's — withdraw it on the "
                            "fleet's page and tell an admin")
     return None
@@ -206,8 +245,10 @@ def approve_cmd(fleet, tree, profile, region, stack, no_browser, wait_s):
         c = check(fleet, tree=tree, aws=Aws(profile=profile, region=region), stack=stack, call=call)
     except (ApproveError, canopy_web.CanopyError) as e:
         raise click.ClickException(str(e)) from None
-    click.echo(f"KMS holds the key canopy-web names for {c.fleet['name']} ({c.offer['tree_root']}): "
-               f"{' '.join(c.kms_jkt[i:i + 4] for i in range(0, 32, 4))}")
+    fp = lambda key: " ".join(key[i:i + 4] for i in range(0, 32, 4))  # noqa: E731
+    click.echo(f"KMS holds the key canopy-web names for {c.fleet['name']} ({c.offer['tree_root']}): {fp(c.kms_jkt)}")
+    if c.kms_rsa:
+        click.echo(f"KMS holds the RSA key it names too: {fp(c.kms_rsa)}")
     click.echo(f"Approve it with your passkey here: {c.url}")
     if not no_browser and act_as_cli.on_a_desktop():
         act_as_cli.open_for_person(c.url)
@@ -222,7 +263,8 @@ def approve_cmd(fleet, tree, profile, region, stack, no_browser, wait_s):
             raise click.ClickException(str(e)) from None
         if mine:
             click.echo(json.dumps({"approved": True, "fleet": c.fleet["name"], "tree_root": c.offer["tree_root"],
-                                   "ecdh_jkt": c.kms_jkt, "issued_at": mine.get("issued_at")}))
+                                   "ecdh_jkt": c.kms_jkt, "rsa_kid": c.kms_rsa,
+                                   "issued_at": mine.get("issued_at")}))
             click.echo("The page listed any vault it could not write the approval into.")
             return
         if time.monotonic() >= deadline:

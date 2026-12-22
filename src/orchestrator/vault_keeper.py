@@ -20,7 +20,9 @@ server that lies can delay a grant but never add a reader:
   by a person pinned the same way — or, for a fleet's machine, a **fleet charter** in the
   vault's own signed record (``vault_record``): one statement by an owner or admin of the
   vault approving that exact ECDH key, written into the record of each vault it covers
-  (``_chartered``). Approving a machine makes that endorsement (canopy-web
+  (``_chartered``). The machine's RSA key is used only when such a person vouched for that
+  key too: an endorsement v3 of it, or the charter's second signature, which names the
+  fleet's RSA key (``_with_rsa_trust``). Approving a machine makes that endorsement (canopy-web
   ``approveAndGrant``). For an agent's vault the endorsement must name the agent itself.
   A workspace vault has no endorsements of its own: canopy-web passes on ones made for
   agents it says the vault serves, which this box cannot check, so the signer must be in
@@ -204,7 +206,8 @@ def plan(work: dict, pins: dict, *, record: Optional[dict] = None,
             continue
         if (_endorsed(t, jkt, endorsements, agent_id, endorsers, res)
                 or _chartered(jkt, charters or [], work, endorsers, res)):
-            out.append(_with_rsa_trust(t, endorsements, agent_id, endorsers, res))
+            out.append(_with_rsa_trust(t, endorsements, agent_id, endorsers, res,
+                                       charters=charters or [], work=work))
         else:
             res.skipped.append(unendorsed_reason(t, row, signed=_signed_for(jkt, endorsements)))
     return out, res
@@ -291,21 +294,24 @@ def _rsa_endorsed(t: Target, endorsements: list, agent_id: str, pins: dict,
     return False
 
 
-def _with_rsa_trust(t: Target, endorsements: list, agent_id: str, pins: dict,
-                    res: KeepResult) -> Target:
+def _with_rsa_trust(t: Target, endorsements: list, agent_id: str, pins: dict, res: KeepResult,
+                    *, charters: list, work: dict) -> Target:
     """``t``, a machine this box trusts, with its RSA key usable only when a trusted person
-    endorsed that key too; otherwise the copy is P-256, as the browser's writers do."""
+    vouched for that key too: an endorsement v3 of it for this vault, or a fleet charter in
+    the vault's own signed record that also names it. Otherwise the copy is P-256, as the
+    browser's writers do."""
     # A scratch result: an untrusted RSA endorser is not a reason to hold the machine back,
     # so their refusal is not reported; key successions still count.
     scratch = KeepResult(res.agent, successions=res.successions)
-    if t.rsa_jwk is None or _rsa_endorsed(t, endorsements, agent_id, pins, scratch):
+    if (t.rsa_jwk is None or _rsa_endorsed(t, endorsements, agent_id, pins, scratch)
+            or _rsa_chartered(t, charters, work, pins, scratch)):
         return t
     return t.without_rsa()
 
 
-def _chartered(jkt: str, charters: list, work: dict, trusted: dict, res: KeepResult) -> bool:
-    """Has an owner or admin of THIS vault approved the fleet whose ECDH key is ``jkt``?
-    Only a charter in the vault's own signed record counts (``vault_record``: it verified
+def _charters_of(jkt: str, charters: list, work: dict, trusted: dict, res: KeepResult):
+    """The charters of the fleet whose ECDH key is ``jkt`` that count for THIS vault.
+    Only a charter in the vault's own signed record does (``vault_record``: it verified
     there, signed by a person the record names as owner or admin, and is not revoked), so
     what canopy-web says about the vault's organisation plays no part. One canopy-web
     says was withdrawn does not count either: taking trust away needs no proof. The signer
@@ -316,8 +322,21 @@ def _chartered(jkt: str, charters: list, work: dict, trusted: dict, res: KeepRes
             continue
         if _trust_person(trusted, str(c.get("by") or ""), str(c.get("by_email") or ""),
                          str(c.get("by_jkt") or ""), res, earlier=True):
-            return True
-    return False
+            yield c
+
+
+def _chartered(jkt: str, charters: list, work: dict, trusted: dict, res: KeepResult) -> bool:
+    """Has an owner or admin of THIS vault approved the fleet whose ECDH key is ``jkt``?"""
+    return any(True for _ in _charters_of(jkt, charters, work, trusted, res))
+
+
+def _rsa_chartered(t: Target, charters: list, work: dict, trusted: dict, res: KeepResult) -> bool:
+    """Did one of them also sign for this machine's exact RSA key as that fleet's? The
+    record's own check (``vault_record``) covers the charter; this second signature is
+    checked here."""
+    jkt = zk.jwk_thumbprint(t.public_jwk)
+    return any(c.get("rsa_kid") == t.rsa_kid and zk.verify_charter_rsa(c, c.get("by_public_jwk"))
+               for c in _charters_of(jkt, charters, work, trusted, res))
 
 
 def _wrap(vk: bytes, agent_id: str, kv, t: Target) -> dict:
@@ -533,7 +552,7 @@ def rotate_one(work: dict, vk: bytes, view: dict, rec: "vault_record.Record", *,
             ok = (_endorsed(t, thumb, endorsements, agent_id, endorsers, res)
                   or _chartered(thumb, charters, work, endorsers, res))
             if ok:
-                t = _with_rsa_trust(t, endorsements, agent_id, endorsers, res)
+                t = _with_rsa_trust(t, endorsements, agent_id, endorsers, res, charters=charters, work=work)
         if ok:
             try:
                 wraps.append(_wrap(nvk, agent_id, new_kv, t))
@@ -669,13 +688,15 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
                 res.skipped.append(f"re-sealing nothing: it is sealed to user {target}, whose key "
                                    "is not pinned (their line says why)")
                 return res
-            to.append(_delegated_reader(row, kind, target, jwk, endorsements, agent_id, trusted, res))
+            to.append(_delegated_reader(row, kind, target, jwk, endorsements, agent_id, trusted, res,
+                                        charters=charters.get(agent_id) or [], work=withdrawn))
         elif kind == "device" and target in waiting:
             t = Target("device", target, {k: jwk[k] for k in ("kty", "crv", "x", "y")},
                        str(row.get("runner_name") or ""), thumb)
             if (_endorsed(t, thumb, endorsements, agent_id, trusted, res)
                     or _chartered(thumb, charters.get(agent_id) or [], withdrawn, trusted, res)):
-                to.append(_delegated_reader(row, kind, target, jwk, endorsements, agent_id, trusted, res))
+                to.append(_delegated_reader(row, kind, target, jwk, endorsements, agent_id, trusted, res,
+                                        charters=charters.get(agent_id) or [], work=withdrawn))
                 res.granted.append(f"{t.label or 'machine'} — ECDH key {thumb[:16]}…")
             else:
                 res.skipped.append(unendorsed_reason(t, row, signed=_signed_for(thumb, endorsements)))
@@ -697,16 +718,17 @@ def keep_delegated(work: dict, *, pins: dict, call, ecdh, records: Optional[dict
 
 
 def _delegated_reader(row: dict, kind: str, target: str, jwk: dict, endorsements: list,
-                      agent_id: str, trusted: dict, res: KeepResult) -> "zk.SealTo":
+                      agent_id: str, trusted: dict, res: KeepResult, *, charters: list,
+                      work: dict) -> "zk.SealTo":
     """One reader of a delegated credential, for ``vault_zk.seal_to``: its policy list, and
-    its RSA key only when this box trusts it (a machine's endorsed v3 by a trusted person,
-    a person's bound by their P-256 key). A canopy-web that lists neither gets zks1."""
+    its RSA key only when this box trusts it (a machine's by ``_with_rsa_trust``, a
+    person's bound by their P-256 key). A canopy-web that lists neither gets zks1."""
     t, _ = target_from_row({**row, "kind": kind, "target": target, "public_jwk": jwk})
     if t is None:
         return zk.SealTo(kind, target, {k: jwk[k] for k in ("kty", "crv", "x", "y")})
     if kind == "device":
         t.bind = target
-        t = _with_rsa_trust(t, endorsements, agent_id, trusted, res)
+        t = _with_rsa_trust(t, endorsements, agent_id, trusted, res, charters=charters, work=work)
     return t.seal_to()
 
 

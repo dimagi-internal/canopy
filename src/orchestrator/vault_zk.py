@@ -527,22 +527,33 @@ def charter_msg(c: dict) -> str:
             f"|{c['role_arn']}|{c['owner']}|scope=tree|{c['issued_at']}")
 
 
+def charter_rsa_msg(c: dict) -> str:
+    """The second statement of a fleet charter, naming the fleet's RSA-4096 key (canopy-web
+    ``fleet_charters.rsa_msg``). It carries the charter's own signature, so it says nothing
+    about any other charter, and withdrawing that one ends both."""
+    return (f"canopy-vault/v3/charter|{c['tree_root']}|{c['fleet_id']}|{c['ecdh_jkt']}|{ALG_RSA_OAEP}"
+            f"|{c['rsa_kid']}|{SIG_ES256}|{c['sig']}")
+
+
 def verify_charter(c: dict, signer_public_jwk) -> bool:
     """True iff ``c["sig"]`` is the signer's ECDSA P-256 (P1363) signature over
     ``charter_msg(c)`` AND ``c["by_jkt"]`` is the signer key's thumbprint. Never raises."""
-    from cryptography.exceptions import InvalidSignature
-    from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
-
     try:
-        pub = public_key_from_jwk(signer_public_jwk)
-        raw = unb64u(str(c["sig"]))
-        if len(raw) != 64 or c["by_jkt"] != jkt(pub):
-            return False
-        der = encode_dss_signature(int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big"))
-        pub.verify(der, charter_msg(c).encode("utf-8"), ec.ECDSA(hashes.SHA256()))
-    except (InvalidSignature, ZkError, KeyError, TypeError, ValueError):
+        return (c["by_jkt"] == jwk_thumbprint(signer_public_jwk)
+                and _verify_es256(signer_public_jwk, charter_msg(c), unb64u(str(c["sig"]))))
+    except (ZkError, KeyError, TypeError, ValueError):
         return False
-    return True
+
+
+def verify_charter_rsa(c: dict, signer_public_jwk) -> bool:
+    """True iff the charter itself verifies AND ``c["rsa_sig"]`` is the same signer's
+    signature over ``charter_rsa_msg(c)``: they approved ``c["rsa_kid"]`` as this fleet's
+    RSA key. False for a charter that names none. Never raises."""
+    try:
+        return (bool(c.get("rsa_kid")) and verify_charter(c, signer_public_jwk)
+                and _verify_es256(signer_public_jwk, charter_rsa_msg(c), unb64u(str(c["rsa_sig"]))))
+    except (ZkError, KeyError, TypeError, ValueError, AttributeError):
+        return False
 
 
 def verify_endorsement(e: dict, agent_id, endorser_public_jwk) -> bool:
