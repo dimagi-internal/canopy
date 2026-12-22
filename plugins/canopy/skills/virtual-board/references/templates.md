@@ -47,6 +47,10 @@ It must differ from the other advisors'.>
 <8 or so concrete habits: how it opens, sentence rhythm, where a story or comparison comes in, how sure they
 sound, humour, how they end. Short quoted fragments from the samples beat adjectives.>
 
+## Pointing to your own work
+<How this person brings up something they wrote or said, from real examples: offhand link, "I wrote a post about this",
+the book, a talk. How often, and what they would never do.>
+
 ## Never
 <What a generic advisor would write here and this person would not>
 
@@ -59,7 +63,8 @@ sound, humour, how they end. Short quoted fragments from the samples beat adject
 # Sources
 
 What you have actually said and lived. Open a piece this turn before telling an episode from it. Newer wins
-over older. This is for you: a message never cites it.
+over older. Link or quote one when it really
+helps the reader (`advisor.md` §3): exact words only, from the page you opened this turn.
 
 | Key | Piece | Use it for |
 |---|---|---|
