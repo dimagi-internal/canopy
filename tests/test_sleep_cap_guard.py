@@ -200,3 +200,31 @@ def test_a_lone_wait_or_a_poll_loop_says_nothing_extra():
 ])
 def test_top_statements_keep_quotes_loops_and_heredocs_whole(cmd, stmts):
     assert g.top_statements(cmd) == stmts
+
+
+W1, W2 = "canopy wait pr 1 --merged 2>&1 | tail -3", "canopy wait pr 2 --merged 2>&1 | tail -3"
+
+
+@pytest.mark.parametrize("cmd, seconds", [
+    # Side by side: the longest one.
+    (f"{W1} & {W2} & wait", 240),
+    (f"({W1}) & ({W2}) & wait", 240),
+    (f"({W1})& ({W2})& wait", 240),
+    (f"cd /x && {W1} & {W2}", 240),
+    (f"{W1} & {W2}; wait", 240),
+    ("for p in 1 2 3; do canopy wait pr $p | tail -1 & done; wait", 240),
+    ("sleep 200 & sleep 50; wait", 200),
+    ("sleep 200 | sleep 100", 200),
+    # One after the other: the sum.
+    (f"{W1}; {W2}", 480),
+    (f"({W1}); ({W2})", 480),
+    (f"{W1} & wait; {W2}", 480),
+    ("for i in 1 2 3; do sleep 100 & wait; done", 300),
+    # Collected by `wait`, a background job holds the call; never collected, it does not.
+    ("sleep 600 & wait", 600),
+    ("sleep 600 & wait $!", 600),
+    ("(sleep 600; echo done) & echo started", 0),
+    ("while true; do sleep 5; done & wait", g.INF),
+])
+def test_parallel_waits_count_the_longest_and_sequential_ones_add_up(cmd, seconds):
+    assert g.wait_seconds(cmd) == seconds

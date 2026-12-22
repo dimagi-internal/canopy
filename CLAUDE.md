@@ -31,7 +31,7 @@ Always PR, and merge it yourself: the maintainer does not review canopy PRs, so 
 
 ```bash
 git push -u origin <branch>
-gh pr create --title "..." --body "...\n\nCloses #<issue>"
+gh pr create --head <branch> --title "..." --body "...\n\nCloses #<issue>"
 gh pr merge <n> --auto        # no strategy flag: the merge queue sets it
 ```
 
