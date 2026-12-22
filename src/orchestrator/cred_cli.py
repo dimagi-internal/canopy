@@ -540,15 +540,18 @@ def _one_line_json(val: str) -> str:
     return json.dumps(parsed, ensure_ascii=False)
 
 
-def env_values(values: dict) -> tuple[dict, list]:
-    """({NAME: value} usable as environment variables, [names that are not])."""
+def env_values(values: dict, *, multiline: bool = False) -> tuple[dict, list]:
+    """({NAME: value} usable as environment variables, [names that are not]).
+
+    A value with line breaks (a PEM key) fits a process environment but not a one-line env
+    file, so it is left out unless the caller says ``multiline``."""
     usable, skipped = {}, []
     for name in sorted(values):
         val = values[name]
         val = "" if val is None else str(val)
         if _ENV_NAME_RE.match(str(name)) and "\n" in val:
             val = _one_line_json(val)
-        if not _ENV_NAME_RE.match(str(name)) or "\n" in val:
+        if not _ENV_NAME_RE.match(str(name)) or ("\n" in val and not multiline):
             skipped.append(str(name))  # not an env var (gog-token: follow_google_token)
             continue
         usable[str(name)] = val
@@ -696,23 +699,24 @@ def runner_env_bundle(slug: str, *, agent_root: Path, base_url: str = "", token:
 # exec: the agent's env in ONE child process — no file, no session env
 # ──────────────────────────────────────────────────────────────────────────────
 
-def exec_env(slug: str, *, refs: Optional[list] = None) -> tuple[dict, str]:
-    """({NAME: value} for the child, which backend). The same rules as `cred check`
+def exec_env(slug: str, *, refs: Optional[list] = None,
+             multiline: bool = False) -> tuple[dict, str]:
+    """({NAME: value} for the child, which backend). ``multiline``: keep values with line
+    breaks (for a child's environment, never for an env file). The same rules as `cred check`
     decide — a runner turn only for its own agent — except that an already-resolved
     ~/.<slug>/.env is NOT a reason to allow: exec never touches that file."""
     verdict = decide(slug, local_env_counts=False)
     if not verdict.allowed:
         raise CredError(verdict.message, EXIT_REFUSED)
-    values, unusable = env_values(fetch_canopy_web_values(slug, refs=refs))
+    values, unusable = env_values(fetch_canopy_web_values(slug, refs=refs), multiline=multiline)
     how = "canopy-web"
     if refs:
         multiline = [r for r in refs if r in unusable and _ENV_NAME_RE.match(r)]
         if multiline:
             raise CredError(
                 f"'{slug}' has {', '.join(multiline)} in {how}, but the value has line breaks and "
-                "is not JSON (a PEM key, say), so it cannot be an environment variable. Storing it "
-                "again will not help: store it on one line (base64, say) and decode it where it "
-                "is used.")
+                "is not JSON (a PEM key, say), so it does not fit an env file. Storing it again will "
+                "not help: run the command that needs it with `canopy cred exec`, which passes it.")
         missing = [r for r in refs if r not in values]
         if missing:
             raise CredError(f"'{slug}' has no {', '.join(missing)} in {how}{_SHUT_NOTE.get(slug, '')}")
@@ -1647,7 +1651,7 @@ def exec_cmd(agent, refs, cmd):
     its own agent — and writes nothing:
     no ~/.X/.env, nothing into this session's environment. Exits with CMD's status."""
     slug = _require_agent(agent)
-    values, how = exec_env(slug, refs=list(refs) or None)
+    values, how = exec_env(slug, refs=list(refs) or None, multiline=True)
     click.echo(f"[canopy cred] {slug}: {len(values)} var(s) from {how} → child only", err=True)
     try:
         rc = subprocess.call(list(cmd), env={**os.environ, **values})

@@ -767,7 +767,10 @@ def as_person(method: str, path: str, body, workspace: Optional[str]) -> "tuple[
         raise click.ClickException(
             f"this grant is read-only (scope read) — {method} is not allowed. Ask again with "
             "--scope write if the person agreed to that.")
-    path = canopy_web.scoped_api_path(_clean_path(path), workspace)
+    # A workspace the caller NAMED always reaches the server, whatever the app; one from the
+    # environment only pins the apps `scoped_api_path` lists (an agent may live elsewhere).
+    path = _clean_path(path)
+    path = canopy_web.pinned_api_path(path, workspace) if workspace else canopy_web.scoped_api_path(path)
     base = doc.get("base_url") or canopy_web.resolve_base_url(None)
     status, text = _send(method, path, doc["token"], body, base=base)
     if status == 401:
