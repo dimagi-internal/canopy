@@ -122,6 +122,11 @@
     "operationId": "create_stored_agent"
    }
   },
+  "/api/agents/stored-login-uses": {
+   "get": {
+    "operationId": "agent_stored_login_uses"
+   }
+  },
   "/api/agents/{slug}/": {
    "delete": {
     "operationId": "delete_agent"
@@ -458,6 +463,11 @@
   "/api/agents/{slug}/device-keys": {
    "get": {
     "operationId": "agent_device_keys"
+   }
+  },
+  "/api/agents/{slug}/general-purpose": {
+   "patch": {
+    "operationId": "set_general_purpose"
    }
   },
   "/api/agents/{slug}/github": {
@@ -1254,6 +1264,11 @@
   "/api/brain/review": {
    "get": {
     "operationId": "review_queue"
+   }
+  },
+  "/api/brain/run/area-usage": {
+   "get": {
+    "operationId": "brain_run_area_usage"
    }
   },
   "/api/brain/run/emit": {
@@ -2545,6 +2560,16 @@
     "operationId": "renew_local_turn"
    }
   },
+  "/api/harness/machines/": {
+   "get": {
+    "operationId": "list_machines"
+   }
+  },
+  "/api/harness/machines/{key}/": {
+   "get": {
+    "operationId": "get_machine"
+   }
+  },
   "/api/harness/runner-account-lists/": {
    "get": {
     "operationId": "list_runner_account_lists"
@@ -2612,6 +2637,11 @@
    },
    "post": {
     "operationId": "sign_runner_fleet_charter"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/charter/rsa": {
+   "post": {
+    "operationId": "sign_runner_fleet_charter_rsa"
    }
   },
   "/api/harness/runner-fleets/{fleet_id}/charter/vaults": {
@@ -2798,6 +2828,11 @@
   "/api/harness/runners/{runner_id}/claim": {
    "post": {
     "operationId": "claim_turn"
+   }
+  },
+  "/api/harness/runners/{runner_id}/claim-riders": {
+   "post": {
+    "operationId": "claim_rider"
    }
   },
   "/api/harness/runners/{runner_id}/close-results": {
@@ -3024,6 +3059,11 @@
     "operationId": "remove_runner_login"
    }
   },
+  "/api/harness/runners/{runner_id}/machine-samples": {
+   "post": {
+    "operationId": "post_machine_samples"
+   }
+  },
   "/api/harness/runners/{runner_id}/menu-answer-result": {
    "post": {
     "operationId": "post_menu_answer_result"
@@ -3065,6 +3105,16 @@
   "/api/harness/runners/{runner_id}/mint/url": {
    "post": {
     "operationId": "post_runner_mint_url"
+   }
+  },
+  "/api/harness/runners/{runner_id}/model-calls/{call_id}/parts": {
+   "post": {
+    "operationId": "post_model_call_part"
+   }
+  },
+  "/api/harness/runners/{runner_id}/model-calls/{call_id}/take": {
+   "post": {
+    "operationId": "take_model_call"
    }
   },
   "/api/harness/runners/{runner_id}/name": {
@@ -3283,6 +3333,11 @@
     "operationId": "put_connection_reseal"
    }
   },
+  "/api/harness/runners/{runner_id}/vault-keeper/fleet-vouches/{charter_id}": {
+   "put": {
+    "operationId": "put_fleet_vouch"
+   }
+  },
   "/api/harness/runners/{runner_id}/vault-keeper/refusals": {
    "put": {
     "operationId": "put_vault_keeper_refusals"
@@ -3412,6 +3467,11 @@
   "/api/harness/turns/{turn_id}/cancel": {
    "post": {
     "operationId": "cancel_turn"
+   }
+  },
+  "/api/harness/turns/{turn_id}/capped": {
+   "post": {
+    "operationId": "capped_turn"
    }
   },
   "/api/harness/turns/{turn_id}/events": {
@@ -4112,6 +4172,11 @@
     "operationId": "declare_my_session_project"
    }
   },
+  "/api/me/page-views": {
+   "post": {
+    "operationId": "record_page_views"
+   }
+  },
   "/api/me/presence-preference/": {
    "get": {
     "operationId": "get_presence_preference"
@@ -4454,6 +4519,96 @@
   "/api/private-runners/{private_runner_id}/retire": {
    "post": {
     "operationId": "retire_private_runner"
+   }
+  },
+  "/api/product/v1/area-usage": {
+   "get": {
+    "operationId": "product_get_area_usage"
+   },
+   "post": {
+    "operationId": "product_post_area_usage"
+   }
+  },
+  "/api/product/v1/areas": {
+   "get": {
+    "operationId": "product_get_areas"
+   }
+  },
+  "/api/product/v1/manifest": {
+   "post": {
+    "operationId": "product_post_manifest"
+   }
+  },
+  "/api/products": {
+   "get": {
+    "operationId": "list_products"
+   },
+   "post": {
+    "operationId": "create_product"
+   }
+  },
+  "/api/products/{slug}": {
+   "get": {
+    "operationId": "get_product"
+   },
+   "patch": {
+    "operationId": "update_product"
+   }
+  },
+  "/api/products/{slug}/area-usage": {
+   "get": {
+    "operationId": "get_area_usage"
+   },
+   "post": {
+    "operationId": "post_area_usage"
+   }
+  },
+  "/api/products/{slug}/areas": {
+   "post": {
+    "operationId": "create_product_area"
+   }
+  },
+  "/api/products/{slug}/areas/{key}": {
+   "patch": {
+    "operationId": "update_product_area"
+   }
+  },
+  "/api/products/{slug}/areas/{key}/decide": {
+   "post": {
+    "operationId": "decide_product_area"
+   }
+  },
+  "/api/products/{slug}/areas/{key}/retire": {
+   "post": {
+    "operationId": "retire_product_area"
+   }
+  },
+  "/api/products/{slug}/changes": {
+   "get": {
+    "operationId": "list_product_area_changes"
+   }
+  },
+  "/api/products/{slug}/connection": {
+   "get": {
+    "operationId": "get_product_connection"
+   }
+  },
+  "/api/products/{slug}/import": {
+   "post": {
+    "operationId": "import_product_areas"
+   }
+  },
+  "/api/products/{slug}/keys": {
+   "get": {
+    "operationId": "list_product_keys"
+   },
+   "post": {
+    "operationId": "mint_product_key"
+   }
+  },
+  "/api/products/{slug}/keys/{key_id}/revoke": {
+   "post": {
+    "operationId": "revoke_product_key"
    }
   },
   "/api/projects/": {
@@ -5068,6 +5223,11 @@
   "/api/triage/": {
    "get": {
     "operationId": "list_triage"
+   }
+  },
+  "/api/vault-grants/locked": {
+   "get": {
+    "operationId": "my_locked_values"
    }
   },
   "/api/vault-grants/mine": {
@@ -5864,6 +6024,16 @@
   "/api/workspaces/{slug}/pulse": {
    "get": {
     "operationId": "workspace_pulse"
+   }
+  },
+  "/api/workspaces/{slug}/pulse/opportunities": {
+   "get": {
+    "operationId": "workspace_pulse_opportunities"
+   }
+  },
+  "/api/workspaces/{slug}/pulse/products": {
+   "get": {
+    "operationId": "workspace_pulse_products"
    }
   },
   "/api/workspaces/{slug}/retention": {

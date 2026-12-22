@@ -50,7 +50,7 @@ def vouch(c: dict, *, ecdh, rsa) -> str:
     return zk.charter_vouch_mac(ecdh.derive(signer_point), ecdh.point, signer_point, c, rsa.kid)
 
 
-def answer(rows: list, *, call: Callable, base: str, ecdh=None, load_rsa: Optional[Callable] = None) -> int:
+def answer(rows: list, *, call: Callable, runner_id: str, ecdh=None, load_rsa: Optional[Callable] = None) -> int:
     """Vouch for this box's RSA key to the signer of each charter in ``rows``. Returns how
     many were sent. Best effort: a failure is one log line and never costs the keeper's pass."""
     if not rows:
@@ -73,7 +73,8 @@ def answer(rows: list, *, call: Callable, base: str, ecdh=None, load_rsa: Option
             if c.get("rsa_kid") != rsa.kid:
                 raise zk.ZkError("the RSA key canopy-web shows for the fleet is not this machine's")
             mac = vouch(c, ecdh=ecdh, rsa=rsa)
-            call("PUT", f"{base}/fleet-vouches/{c['id']}", {"rsa_kid": rsa.kid, "mac": mac})
+            call("PUT", f"/api/harness/runners/{runner_id}/vault-keeper/fleet-vouches/{c['id']}",
+                 {"rsa_kid": rsa.kid, "mac": mac})
             sent += 1
         except Exception as e:  # noqa: BLE001 — as above
             log.warning("fleet vouch: not made for one charter: %s",

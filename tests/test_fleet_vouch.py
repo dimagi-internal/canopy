@@ -47,7 +47,7 @@ def _charter(rsa_kid, *, signer=SIGNER, fleet=FLEET, **over) -> dict:
 
 def _answer(rows, rsa, *, fleet=FLEET):
     calls = []
-    n = fleet_vouch.answer(rows, call=lambda *a: calls.append(a), base="/keeper",
+    n = fleet_vouch.answer(rows, call=lambda *a: calls.append(a), runner_id="r1",
                            ecdh=device_key._sw_ecdh_key(_pem(fleet)), load_rsa=lambda: rsa)
     assert n == len(calls)
     return calls
@@ -69,7 +69,7 @@ def test_a_fleet_machine_vouches_for_its_own_rsa_key_to_the_signer(rsa_pem):
     rsa = _rsa(rsa_pem)
     c = _charter(rsa.kid)
     [(method, path, body)] = _answer([c], rsa)
-    assert (method, path) == ("PUT", "/keeper/fleet-vouches/c1")
+    assert (method, path) == ("PUT", "/api/harness/runners/r1/vault-keeper/fleet-vouches/c1")
     z = SIGNER.exchange(ec.ECDH(), FLEET.public_key())
     assert body == {"rsa_kid": rsa.kid, "mac": zk.charter_vouch_mac(
         z, zk.point(FLEET.public_key()), zk.point(SIGNER.public_key()), c, rsa.kid)}
@@ -108,10 +108,10 @@ def test_one_bad_row_or_a_refused_send_costs_nothing_else(rsa_pem):
 
     def refuse(*_a):
         raise RuntimeError("503")
-    assert fleet_vouch.answer([{}, _charter(rsa.kid)], call=refuse, base="/k",
+    assert fleet_vouch.answer([{}, _charter(rsa.kid)], call=refuse, runner_id="r1",
                               ecdh=device_key._sw_ecdh_key(_pem(FLEET)), load_rsa=lambda: rsa) == 0
 
     def broken():
         raise device_key.DeviceKeyError("no KMS")
-    assert fleet_vouch.answer([_charter(rsa.kid)], call=refuse, base="/k",
+    assert fleet_vouch.answer([_charter(rsa.kid)], call=refuse, runner_id="r1",
                               ecdh=device_key._sw_ecdh_key(_pem(FLEET)), load_rsa=broken) == 0

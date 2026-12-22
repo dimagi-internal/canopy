@@ -798,7 +798,7 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
     path = f"/api/harness/runners/{runner_id}/vault-keeper"
     body = call("GET", path) or {}
     work = body.get("agents") or []
-    fleet_vouch.answer(body.get("fleet_vouches") or [], call=call, base=path, ecdh=ecdh)
+    fleet_vouch.answer(body.get("fleet_vouches") or [], call=call, runner_id=runner_id, ecdh=ecdh)
     # Credentials people delegated to an agent, which this box holds and a machine waits for.
     delegated = body.get("delegated") or []
     machine_call = connection_keep.machine_call(token, base, transport)
