@@ -135,7 +135,7 @@ With other work to do meanwhile, a laptop or interactive session may run the sam
 never arrives.
 
 **Don't write the polling loop by hand.** Claude Code refuses a leading `sleep 30; <check>`,
-`plugins/canopy/hooks/sleep_cap_guard.py` refuses a foreground wait over 270 s, and `gh pr checks
+`plugins/canopy/hooks/sleep_cap_guard.py` stops a foreground wait at 270 s, and `gh pr checks
 --watch` misleads: with `--fail-fast` it returns while checks still run, its exit 0 does not mean every
 check passed, and a `tail` after it drops the failing rows. **If you cannot point at a state table, you
 have not verified CI; you have verified that a command exited.**

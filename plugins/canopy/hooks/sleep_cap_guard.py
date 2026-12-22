@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Rail: no foreground shell wait may sleep past the prompt-cache window.
+"""Rail: no foreground shell wait sleeps past the prompt-cache window.
+
+A wait that is too long is RUN AND STOPPED AT THE LIMIT, not refused (`bounded`): its sleeps get a
+deadline, and the first one that does not fit ends the call with exit 3 and a line saying to run it
+again, the way `canopy wait` does. Only a wait that cannot be stopped that way is refused.
 
 The prompt cache expires 5 minutes after it was last used. A foreground Bash call that
 sleeps longer than that wakes into a COLD cache: the next model call re-writes the whole
@@ -28,6 +32,17 @@ wait actually runs:
 
 Only waits are judged. A 10-minute test suite has no sleep in it and is never touched;
 `run_in_background: true` commands are allowed (they don't hold the session).
+
+Stopping at the limit (`bounded`) puts shell functions named `sleep` and `canopy` in front of the
+command, so only the waiting is cut short: a command that is running is never killed. It is done only
+  * in `bypassPermissions` mode (every runner session): the changed command is judged by the same
+    permission rules, but elsewhere its new first line could miss an allow rule and prompt somebody;
+  * for sleeps this shell runs itself. `bash -c`, `timeout`, perl or python, a pipeline, `(...)` and a
+    `&` job run theirs out of reach of the functions, or would end without ending the call. A
+    `canopy wait` may run in any of the last three: it is told the seconds left, down to one reading,
+    and says itself when it is not settled (but an endless loop round one would never pause);
+  * when each single sleep fits, or only looking follows the one that does not (`sleep 600; gh pr view
+    3`): that one is shortened and the look happens early. Before anything that acts, it is refused.
 
 A refusal stops the whole call, so when the wait is one statement of many it also names the
 statements that did not run, before and after the wait, and says to split the call
@@ -234,6 +249,11 @@ class _Walk:
         self.i = 0
         #: Seconds the longest background job still has to run.
         self.jobs = 0.0
+        #: The longest single wait, and whether some wait runs outside this shell (see `bounded`).
+        self.longest = 0.0
+        self.out_of_reach = False
+        self._sleeps = 0.0  # seconds of `sleep` met so far, and whether a `canopy wait` was
+        self._waits = False
 
     def peek(self):
         return self.t[self.i] if self.i < len(self.t) else None
@@ -256,7 +276,7 @@ class _Walk:
 
     def and_or(self, stop):
         """`a | b && c`, which a trailing `&` puts in the background as a whole."""
-        jobs = self.jobs
+        jobs, slept = self.jobs, self._sleeps
         secs = self.pipeline(stop)
         while self.peek() in ("&&", "||"):
             self.take()
@@ -264,13 +284,16 @@ class _Walk:
         if self.peek() != "&":
             return secs
         self.jobs = max(jobs, secs)
+        self.out_of_reach = self.out_of_reach or self._sleeps > slept
         return 0.0
 
     def pipeline(self, stop):
+        slept = self._sleeps
         secs = self.statement(stop)
         while self.peek() in ("|", "|&"):
             self.take()
             secs = max(secs, self.statement(stop))
+            self.out_of_reach = self.out_of_reach or self._sleeps > slept
         return secs
 
     def statement(self, stop):
@@ -285,10 +308,11 @@ class _Walk:
             return secs
         if tok in ("(", "{"):
             self.take()
-            close = ")" if tok == "(" else "}"
+            close, slept = ")" if tok == "(" else "}", self._sleeps
             secs = self.seq(stop=(close,))
             if self.peek() == close:
                 self.take()
+            self.out_of_reach = self.out_of_reach or (tok == "(" and self._sleeps > slept)
             return secs
         if tok in _TRANSPARENT or tok in ("do", "done"):
             self.take()
@@ -298,6 +322,14 @@ class _Walk:
                 and self.peek() not in stop and self.peek() not in ("(", ")", "do", "done"):
             words.append(self.take())
         secs = _simple(words)
+        if secs > 0:
+            self.longest = max(self.longest, secs)
+            if words[0] == "sleep":
+                self._sleeps += secs
+            elif words[0] == "canopy":
+                self._waits = True
+            else:
+                self.out_of_reach = True
         if secs != INF:
             self.jobs = max(0.0, self.jobs - secs)
         return secs
@@ -330,12 +362,15 @@ class _Walk:
 
     def cond_loop(self):
         self.take()  # while / until
+        slept, waits, self._waits = self._sleeps, self._waits, False
         cond = self.seq(stop=("do",))
         if self.peek() == "do":
             self.take()
         body = self.seq(stop=("done",))
         if self.peek() == "done":
             self.take()
+        self.out_of_reach = self.out_of_reach or (self._waits and self._sleeps == slept)
+        self._waits = self._waits or waits
         return INF if (cond or body) else 0.0
 
 
@@ -401,9 +436,7 @@ def wait_seconds(cmd: str) -> float:
 # ---------------------------------------------------------------------------------------
 # A refusal stops the WHOLE call, so when the wait is one statement of many (a build, then a
 # 300 s wait, then commit + push + PR) the agent has to learn that nothing ran and what to
-# re-run. Capping only the wait would mean rewriting the command (PreToolUse `updatedInput`),
-# which takes effect only with an `allow` that skips the session's own permission checks, so the
-# refusal names the statements instead.
+# re-run.
 
 _OPENERS = {"for", "while", "until", "if", "case", "select", "{", "("}
 _CLOSERS = {"done", "fi", "esac", "}", ")"}
@@ -528,6 +561,59 @@ def rest_of_call(cmd: str) -> str:
 
 
 # ---------------------------------------------------------------------------------------
+# Stopping a wait at the limit
+# ---------------------------------------------------------------------------------------
+
+#: The longest single wait that still fits under the default cap (`canopy wait`'s own).
+_ONE_WAIT_S = 240
+#: What the call's own Bash `timeout` leaves after the limit for the last check to finish.
+_GRACE_S = 20
+
+_STOP = ('__canopy_stop() { echo "canopy: stopped waiting at __CAP__ s; nothing after this wait ran. '
+         'Not settled yet: run the wait again, and what follows it once it is." >&2; exit 3; }')
+_SLEEP = ('sleep() { local w="${1%%[!0-9]*}"; case "$1" in *m) w=$((w*60));; *h) w=$((w*3600));; esac; '
+          'local l=$((__canopy_end-SECONDS)); [ "${w:-0}" -le "$l" ] || { [ "$w" -gt __ONE__ ] || __canopy_stop; '
+          'echo "canopy: slept $((l>0?l:0)) s, not $1: a call waits at most __CAP__ s." >&2; '
+          '[ "$l" -le 0 ] || command sleep "$l"; return; }; command sleep "$@"; }')
+_CANOPY = ('canopy() { [ "$1" = wait ] || { command canopy "$@"; return; }; '
+           'local l=$((__canopy_end-SECONDS)); [ "$l" -ge 0 ] || l=0; '
+           'if [ "$l" -ge __ONE__ ]; then command canopy "$@"; else command canopy "$@" --seconds "$l"; fi; }')
+
+
+_LOOK = re.compile(r"(?:gh (?:pr (?:view|checks|list|status)|run (?:view|list))|git (?:log|status|show|diff|fetch)"
+                   r"|cat|tail|head|grep|egrep|ls|wc|jq|cut|sort|uniq|tr|date|echo|true|ps|pgrep|stat|du|df)(?=\s|$)")
+
+
+def _only_looks(stmt: str) -> bool:
+    """A statement that reads and prints: nothing it does can come too early."""
+    plain = re.sub(r"\d*>&\d|\d*>\s*/dev/null", "", stmt)
+    return bool(_LOOK.match(plain)) and not re.search(r">|\$\(|`", plain)
+
+
+def bounded(tool: str, tool_input: dict, permission_mode: str, env=None):
+    """The same Bash call with its waiting stopped at the cap, or None when it cannot be (refuse it then)."""
+    env = os.environ if env is None else env
+    cap = cap_seconds(env)
+    if tool != "Bash" or permission_mode != "bypassPermissions" or cap is None or cap < _ONE_WAIT_S:
+        return None
+    cmd = tool_input.get("command") or ""
+    walk = _Walk(_tokens(cmd))
+    walk.seq()
+    if walk.out_of_reach or not walk.longest:
+        return None
+    if walk.longest > _ONE_WAIT_S:
+        stmts = top_statements(cmd)
+        [first, *more] = [k for k, st in enumerate(stmts) if wait_seconds(st) > 0]
+        if more or not re.fullmatch(r"sleep\s+[\d.]+[smh]?", stmts[first]) \
+                or not all(_only_looks(st) for st in stmts[first + 1:]):
+            return None
+    prelude = "; ".join((f"__canopy_end=$((SECONDS+{int(cap)}))", _STOP.replace("__CAP__", str(int(cap))),
+                         _SLEEP.replace("__ONE__", str(_ONE_WAIT_S)).replace("__CAP__", str(int(cap))), _CANOPY.replace("__ONE__", str(_ONE_WAIT_S))))
+    timeout_ms = max(_tool_timeout_s(tool_input, env), cap + _GRACE_S) * 1000
+    return {**tool_input, "command": f"{prelude}\n{cmd}", "timeout": int(timeout_ms)}
+
+
+# ---------------------------------------------------------------------------------------
 # Hook
 # ---------------------------------------------------------------------------------------
 
@@ -621,9 +707,15 @@ def _decide(tool: str, tool_input: dict, env=None):
 def main() -> int:
     try:
         data = json.load(sys.stdin)
-        reason = decide(data.get("tool_name", ""), data.get("tool_input") or {})
+        tool, tool_input = data.get("tool_name", ""), data.get("tool_input") or {}
+        reason = decide(tool, tool_input)
+        changed = bounded(tool, tool_input, data.get("permission_mode", "")) if reason else None
     except Exception:
         return 0  # fail open
+    if changed:
+        # No permissionDecision: every permission rule still judges the command.
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": changed}}))
+        return 0
     if reason:
         print(reason, file=sys.stderr)
         return 2
