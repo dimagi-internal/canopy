@@ -9,7 +9,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait run 1234567       until a workflow run has finished
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
-merge queue, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
+merge queue, a required check failed under auto-merge, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
 A PR with no checks at all is 3, never 0: no checks is also what a dropped event looks like
 (agent-core/shipping.md Step 0).
 """
@@ -28,12 +28,16 @@ INTERVAL = 15
 BAD, NOT_YET, UNREADABLE = 1, 3, 4
 #: What `gh pr checks` says when the PR has none; it exits 1 with no JSON.
 _NO_CHECKS = "no checks reported"
-_FAILED = {"FAILURE", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+_FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
                 "{pullRequest(number:$number){state isDraft isInMergeQueue autoMergeRequest{enabledAt} "
                 "timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{"
                 "...on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){"
                 "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}}}")
+_HEAD_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+                      "{pullRequest(number:$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{"
+                      "...on CheckRun{name conclusion detailsUrl isRequired(pullRequestNumber:$number)}"
+                      "...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}")
 
 #: (verdict or None while it is unsettled, the text to print)
 Reading = tuple[Optional[int], str]
@@ -122,11 +126,42 @@ def _ejection(pr: dict) -> str:
     return "\n".join(lines)
 
 
-def read_merge(number: int, repo: str) -> Reading:
+def _pull_request(query: str, number: int, repo: str) -> dict:
     owner, _, name = repo.partition("/")
-    doc = gh_json(["api", "graphql", "-f", f"query={_MERGE_QUERY}", "-F", f"number={number}",
+    doc = gh_json(["api", "graphql", "-f", f"query={query}", "-F", f"number={number}",
                    "-F", f"owner={owner or '{owner}'}", "-F", f"name={name or '{repo}'}"])
-    pr = ((doc.get("data") or {}).get("repository") or {}).get("pullRequest")
+    return ((doc.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+
+
+def _failed_checks(number: int, repo: str) -> tuple[list, bool]:
+    """The head commit's failed checks as lines, and whether a required one is among them. Extra to
+    the merge state, so checks that cannot be read are no failure. A token refused the rollup gets
+    the names from Actions, which does not say which are required."""
+    try:
+        commits = (_pull_request(_HEAD_CHECKS_QUERY, number, repo).get("commits") or {}).get("nodes") or []
+    except Unreadable as exc:
+        if _TOKEN_REFUSED not in str(exc):
+            return [], False
+        try:
+            rows = _rows_from_actions(number, repo)
+        except Unreadable:
+            return [], False
+        return [f"  {r['state']}: {r['name']}" for r in rows if r["bucket"] in ("fail", "cancel")], False
+    lines, required = [], False
+    for commit in commits:
+        rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
+        for c in (rollup.get("contexts") or {}).get("nodes") or []:
+            state = (c or {}).get("conclusion") or (c or {}).get("state")
+            if state not in _FAILED:
+                continue
+            required = required or bool(c.get("isRequired"))
+            lines.append(f"  {state}{' (required)' if c.get('isRequired') else ''}: "
+                         f"{c.get('name') or c.get('context')}  {c.get('detailsUrl') or c.get('targetUrl') or ''}".rstrip())
+    return lines, required
+
+
+def read_merge(number: int, repo: str) -> Reading:
+    pr = _pull_request(_MERGE_QUERY, number, repo)
     if not pr:
         raise Unreadable(f"PR #{number} not found")
     if pr["state"] != "OPEN":
@@ -134,7 +169,13 @@ def read_merge(number: int, repo: str) -> Reading:
     if pr["isInMergeQueue"]:
         return None, f"PR #{number}: OPEN, in the merge queue"
     if pr["autoMergeRequest"]:
-        return None, f"PR #{number}: OPEN, auto-merge on"
+        failed, required = _failed_checks(number, repo)
+        head = f"PR #{number}: OPEN, auto-merge on"
+        if required:
+            head += ", but a required check failed: it will not merge until that passes"
+        elif failed:
+            head += "; failed so far:"
+        return (BAD if required else None), "\n".join([head, *failed])
     why = _ejection(pr)
     return BAD, (f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
                  + (f"\n{why}" if why else ""))

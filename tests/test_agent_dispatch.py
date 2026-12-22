@@ -198,6 +198,20 @@ def test_cli_dispatch_creates_the_task_then_enqueues_the_turn(monkeypatch):
     assert task_calls and turn_calls and min(task_calls) < min(turn_calls)
 
 
+def test_cli_dispatch_names_the_task_by_its_key(monkeypatch):
+    """T7 is the agent's own number; the key is what canopy's task tools take."""
+    def transport(method, url, headers, data):
+        if "/tasks" in url and method == "POST":
+            return 200, json.dumps([{"key": "DIM-142", "ext_id": json.loads(data)[0]["ext_id"]}])
+        return _fake_transport([])(method, url, headers, data)
+    _patch(monkeypatch, transport)
+    args = ["agent", "dispatch", "--managed", "--slug", "hal", "--title", "Fix the cursor", "--prompt", "do it"]
+    r = CliRunner().invoke(main, args)
+    assert r.exit_code == 0, r.output
+    assert "Task:   DIM-142 (T1 on hal's board)  Fix the cursor" in r.output
+    assert json.loads(CliRunner().invoke(main, [*args, "--json-output"]).output)["task_key"] == "DIM-142"
+
+
 def test_cli_no_task_skips_the_board_write(monkeypatch):
     calls = []
     monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")

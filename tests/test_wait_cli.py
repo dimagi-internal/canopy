@@ -88,6 +88,37 @@ def test_merged_waits_through_the_queue(gh):
     assert "owner=o" in gh["calls"][0] and "name=r" in gh["calls"][0]
 
 
+def head_checks(*nodes):
+    return pull(commits={"nodes": [{"commit": {"statusCheckRollup": {"contexts": {"nodes": list(nodes)}}}}]})
+
+
+AUTO = {"autoMergeRequest": {"enabledAt": "x"}}
+
+
+def test_merged_names_a_failed_check_and_settles_once_a_required_one_failed(gh):
+    """Auto-merge stays on after a required check fails, and never merges the PR."""
+    lint = {"name": "lint", "conclusion": "FAILURE", "isRequired": False, "detailsUrl": "https://x/job/1"}
+    tests = {"context": "ci/tests", "state": "FAILURE", "isRequired": True, "targetUrl": "https://x/job/2"}
+    fine = {"name": "types", "conclusion": "SUCCESS", "isRequired": True}
+    gh["answers"] = [pull(**AUTO), head_checks(lint, fine)]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "FAILURE: lint  https://x/job/1" in out and "types" not in out
+    gh["answers"] = [pull(**AUTO), head_checks(lint, tests), pull(**AUTO), head_checks(lint, tests)]
+    code, out = wait("pr", "5", "--merged")
+    assert code == 1 and "FAILURE (required): ci/tests  https://x/job/2" in out
+    assert "will not merge" in out and gh["now"] == wait_cli.INTERVAL
+
+
+def test_merged_with_a_token_that_may_not_read_checks_names_failed_runs_and_keeps_waiting(gh):
+    failed = {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "failure"}]}
+    gh["answers"] = [pull(**AUTO), REFUSED, {"headRefOid": "s"}, failed, {"statuses": []}]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "FAILURE: Tests" in out
+    gh["answers"] = [pull(**AUTO), "HTTP 502"]      # the checks are extra: failing to read them is not news
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "auto-merge on" in out
+
+
 def test_merged_stops_when_nothing_will_merge_it(gh):
     gh["answers"] = [pull()]
     code, out = wait("pr", "5", "--merged")
