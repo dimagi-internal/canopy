@@ -160,3 +160,51 @@ def test_resolver_skips_a_bundle_missing_its_path_deps():
     resolver = (PLUGIN / "scripts" / "canopy-runtime.sh").read_text()
     assert "_path_deps_ok" in resolver
     assert "tool\\.uv\\.sources" in resolver or "tool.uv.sources" in resolver
+
+
+def _fake_plugin(root: Path) -> Path:
+    plugin = root / "canopy" / "1.2.3"
+    runtime = plugin / "runtime"
+    for d in ("src/orchestrator", "scripts/ddd"):
+        (runtime / d).mkdir(parents=True)
+    (runtime / "pyproject.toml").write_text("[project]\nname = 'x'\n")
+    (plugin / "scripts").mkdir()
+    (plugin / "scripts" / "canopy-runtime.sh").write_text(
+        (PLUGIN / "scripts" / "canopy-runtime.sh").read_text())
+    return plugin
+
+
+def test_a_runtime_this_user_cannot_write_is_resolved_to_a_private_copy(tmp_path):
+    """A cloud turn run as its agent's own Linux user has the plugins read-only, and
+    `uv run --project` must write uv.lock, .venv and egg-info into the project."""
+    import os
+    import subprocess
+
+    if os.geteuid() == 0:
+        import pytest
+
+        pytest.skip("root can write anywhere")
+    plugin = _fake_plugin(tmp_path)
+    runtime = plugin / "runtime"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path / "home")}
+
+    def resolve() -> Path:
+        out = subprocess.run(["bash", str(plugin / "scripts" / "canopy-runtime.sh")], env=env,
+                             capture_output=True, text=True, check=True)
+        return Path(out.stdout.strip())
+
+    assert resolve() == runtime  # writable: used where it is
+    dirs = [runtime, *(p for p in runtime.rglob("*") if p.is_dir())]
+    for d in dirs:
+        d.chmod(0o555)
+    try:
+        copy = resolve()
+        assert copy.is_relative_to(tmp_path / "home" / ".cache" / "canopy" / "runtime")
+        assert (copy / "pyproject.toml").read_text() == (runtime / "pyproject.toml").read_text()
+        (copy / "uv.lock").write_text("mine")
+        (copy / "src" / "x.egg-info").mkdir()
+        assert resolve() == copy and (copy / "uv.lock").exists()  # made once, then reused
+        assert [p.name for p in copy.parent.iterdir()] == [copy.name]  # no half-made copy left
+    finally:
+        for d in dirs:
+            d.chmod(0o755)

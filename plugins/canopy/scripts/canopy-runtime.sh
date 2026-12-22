@@ -24,6 +24,10 @@
 #                                       version. For dev, set CANOPY_RUNTIME_ROOT
 #                                       or `uv run` from your worktree directly.
 #
+# A runtime this user cannot write (a cloud turn run as its agent's own Linux user gets
+# the plugins read-only) is copied once under ~/.cache/canopy/runtime and THAT is printed:
+# `uv run --project` writes uv.lock, .venv and src/*.egg-info into the project it runs.
+#
 # Prints one absolute path and exits 0, or prints an error to stderr and
 # exits 1. No other output — callers do CANOPY_ROOT="$(bash <this script>)".
 #
@@ -67,6 +71,29 @@ _ok() {
   return 0
 }
 
+# Print $1, or a private writable copy of it when this user cannot write there. The copy is
+# keyed by the plugin's version and the runtime's mtime, and appears whole (mv) or not at all.
+_usable() {
+  local src="$1" base key dest tmp
+  if [ -w "$src" ]; then echo "$src"; return 0; fi
+  base="${XDG_CACHE_HOME:-$HOME/.cache}/canopy/runtime"
+  key="$(basename "$(dirname "$src")")-$(stat -c %Y "$src" 2>/dev/null || stat -f %m "$src" 2>/dev/null)"
+  dest="$base/$key"
+  if ! _ok "$dest"; then
+    tmp="$base/.$key.$$"
+    if mkdir -p "$tmp" 2>/dev/null \
+        && (cd "$src" && tar --exclude=.git --exclude=.venv --exclude='*.egg-info' -cf - .) \
+           | (cd "$tmp" && tar -xf -) 2>/dev/null \
+        && chmod -R u+rwX "$tmp"; then
+      # Another session may have made it meanwhile; `mv` onto a folder would nest ours in it.
+      [ -e "$dest" ] || mv "$tmp" "$dest" 2>/dev/null
+    fi
+    rm -rf "$tmp"
+  fi
+  # No copy to be had: the read-only one still serves whoever only reads it.
+  if _ok "$dest"; then echo "$dest"; else echo "$src"; fi
+}
+
 if [ -n "${CANOPY_RUNTIME_ROOT:-}" ]; then
   if _ok "$CANOPY_RUNTIME_ROOT"; then
     echo "$CANOPY_RUNTIME_ROOT"
@@ -93,7 +120,7 @@ for CAND in \
   "$HOME/emdash-projects/canopy" \
   "$HOME/emdash/repositories/canopy"; do
   if _ok "$CAND"; then
-    echo "$CAND"
+    if [ "$NEED_GIT" = "1" ]; then echo "$CAND"; else _usable "$CAND"; fi
     exit 0
   fi
 done
