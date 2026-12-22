@@ -36,7 +36,7 @@ _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(own
                 "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}}}")
 _HEAD_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
                       "{pullRequest(number:$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{"
-                      "...on CheckRun{name conclusion detailsUrl isRequired(pullRequestNumber:$number)}"
+                      "...on CheckRun{name conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number)}"
                       "...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}")
 
 #: (verdict or None while it is unsettled, the text to print)
@@ -147,17 +147,18 @@ def _failed_checks(number: int, repo: str) -> tuple[list, bool]:
         except Unreadable:
             return [], False
         return [f"  {r['state']}: {r['name']}" for r in rows if r["bucket"] in ("fail", "cancel")], False
-    lines, required = [], False
+    # A check run again as a new run leaves the old one listed: only the newest of each name counts.
+    newest: dict = {}
     for commit in commits:
         rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
-        for c in (rollup.get("contexts") or {}).get("nodes") or []:
-            state = (c or {}).get("conclusion") or (c or {}).get("state")
-            if state not in _FAILED:
-                continue
-            required = required or bool(c.get("isRequired"))
-            lines.append(f"  {state}{' (required)' if c.get('isRequired') else ''}: "
-                         f"{c.get('name') or c.get('context')}  {c.get('detailsUrl') or c.get('targetUrl') or ''}".rstrip())
-    return lines, required
+        for c in filter(None, (rollup.get("contexts") or {}).get("nodes") or []):
+            name = c.get("name") or c.get("context")
+            if name not in newest or (c.get("startedAt") or "") >= (newest[name].get("startedAt") or ""):
+                newest[name] = c
+    failed = {n: c for n, c in newest.items() if (c.get("conclusion") or c.get("state")) in _FAILED}
+    lines = [f"  {c.get('conclusion') or c.get('state')}{' (required)' if c.get('isRequired') else ''}: "
+             f"{name}  {c.get('detailsUrl') or c.get('targetUrl') or ''}".rstrip() for name, c in failed.items()]
+    return lines, any(c.get("isRequired") for c in failed.values())
 
 
 def read_merge(number: int, repo: str) -> Reading:

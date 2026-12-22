@@ -109,6 +109,17 @@ def test_merged_names_a_failed_check_and_settles_once_a_required_one_failed(gh):
     assert "will not merge" in out and gh["now"] == wait_cli.INTERVAL
 
 
+def test_merged_counts_only_the_newest_run_of_a_check(gh):
+    """An edited PR runs a check again as a second run; the first one's failure stays listed."""
+    def run(conclusion, at):
+        return {"name": "check-version", "conclusion": conclusion, "isRequired": True, "startedAt": at}
+    old, new = "2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z"
+    for later in ("SUCCESS", None):                     # None: the new run is still going
+        gh["answers"] = [pull(**AUTO), head_checks(run(later, new), run("FAILURE", old))]
+        code, out = wait("pr", "5", "--merged", "--seconds", "0")
+        assert code == 3 and "check-version" not in out
+
+
 def test_merged_with_a_token_that_may_not_read_checks_names_failed_runs_and_keeps_waiting(gh):
     failed = {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "failure"}]}
     gh["answers"] = [pull(**AUTO), REFUSED, {"headRefOid": "s"}, failed, {"statuses": []}]
