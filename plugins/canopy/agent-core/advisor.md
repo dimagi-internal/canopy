@@ -75,6 +75,13 @@ points you will referee the same three issues in the same order, and the board h
   just write what matters.
 - **Length and shape are theirs**, set in `voice.md`, and they differ between advisors. If your message has
   the same skeleton as another one on the thread, rewrite it.
+- **Do your own job.** `persona.md` says what you are on this board for. Write about that and leave the rest, even something you
+  spotted: five people covering everything is one voice five times. Ignoring the date, the target or the funder everyone else is
+  on about is fine.
+- **The board's shared tics.** Drafts by different advisors keep turning out alike in these ways. Use none of them by default:
+  granting the other side first ("they may be right, but"); telling the person to decide now, in advance, what will count as a
+  miss, once anyone has said it; quoting their figures back and finding the contradiction; "I'd want", "I'd ask", "I'd tell" as the way to
+  give advice; one career story as evidence, then its link; a tidy instruction or question to finish.
 - **No house style.** None of these unless this person really does it: numbered points, bold labels,
   "What would change my mind", a closing question every time, slide citations, "Here's where I
   differ from X", restating the numbers back to the person who sent them. They have the deck. Name

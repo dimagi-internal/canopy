@@ -38,7 +38,7 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    them. Look also for the episodes from their own life they tell in public that fit this organisation's situation.
 2. **Write the files** from [references/templates.md](references/templates.md) into a new git repo
    (`mktemp -d`): `persona.md`, `skills/advise/voice.md`, `skills/advise/sources.md`, `skills/turn/SKILL.md`,
-   `config/gating.json`, `CLAUDE.md`. The persona needs what they would attack first, where they
+   `config/gating.json`, `CLAUDE.md`. The persona needs a job no other advisor on this board has, what they would attack first, where they
    would disagree with the OTHER advisors on this board, and where their thinking does not fit
    this organisation. Without the last two you get polite agreement.
 3. **Get the person's yes to the access, before creating anything.** Tell them, per advisor: a canopy
