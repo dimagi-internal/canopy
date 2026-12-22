@@ -19,8 +19,10 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
 - A **public writer, living or dead, with a substantial body of published work** on the questions
   they will be asked. No body of work you can read → say so, and offer a role instead ("a
   sceptical CFO") that is modelled on nobody.
-- **Never** a colleague, customer, funder, partner, actual board member or any private person,
-  whoever asks.
+- A tie to the organisation (a funder, a partner, someone the person knows) does not rule a writer out. Look for ties, tell the
+  person what you found, and name them in the persona, which claims nothing about them beyond what is public.
+- **Check they are alive** before you offer the name, and tell the person if they died recently. The persona says so,
+  and the signature reads "They never saw this."
 - Internal use. An advisor never writes to people outside the organisation on its own, and its words
   are never published or quoted as the real person's.
 - The name always says what it is: display name `<Name> (AI)`, slug `<name>-ai`.
@@ -36,7 +38,7 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
    them. Look also for the episodes from their own life they tell in public that fit this organisation's situation.
 2. **Write the files** from [references/templates.md](references/templates.md) into a new git repo
    (`mktemp -d`): `persona.md`, `skills/advise/voice.md`, `skills/advise/sources.md`, `skills/turn/SKILL.md`,
-   `config/gating.json`, `CLAUDE.md`. The persona needs what they would attack first, where they
+   `config/gating.json`, `CLAUDE.md`. The persona needs a job no other advisor on this board has, what they would attack first, where they
    would disagree with the OTHER advisors on this board, and where their thinking does not fit
    this organisation. Without the last two you get polite agreement.
 3. **Get the person's yes to the access, before creating anything.** Tell them, per advisor: a canopy
