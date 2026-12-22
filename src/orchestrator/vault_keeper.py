@@ -57,6 +57,10 @@ proof on every call, and no person pin plays any part. canopy-web gives this wor
 cloud boxes (a laptop runner's list is empty, and it refuses a laptop's re-seal or
 confirmation), so a laptop running this pass does nothing for a connection.
 
+**Vouching for the fleet's RSA key** (``fleet_vouch``). A fleet approved before it had an
+RSA-4096 key needs its signer to approve that key too. A fleet's machine proves to them, with
+the key they already approved, that the new one is the fleet's own; it grants nothing.
+
 **Refusals are reported.** After each pass the box tells canopy-web which waiting people it
 refused and why (``PUT /api/harness/runners/<id>/vault-keeper/refusals``: the full current
 set, empty when none, thumbprints only), so canopy-web stops promising them a key a keeper
@@ -74,7 +78,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Optional
 
-from orchestrator import canopy_web, cred_resolve, device_key
+from orchestrator import canopy_web, cred_resolve, device_key, fleet_vouch
 from orchestrator import vault_record
 from orchestrator import vault_zk as zk
 from orchestrator.vault_zk_cli import (
@@ -794,6 +798,7 @@ def run_keep(*, runner_id: Optional[str] = None, base_url: Optional[str] = None,
     path = f"/api/harness/runners/{runner_id}/vault-keeper"
     body = call("GET", path) or {}
     work = body.get("agents") or []
+    fleet_vouch.answer(body.get("fleet_vouches") or [], call=call, runner_id=runner_id, ecdh=ecdh)
     # Credentials people delegated to an agent, which this box holds and a machine waits for.
     delegated = body.get("delegated") or []
     machine_call = connection_keep.machine_call(token, base, transport)
