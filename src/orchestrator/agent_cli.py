@@ -2283,12 +2283,13 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         slug, title, day, runner_id=str(pinned["id"]) if pinned else "",
         mode=(turn_mode or "") + (f"+as-{acts_as}" if acts_as else ""), prompt=prompt)
 
+    task_key = ""  # its name anywhere on canopy (DIM-142); the T number is the agent's own
     try:
         client = _client(slug)
         # Board first: the agent must find the task already there when it arrives.
         if make_task:
             task_ext_id = next_task_ext_id(client.list_tasks())
-            client.create_tasks([{
+            created = client.create_tasks([{
                 "ext_id": task_ext_id,
                 "title": title,
                 "next_action": next_action,
@@ -2298,6 +2299,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
                 "notes": preview_for_card(prompt, 2000),
                 "origin": "dispatch",
             }])
+            task_key = next((str(t.get("key") or "") for t in created if isinstance(t, dict)), "")
 
         # No agent repo underfoot means a person is dispatching from their own Claude Code:
         # name them, or the footer cannot say who sent the work.
@@ -2345,7 +2347,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
                  "handoff_to": turn.get("handoff_to") or owned.get("handoff_to"),
                  "handoff_reason": owned.get("handoff_reason")}
     if as_json:
-        _emit({"task_ext_id": task_ext_id, "idempotency_key": key, "turn": summary,
+        _emit({"task_ext_id": task_ext_id, "task_key": task_key or None, "idempotency_key": key, "turn": summary,
                "runner": runner_out, "mode": mode_out, "on_behalf_of": behalf_out,
                "ownership": owner_out})
         _note_local_use(slug, canopy_web)  # stderr: stdout stays pure JSON
@@ -2356,7 +2358,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         click.echo(f"For:    {behalf_out.get('email')}  (on their access: "
                    f"{', '.join(behalf_out.get('decided') or []) or 'nothing it changed'})")
     if task_ext_id:
-        click.echo(f"Task:   {task_ext_id}  {title.strip()}")
+        named = f"{task_key} ({task_ext_id} on {slug}'s board)" if task_key else task_ext_id
+        click.echo(f"Task:   {named}  {title.strip()}")
     if pinned:
         click.echo(f"Runner: {pinned.get('name')}  (pinned — only it may claim this turn; "
                    f"now {pinned.get('status')})")
