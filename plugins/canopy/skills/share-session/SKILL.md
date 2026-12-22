@@ -136,6 +136,7 @@ Pass the `Share:` line back to the user verbatim.
 | `<path>` (positional) | no | A transcript `.jsonl`. Default (Step 2A): newest for the current dir's session. In Step 2B, pass the chosen candidate's `transcript`. |
 | `--title <str>` | no | Defaults to the transcript filename stem. Max 500 chars server-side. |
 | `--project <slug>` | no | Groups the session under a project in the `/sessions` feed. Defaults to the current directory name (set it explicitly in 2B to the shared session's project). |
+| `--workspace <slug>` | if you are in several | The canopy-web workspace the share belongs in. Defaults to `CANOPY_WEB_WORKSPACE`. An account in more than one workspace gets a 422 without it. |
 | `--private` | no | Upload **owner-only** — no link, no page for anyone else. NOT "dimagi-only". Default is link-by-default; see the warning below before using this. |
 | `--full` | no | Upload the raw transcript (all tool calls). Default reduces to the conversation (prompts + final replies) client-side; tool output never leaves the machine. |
 | `--api-url <url>` | no | Override canopy-web base URL (also via `CANOPY_WEB_API_URL`). |
@@ -218,6 +219,9 @@ The uploader exits non-zero with a one-line `error: …` on stderr:
 
 - Missing PAT → run `/canopy:canopy-web-pat-mint`.
 - HTTP 401 → PAT expired/revoked. Re-mint via the slash command.
+- HTTP 422 "No workspace to share this session in" → the account is in several
+  workspaces and the message lists them. Re-run with `--workspace <slug>`; ask the
+  user which one if the session doesn't make it obvious.
 - HTTP 413 → transcript exceeds the server cap (50 MB). Unusual for a session.
 - "no Claude session log dir" (Step 2A) → run from the project where the session
   ran, or pick a different session (Step 2B), or pass the transcript path.

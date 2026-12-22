@@ -8,7 +8,9 @@ Flow:
      ``~/.claude/projects/<cwd-slash-encoded>/`` (same dir Claude Code writes
      the live session to). Override with a positional path.
   2. Resolve config (api URL, PAT at ~/.claude/canopy/workbench-token).
-  3. POST it multipart to /api/sessions/upload with Authorization: Bearer.
+  3. POST it multipart to /api/[w/<workspace>/]sessions/upload with
+     Authorization: Bearer. The workspace is --workspace, else
+     CANOPY_WEB_WORKSPACE; an account in several workspaces must name one.
      The server parses, best-effort-scrubs secrets, and (link-by-default)
      mints a share token.
   4. Print the /share/<token> URL and the redaction count.
@@ -36,7 +38,7 @@ _REPO_SRC = Path(__file__).resolve().parents[2] / "src"
 if str(_REPO_SRC) not in sys.path:
     sys.path.insert(0, str(_REPO_SRC))
 try:
-    from orchestrator import canopy_web, turn_synthesis  # noqa: E402
+    from orchestrator import canopy_web, session_upload, turn_synthesis  # noqa: E402
 except ImportError as exc:  # pragma: no cover - deployment path sanity
     print(
         f"error: cannot import orchestrator from {_REPO_SRC} ({exc}). "
@@ -190,6 +192,7 @@ def _upload_one(
     project: str | None,
     visibility: str,
     full: bool,
+    workspace: str | None = None,
 ) -> dict:
     """Upload one transcript and return the server's JSON body. Reduces to a
     turn-synthesis client-side unless ``full``."""
@@ -215,7 +218,7 @@ def _upload_one(
     if active:
         fields["active_seconds"] = str(active)
     status, body = upload(
-        f"{api}/api/sessions/upload", pat, fields, src.name, file_bytes
+        f"{api}{session_upload.upload_path(workspace)}", pat, fields, src.name, file_bytes
     )
     if status != 201:
         fail(f"upload failed for {src.name} (HTTP {status}): {_describe_error(body)}")
@@ -329,6 +332,7 @@ def run_arc(args, api: str, pat: str) -> int:
         fail("--arc needs at least one transcript path")
 
     project = args.project_slug or Path.cwd().name
+    workspace = canopy_web.resolve_workspace(args.workspace)
     print(f"building arc from {len(paths)} session(s)…", file=sys.stderr)
 
     items = []
@@ -340,6 +344,7 @@ def run_arc(args, api: str, pat: str) -> int:
             project=project,
             visibility="private",
             full=args.full,
+            workspace=workspace,
         )
         items.append({"session_slug": body["slug"], "heading": _title_for(src)})
 
@@ -351,7 +356,9 @@ def run_arc(args, api: str, pat: str) -> int:
         "visibility": visibility,
         "items": items,
     }
-    status, body = post_json(f"{api}/api/sessions/arcs", pat, payload)
+    # Same workspace as its members: the flat route is refused like theirs is.
+    arcs_path = canopy_web.pinned_api_path("/api/sessions/arcs", workspace or "")
+    status, body = post_json(f"{api}{arcs_path}", pat, payload)
     if status != 201:
         fail(f"arc creation failed (HTTP {status}): {_describe_error(body)}")
 
@@ -394,6 +401,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     p.add_argument("--project", dest="project_slug", help="Project slug for the feed.")
     p.add_argument(
+        "--workspace",
+        help="canopy-web workspace the share belongs in (default: "
+        "$CANOPY_WEB_WORKSPACE). Required when your account is in more than one.",
+    )
+    p.add_argument(
         "--private",
         action="store_true",
         help="Upload private (dimagi-only) instead of link-by-default.",
@@ -434,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
 
     title = (args.title or src.stem).strip()
     project = args.project_slug or cwd.name
+    workspace = canopy_web.resolve_workspace(args.workspace)
     visibility = "private" if args.private else "link"
 
     if args.full:
@@ -461,7 +474,7 @@ def main(argv: list[str] | None = None) -> int:
         fields["active_seconds"] = str(active)
 
     status, body = upload(
-        f"{api}/api/sessions/upload", pat, fields, src.name, file_bytes
+        f"{api}{session_upload.upload_path(workspace)}", pat, fields, src.name, file_bytes
     )
     if status != 201:
         fail(f"upload failed (HTTP {status}): {_describe_error(body)}")
