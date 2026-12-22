@@ -104,7 +104,7 @@ an advisor.
   "deny": [
     {
       "tool": "Bash",
-      "pattern": "email\\s+send\\b(?![\\s\\S]*--reply-all)",
+      "pattern": "email\\s+send\\b(?!\\s+--help\\b)(?![\\s\\S]*--reply-all)",
       "message": "BLOCKED: an advisor only answers the thread that woke it. Use `canopy email send --repo . --reply-all --thread-id <thread> --subject ... --body-file ...`."
     },
     {

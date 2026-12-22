@@ -2936,7 +2936,8 @@ def _split_addrs(value: str | None) -> list[str]:
 def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: str,
              body_text: str, cc: str | None = None, thread_id: str | None = None,
              attachments: Sequence[str] = (), dry_run: bool = False,
-             from_address: str | None = None) -> dict:
+             from_address: str | None = None,
+             seen_messages: int | None = None) -> dict:
     """Send (new thread) or reply (`thread_id`) through canopy-web's SES backend.
 
     Same rails as the Gmail send: attachments are refused (not silently dropped), flat
@@ -2989,6 +2990,8 @@ def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: s
                 "account": identity.account, "path": path, "request": payload}
     from orchestrator import review_receipt
     review_receipt.require(identity.slug, body_text)
+    if thread_id and seen_messages is not None:
+        _refuse_if_thread_moved(route, thread_id, seen_messages)
     try:
         got = _mail_call("POST", path, payload, thread_id=thread_id)
     except AgentEmailError:
@@ -2998,6 +3001,22 @@ def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: s
     return {"backend": "ses", "account": identity.account,
             "thread_id": got.get("thread_id", thread_id or ""),
             "message_id": got.get("message_id") or got.get("id", ""), "message": got}
+
+
+def _refuse_if_thread_moved(route: dict, thread_id: str, seen: int) -> None:
+    """Stop a reply written before somebody else's landed, and show what landed. Agents
+    answering one email together write at the same moment, so a re-read before the review is
+    already old by the send."""
+    msgs = ses_read_thread(route, thread_id).get("messages") or []
+    new = msgs[max(seen, 0):]
+    if not new:
+        return
+    shown = "\n\n".join(f"From: {m.get('from_addr', '')}\n"
+                        f"{(m.get('text') or _html_to_text(m.get('html') or '')).strip()}" for m in new)
+    raise AgentEmailError(
+        f"NOT SENT: {len(new)} message(s) landed on this thread since you read it. Cut what they "
+        f"already said, or stay silent if nothing is left; then send with "
+        f"--seen-messages {len(msgs)}.\n\n{shown}")
 
 
 def ses_set_state(route: dict, thread_ids: list[str], state: dict) -> list[dict]:
@@ -3267,10 +3286,14 @@ def email_group():
                    "--body-file (which stays the text/plain alternative and the text the "
                    "review receipt is keyed to). For a formatted deliverable an agent's "
                    "own builder rendered, e.g. tables. Gmail mailboxes only.")
+@click.option("--seen-messages", type=click.IntRange(min=0),
+              help="How many messages the thread had when you read it (`email thread` prints "
+                   "`Messages: N`). Refuses the reply, and shows what is new, if more have "
+                   "landed. Canopy-hosted mailboxes only, with --thread-id.")
 @click.option("--dry-run", is_flag=True, help="Render plain + HTML bodies without sending.")
 def email_send(repo, agent, account, client, to, cc, subject, body_file,
                reply_to_message_id, thread_id, reply_all, narrow,
-               attach, attach_from_thread, from_address, html_file, dry_run):
+               attach, attach_from_thread, from_address, html_file, seen_messages, dry_run):
     """Send an HTML multipart email as the agent (the fleet's ONLY send path).
 
     Emits JSON with message_id + thread_id — record thread_id into the agent's state
@@ -3283,6 +3306,8 @@ def email_send(repo, agent, account, client, to, cc, subject, body_file,
         raise click.ClickException("--reply-all requires --thread-id (preferred) or --reply-to-message-id")
     if thread_id and not reply_all:
         raise click.ClickException("--thread-id is only meaningful with --reply-all")
+    if seen_messages is not None and not thread_id:
+        raise click.ClickException("--seen-messages needs --reply-all --thread-id")
     if not reply_all and not to:
         raise click.ClickException("--to is required (or pass --reply-all)")
     if from_address and (thread_id or reply_to_message_id):
@@ -3309,10 +3334,12 @@ def email_send(repo, agent, account, client, to, cc, subject, body_file,
                 body_text=Path(body_file).read_text(encoding="utf-8"), cc=cc,
                 thread_id=thread_id, attachments=list(attach) + (
                     [attach_from_thread] if attach_from_thread else []),
-                dry_run=dry_run, from_address=from_address,
+                dry_run=dry_run, from_address=from_address, seen_messages=seen_messages,
             )
             click.echo(json.dumps(result, indent=2))
             return
+        if seen_messages is not None:
+            raise click.ClickException("--seen-messages works on canopy-hosted mailboxes only.")
         if reply_to_message_id and not reply_all and not narrow:
             dropped = dropped_participants(
                 ident, message_id=reply_to_message_id, to=to, cc=cc,
