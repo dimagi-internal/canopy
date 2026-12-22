@@ -278,6 +278,18 @@ def test_workspace_pins_a_scoped_path(env):
     assert srv.calls[-1][1] == "/api/w/connect/projects/3/"
 
 
+def test_a_named_workspace_reaches_canopy_sessions_and_the_environment_does_not(env, monkeypatch):
+    c = env.clock
+    pinned, flat = "/api/w/dimagi/canopy-sessions/search?q=x", "/api/canopy-sessions/search?q=x"
+    srv = env({POST: pending(c), GET: approved(c), ("GET", pinned): (200, {}), ("GET", flat): (200, {})})
+    assert run("request", "--reason", "Read your session 4328 please").exit_code == 0
+    assert run("get", "/api/canopy-sessions/search", "--param", "q=x", "--workspace", "dimagi").exit_code == 0
+    assert srv.calls[-1][1] == pinned
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "dimagi")
+    assert run("get", "/api/canopy-sessions/search", "--param", "q=x").exit_code == 0
+    assert srv.calls[-1][1] == flat
+
+
 def test_approved_without_token_is_not_silently_usable(env):
     c = env.clock
     env({POST: pending(c), GET: approved(c, token=False)})

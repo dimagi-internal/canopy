@@ -449,6 +449,19 @@ def test_exec_says_a_stored_multi_line_value_is_there_but_unusable(web, _isolate
     assert "has no" not in e.value.message and "line-one" not in e.value.message
 
 
+def test_exec_passes_a_multi_line_value_to_the_child_unchanged(web, _isolated, tmp_path):
+    web["access"]["ace"] = {"may_resolve": True, "via": "admin"}
+    web["resolve"]["ace"] = {"values": {"SIGNING_KEY": "line-one\nline-two\n"}}
+    out = tmp_path / "seen"
+    code = "import os, sys; open(sys.argv[1], 'w').write(os.environ['SIGNING_KEY'])"
+    for ref in (["--ref", "SIGNING_KEY"], []):
+        out.unlink(missing_ok=True)
+        r = CliRunner().invoke(cred_cli.cred_group, ["exec", "--agent", "ace", *ref, "--",
+                                                     sys.executable, "-c", code, str(out)])
+        assert r.exit_code == 0, r.output
+        assert out.read_text() == "line-one\nline-two\n" and "line-one" not in r.output
+
+
 # ── connection-token (salesforce-token is its alias; these drive the alias) ──────
 
 SF_TOKEN = "00Dxx!sf-access-token-never-printed"
