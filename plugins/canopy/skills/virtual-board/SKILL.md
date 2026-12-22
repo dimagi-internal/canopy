@@ -19,8 +19,10 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
 - A **public writer, living or dead, with a substantial body of published work** on the questions
   they will be asked. No body of work you can read → say so, and offer a role instead ("a
   sceptical CFO") that is modelled on nobody.
-- **Never** a colleague, customer, funder, partner, actual board member or any private person,
-  whoever asks.
+- A tie to the organisation (a funder, a partner, someone the person knows) does not rule a writer out. Look for ties, tell the
+  person what you found, and name them in the persona, which claims nothing about them beyond what is public.
+- **Check they are alive** before you offer the name, and tell the person if they died recently. The persona says so,
+  and the signature reads "They never saw this."
 - Internal use. An advisor never writes to people outside the organisation on its own, and its words
   are never published or quoted as the real person's.
 - The name always says what it is: display name `<Name> (AI)`, slug `<name>-ai`.
