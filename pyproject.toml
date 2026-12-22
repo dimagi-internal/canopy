@@ -1,6 +1,6 @@
 [project]
 name = "canopy"
-version = "0.2.1051"
+version = "0.2.1052"
 description = "Self-improving MCP orchestration with autoresearch"
 requires-python = ">=3.11"
 dependencies = [
