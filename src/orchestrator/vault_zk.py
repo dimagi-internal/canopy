@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 from dataclasses import dataclass
@@ -554,6 +555,25 @@ def verify_charter_rsa(c: dict, signer_public_jwk) -> bool:
                 and _verify_es256(signer_public_jwk, charter_rsa_msg(c), unb64u(str(c["rsa_sig"]))))
     except (ZkError, KeyError, TypeError, ValueError, AttributeError):
         return False
+
+
+def charter_vouch_msg(c: dict, rsa_kid: str) -> str:
+    """What a chartered fleet's machine vouches for: ``rsa_kid`` is the RSA-4096 key of the
+    fleet whose ECDH key charter ``c`` approved, said to the person who signed ``c``."""
+    return (f"canopy-vault/v3/charter-rsa-vouch|{c['tree_root']}|{c['fleet_id']}|{c['ecdh_jkt']}|{ALG_RSA_OAEP}"
+            f"|{rsa_kid}|{c['by_jkt']}|{c['sig']}")
+
+
+def charter_vouch_mac(z: bytes, fleet_point: bytes, signer_point: bytes, c: dict, rsa_kid: str) -> str:
+    """The fleet's vouch: HMAC-SHA256 over ``charter_vouch_msg`` under a key from
+    ``z`` = ECDH(the fleet's chartered key, the signer's vault key), which only the fleet's
+    machines and the signer can compute. A key-agreement key cannot sign (KMS refuses), so
+    this is how the approved key speaks for the new one; canopy-web, which carries it, can
+    neither make nor change one. The browser's half: canopy-web ``vault/charterVouch.ts``."""
+    if len(z) != 32:
+        raise ZkError(f"an ECDH secret is 32 bytes, got {len(z)}")
+    key = hkdf(z, fleet_point + signer_point, "canopy-vault/v3/charter-rsa-vouch-key")
+    return b64u(hmac.new(key, charter_vouch_msg(c, rsa_kid).encode("utf-8"), hashlib.sha256).digest())
 
 
 def verify_endorsement(e: dict, agent_id, endorser_public_jwk) -> bool:
