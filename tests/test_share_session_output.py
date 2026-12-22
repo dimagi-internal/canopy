@@ -110,3 +110,56 @@ def test_private_tells_you_how_to_get_a_real_link(fn):
         getattr(upload, fn)(API, visibility="private", slug="s", token=None)
     )
     assert "--private" in blob
+
+
+# --- Which workspace the share goes into -------------------------------------
+# canopy-web refuses the flat route with a 422 for an account in several workspaces.
+
+@pytest.fixture
+def posted(monkeypatch, tmp_path):
+    """Run main() against a fake server; returns (run, the URLs it POSTed to)."""
+    urls: list[str] = []
+    transcript = tmp_path / "s.jsonl"
+    transcript.write_text(
+        '{"type":"user","sessionId":"s","message":{"role":"user","content":"hi"}}\n'
+    )
+    body = {"slug": "s", "share_token": "tok", "workspace": "connect"}
+
+    def fake(url, *_a, **_k):
+        urls.append(url)
+        return 201, body
+
+    monkeypatch.setattr(upload, "upload", fake)
+    monkeypatch.setattr(upload, "post_json", fake)
+    monkeypatch.setattr(upload, "resolve_pat", lambda: "pat")
+    monkeypatch.delenv("CANOPY_WEB_WORKSPACE", raising=False)
+
+    def run(*args):
+        assert upload.main([str(transcript), "--full", "--api-url", API, *args]) == 0
+        return urls
+
+    return run
+
+
+def test_workspace_flag_pins_the_upload(posted):
+    assert posted("--workspace", "connect") == [f"{API}/api/w/connect/sessions/upload"]
+
+
+def test_workspace_env_pins_the_upload_and_the_flag_wins(posted, monkeypatch):
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "dimagi")
+    posted()
+    assert posted("--workspace", "connect") == [
+        f"{API}/api/w/dimagi/sessions/upload",
+        f"{API}/api/w/connect/sessions/upload",
+    ]
+
+
+def test_no_workspace_uses_the_flat_route(posted):
+    assert posted() == [f"{API}/api/sessions/upload"]
+
+
+def test_arc_pins_its_members_and_itself(posted):
+    assert posted("--arc", "--workspace", "connect") == [
+        f"{API}/api/w/connect/sessions/upload",
+        f"{API}/api/w/connect/sessions/arcs",
+    ]
