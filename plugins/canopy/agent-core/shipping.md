@@ -430,7 +430,8 @@ cat > /tmp/.../body.md <<'EOF'
 - `gh pr create` went through GraphQL and 503'd
 EOF
 
-gh pr create --title "…" --body-file /tmp/.../body.md
+# --head: without it gh can abort with "you must first push", even after `git push -u`.
+gh pr create --head "$(git branch --show-current)" --title "…" --body-file /tmp/.../body.md
 # or, over REST when GraphQL is browning out (Step 1b):
 python3 -c "import json,subprocess; body=open('/tmp/.../body.md').read(); ..."
 ```

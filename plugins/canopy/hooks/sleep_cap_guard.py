@@ -19,6 +19,8 @@ wait actually runs:
     a literal word list, C-style `for ((i=0;i<N;i++))`) — `for i in $(seq 1 115); do
     sleep 5; done` is 575 s, not 5;
   * a `while`/`until` loop that sleeps is unbounded;
+  * what runs side by side counts once, by the longest: the commands of a pipeline, and jobs
+    put in the background with `&` and collected by `wait` (a job nothing waits for is free);
   * `timeout D cmd` caps what `cmd` can wait;
   * and nothing can outlast the Bash tool's own `timeout` (default 120 s), so a wait is
     judged on min(estimate, tool timeout) — an unbounded poll loop under the default
@@ -77,8 +79,7 @@ ONE_SHOT_POLL = (
 
 _UNIT = {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}
 _SEPARATORS = {";", "&&", "||", "|", "&", ";;", "|&"}
-_TRANSPARENT = {"(", ")", "{", "}", "!", "then", "else", "fi", "elif", "if", "in", "esac",
-                "wait", "time"}
+_TRANSPARENT = {")", "}", "!", "then", "else", "fi", "elif", "if", "in", "esac", "time"}
 _SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 
 INF = math.inf
@@ -128,6 +129,9 @@ def _newlines_to_semicolons(cmd: str) -> str:
 _HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
 
 
+_OPERATOR = re.compile(r"&&|\|\||;;|\|&|[;&|()]")
+
+
 def _tokens(cmd: str):
     # A heredoc body is DATA (a doc being written, a commit message), not commands —
     # "sleep 600" in a README must not be read as a wait.
@@ -139,7 +143,9 @@ def _tokens(cmd: str):
     lex = shlex.shlex(cmd, posix=True, punctuation_chars=";&|()")
     lex.whitespace_split = True
     lex.commenters = "#"
-    return list(lex)
+    # shlex returns a run of punctuation as one token: `)&` is `)` then `&`.
+    return [part for tok in lex
+            for part in (_OPERATOR.findall(tok) if re.fullmatch(r"[;&|()]+", tok) else [tok])]
 
 
 # ---------------------------------------------------------------------------------------
@@ -226,6 +232,8 @@ class _Walk:
     def __init__(self, toks):
         self.t = toks
         self.i = 0
+        #: Seconds the longest background job still has to run.
+        self.jobs = 0.0
 
     def peek(self):
         return self.t[self.i] if self.i < len(self.t) else None
@@ -243,8 +251,27 @@ class _Walk:
             if tok in _SEPARATORS:
                 self.take()
                 continue
-            total += self.statement(stop)
+            total += self.and_or(stop)
         return total
+
+    def and_or(self, stop):
+        """`a | b && c`, which a trailing `&` puts in the background as a whole."""
+        jobs = self.jobs
+        secs = self.pipeline(stop)
+        while self.peek() in ("&&", "||"):
+            self.take()
+            secs += self.pipeline(stop)
+        if self.peek() != "&":
+            return secs
+        self.jobs = max(jobs, secs)
+        return 0.0
+
+    def pipeline(self, stop):
+        secs = self.statement(stop)
+        while self.peek() in ("|", "|&"):
+            self.take()
+            secs = max(secs, self.statement(stop))
+        return secs
 
     def statement(self, stop):
         tok = self.peek()
@@ -252,6 +279,17 @@ class _Walk:
             return self.for_loop()
         if tok in ("while", "until"):
             return self.cond_loop()
+        if tok == "wait":
+            self.take()
+            secs, self.jobs = self.jobs, 0.0
+            return secs
+        if tok in ("(", "{"):
+            self.take()
+            close = ")" if tok == "(" else "}"
+            secs = self.seq(stop=(close,))
+            if self.peek() == close:
+                self.take()
+            return secs
         if tok in _TRANSPARENT or tok in ("do", "done"):
             self.take()
             return 0.0
@@ -259,9 +297,10 @@ class _Walk:
         while self.peek() is not None and self.peek() not in _SEPARATORS \
                 and self.peek() not in stop and self.peek() not in ("(", ")", "do", "done"):
             words.append(self.take())
-        backgrounded = self.peek() == "&"
         secs = _simple(words)
-        return 0.0 if backgrounded else secs
+        if secs != INF:
+            self.jobs = max(0.0, self.jobs - secs)
+        return secs
 
     def for_loop(self):
         self.take()  # for
