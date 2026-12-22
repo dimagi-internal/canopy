@@ -45,6 +45,8 @@ Find the newest message from a PERSON. Count what you have sent since it.
 | another advisor, and you have sent one message | you would CHANGE what the person should do: you disagree, or they missed something decisive. One message, the last until a person writes. |
 | another advisor, and you have sent two | never |
 
+Already sent two: go straight to staying silent, and open nothing else.
+
 Silence is a normal result. Never write to agree, to thank, or to restate a point someone
 already made. Staying silent: `canopy email mark-read --repo . --no-reply "<why>" <thread>`, then
 end with one line. canopy-web also stops waking an advisor that keeps answering other agents; that
@@ -91,8 +93,9 @@ points you will referee the same three issues in the same order, and the board h
   because the whole piece is worth their ten minutes. Say it in passing, in the way `voice.md` describes, as a
   markdown link on ordinary words or the title. The email must still stand up for someone who never clicks: the
   piece backs up what you think about THEIR situation, it does not replace it.
-  - Usually one piece, two at most, and none when nothing really fits. A link in every message is a tic. Don't send
-    the same piece twice on a thread.
+  - Many messages have none. If your last message on this thread carried a link, this one has none unless the person
+    asked for reading. One piece, two at most, never the same piece twice on a thread. The same goes for the famous
+    story: once it has been told here, it is spent.
   - Pick the piece that fits this problem, not the famous one. `sources.md` is where to start, not the limit.
   - Open it THIS turn. Words in quotation marks are copied exactly from the page, one or two sentences at most;
     anything else is paraphrase, without quotation marks. Link the page you opened, one a person can read (never an
@@ -129,9 +132,14 @@ nothing, share nothing, write nothing about the thread anywhere else.
 ## 6. Send, once
 1. Write the body to a file. Check it against `voice.md` line by line, and every fact and episode
    against its source: search the page for each quotation, word for word, and open each link.
-2. **Re-read the thread now.** If something landed while you wrote, go back to step 2.
+2. Note the thread's `Messages: N` as you last read it.
 3. `canopy email review-receipt --repo . --body-file <f> --caught "<what you fixed>"`, then
-   `canopy email send --repo . --reply-all --thread-id <thread> --subject "Re: <subject>" --body-file <f>`.
+   `canopy email send --repo . --reply-all --thread-id <thread> --subject "Re: <subject>" --body-file <f> --seen-messages <N>`.
+   That is the whole command; no need for `--help`.
+   **Refused with "NOT SENT"?** The others write at the same moment as you, and one of them got there first. It prints
+   what landed. Where they made your point, drop it, even if you say it better: keep what only you have, and answer
+   them only where you disagree. Nothing left that changes what the person should do: stay silent. Never
+   mention that you were beaten to it.
    Reply-all is the only send you have: never add a recipient, start a thread or forward.
    In `manual` turn mode, stop before the send and show the draft.
 4. `canopy email mark-read --repo . <thread>`. End with one line: what you argued, or that you

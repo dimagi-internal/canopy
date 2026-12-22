@@ -544,3 +544,31 @@ def test_a_hosted_thread_waiting_on_us_is_not_cleared(monkeypatch, no_gog):
     r = _run("archive", "--account", SES_ADDR, UUID)
     assert r.exit_code == 1 and "bob@example.com" in r.output
     assert not [c for c in web.calls if c[0] == "POST"]
+
+
+# ---- a reply written while others were writing ---------------------------------------
+
+def _reply_seen(tmp_path, seen):
+    return _run("send", "--account", SES_ADDR, "--agent", "ada", "--reply-all", "--thread-id", UUID,
+                "--subject", "Re: x", "--body-file", _body(tmp_path), "--seen-messages", str(seen))
+
+
+def test_a_reply_is_refused_when_mail_landed_since_the_thread_was_read(web, no_gog, tmp_path):
+    web.thread = {**THREAD, "messages": [
+        {"id": 1, "direction": "in", "from_addr": "bob@example.com", "to": [SES_ADDR], "text": "What next?"},
+        {"id": 2, "direction": "in", "from_addr": "amy@example.com", "to": [SES_ADDR], "text": "Sell it."},
+    ]}
+    _review()
+    r = _reply_seen(tmp_path, 1)
+    assert r.exit_code != 0
+    assert "NOT SENT" in r.output and "Sell it." in r.output and "What next?" not in r.output
+    assert "--seen-messages 2" in r.output
+    assert not [c for c in web.calls if c[0] == "POST"]
+    assert _reply_seen(tmp_path, 2).exit_code == 0
+    assert len([c for c in web.calls if c[0] == "POST"]) == 1
+
+
+def test_seen_messages_needs_a_thread(web, no_gog, tmp_path):
+    r = _run("send", "--account", SES_ADDR, "--agent", "ada", "--to", "a@b.com", "--subject", "x",
+             "--body-file", _body(tmp_path), "--seen-messages", "1")
+    assert r.exit_code != 0 and "--thread-id" in r.output
