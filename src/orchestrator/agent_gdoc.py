@@ -975,6 +975,26 @@ def build_sheet_create_command(identity: GdocIdentity, *, name: str, parent: str
     return cmd
 
 
+_MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|"
+          r"sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?")
+_YEARLESS_DATE = re.compile(rf"\b(?:\d{{1,2}}(?:st|nd|rd|th)?\s+{_MONTH}|{_MONTH}\s+\d{{1,2}}(?:st|nd|rd|th)?)(?!\w)",
+                            re.IGNORECASE)
+_YEAR = re.compile(r"\b\d{4}\b")
+
+
+def _keep_yearless_date(cell: str) -> str:
+    """Quote a date that names no year, so Sheets keeps it as the text we wrote.
+
+    `gog sheets update` writes USER_ENTERED (formulas and numbers must work), and Sheets
+    reads "Mon 11 Jan, 4:00 PM" as a date in the CURRENT year: written in December for
+    January, it comes back as "Sun 11 Jan". A leading apostrophe is Sheets' own "this is
+    text" mark and is not displayed. Formulas, numbers and dates with a year are untouched."""
+    if (isinstance(cell, str) and not cell.startswith(("=", "'"))
+            and _YEARLESS_DATE.search(cell) and not _YEAR.search(cell)):
+        return "'" + cell
+    return cell
+
+
 def build_sheet_update_command(identity: GdocIdentity, sheet_id: str, *, tab: str,
                                rows: list[list[str]]) -> list[str]:
     """`gog sheets update` a tab's values. The A1 range is sized to the grid so the write
@@ -983,7 +1003,7 @@ def build_sheet_update_command(identity: GdocIdentity, sheet_id: str, *, tab: st
     width = max(1, max((len(r) for r in rows), default=1))
     end = _a1_col(width) + str(height)
     return ["gog", "sheets", "update", sheet_id, f"{tab}!A1:{end}",
-            "--values-json", json.dumps(rows),
+            "--values-json", json.dumps([[_keep_yearless_date(c) for c in r] for r in rows]),
             "--account", identity.account, "--client", identity.client, "--json"]
 
 

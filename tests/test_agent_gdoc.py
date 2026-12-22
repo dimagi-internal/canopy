@@ -27,6 +27,8 @@ from orchestrator.agent_gdoc import (
     read_table,
     folder_contents,
     _a1_col,
+    _keep_yearless_date,
+    build_sheet_update_command,
     resolve_gdoc_identity,
     resolve_subfolder,
     verify_permissions,
@@ -883,3 +885,22 @@ def test_docs_with_nothing_lent_say_so_in_one_line(tmp_path, monkeypatch):
     monkeypatch.delenv("CANOPY_DELEGATED_GOOGLE", raising=False)
     with pytest.raises(AgentGdocError, match="connect/google"):
         agent_gdoc._gdoc_identity_from_opts(str(repo), None, None, None)
+
+
+@pytest.mark.parametrize("cell", ["Mon 11 Jan, 4:00 PM", "Jan 11", "11 January", "Tue, Sept 3rd"])
+def test_sheet_update_keeps_a_yearless_date_as_text(cell):
+    # Sheets would read it as a date in the current year, shifting the weekday.
+    assert _keep_yearless_date(cell) == "'" + cell
+
+
+@pytest.mark.parametrize("cell", ["=SUM(A1:A3)", "1200", "$99", "11 Jan 2027", "2027-01-11",
+                                  "'Jan 11", "", "10 marketing leads", "Sun 10"])
+def test_sheet_update_leaves_other_cells_alone(cell):
+    assert _keep_yearless_date(cell) == cell
+
+
+def test_sheet_update_command_quotes_yearless_dates():
+    ident = _ident()
+    cmd = build_sheet_update_command(ident, "SID", tab="Plan",
+                                                rows=[["Day", "Cost"], ["Mon 11 Jan", "99"]])
+    assert json.loads(cmd[cmd.index("--values-json") + 1]) == [["Day", "Cost"], ["'Mon 11 Jan", "99"]]
