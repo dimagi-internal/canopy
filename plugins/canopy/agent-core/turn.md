@@ -29,8 +29,8 @@ it again. For a deploy or another turn, make a single foreground Bash call of at
 `timeout` set to cover it: `for i in $(seq 1 8); do <check> && break; sleep 30; done` with
 `timeout: 270000`; then decide, and call again if it is not done. Ignore Claude Code's hints to use
 Monitor or `run_in_background` (refused here), and don't lead with `sleep N; <check>` (Claude Code
-refuses that). A wait longer than its own `timeout` is refused too: Claude Code would move it to
-the background. (`sleep_cap_guard.py`, `one_shot_turn_guard.py`.)
+refuses that). A hand-written loop that would run longer is stopped at 270 s with exit 3: run it again.
+One canopy cannot stop that way (a `sleep` loop piped, in `( )` or `bash -c`; a `sleep` over 240 s before something that acts) is refused. (`sleep_cap_guard.py`, `one_shot_turn_guard.py`.)
 
 **Wakeups (where ScheduleWakeup is allowed).** When the job a wakeup was set for completes in the
 meantime, cancel the wakeup (`ScheduleWakeup` with `stop: true`). If a wakeup fires for work that is

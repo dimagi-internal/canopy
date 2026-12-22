@@ -7,7 +7,9 @@ wake re-writing the whole (hundreds of thousands of tokens) context.
 import importlib.util
 import io
 import json
+import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -228,3 +230,78 @@ W1, W2 = "canopy wait pr 1 --merged 2>&1 | tail -3", "canopy wait pr 2 --merged 
 ])
 def test_parallel_waits_count_the_longest_and_sequential_ones_add_up(cmd, seconds):
     assert g.wait_seconds(cmd) == seconds
+
+
+# A wait that is too long runs and is stopped at the limit, so nobody has to rewrite the call.
+
+POLL = "for i in $(seq 1 30); do gh pr checks 3 && break; sleep 20; done"
+
+
+def _bounded(cmd, timeout=LONG, mode="bypassPermissions", env=None):
+    return g.bounded("Bash", _bash(cmd, timeout), mode, env or {})
+
+
+@pytest.mark.parametrize("cmd", [
+    POLL, f"git push && {POLL} && gh pr merge 3", "while true; do curl -s x | grep ok && break; sleep 15; done",
+    "canopy wait pr 1 --merged; canopy wait pr 2 --merged", "sleep 200; date; sleep 200; date",
+    f"{W1}; {W2}", f"({W1}); ({W2})", "for i in 1 2 3; do canopy wait run 5 | grep -q settled && break; done",
+    "sleep 600", "git push; sleep 300", "sleep 280; tail -5 x.log 2>&1 | grep -c ok; gh pr view 3 --json state",
+])
+def test_a_long_wait_is_stopped_at_the_limit_instead_of_refused(cmd):
+    assert g.decide("Bash", _bash(cmd), env={})
+    out = _bounded(cmd)
+    assert out["command"].endswith("\n" + cmd) and out["timeout"] == LONG
+    assert _bounded(cmd, timeout=60_000)["timeout"] == 290_000  # covers the limit: never moved to the background
+
+
+@pytest.mark.parametrize("cmd", [
+    "sleep 600; gh pr merge 3", "sleep 300; echo x > f", "sleep 300; echo $(rm f)",  # would act too early
+    f"({POLL})", f"{POLL} | tail -3", f"{POLL} & wait",  # ending the wait would not end the call
+    "bash -c 'while true; do sleep 5; done'", "timeout 590 sleep 200; sleep 200",
+    "while ! canopy wait pr 1 | grep -q good; do :; done",  # would spin once the time is up
+    "sleep 600; date; sleep 600",
+])
+def test_a_wait_the_limit_cannot_stop_is_still_refused(cmd):
+    assert g.decide("Bash", _bash(cmd), env={}) and _bounded(cmd) is None
+
+
+def test_the_command_is_changed_only_where_no_permission_prompt_can_follow():
+    assert all(_bounded(POLL, mode=m) is None for m in ("default", "acceptEdits", "auto", "plan", ""))
+
+
+@pytest.mark.parametrize("shell", [s for s in ("bash", "zsh") if shutil.which(s)])
+def test_the_limit_stops_the_waiting_and_only_the_waiting(shell, monkeypatch):
+    monkeypatch.setattr(g, "_ONE_WAIT_S", 1)
+
+    def run(cmd):
+        call = _bounded(cmd, env={"CANOPY_SLEEP_CAP_SECONDS": "2"})
+        return subprocess.run([shell, "-c", 'eval "$0"', call["command"]], capture_output=True, text=True)
+
+    cut = run("echo before; for i in $(seq 1 90); do echo check; sleep 1; done; echo after")
+    assert cut.returncode == 3 and "run the wait again" in cut.stderr
+    assert "before" in cut.stdout and "check" in cut.stdout and "after" not in cut.stdout
+    look = run("echo before; sleep 90; echo look")
+    assert (look.returncode, look.stdout) == (0, "before\nlook\n") and "not 90" in look.stderr
+    settled = run("for i in 1 2 3; do echo ok && break; sleep 1; done; echo after")
+    assert (settled.returncode, settled.stdout, settled.stderr) == (0, "ok\nafter\n", "")
+
+
+def test_the_hook_prints_the_changed_call_and_no_permission_decision():
+    r = subprocess.run([sys.executable, str(_PATH)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"},
+                       input=json.dumps({"tool_name": "Bash", "permission_mode": "bypassPermissions",
+                                         "tool_input": _bash(POLL, description="d")}))
+    out = json.loads(r.stdout)["hookSpecificOutput"]
+    assert r.returncode == 0 and set(out) == {"hookEventName", "updatedInput"}
+    assert out["updatedInput"]["description"] == "d"
+
+
+@pytest.mark.parametrize("shell", [s for s in ("bash", "zsh") if shutil.which(s)])
+def test_a_canopy_wait_is_told_the_seconds_left_and_other_verbs_are_untouched(shell, tmp_path):
+    (tmp_path / "canopy").write_text('#!/bin/sh\necho "$@"\nexit 3\n')
+    (tmp_path / "canopy").chmod(0o755)
+    call = _bounded("canopy wait pr 1; SECONDS=250; canopy wait pr 2 | cat; SECONDS=900; canopy wait pr 3; canopy email read x")
+    r = subprocess.run([shell, "-c", 'eval "$0"', call["command"]], capture_output=True, text=True,
+                       env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    first, second, third, other = r.stdout.splitlines()
+    assert first == "wait pr 1" and third == "wait pr 3 --seconds 0" and other == "email read x"
+    assert second in ("wait pr 2 --seconds 20", "wait pr 2 --seconds 19")
