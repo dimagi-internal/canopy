@@ -832,6 +832,16 @@ def test_run_keep_includes_connections(fake_web, box):
     assert ("device", MY_LAPTOP.jkt) in _entries(fake_web.sealed)
 
 
+def test_run_keep_vouches_for_the_fleets_key_with_no_other_work(box, monkeypatch):
+    asked = []
+    monkeypatch.setattr(vault_keeper.fleet_vouch, "answer",
+                        lambda rows, *, base, ecdh, **_kw: asked.append((rows, base, ecdh)))
+    server = Server()
+    server.vault["fleet_vouches"] = [{"id": "c1"}]
+    assert box(server) == []
+    assert asked == [([{"id": "c1"}], f"/api/harness/runners/{RID}/vault-keeper", BOX)]
+
+
 def test_connection_routes_carry_a_device_proof_and_the_vault_route_stays_as_it_was(fake_web, box):
     server = Server([fake_web])
     server.work = [fake_web.work(fake_web.waiting_for(MY_LAPTOP))]
