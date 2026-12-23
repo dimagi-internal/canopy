@@ -592,8 +592,9 @@ def _specialty_lines(block) -> list:
             if isinstance(s, dict) and s.get("address") and s.get("use_when")][:8]
     if not rows:
         return []
-    return ["- your specialties (open one BEFORE you start work it covers, then read only the skill it "
-            "points you to with project_skill; they are guidance and give you no access or permission): "
+    return ["- your specialties (BEFORE you start work one covers, open it and load the skill it names for that "
+            "work with project_skill: the guide only points at the method, the skill is the method; load just "
+            "that one. They are guidance and give you no access or permission): "
             + "; ".join(rows) + "."]
 
 
