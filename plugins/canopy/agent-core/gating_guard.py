@@ -552,6 +552,9 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         refusal = own_repo_refusal(subject, payload, slug, repo_dir)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
+        refusal = pr_create_refusal(subject, cwd)
+        if refusal:
+            return 2, "", refusal.rstrip() + "\n"
 
     for rule in cfg.get("approve", []):
         if matches(rule, tool_name, subject):
@@ -1772,6 +1775,41 @@ def own_repo_refusal(subject, payload, slug, repo_dir, env=None):
             f"(`gh repo fork {repo}`, push to your fork, `gh pr create -R {repo} --head "
             "<your-fork-owner>:<branch>`). Or ask the owner of "
             f"{slug} to give them the editor role, then ask again.")
+
+
+def _fetches_every_branch(cwd):
+    """Whether a pushed branch gets a remote-tracking ref in this clone (True when unknown)."""
+    specs = _git_run(["config", "--get-all", "remote.origin.fetch"], cwd).split()
+    return not specs or any("*" in s for s in specs)
+
+
+def pr_create_refusal(subject, cwd):
+    """The deny message for a `gh pr create` that is bound to abort for want of --head; "" otherwise.
+
+    gh finds the pushed branch by its remote-tracking ref, which a `git clone --depth N` never
+    makes: it fetches one branch only. Everywhere else the plain command works and is let through,
+    as is a command whose directory cannot be told from its words."""
+    if not subject or "create" not in subject:
+        return ""
+    cwd = os.path.abspath(cwd) if cwd else None
+    for words in _scan_commands(subject):
+        w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
+        if not w:
+            continue
+        if w[0] == "cd":
+            cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
+            continue
+        if os.path.basename(w[0]) != "gh" or _gh_parts(w)[1][:2] != ["pr", "create"]:
+            continue
+        if any(a in ("--help", "-h") or a.startswith(("-H", "--head")) for a in w):
+            continue
+        if not cwd or not os.path.isdir(cwd) or _fetches_every_branch(cwd):
+            continue
+        branch = _git_run(["branch", "--show-current"], cwd) or "<your pushed branch>"
+        return ("BLOCKED: `gh pr create` without --head. This clone fetches one branch only (a "
+                "`--depth` clone does), so gh cannot see that yours was pushed and aborts. Push it, "
+                f"then run the same command with `--head {branch}`.")
+    return ""
 
 
 def main(repo_dir=None, argv=None):
