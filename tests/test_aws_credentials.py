@@ -43,7 +43,7 @@ def test_canopy_web_as_the_agent_keeps_only_process_keys(tmp_path):
 
     def call(method, path, body):
         calls.append((method, path, body))
-        return GOOD
+        return dict(GOOD, grant=None)
 
     out = aws_cli.aws_credentials("labs-observe", "hal",
                                   cache_dir=tmp_path, call=_unsealed(call))
@@ -59,11 +59,11 @@ def test_no_agent_says_so(tmp_path):
 
 
 def test_cached_keys_are_reused_until_near_expiry(tmp_path):
-    (tmp_path / "hal--labs-observe.json").write_text(json.dumps(GOOD))
+    (tmp_path / "hal--labs-observe.json").write_text(json.dumps(dict(GOOD, Standing=True)))
     out = aws_cli.aws_credentials("labs-observe", "hal",
                                   cache_dir=tmp_path, call=_no_call)
     assert out["AccessKeyId"] == "ASIA"
-    stale = dict(GOOD, Expiration="2000-01-01T00:00:00Z")
+    stale = dict(GOOD, Standing=True, Expiration="2000-01-01T00:00:00Z")
     (tmp_path / "hal--labs-observe.json").write_text(json.dumps(stale))
     fresh = dict(GOOD, AccessKeyId="ASIANEW")
     out = aws_cli.aws_credentials("labs-observe", "hal",
@@ -122,7 +122,7 @@ def test_labs_read_falls_back_to_the_old_name_where_a_source_predates_it(tmp_pat
         asked.append(body["role"])
         if body["role"] != "labs-observe":
             raise aws_cli.canopy_web.CanopyError("404 canopy does not vend an AWS role named 'labs-read'")
-        return GOOD
+        return dict(GOOD, grant=None)
 
     out = aws_cli.aws_credentials("labs-read", "hal",
                                   cache_dir=tmp_path, call=_unsealed(old_canopy_web))
@@ -312,3 +312,49 @@ def test_the_box_broker_also_gets_the_organisations_fleet_charters(tmp_path, bro
 
     aws_cli.aws_credentials("labs-read", "hal", cache_dir=tmp_path, call=web, socket_path=broker.path)
     assert broker.asked[0]["charters"] == [CHARTER]
+
+
+# ── only a standing role's keys are kept ─────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("grant", [{"grant": 7}, {}])
+def test_only_standing_keys_are_kept_on_disk(tmp_path, grant):
+    """canopy-web says which grant the keys came under; one that does not say is not taken as standing."""
+    asked = []
+    call = _unsealed(lambda *a: asked.append(a) or dict(GOOD, **grant))
+    for _ in range(2):
+        out = aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path, call=call)
+        assert "grant" not in out
+    assert len(asked) == 2 and list(tmp_path.iterdir()) == []
+    call = _unsealed(lambda *a: asked.append(a) or dict(GOOD, grant=None))
+    for _ in range(2):
+        aws_cli.aws_credentials("labs-read", "eva", cache_dir=tmp_path, call=call)
+    assert len(asked) == 3
+
+
+def test_a_sealed_grants_session_is_not_kept_on_disk(tmp_path, monkeypatch):
+    from orchestrator import aws_sealed
+
+    monkeypatch.setattr(aws_sealed, "fetch", lambda *a, **k: dict(GOOD, grant=7))
+    aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path, call=_no_call)
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_a_file_not_marked_standing_is_not_used_and_goes(tmp_path):
+    old = tmp_path / "eva--labs-readwrite.json"
+    old.write_text(json.dumps(GOOD))
+    out = aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path,
+                                  call=_unsealed(lambda *a: dict(GOOD, AccessKeyId="ASIANEW", grant=7)))
+    assert out["AccessKeyId"] == "ASIANEW" and not old.exists()
+
+
+def test_an_unmarked_file_goes_when_this_conversation_holds_no_grant(tmp_path):
+    old = tmp_path / "eva--labs-readwrite.json"
+    old.write_text(json.dumps(GOOD))
+
+    def refuse(method, path, body):
+        raise aws_cli.canopy_web.CanopyError(f'{method} {path} -> 403: {{"error": "approval_required"}}')
+
+    with pytest.raises(click.ClickException, match="this conversation"):
+        aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path, call=refuse)
+    assert not old.exists()

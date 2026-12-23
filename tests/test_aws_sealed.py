@@ -80,7 +80,7 @@ def test_a_standing_key_sealed_to_this_machine_asks_sts_here_as_the_agent():
     out = aws_sealed.fetch("labs-read", "hal", lambda *a: doc, opener=_opener(ecdh),
                            sts_assume=lambda key, sts: aws_sealed.assume_role(key, sts, post=post, now=lambda: WHEN))
     assert out == {"Version": 1, "AccessKeyId": "ASIAMINTED", "SecretAccessKey": "s", "SessionToken": "t",
-                   "Expiration": "2099-01-01T00:00:00Z"}
+                   "Expiration": "2099-01-01T00:00:00Z", "grant": None}
     body, headers = posted[0]
     assert "SourceIdentity=canopy-agent-ace" in body
     assert headers["authorization"].startswith("AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261127/")
