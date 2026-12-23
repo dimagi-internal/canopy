@@ -70,3 +70,26 @@ def read_env_value(slug: str, key: str, home: Optional[Path] = None,
         if line.startswith(f"{key}="):
             return line.partition("=")[2].strip().strip('"').strip("'")
     return ""
+
+
+def turn_env_values(slug: str, environ: Optional[Mapping[str, str]] = None) -> Optional[dict]:
+    """Every ``{NAME: value}`` in this turn's env file, or None when the turn has none for
+    ``slug`` (:func:`turn_env_file`). One matching outer quote pair is taken off and the rest
+    kept, as `cred_cli._env_line` writes it."""
+    path = turn_env_file(slug, environ)
+    if path is None:
+        return None
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    out = {}
+    for line in text.splitlines():
+        line = line.strip().removeprefix("export ").strip()
+        name, eq, value = line.partition("=")
+        if not eq or not name or name.startswith("#"):
+            continue
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+            value = value[1:-1]
+        out[name.strip()] = value
+    return out

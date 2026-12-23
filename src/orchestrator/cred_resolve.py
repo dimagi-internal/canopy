@@ -35,6 +35,7 @@ key, a value made before it entered under the vault key), which opens here too
 from __future__ import annotations
 
 import os
+import sys
 from typing import Iterable, Optional
 from urllib.parse import quote
 
@@ -47,6 +48,9 @@ MISSING_PROOF_HEADER = "X-Canopy-Proof-Missing"
 #: "read outside a turn" alert for a named box that sends ``runner-refresh``.
 PURPOSE_HEADER = "X-Canopy-Read-Purpose"
 RUNNER_REFRESH = "runner-refresh"
+#: Which command asked (``canopy cred exec``): names only, never arguments. canopy-web keeps
+#: it on the refusal, so an alert names the command and not just "canopy-cli".
+COMMAND_HEADER = "X-Canopy-Command"
 
 
 class DeviceProofRequired(canopy_web.CanopyError):
@@ -74,6 +78,33 @@ def current_turn_id() -> str:
         return ""
 
 
+def command_name() -> str:
+    """The canopy command running now (``canopy cred exec``), else the program's file name.
+    Never an argument: those can hold values."""
+    try:
+        import click
+        ctx = click.get_current_context(silent=True)
+        name = ctx.command_path if ctx is not None else os.path.basename(sys.argv[0] or "")
+    except Exception:  # noqa: BLE001 — a label must never break a resolve
+        return ""
+    return "".join(c for c in name if " " <= c <= "~")[:100]
+
+
+def keyless_turn() -> bool:
+    """Is this a runner turn that can never prove its machine? A turn that runs as its own
+    OS user is kept away from the box's device key on purpose and is handed its secrets in
+    ``$CANOPY_AGENT_ENV_FILE`` instead. Asking canopy-web from there can only be refused,
+    and the refusal alerted the agent's owner about the agent's own turn."""
+    if not (os.environ.get("CANOPY_AGENT_ENV_FILE", "").strip()
+            and os.environ.get("CANOPY_TURN_ID", "").strip()):
+        return False
+    from orchestrator import private_runner_session
+
+    if private_runner_session.in_local_turn():
+        return False
+    return str(device_key.read_status().get("status") or "") not in device_key.PROOF_STATUSES
+
+
 def resolve_path(slug: str, refs: Optional[Iterable[str]] = None) -> str:
     path = f"/api/agents/{slug}/credentials/resolve"
     names = [r for r in (refs or []) if r]
@@ -86,6 +117,9 @@ def _headers(path: str, base_url: Optional[str], turn_id: str, purpose: str = ""
     headers = {}
     if turn_id:
         headers[TURN_HEADER] = turn_id
+    command = command_name()
+    if command:
+        headers[COMMAND_HEADER] = command
     if purpose:
         headers[PURPOSE_HEADER] = purpose
     url = canopy_web.resolve_base_url(base_url) + path
@@ -140,6 +174,12 @@ def resolve(slug: str, *, token: Optional[str] = None, refs: Optional[Iterable[s
     name the runtime does not declare) — unless ``fallback=False``: a caller that names
     only what it uses, extras included, must get exactly that and never everything
     (the box's refresh)."""
+    if keyless_turn():
+        raise DeviceProofRequired(
+            f"this turn cannot read '{slug}'s vault from canopy-web: it runs apart from the "
+            "machine's device key, so the request would only be refused. Its own secrets are "
+            "already in its environment (and in $CANOPY_AGENT_ENV_FILE); `canopy cred exec` "
+            "passes them to a command")
     wanted = [r for r in dict.fromkeys(refs or []) if r]
     turn = current_turn_id() if turn_id is None else turn_id
     from orchestrator import private_runner_session
