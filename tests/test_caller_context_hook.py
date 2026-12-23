@@ -1090,5 +1090,6 @@ def test_specialties_say_when_to_open_each_and_grant_nothing(tmp_path):
     text = cc.summarize(env, str(tmp_path / "env.json"), TID)
     assert 'Programmer, when writing or reviewing code: open_project("dimagi/programmer").' in text
     assert "give you no access" in text and "Broken" not in text
+    assert "load the skill it names" in text  # opening the guide alone is not using it
     for none in ([], None, {"address": "x"}):
         assert "your specialties" not in cc.summarize({**ENV, "specialties": none}, str(tmp_path / "e"), TID)
