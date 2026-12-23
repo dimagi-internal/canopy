@@ -480,3 +480,65 @@ def test_export_push_myself_pushes_history_then_detaches(gitsrv, tmp_path, monke
     again = CliRunner().invoke(main, ["agent", "definition", "export", "--slug", "helper",
                                       "--to-github", "o/helper", "--push-myself"])
     assert again.exit_code != 0 and "not empty" in again.output
+
+
+# --- the draft's own tests ---------------------------------------------------------
+
+
+def _draft_with_tests(gitsrv, monkeypatch, body):
+    """A canopy-web none of whose runners can test, and a draft whose check job is `body`."""
+    jobs = b"version: 1\njobs:\n  check: {run: [python3, tests/run.py]}\n"
+    commit = gitsrv.publish("connect", "helper", {".canopy/jobs.yaml": (jobs, False),
+                                                  "tests/run.py": (body, False)}, 2)
+    posts = []
+
+    def call(method, path, sent=None, **kw):
+        if path == "/api/agents/helper/runtime":
+            return {"definition": {"source": "stored", "git_url": gitsrv.url("connect", "helper")}}
+        if method == "GET":
+            return {"number": 2, "commit": commit, "root_sha256": "r" * 64}
+        posts.append(sent)
+        if not sent:
+            raise canopy_web.CanopyError('409: {"error": "no_checker"}')
+        return {"number": 2, "status": "published", "check": {"status": "passed"}}
+    monkeypatch.setattr(canopy_web, "call", call)
+    return posts
+
+
+def test_where_no_runner_can_publish_runs_the_tests_here(gitsrv, monkeypatch):
+    monkeypatch.setenv("MY_TOKEN", "secret")
+    posts = _draft_with_tests(gitsrv, monkeypatch,
+                              b"import os; raise SystemExit(1 if 'MY_TOKEN' in os.environ else 0)\n")
+    res = cli("agent", "definition", "publish", "--slug", "helper", "2")
+    assert res.exit_code == 0, res.output
+    assert posts == [{}, {"tested": "r" * 64}]
+
+
+def test_tests_that_fail_here_publish_nothing(gitsrv, monkeypatch):
+    posts = _draft_with_tests(gitsrv, monkeypatch, b"raise SystemExit(4)\n")
+    res = CliRunner().invoke(main, ["agent", "definition", "publish", "--slug", "helper", "2"])
+    assert res.exit_code != 0 and "exit code 4" in res.output and "nothing was published" in res.output
+    assert posts == [{}]
+
+
+def test_publish_waits_for_a_runners_verdict(web, monkeypatch):
+    seen = [{"number": 4, "status": "draft", "check": {"status": s, "note": "assert 1 == 2"}}
+            for s in ("running", "running", "failed")]
+    monkeypatch.setattr(canopy_web, "call", lambda *a, **k: seen.pop(0))
+    monkeypatch.setattr("time.sleep", lambda s: None)
+    res = CliRunner().invoke(main, ["agent", "definition", "publish", "--slug", "helper", "4", "--wait"])
+    assert res.exit_code != 0 and "assert 1 == 2" in res.output and "still a draft" in res.output
+
+
+def test_publish_can_skip_the_tests_by_name(web):
+    cli("agent", "definition", "publish", "--slug", "helper", "4", "--skip-checks")
+    assert [b for m, p, b in web.calls if m == "POST"] == [{"skip_checks": True}]
+
+
+def test_the_default_check_is_pytest(tmp_path):
+    from orchestrator import definition_tests as dt
+    assert dt.command(tmp_path)[0][-3:] == ["pytest", "-q", "tests"]
+    (tmp_path / ".canopy").mkdir()
+    (tmp_path / ".canopy/jobs.yaml").write_text("jobs: {check: {run: make}}")
+    with pytest.raises(dt.TestsRefused):
+        dt.command(tmp_path)

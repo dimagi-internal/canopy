@@ -5,7 +5,7 @@
     canopy agent definition cat <path> [--revision N|live|draft|<branch>]
     canopy agent definition diff [--revision N] [--against M]
     canopy agent definition edit --set <path> <file> … --delete <path> … -m <msg> [--branch B]
-    canopy agent definition publish <n|branch>
+    canopy agent definition publish <n|branch> [--wait] [--skip-checks]
     canopy agent definition discard <n|branch>
     canopy agent definition rollback <n>
     canopy agent definition convert --from <dir> [-m <msg>] [--drop-refused] [--with-history] [--dry-run]
@@ -194,15 +194,78 @@ def definition_edit(slug, sets, deletes, message, base, branch):
     click.echo(json.dumps(_call("POST", f"{_base(slug)}/drafts", body), indent=1))
 
 
+def _test_here(slug: str, number: int) -> str:
+    """Run draft `number`'s own tests on this machine; its `root_sha256` when they pass."""
+    import tempfile
+
+    from orchestrator import definition_tests
+
+    rev = _call("GET", f"{_base(slug)}/revisions/{number}") or {}
+    commit, root = rev.get("commit") or "", rev.get("root_sha256") or ""
+    with tempfile.TemporaryDirectory(prefix="canopy-definition-") as tmp:
+        dest = Path(tmp) / slug
+        token = _person_token()
+        url = _git_url(slug, token)
+        r = _run_git("clone", "--quiet", "--", url, str(dest), auth=(url, token))
+        if r.returncode != 0:
+            raise _git_fail(r, f"git clone {url}")
+        r = _run_git("-C", str(dest), "checkout", "--quiet", "--detach", commit)
+        if not commit or r.returncode != 0:
+            raise _git_fail(r, f"revision {number}'s commit is not in the clone")
+        click.echo(f"No runner can test revision {number}; running its tests here.", err=True)
+        try:
+            ok, ended = definition_tests.run(dest)
+        except definition_tests.TestsRefused as e:
+            raise click.ClickException(f"{e}; nothing was published")
+    if not ok:
+        raise click.ClickException(f"revision {number}'s tests did not pass ({ended}); nothing was published")
+    return root
+
+
+def _wait_for_check(slug: str, number: int, minutes: int = 150) -> dict:
+    """The revision once its tests, running on a cloud runner, have ended."""
+    import time
+
+    deadline = time.monotonic() + minutes * 60
+    while True:
+        rev = _call("GET", f"{_base(slug)}/revisions/{number}") or {}
+        rev.pop("tree", None)
+        if (rev.get("check") or {}).get("status") != "running":
+            return rev
+        if time.monotonic() > deadline:
+            raise click.ClickException(f"revision {number} is still being tested; it publishes itself "
+                                       "when its tests pass")
+        time.sleep(5)
+
+
 @definition.command("publish")
 @_slug_opt
 @click.argument("draft")
-def definition_publish(slug, draft):
+@click.option("--wait", is_flag=True, help="Wait until its tests have run and it is live, or not.")
+@click.option("--skip-checks", is_flag=True,
+              help="Publish without running its tests. canopy-web records that you did.")
+def definition_publish(slug, draft, wait, skip_checks):
     """Publish DRAFT (its number or its branch): a person who administers the agent, or another
     agent that does. A draft made on an earlier revision is brought onto the live one; when a
-    file changed on both sides canopy-web refuses and names it."""
+    file changed on both sides canopy-web refuses and names it.
+
+    A definition with tests (`tests/test_*.py`, or a `check` job in .canopy/jobs.yaml) goes live
+    only when they pass. canopy-web runs them on a cloud runner (`check.status` is `running`, and
+    it publishes itself when they pass); where none can, they run on this machine first."""
     number = _resolve_number(slug, draft)
-    click.echo(json.dumps(_call("POST", f"{_base(slug)}/revisions/{number}/publish", {}), indent=1))
+    path = f"{_base(slug)}/revisions/{number}/publish"
+    try:
+        out = canopy_web.call("POST", path, {"skip_checks": True} if skip_checks else {})
+    except _ERRORS as e:
+        if "no_checker" not in str(e):
+            raise click.ClickException(str(e))
+        out = _call("POST", path, {"tested": _test_here(slug, number)})
+    # A draft below the live revision takes a new number when it goes live, so ask by the one it has now.
+    if wait and (out.get("check") or {}).get("status") == "running":
+        out = _wait_for_check(slug, number)
+    click.echo(json.dumps(out, indent=1))
+    if (out.get("check") or {}).get("status") == "failed":
+        raise click.ClickException(f"revision {number}'s tests did not pass; it is still a draft")
 
 
 @definition.command("discard")
