@@ -5,9 +5,28 @@ environment and the real home's agent .env files. Left live, every preflight-bas
 test would pass or fail by the developer's own Mac setup — so it is off by default here
 and switched on, with every input faked, only by the tests that are about it.
 """
+import os
 import webbrowser
 
 import pytest
+
+#: What a turn's own environment carries: its identity, its logins, and paths to more of them.
+_TURN_ENV = ("CANOPY_", "GOG_")
+#: Set on purpose by whoever runs the suite: folders some tests check against, never a secret.
+_KEPT = {"CANOPY_WEB_PATH", "CANOPY_PLUGIN_DIR"}
+
+
+def drop_turn_env(environ) -> None:
+    """Remove every variable a turn or a set-up machine adds, so the suite starts as CI does.
+
+    A test that expects a made-up token and finds a live one prints the live one in its
+    failure, into the transcript of the agent that ran it. Dropped by prefix, because a
+    list of names misses the next one. A test that needs one sets it."""
+    for name in [n for n in environ if n.startswith(_TURN_ENV) and n not in _KEPT]:
+        del environ[name]
+
+
+drop_turn_env(os.environ)
 
 
 @pytest.fixture(autouse=True)
