@@ -1011,15 +1011,21 @@ def agent_tasks(slug, open_only, statuses, stale):
 
 
 @agent.command("task")
-@click.argument("ref")
+@click.argument("ref", required=False, default="")
+@click.option("--task-id", default="", help="The same as REF, spelled as `agent set` spells it.")
 @click.option("--slug", default="", help="The agent whose board a T<N> is on (default: this "
                                          "session's agent). A key (CON-351) needs none.")
 @click.option("--json", "--json-output", "_as_json", is_flag=True, help="Accepted; the output is always JSON.")
-def agent_task(ref, slug, _as_json):
+def agent_task(ref, task_id, slug, _as_json):
     """Read ONE task (JSON) by its key (CON-351) or its ext_id (T7). Also: `agent get`."""
     from orchestrator import canopy_web
 
-    ref = ref.strip()
+    ref, task_id = ref.strip(), task_id.strip()
+    if ref and task_id and ref != task_id:
+        raise click.UsageError(f"two different tasks: {ref} and --task-id {task_id}")
+    ref = ref or task_id
+    if not ref:
+        raise click.UsageError("name the task: `canopy agent task CON-351` (or --task-id CON-351)")
     by_key = bool(_TASK_KEY_RE.match(ref))
     slug = slug or canopy_web.agent_context_slug()
     if not by_key and not slug:
