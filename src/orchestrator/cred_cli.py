@@ -708,8 +708,15 @@ def exec_env(slug: str, *, refs: Optional[list] = None,
     verdict = decide(slug, local_env_counts=False)
     if not verdict.allowed:
         raise CredError(verdict.message, EXIT_REFUSED)
-    values, unusable = env_values(fetch_canopy_web_values(slug, refs=refs), multiline=multiline)
-    how = "canopy-web"
+    from orchestrator import agent_env_file, cred_resolve
+
+    own = agent_env_file.turn_env_values(slug) if cred_resolve.keyless_turn() else None
+    if own is not None:
+        # The runner already resolved these for the turn, which cannot ask for them itself.
+        values, unusable, how = own, [], "this turn's own environment"
+    else:
+        values, unusable = env_values(fetch_canopy_web_values(slug, refs=refs), multiline=multiline)
+        how = "canopy-web"
     if refs:
         multiline = [r for r in refs if r in unusable and _ENV_NAME_RE.match(r)]
         if multiline:

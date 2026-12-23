@@ -133,3 +133,22 @@ def test_other_errors_pass_through_unchanged():
         _resolve(s, turn_id="")
     assert not isinstance(e.value, cred_resolve.DeviceProofRequired)
     assert "403" in str(e.value)
+
+
+def test_the_request_names_the_command_never_its_arguments():
+    import click
+    from click.testing import CliRunner
+
+    s = FakeServer({"A": SECRET})
+
+    @click.group()
+    def canopy():
+        pass
+
+    @canopy.command("exec")
+    @click.argument("arg")
+    def run(arg):
+        _resolve(s, turn_id="")
+
+    CliRunner().invoke(canopy, ["exec", "an-argument"], prog_name="canopy", catch_exceptions=False)
+    assert s.requests[0][2][cred_resolve.COMMAND_HEADER] == "canopy exec"

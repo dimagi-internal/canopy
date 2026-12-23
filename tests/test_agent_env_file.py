@@ -175,3 +175,42 @@ def test_headers_helper_ignores_another_agents_turn_file(home, turn_file, tmp_pa
                                     "CANOPY_AGENT_ENV_FILE": str(turn_file)})
     # The turn is hal's, so its file is not eva's PAT; eva's legacy file answers.
     assert out == "Bearer legacy_pat"
+
+
+# ── a turn kept apart from the machine's device key ───────────────────────────
+
+@pytest.fixture
+def keyless(home, turn_file, monkeypatch):
+    """A turn running as its own OS user: its env file, a turn id, and no device key."""
+    from orchestrator import cred_resolve, device_key
+
+    monkeypatch.setenv("CANOPY_TURN_ID", "t-1")
+    monkeypatch.setenv("CANOPY_AGENT", "eva")
+    monkeypatch.setattr(device_key, "read_status", lambda: {})
+    monkeypatch.setattr(cred_cli, "decide", lambda slug, **kw: cred_cli.Verdict(
+        slug, True, "agent-turn", via="turn"))
+
+    def boom(*a, **k):
+        raise AssertionError("canopy-web must not be asked: it can only refuse, and alerts the owner")
+    monkeypatch.setattr(canopy_web, "call", boom)
+    return cred_resolve
+
+
+def test_exec_in_a_keyless_turn_uses_the_turns_own_values(keyless, turn_file):
+    turn_file.write_text("CANOPY_WEB_PAT=turn_pat\nexport JSON='{\"a\": 1}'\n# note\n")
+    values, how = cred_cli.exec_env("eva", refs=["JSON"])
+    assert values == {"JSON": '{"a": 1}'} and "turn" in how
+    with pytest.raises(cred_cli.CredError, match="has no NOPE"):
+        cred_cli.exec_env("eva", refs=["NOPE"])
+
+
+def test_a_keyless_turn_never_sends_a_read_that_can_only_be_refused(keyless):
+    with pytest.raises(keyless.DeviceProofRequired, match="already in its environment"):
+        keyless.resolve("eva", token="pat")
+
+
+def test_a_turn_that_holds_a_device_key_still_asks(keyless, monkeypatch):
+    from orchestrator import device_key
+
+    monkeypatch.setattr(device_key, "read_status", lambda: {"status": "active"})
+    assert not keyless.keyless_turn()
