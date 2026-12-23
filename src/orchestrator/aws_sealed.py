@@ -10,6 +10,11 @@ machine's half, behind `canopy aws credentials`:
   and ask STS here (`assume_role`, Signature V4 with the stdlib), stamped with the agent exactly
   as canopy-web says (`sts`).
 
+A turn that runs as its agent's own user on a shared machine cannot use the machine's key: the
+broker that holds it is hidden from it. There the machine's AWS broker (canopy-web
+`runner/ec2/aws_broker.py`, `open_session`) opens an approved session for it, once AWS says it is a
+session of that agent (`open_by_broker`). It opens nothing else, so a standing key stays closed.
+
 `fetch` answers None when canopy-web has no sealed source for the role (or predates them), and
 the caller falls back to canopy-web's own `aws-credentials`.
 """
@@ -129,7 +134,52 @@ def _open_on_this_machine(value_zk: str, binding: str, name: str) -> str:
     return cred_resolve.open_sealed_for_device(value_zk, agent_id=binding, name=name)
 
 
-def fetch(role: str, agent: str, call: Callable, *, opener: Callable[[str, str, str], str] = _open_on_this_machine,
+def ask_broker(request: dict, socket_path: str) -> dict:
+    """One JSON line to the machine's AWS broker and its answer; {"error": …} when there is none."""
+    import socket
+
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+            s.settimeout(40)
+            s.connect(socket_path)
+            s.sendall((json.dumps(request) + "\n").encode())
+            with s.makefile("rb") as reply:
+                doc = json.loads(reply.readline() or b"{}")
+    except (OSError, ValueError) as exc:
+        return {"error": f"no answer ({getattr(exc, 'strerror', None) or type(exc).__name__})"}
+    return doc if isinstance(doc, dict) and doc else {"error": "no answer"}
+
+
+def open_by_broker(doc: dict, role: str, agent: str, socket_path: str) -> tuple[Optional[dict], str]:
+    """(the approved session, "") from the machine's AWS broker, or (None, why not)."""
+    out = ask_broker({"op": "open_session", "agent": agent, "role": role, "binding": doc["binding"],
+                      "value_zk": doc["value_zk"]}, socket_path)
+    if out.get("error") or not all(out.get(k) for k in PROCESS_KEYS):
+        return None, str(out.get("error") or "an answer without a whole session")
+    return {"Version": 1, **{k: out[k] for k in PROCESS_KEYS}}, ""
+
+
+def cannot_open_here(role: str, agent: str, socket_path: str) -> str:
+    """Why this session could not open a sealed grant if one were approved, or "" when it could (or
+    this is no machine with a key broker, where the key is the session's own)."""
+    from orchestrator import device_key
+
+    path = device_key.ecdh_broker_path()
+    if not path:
+        return ""
+    try:
+        device_key._broker_call(path, {"op": "public_key"})
+        return ""
+    except device_key.DeviceKeyError as exc:
+        mine = str(exc)
+    out = ask_broker({"op": "open_session", "agent": agent, "role": role}, socket_path)
+    if out.get("ready"):
+        return ""
+    return (f"this session cannot use the machine's key ({mine}), and the machine's AWS broker would not open "
+            f"a grant for it ({out.get('error') or 'no answer'})")
+
+
+def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/canopy-aws/sock", opener: Callable[[str, str, str], str] = _open_on_this_machine,
           sts_assume: Callable[[dict, dict], dict] = assume_role) -> Optional[dict]:
     """credential_process JSON from this agent's sealed source for `role`, or None when there is none."""
     from orchestrator import canopy_web
@@ -152,9 +202,18 @@ def fetch(role: str, agent: str, call: Callable, *, opener: Callable[[str, str, 
     try:
         opened = json.loads(opener(doc["value_zk"], doc["binding"], doc["name"]))
     except cred_resolve.ZkUnlockError as exc:
+        why = f"this session cannot open the sealed AWS {doc['name'].lower().replace('_', ' ')}: {exc}"
+        if doc["kind"] == "session":
+            session, refused = open_by_broker(doc, role, agent, socket_path)
+            if session is not None:
+                return session
+            why += f". The machine's AWS broker did not open it either: {refused}"
+        if "did not answer" in str(exc) and "not sealed to this machine" not in why:
+            # The key could not be reached, so sealing the same keys again would fail the same way.
+            raise click.ClickException(f"{why}. New keys from the approver would not help.") from None
         raise click.ClickException(
-            f"this machine cannot open the sealed AWS {doc['name'].lower().replace('_', ' ')}: {exc}. It was sealed "
-            "to the machines that ran the agent then; ask the approver to make new keys from the request's page.") from None
+            f"{why}. It was sealed to the machines that ran the agent then; ask the approver to make new keys "
+            "from the request's page.") from None
     if doc["kind"] == "session":
         return {"Version": 1, **{k: opened[k] for k in PROCESS_KEYS}}
     return sts_assume({"AccessKeyId": opened["AccessKeyId"], "SecretAccessKey": opened["SecretAccessKey"]},
