@@ -136,7 +136,7 @@ into the **laggard's own repo**, handing it the finding + its `change_brief`. In
 > regenerate). `remove_hint` names a block to delete. Substitute the agent's real name/slug for any
 > `{{AGENT_NAME}}`/`{{AGENT_SLUG}}`. If a step names a channel this agent doesn't have (e.g. an
 > email deny rail but no email adapter), adapt or skip it and say so. Then, in the laggard's repo
-> (an emdash worktree; `main` is checked out elsewhere): branch → commit → `gh pr create`.
+> (an emdash worktree; `main` is checked out elsewhere): branch → commit → push → `gh pr create --head <branch>`.
 > **In dry-run, stop after opening the PR (do NOT merge).** In apply mode, `gh pr merge <n> --squash`
 > (NEVER `--delete-branch` in a worktree). Report the PR URL + exactly what you changed/skipped.
 

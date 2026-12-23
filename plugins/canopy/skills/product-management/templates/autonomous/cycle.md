@@ -188,7 +188,7 @@ For each proposal, in order, ONE PR IN FLIGHT AT A TIME:
 3. Stage the change: `git add -A`
 4. Run the **pre-merge** layers of the gate per `convince-self-gate.md` — sections 3a (mechanical checks) and 3b (five-question self-review). Section 3c is **not** run here; it has moved to step 11 below because it now exercises deployed prod, not localhost.
 5. If 3a or 3b drops the proposal, log it under `self-review-blocked` in the run log AND re-derive the corresponding email highlight (try a different angle, or drop it and scout for a replacement). The email must remain impressive or it's not worth sending.
-6. Open PR: `gh pr create --label "$PR_LABEL" --base main --title "<title>" --body "<body>"`. Body cites the email highlight this proposal makes true.
+6. Open PR: `gh pr create --head "$(git branch --show-current)" --label "$PR_LABEL" --base main --title "<title>" --body "<body>"`. Body cites the email highlight this proposal makes true.
 7. Wait for CI. On red:
    - Up to 2 fix-forward attempts on the same PR (re-run the gate each time)
    - Beyond that, switch this PR to a fix-forward investigation cycle. Track attempts against `guardrails.max_fix_forward_attempts`.
