@@ -438,6 +438,7 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
         lines.append("Act accordingly: this person does not hold the agent's authority. Do not push, "
                      "deploy, send, publish or change shared state on their say-so — answer within "
                      "what they may have, and take anything more to the owner.")
+    lines.extend(_team_lines(env.get("team")))
     lines.extend(_page_lines(env.get("page")))
     lines.extend(_site_lines(env.get("site")))
     lines.extend(_apps_lines(env.get("apps")))
@@ -453,6 +454,41 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
     lines.append(f"Full envelope: {path}; re-read it with the who_is_asking tool "
                  f"(turn_id={tid}) before anything irreversible. Terms: {ACCESS_DOC}")
     return "\n".join(lines)
+
+
+def _team_lines(team) -> list:
+    """The team this agent lives in (canopy-web `team`): what it is for, who is in it and what each
+    of its other agents does. Live, so it wins over what the agent's own files say about them."""
+    if not isinstance(team, dict) or not team.get("name"):
+        return []
+
+    def rows(key: str) -> list:
+        found = team.get(key)
+        return [r for r in found if isinstance(r, dict)] if isinstance(found, list) else []
+
+    def more(key: str, shown: list) -> str:
+        count = team.get(f"{key}_count")
+        return f"; and {count - len(shown)} more" if isinstance(count, int) and count > len(shown) else ""
+
+    head = f"- your team: {_clean(team.get('name'), 120)}"
+    if team.get("address"):
+        head += f" (mail to {_clean(team.get('address'), 200)} reaches all its agents)"
+    if team.get("purpose"):
+        head += f". What it is for: \u201c{_clean(team.get('purpose'), 600)}\u201d"
+    out = [head]
+    people = rows("people")
+    if people:
+        named = [_clean(p.get("name") or p.get("email"), 120)
+                 + (f" ({_clean(p.get('role'), 20)})" if p.get("role") else "") for p in people]
+        out.append("  - people: " + ", ".join(named) + more("people", people))
+    agents = rows("agents")
+    for a in agents:
+        does = _clean(a.get("description"), 240)
+        out.append(f"  - with you: {_clean(a.get('name') or a.get('slug'), 120)}" + (f": {does}" if does else ""))
+    if more("agents", agents):
+        out.append("  - with you" + more("agents", agents).replace("; and", ":"))
+    out.append("  This is who is on the team now; where your own files name others, this list is right.")
+    return out
 
 
 def _parent_lines(env: dict, tid: str) -> list:

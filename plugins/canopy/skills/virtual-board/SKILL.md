@@ -54,9 +54,12 @@ is `agent-core/advisor.md`, one copy for all of them; this skill is how they com
 4. **Create it** (commit first; `--from` takes tracked files):
    ```bash
    canopy create-agent <name>-ai --name "<Name> (AI)" --mailbox <name>-ai@<hosted domain> \
-     --mandate "Virtual board advisor modelled on <Name>'s published work. Not <Name>." \
+     --mandate "<their job on this board, one or two sentences>. Virtual advisor modelled on <Name>'s published work. Not <Name>." \
      --stored --workspace <team> --from <dir>
    ```
+   The mandate becomes the agent's description, which canopy gives every other agent in the team on each turn: it is how
+   the others learn who joined and what to leave to them, so nobody edits their files. **Say what the board is for** once,
+   on the team's page ("What this team is for"; `set_team_purpose`): every advisor is given that too.
    The workspace the team is in needs a canopy-hosted mail domain with agent addresses on (Settings → Email).
 5. **Wire it up** (its admin, which its creator is). canopy-web takes 10 writes a minute:
    `set_agent_mailbox` (the create does not set it), then `give_agent_canopy_login` (how it sends, and
@@ -108,5 +111,6 @@ open it. Two to four is a debate; more is noise.
 ## Change or retire
 Change: `canopy agent definition edit --slug <slug> --set persona.md <file> -m "<why>"`, then
 publish. When the PROTOCOL is wrong (they sound alike, too agreeable, too many messages), fix
-`agent-core/advisor.md` so every advisor gets it. Retire: confirm with the person, then delete the
+`agent-core/advisor.md` so every advisor gets it. What the board is for: the team's purpose. An advisor's job: its
+description as well as its persona, since the others read the description. Retire: confirm with the person, then delete the
 agent on canopy-web; its address goes with it.
