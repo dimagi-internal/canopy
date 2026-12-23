@@ -91,11 +91,13 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
   `publish <n|branch>` and `rollback <n>` are an admin's:
   a person, or ANOTHER agent that administers the target, signed in as itself (its PAT, OAuth or turn
   login); `discard <n|branch>`. A stored agent edits ITSELF only by proposing a draft (canopy-web files an
-  approval to its owner and admins). On a turn whose envelope carries a `ship_grant` (repo `canopy:<ws>/<slug>`:
-  another agent that administers it dispatched the turn) its turn login publishes and rolls back itself, its tests
-  passing, and no approval is filed; on every other turn it is refused, whatever its role. An agent's
+  approval to its owner and admins). On a turn whose asker holds `agent_edit` (the
+  envelope's `permissions`: its owner, admins and editors, its own schedules; the turns on which a repo agent may
+  merge in its own repo) its turn login publishes and rolls back itself, its tests passing, and no approval is
+  filed; on every other turn it is refused. The turn's mode still says whether to ask first, and a `ship_grant`
+  (repo `canopy:<ws>/<slug>`) says it need not. An agent's
   draft of an agent it administers files no approval: it publishes it. A draft needs a person only when it
-  is the agent's own without that grant, or when the drafting agent does not administer the target. An agent that creates an
+  is the agent's own on any other turn, or when the drafting agent does not administer the target. An agent that creates an
   agent (`create-agent --stored`, or registering one) administers it, also after its ownership moves.
   Convert, export and detach stay a person's. canopy-web's rule: its `docs/architecture/stored-agents.md`.
 - `canopy agent definition clone` makes a working copy (main, drafts, tags) with the token sent on that
