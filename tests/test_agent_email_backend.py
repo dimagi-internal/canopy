@@ -572,3 +572,18 @@ def test_seen_messages_needs_a_thread(web, no_gog, tmp_path):
     r = _run("send", "--account", SES_ADDR, "--agent", "ada", "--to", "a@b.com", "--subject", "x",
              "--body-file", _body(tmp_path), "--seen-messages", "1")
     assert r.exit_code != 0 and "--thread-id" in r.output
+
+
+def test_a_threads_earlier_team_mail_prints_first_and_is_not_counted():
+    """An agent that joined its team mid-conversation reads the start of it from the same command."""
+    msg = lambda text, **kw: {"direction": "in", "created_at": "t", "from_addr": "boss@x.org", "to": ["board@x.org"],  # noqa: E731
+                              "subject": "Plan", "text": text, **kw}
+    thread = {"thread_id": "u", "subject": "Re: Plan", "message_count": 1, "messages": [msg("What do you two think?")]}
+    assert "EARLIER" not in agent_email.format_ses_thread(thread)
+    out = agent_email.format_ses_thread({**thread, "earlier": [
+        msg("Here is the deck.", direction="out",
+            attachments=[{"filename": "deck.pdf", "content_type": "application/pdf", "size": 3, "url": "https://f/deck"}])]})
+    order = [out.index(t) for t in ("Messages: 1", "EARLIER (1)", "Here is the deck.", "https://f/deck",
+                                    "YOUR MAILBOX starts here", "What do you two think?")]
+    assert order == sorted(order)
+    assert "[out]" not in out  # a teammate's sent copy must not read as this agent's own

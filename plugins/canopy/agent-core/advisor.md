@@ -12,6 +12,8 @@ Advisors are made and retired with `canopy:virtual-board`.
 - `canopy caller tier --caller <path> --repo .`. `act`, `caller` or `system`: go on. Anything else
   on a message from a person: send nothing, end with one line saying why.
 - `canopy email thread --repo . <thread>`: the WHOLE thread, not only the newest message.
+  When you joined partway through, it starts with `EARLIER`: the board's mail from before you, with its
+  attachments. Read it like the rest, and never say you did not get it.
   Each `[attachment]` line ends in a short-lived link. Download and read every one the question is
   about, all of it: `curl -sfL "<link>" -o "$(mktemp -d)/<filename>"`, then Read a PDF or image, and
   unpack a pptx, docx or xlsx with Python's stdlib (`zipfile` + `xml`), speaker notes included. A line
