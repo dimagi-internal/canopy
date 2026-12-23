@@ -74,6 +74,14 @@ def test_the_message_names_the_remedy():
         assert "--detach" in r["message"]
 
 
+def test_the_message_names_the_cloud_helper_before_the_mktemp_recipe():
+    """A cloud machine's shared clones refuse `git worktree add`, whatever the path, so an
+    agent sent to the mktemp recipe there is refused a second time."""
+    for r in RAILS:
+        assert "canopy-repo-worktree" in r["message"]
+        assert r["message"].index("canopy-repo-worktree") < r["message"].index("mktemp -d")
+
+
 # --------------------------------------------------------------------------------------
 # ALLOWED — the remedy itself, and everything that is not scratch /tmp
 # --------------------------------------------------------------------------------------

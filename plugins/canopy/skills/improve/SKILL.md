@@ -176,7 +176,7 @@ Agent(
 > 3. Write tests if the change is testable
 > 4. Run existing tests to make sure nothing broke
 > 5. Commit with a descriptive message on a feature branch
-> 6. Push the branch and open a PR via `gh pr create`
+> 6. Push the branch and open a PR via `gh pr create --head <branch>`
 >
 > For team-owned repos: always create a PR, never merge directly.
 > For self-owned repos: create a PR for visibility.
