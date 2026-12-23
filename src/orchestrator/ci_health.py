@@ -47,11 +47,11 @@ def _one_document(text):
     return whole
 
 
-def gh_json(path):
+def gh_json(path, paginate=True):
     """Call the GitHub API via gh (inherits its auth). Returns None on failure."""
     try:
         out = subprocess.run(
-            ["gh", "api", "--paginate", path],
+            ["gh", "api", *(["--paginate"] if paginate else []), path],
             capture_output=True, text=True, timeout=90,
         )
     except (OSError, subprocess.TimeoutExpired) as e:

@@ -1,6 +1,6 @@
-"""`canopy ci`: what a repo's CI runs, how fast it is, and whether it is down.
+"""`canopy ci`: what a repo's CI runs, how fast it is, whether it is down, and what keeps failing.
 
-Each command keeps its own argparse parser (`ci_gates`, `ci_speed`, `ci_health`), so its
+Each command keeps its own argparse parser (`ci_gates`, `ci_speed`, …), so its
 `--help` carries the whole explanation; click only routes to it. Nothing here writes: they
 read git and the GitHub API through `gh`.
 """
@@ -15,7 +15,7 @@ _RAW = {"ignore_unknown_options": True, "help_option_names": []}
 
 @click.group("ci")
 def ci_group() -> None:
-    """CI for any repo: which gates fire, how fast it is, is it down."""
+    """CI for any repo: which gates fire, how fast it is, is it down, what keeps failing."""
 
 
 def _command(name: str, short: str):
@@ -32,3 +32,4 @@ def _command(name: str, short: str):
 gates = _command("gates", "Which CI gates fire on this branch's changes, and why.")
 speed = _command("speed", "Measure PR feedback, merge queue and deploy time from real runs.")
 health = _command("health", "Tell a CI outage from repos that were only quiet.")
+failing = _command("failing", "Workflows that keep failing on the default branch.")
