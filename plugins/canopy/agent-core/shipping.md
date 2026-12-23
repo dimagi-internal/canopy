@@ -95,6 +95,12 @@ The `[.[].type]` call is also how you learn the **merge shape** without discover
 rejected merge: a `merge_queue` rule means no strategy flag (see below). Repos without a queue take
 `gh pr merge <n> --squash` (or `--auto` when gates are required).
 
+**Which gates fire on this branch, and what they run:** `canopy ci gates` (`--show-commands`) reads
+every workflow's triggers and path filters against your changed files, committed or not. A
+workflow's file name does not say when it runs. `canopy ci speed <owner>/<repo>` measures where
+CI and deploy time goes; `canopy ci health --org <org> --since <date>` tells an Actions outage from
+repos nobody pushed to.
+
 **Know the merge latency too, not just the shape.** Time the first merge on a repo; a poll interval
 longer than the merge costs more than the thing it waits on.
 
