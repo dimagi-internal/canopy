@@ -21,7 +21,8 @@ class Web:
         self.calls.append((method, path, body))
         if path == "/api/agents/helper/definition":
             return {"source": "stored", "live": {"number": 3, "root_sha256": "ab"},
-                    "draft": {"number": 4}}
+                    "draft": {"number": 4},
+                    "drafts": [{"number": 4, "branch": "draft"}, {"number": 2, "branch": "Count-x"}]}
         if path.endswith("/revisions/3"):
             return {"number": 3, "tree": {"CLAUDE.md": {"sha256": "x", "size": 9,
                                                         "executable": False},
@@ -103,6 +104,20 @@ def test_edit_is_refused_before_upload(web, tmp_path):
                                     "a/.git/config", str(f), "-m", "m"])
     assert res.exit_code != 0 and "inside .git/" in res.output
     assert not [c for c in web.calls if c[0] == "POST"]
+
+
+def test_a_draft_is_named_by_its_branch(web, tmp_path):
+    f = tmp_path / "c.md"
+    f.write_text("x\n")
+    assert cli("agent", "definition", "edit", "--slug", "helper", "--set", "CLAUDE.md", str(f),
+               "-m", "m", "--branch", "Count-x").exit_code == 0
+    cli("agent", "definition", "publish", "--slug", "helper", "Count-x")
+    cli("agent", "definition", "discard", "--slug", "helper", "draft")
+    posts = [(p, b) for m, p, b in web.calls if m == "POST"]
+    assert posts[0][1]["branch"] == "Count-x"
+    assert [p.rsplit("/", 2)[-2:] for p, _ in posts[1:]] == [["2", "publish"], ["4", "discard"]]
+    res = CliRunner().invoke(main, ["agent", "definition", "publish", "--slug", "helper", "nope"])
+    assert res.exit_code != 0 and "no nope revision" in res.output
 
 
 def test_publish_rollback_discard(web):

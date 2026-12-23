@@ -1,12 +1,12 @@
 """`canopy agent definition …` — read and change a STORED agent's definition in canopy-web.
 
     canopy agent definition show [--revisions] [--revision N]
-    canopy agent definition files [--revision N|live|draft]
-    canopy agent definition cat <path> [--revision N|live|draft]
+    canopy agent definition files [--revision N|live|draft|<branch>]
+    canopy agent definition cat <path> [--revision N|live|draft|<branch>]
     canopy agent definition diff [--revision N] [--against M]
-    canopy agent definition edit --set <path> <file> … --delete <path> … -m <msg> [--base N]
-    canopy agent definition publish <n>
-    canopy agent definition discard <n>
+    canopy agent definition edit --set <path> <file> … --delete <path> … -m <msg> [--branch B]
+    canopy agent definition publish <n|branch>
+    canopy agent definition discard <n|branch>
     canopy agent definition rollback <n>
     canopy agent definition convert --from <dir> [-m <msg>] [--drop-refused] [--with-history] [--dry-run]
     canopy agent definition clone [--slug S] [DIR] [--no-helper]
@@ -17,8 +17,9 @@ A stored agent's definition is a git repository hosted by canopy-web, with revis
 (`edit`); an admin publishes it: a person, or another agent that administers it (never the
 agent itself). Every write is checked against the file policy here
 first (`agent_definition.check_tree`) so the refusal names the file before anything is
-uploaded; canopy-web is the authority. The repo is read with ordinary git (`clone`); nobody
-pushes to it — canopy-web is its only writer.
+uploaded; canopy-web is the authority. The repo is read with ordinary git (`clone`), and
+`git push` of a branch other than main makes a draft too. There may be several drafts, one
+per branch.
 """
 from __future__ import annotations
 
@@ -56,12 +57,13 @@ def _base(slug: str) -> str:
 
 
 def _resolve_number(slug: str, revision: str) -> int:
-    """`live` / `draft` / a number → the revision number."""
-    rev = str(revision or "live").strip().lower()
+    """`live` / `draft` (the newest) / a draft's branch / a number → the revision number."""
+    rev = str(revision or "live").strip()
     if rev.isdigit():
         return int(rev)
     body = _call("GET", _base(slug)) or {}
-    block = body.get(rev) if rev in ("live", "draft") else None
+    on_branch = {d.get("branch"): d for d in body.get("drafts") or []}
+    block = on_branch.get(rev) or (body.get(rev.lower()) if rev.lower() in ("live", "draft") else None)
     if not isinstance(block, dict) or not block.get("number"):
         raise click.ClickException(f"{slug} has no {rev} revision")
     return int(block["number"])
@@ -79,9 +81,9 @@ def definition():
 @definition.command("show")
 @_slug_opt
 @click.option("--revisions", is_flag=True, help="List every revision.")
-@click.option("--revision", default=None, help="One revision's record (number, live or draft).")
+@click.option("--revision", default=None, help="One revision's record (number, live, draft or a branch).")
 def definition_show(slug, revisions, revision):
-    """The definition summary (live, draft, policy), the revision list, or one revision."""
+    """The definition summary (live, drafts, policy), the revision list, or one revision."""
     if revisions:
         body = _call("GET", f"{_base(slug)}/revisions")
     elif revision:
@@ -159,9 +161,11 @@ def definition_diff(slug, revision, against):
 @click.option("-m", "--message", required=True)
 @click.option("--base", default="live", show_default=True,
               help="The revision the draft builds on; canopy-web refuses a base that is not live.")
-def definition_edit(slug, sets, deletes, message, base):
-    """Create or replace the single DRAFT. An admin publishes it: a person, or another agent that
-    administers it."""
+@click.option("--branch", default="draft", show_default=True,
+              help="The branch the draft is on. Drafts on other branches stay.")
+def definition_edit(slug, sets, deletes, message, base, branch):
+    """Create the DRAFT on a branch, or replace the one there. An admin publishes it: a person,
+    or another agent that administers it."""
     if not sets and not deletes:
         raise click.ClickException("nothing to change: pass --set PATH FILE or --delete PATH")
     changes, check = [], []
@@ -185,22 +189,28 @@ def definition_edit(slug, sets, deletes, message, base):
     if problems:
         raise click.ClickException("refused before upload:\n  " + "\n  ".join(problems))
     body = {"base": _resolve_number(slug, base), "changes": changes, "message": message}
+    if branch != "draft":
+        body["branch"] = branch  # an older canopy-web knows one draft and no `branch`
     click.echo(json.dumps(_call("POST", f"{_base(slug)}/drafts", body), indent=1))
 
 
 @definition.command("publish")
 @_slug_opt
-@click.argument("number", type=int)
-def definition_publish(slug, number):
-    """Publish draft NUMBER (a human with agent-admin; never an agent login)."""
+@click.argument("draft")
+def definition_publish(slug, draft):
+    """Publish DRAFT (its number or its branch): a person who administers the agent, or another
+    agent that does. A draft made on an earlier revision is brought onto the live one; when a
+    file changed on both sides canopy-web refuses and names it."""
+    number = _resolve_number(slug, draft)
     click.echo(json.dumps(_call("POST", f"{_base(slug)}/revisions/{number}/publish", {}), indent=1))
 
 
 @definition.command("discard")
 @_slug_opt
-@click.argument("number", type=int)
-def definition_discard(slug, number):
-    """Discard draft NUMBER."""
+@click.argument("draft")
+def definition_discard(slug, draft):
+    """Discard DRAFT (its number or its branch)."""
+    number = _resolve_number(slug, draft)
     click.echo(json.dumps(_call("POST", f"{_base(slug)}/revisions/{number}/discard", {}), indent=1))
 
 
@@ -412,11 +422,11 @@ def _git_fail(r: subprocess.CompletedProcess, what: str) -> click.ClickException
 @click.option("--no-helper", is_flag=True,
               help="Do not set the clone's credential helper (then pass it per command).")
 def definition_clone(slug, directory, no_helper):
-    """A working copy of a STORED agent's repo (main, the draft, the r<N> tags).
+    """A working copy of a STORED agent's repo (main, the drafts, the r<N> tags).
 
-    Read-only: canopy-web refuses every push — propose a change with
-    `canopy agent definition edit`. Your token is sent with the clone and never written to
-    the repo; later pulls ask `canopy agent definition credential` for it each time."""
+    Change it as you would a GitHub repo: commit on a branch and `git push origin <branch>`,
+    which makes a draft. canopy-web refuses a push to main; publish the draft instead. Your token is sent with the clone and never written to
+    the repo; later pulls and pushes ask `canopy agent definition credential` for it each time."""
     token = _person_token()
     url = _git_url(slug, token)
     dest = Path(directory or slug).expanduser()
@@ -436,7 +446,8 @@ def definition_clone(slug, directory, no_helper):
     else:
         click.echo(f"To pull later: git -C {dest} pull — git asks `canopy agent definition "
                    "credential` for your canopy token each time; nothing is stored.")
-    click.echo("The repo is read-only: change it with `canopy agent definition edit`.")
+    click.echo("To change it: commit on a branch, `git push origin <branch>` (a draft), then "
+               f"`canopy agent definition publish --slug {slug} <branch>`.")
 
 
 @definition.command("credential", hidden=True)
