@@ -343,8 +343,10 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 #    repeated as `labs-observe` (same IAM role).
 #
 # The session is stamped with the agent, so CloudTrail says who made each
-# call. Keys are cached (0600) until 5 minutes before they expire, because the AWS CLI
-# runs credential_process on every invocation.
+# call. Keys of a role the agent STANDS for are cached (0600) until 5 minutes before they expire,
+# because the AWS CLI runs credential_process on every invocation. Keys that came under a grant a
+# person approved are never written down: the grant is one conversation's, canopy-web decides whose
+# on every call, and this cache is every conversation's of the agent on this machine.
 
 AWS_CREDENTIALS_CACHE = Path.home() / ".canopy" / "aws-credentials"
 CREDENTIALS_MIN_LIFE = 300
@@ -387,9 +389,9 @@ def from_canopy_web(role: str, agent: str, call: Callable = canopy_web.call) -> 
         return call("POST", f"/api/agents/{agent}/aws-credentials", {"role": role})
     except canopy_web.CanopyError as exc:
         if "approval_required" in str(exc):
-            raise click.ClickException(
-                f"AWS role {role} needs a person's approval for {agent}, and it holds no live grant. "
-                f'Ask: canopy aws request --role {role} --reason "<why, now>"')
+            from orchestrator import aws_sealed
+
+            raise aws_sealed.needs_approval(role, agent) from None
         raise click.ClickException(f"canopy-web refused AWS role {role} for {agent}: {exc}")
 
 
@@ -463,7 +465,10 @@ def from_broker(role: str, agent: str, socket_path: str, call: Callable = canopy
 
 def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCKET, cache_dir: Optional[Path] = None,
                     now: Optional[float] = None, call: Callable = canopy_web.call) -> dict:
-    """credential_process JSON for `role` as `agent`: cached, else this machine's broker, else canopy-web."""
+    """credential_process JSON for `role` as `agent`: cached, else this machine's broker, else canopy-web.
+
+    Only a STANDING role's keys are cached: a source says so (the box broker vends nothing else; a sealed role key;
+    canopy-web's `grant: null`), and a source that does not say is not taken as standing."""
     import time
 
     now = time.time() if now is None else now
@@ -471,22 +476,27 @@ def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCK
     cached_path = cache_dir / f"{agent or 'unknown'}--{role}.json"
     try:
         cached = json.loads(cached_path.read_text(encoding="utf-8"))
-        if _expires_at(cached.get("Expiration", "")) - now > CREDENTIALS_MIN_LIFE:
+        if cached.get("Standing") is not True:
+            cached_path.unlink()   # not marked as a standing role's
+        elif _expires_at(cached.get("Expiration", "")) - now > CREDENTIALS_MIN_LIFE:
             return _process_json(cached)
     except (OSError, ValueError, click.ClickException):
         pass
     from orchestrator import aws_sealed
 
     doc = from_broker(role, agent, socket_path, call) if agent and role in BROKER_ROLES else None
+    standing = doc is not None
     if doc is None and agent:
         doc = aws_sealed.fetch(role, agent, call, socket_path=socket_path)
     if doc is None:
         doc = _with_fallbacks(role, lambda name: from_canopy_web(name, agent, call=call))
     out = _process_json(doc)
+    if not standing and doc.get("grant", "unsaid") is not None:
+        return out
     cache_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     fd = os.open(cached_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        json.dump(out, fh)
+        json.dump({**out, "Standing": True}, fh)
     return out
 
 

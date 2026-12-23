@@ -179,9 +179,18 @@ def cannot_open_here(role: str, agent: str, socket_path: str) -> str:
             f"a grant for it ({out.get('error') or 'no answer'})")
 
 
+def needs_approval(role: str, agent: str) -> click.ClickException:
+    return click.ClickException(
+        f"AWS role {role} needs a person's approval, and {agent} holds no live grant for it in this conversation "
+        "(a grant answers only the conversation that asked). "
+        f'Ask: canopy aws request --role {role} --reason "<why, now>"')
+
+
 def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/canopy-aws/sock", opener: Callable[[str, str, str], str] = _open_on_this_machine,
           sts_assume: Callable[[dict, dict], dict] = assume_role) -> Optional[dict]:
-    """credential_process JSON from this agent's sealed source for `role`, or None when there is none."""
+    """credential_process JSON from this agent's sealed source for `role`, or None when there is none. Keys made
+    from the agent's own standing key carry `grant: None`; an approved grant's session does not (`aws_credentials`
+    keeps only the former)."""
     from orchestrator import canopy_web
 
     try:
@@ -194,6 +203,8 @@ def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/can
             raise click.ClickException(
                 f"{agent}'s grant for {role} is approved, but the approver's browser has not handed over its keys "
                 "yet. They do as they approve; ask them to open the request's page ('Make new keys').") from None
+        if "approval_required" in text:
+            raise needs_approval(role, agent) from None
         raise click.ClickException(f"canopy-web refused sealed AWS credentials for {role}: {exc}") from None
     if not isinstance(doc, dict) or doc.get("kind") not in ("key", "session"):
         return None
@@ -216,5 +227,5 @@ def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/can
             "from the request's page.") from None
     if doc["kind"] == "session":
         return {"Version": 1, **{k: opened[k] for k in PROCESS_KEYS}}
-    return sts_assume({"AccessKeyId": opened["AccessKeyId"], "SecretAccessKey": opened["SecretAccessKey"]},
-                      doc["sts"])
+    return {**sts_assume({"AccessKeyId": opened["AccessKeyId"], "SecretAccessKey": opened["SecretAccessKey"]},
+                         doc["sts"]), "grant": None}
