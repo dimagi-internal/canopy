@@ -46,7 +46,7 @@ def test_canopy_web_as_the_agent_keeps_only_process_keys(tmp_path):
         return dict(GOOD, grant=None)
 
     out = aws_cli.aws_credentials("labs-observe", "hal",
-                                  cache_dir=tmp_path, call=_unsealed(call))
+                                  cache_dir=tmp_path, call=_unsealed(call), socket_path=str(tmp_path / "no-broker"))
     assert calls == [("POST", "/api/agents/hal/aws-credentials", {"role": "labs-observe"})]
     assert set(out) == {"Version", "AccessKeyId", "SecretAccessKey", "SessionToken", "Expiration"}
     assert stat.S_IMODE((tmp_path / "hal--labs-observe.json").stat().st_mode) == 0o600
@@ -320,15 +320,15 @@ def test_the_box_broker_also_gets_the_organisations_fleet_charters(tmp_path, bro
 @pytest.mark.parametrize("grant", [{"grant": 7}, {}])
 def test_only_standing_keys_are_kept_on_disk(tmp_path, grant):
     """canopy-web says which grant the keys came under; one that does not say is not taken as standing."""
-    asked = []
+    asked, no_broker = [], str(tmp_path.parent / "no-broker")
     call = _unsealed(lambda *a: asked.append(a) or dict(GOOD, **grant))
     for _ in range(2):
-        out = aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path, call=call)
+        out = aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path, call=call, socket_path=no_broker)
         assert "grant" not in out
     assert len(asked) == 2 and list(tmp_path.iterdir()) == []
     call = _unsealed(lambda *a: asked.append(a) or dict(GOOD, grant=None))
     for _ in range(2):
-        aws_cli.aws_credentials("labs-read", "eva", cache_dir=tmp_path, call=call)
+        aws_cli.aws_credentials("labs-read", "eva", cache_dir=tmp_path, call=call, socket_path=no_broker)
     assert len(asked) == 3
 
 
