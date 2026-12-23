@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
 import subprocess
 from pathlib import Path
@@ -31,7 +32,7 @@ from pathlib import Path
 import click
 
 from orchestrator import canopy_web
-from orchestrator.agent_definition import check_tree, classify_path
+from orchestrator.agent_definition import check_tree, generated_paths
 
 
 def _call(method: str, path: str, body=None):
@@ -42,6 +43,12 @@ def _call(method: str, path: str, body=None):
 
 
 _ERRORS = (canopy_web.CanopyError, RuntimeError, OSError)
+
+
+def _problems(files: list[dict], slug: str) -> list[str]:
+    """Each reason the file policy refuses ``files``, as ``path: why``."""
+    return [f"{p.path}: {p.message}" if p.path else p.message
+            for p in check_tree(files, slug=slug)]
 
 
 def _base(slug: str) -> str:
@@ -105,11 +112,14 @@ def definition_files(slug, revision, as_json):
 @click.argument("path")
 @click.option("--revision", default="live", show_default=True)
 def definition_cat(slug, path, revision):
-    """Print one file of a revision."""
+    """Print one text file of a revision."""
     n = _resolve_number(slug, revision)
     try:
         text = canopy_web.call_text(
             "GET", f"/api/agents/{slug}/definition/revisions/{n}/files/{path.lstrip('/')}")
+    except UnicodeDecodeError:
+        raise click.ClickException(f"{path} is a binary file: read it from a clone "
+                                   "(canopy agent definition clone)")
     except _ERRORS as e:
         raise click.ClickException(str(e))
     click.echo(text, nl=False)
@@ -143,7 +153,8 @@ def definition_diff(slug, revision, against):
 @definition.command("edit")
 @_slug_opt
 @click.option("--set", "sets", nargs=2, multiple=True, metavar="PATH FILE",
-              help="Write PATH from local FILE (repeatable).")
+              help="Write PATH from local FILE, text or binary, executable when FILE is "
+                   "(repeatable).")
 @click.option("--delete", "deletes", multiple=True, metavar="PATH", help="Delete PATH (repeatable).")
 @click.option("-m", "--message", required=True)
 @click.option("--base", default="live", show_default=True,
@@ -153,18 +164,24 @@ def definition_edit(slug, sets, deletes, message, base):
     administers it."""
     if not sets and not deletes:
         raise click.ClickException("nothing to change: pass --set PATH FILE or --delete PATH")
-    changes, check = [], {}
+    changes, check = [], []
     for path, local in sets:
+        source = Path(local).expanduser()
         try:
-            content = Path(local).expanduser().read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as e:
+            data = source.read_bytes()
+        except OSError as e:
             raise click.ClickException(f"{local}: {e}")
-        changes.append({"path": path, "content": content})
-        check[path] = {"content": content}
-    for path in deletes:
-        changes.append({"path": path, "content": None})
-        check[path] = {"content": None}
-    problems = check_tree(check, slug)
+        change = {"path": path}
+        try:
+            change["content"] = data.decode("utf-8")
+        except UnicodeDecodeError:
+            change["content_b64"] = base64.b64encode(data).decode("ascii")
+        if os.access(source, os.X_OK):
+            change["executable"] = True  # otherwise canopy-web keeps the bit the path has
+        changes.append(change)
+        check.append({"path": path, "content": data})
+    changes += [{"path": path, "content": None} for path in deletes]
+    problems = _problems(check, slug)
     if problems:
         raise click.ClickException("refused before upload:\n  " + "\n  ".join(problems))
     body = {"base": _resolve_number(slug, base), "changes": changes, "message": message}
@@ -219,21 +236,23 @@ def tracked_files(repo: Path) -> list[dict]:
     return out
 
 
+#: Refusals of a file for what it is, not for what it holds: `--drop-refused` leaves these out.
+_KIND_CODES = ("bad_path", "not_editable", "symlink")
+
+
 def plan_convert(repo: Path, slug: str) -> dict:
     """{upload: [...], generated: [...], refused: [(path, why)]} for `convert --from`."""
     upload, generated, refused = [], [], []
     for f in tracked_files(repo):
         if f["mode"] not in ("100644", "100755") or f["content"] is None:
             refused.append((f["path"], "not a regular file (a link or submodule)"))
-            continue
-        kind = classify_path(f["path"], slug, f["mode"] == "100755")
-        if kind == "generated":
+        elif f["path"] in generated_paths(slug):
             generated.append(f["path"])
-        elif kind == "editable":
-            upload.append(f)
         else:
-            refused.append((f["path"], kind.removeprefix("refused: ")))
-    return {"upload": upload, "generated": generated, "refused": refused}
+            upload.append(f)
+    kinds = {p.path: p.message for p in check_tree(upload, slug=slug) if p.code in _KIND_CODES}
+    return {"upload": [f for f in upload if f["path"] not in kinds], "generated": generated,
+            "refused": refused + sorted(kinds.items())}
 
 
 #: canopy-web's request cap (Django DATA_UPLOAD_MAX_MEMORY_SIZE, 2.5 MB) less slack: an upload
@@ -264,8 +283,7 @@ def repo_upload(repo: Path, slug: str, *, drop_refused: bool, with_history: bool
     ``drop_refused`` (then it is left out), and above :data:`MAX_CONVERT_BODY`. ``dry_run``
     returns the summary without refusing, and an empty body."""
     plan = plan_convert(repo, slug)
-    check = {f["path"]: {"content": f["content"]} for f in plan["upload"]}
-    problems = check_tree(check, slug)
+    problems = _problems(plan["upload"], slug)
     summary = {"slug": slug, "upload": [f["path"] for f in plan["upload"]],
                "generated_by_canopy_web": plan["generated"],
                "refused": [f"{p}: {why}" for p, why in plan["refused"]],
@@ -282,7 +300,7 @@ def repo_upload(repo: Path, slug: str, *, drop_refused: bool, with_history: bool
             "these tracked files cannot be in a stored agent (re-run with --drop-refused to "
             "leave them out):\n  " + "\n  ".join(summary["refused"]))
     files = [{"path": f["path"], "content_b64": base64.b64encode(f["content"]).decode("ascii"),
-              "executable": False} for f in plan["upload"]]
+              "executable": f["mode"] == "100755"} for f in plan["upload"]]
     body = {"files": files}
     if with_history:
         body["bundle_b64"] = base64.b64encode(bundle).decode("ascii")
@@ -302,8 +320,7 @@ def repo_upload(repo: Path, slug: str, *, drop_refused: bool, with_history: bool
 @click.option("--slug", default=None, help="Default: .claude-plugin/plugin.json `name` in --from.")
 @click.option("-m", "--message", default="converted from a repo", show_default=True)
 @click.option("--drop-refused", is_flag=True,
-              help="Leave out files the policy refuses (workflows, scripts, .py tests) instead "
-                   "of stopping.")
+              help="Leave out files the policy refuses (links, submodules) instead of stopping.")
 @click.option("--with-history", is_flag=True,
               help="Keep the repo's history: send `git bundle create - main` too. canopy-web "
                    "imports it (refs/heads/imported) and revision 1's parent is its tip.")
@@ -311,8 +328,8 @@ def repo_upload(repo: Path, slug: str, *, drop_refused: bool, with_history: bool
 def definition_convert(from_dir, slug, message, drop_refused, with_history, dry_run):
     """Turn a REPO agent into a STORED one: its tracked files become revision 1 (published).
 
-    Files canopy-web writes itself (.claude-plugin/*, .claude/settings.json,
-    bin/<slug>-email, .gitignore) are not uploaded; it rewrites them. Afterwards the agent
+    Every tracked file goes, with its executable bit; canopy-web writes
+    .claude-plugin/marketplace.json and bin/<slug>-email itself. Afterwards the agent
     has no repo_url, and runners and `canopy agent use` clone it from canopy-web.
     --with-history keeps main's history (within canopy-web's ~1.8 MB request limit)."""
     repo = Path(from_dir).expanduser().resolve()

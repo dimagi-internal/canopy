@@ -21,7 +21,7 @@ import pytest
 from click.testing import CliRunner
 
 from orchestrator import agent_materialize as am
-from orchestrator.agent_definition import file_entry, manifest_root
+from orchestrator.agent_definition import manifest_entry, manifest_root
 from tests.git_http_fake import GitHttpFake, http_backend
 
 pytestmark = pytest.mark.skipif(not http_backend(), reason="needs git http-backend")
@@ -44,7 +44,7 @@ TOK = "cnpy-T0KEN-4f9e1c"
 
 
 def root_of(files: dict) -> str:
-    return manifest_root([file_entry(p, c, x) for p, (c, x) in files.items()])
+    return manifest_root([manifest_entry(p, c, x) for p, (c, x) in files.items()])
 
 
 def git(repo: Path, *args: str) -> str:
