@@ -3067,12 +3067,21 @@ def format_ses_thread(thread: dict) -> str:
              f"Mailbox: {thread.get('address', '')}  Agent: {thread.get('agent', '')}",
              f"Messages: {thread.get('message_count', 0)}  Unread: {thread.get('unread')}  "
              f"Archived: {thread.get('archived')}  Last: {thread.get('last_message_at', '')}"]
-    for m in thread.get("messages", []):
+    # A team's mail from before this mailbox was on the conversation, from its teammates' copies
+    # (canopy-web apps/mail/earlier.py). First, since it is what the rest answers; not in `Messages: N`.
+    earlier = thread.get("earlier") or []
+    own = thread.get("messages") or []
+    if earlier:
+        lines += ["", f"EARLIER ({len(earlier)}): your team's mail from before you were on this conversation. "
+                      "Read it, attachments too, as part of the thread."]
+    for i, m in enumerate([*earlier, *own]):
+        if earlier and i == len(earlier):
+            lines += ["", "=" * 72, "YOUR MAILBOX starts here."]
         frm = m.get("from_addr", "")
         if m.get("from_name"):
             frm = f"{m['from_name']} <{frm}>"
         lines += ["", "-" * 72,
-                  f"[{m.get('direction', '')}] {m.get('created_at', '')}  "
+                  f"[{'earlier' if i < len(earlier) else m.get('direction', '')}] {m.get('created_at', '')}  "
                   f"{m.get('delivery_status', '')}".rstrip(),
                   f"From: {frm}", f"To: {', '.join(m.get('to') or [])}"]
         if m.get("cc"):
