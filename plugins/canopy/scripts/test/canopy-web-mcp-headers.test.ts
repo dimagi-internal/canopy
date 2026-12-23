@@ -29,12 +29,21 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
+// The helper reads who is running from CANOPY_* and EMDASH_*, so inside an agent's own turn it
+// would find that turn's real login and ids: the tests failed there, and the failure's diff
+// printed them. Each test sets the ones it is about.
+function machineEnv(): NodeJS.ProcessEnv {
+  return Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !/^(CANOPY|EMDASH)_/.test(name)),
+  );
+}
+
 async function headers(env: NodeJS.ProcessEnv): Promise<{ stdout: string }> {
   // Isolated from the developer's own identity: the helper now also reads
   // CANOPY_WEB_PAT and ~/.<slug>/.env before the token file, and either would
   // otherwise leak into a test about the file.
   return run(process.execPath, [HELPER], {
-    env: { ...process.env, HOME: dir, CANOPY_WEB_PAT: '', CANOPY_TURN_AGENT_TOKEN: '0', ...env },
+    env: { ...machineEnv(), HOME: dir, CANOPY_WEB_PAT: '', CANOPY_TURN_AGENT_TOKEN: '0', ...env },
     cwd: dir,
   });
 }
@@ -78,7 +87,7 @@ describe('canopy-web-mcp-headers', () => {
   describe('--archive (marketplace + archive downloads, canopy#851)', () => {
     async function archive(env: NodeJS.ProcessEnv, cwd = dir): Promise<{ stdout: string }> {
       return run(process.execPath, [HELPER, '--archive'], {
-        env: { ...process.env, HOME: dir, CANOPY_WEB_PAT: '', CANOPY_TURN_AGENT_TOKEN: '0', ...env },
+        env: { ...machineEnv(), HOME: dir, CANOPY_WEB_PAT: '', CANOPY_TURN_AGENT_TOKEN: '0', ...env },
         cwd,
       });
     }
