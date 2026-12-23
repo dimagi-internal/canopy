@@ -31,6 +31,8 @@ An MCP server that acts as an agent (canopy-gws, the agent repos' Drive servers)
 
 An agent session acts with the login canopy-web issues for its turn or session (`turn_agent_token.py`); its stored `CANOPY_WEB_PAT` is the fallback, used outright outside any turn. canopy-web records every use of the stored login while that fallback is under review, so a client using it says why in `X-Canopy-Login-Fallback` (a short code): the cloud runner's `CANOPY_LOGIN_FALLBACK`, else what `canopy_web.resolve_token` missed (`turn_agent_token.miss_code`) or, in the MCP headers helper, which tier it fell to. Logging only: which token is used does not change. Tests: `tests/test_login_fallback_header.py`.
 
+Outside a turn, the stored login is first traded for one this machine signs for with its approved device key (`machine_login.py`: 12 hours, cached per agent, issued to this machine), by `resolve_token` and by `canopy agent session-token` for the MCP helper. A miss uses the stored login as before, until canopy-web requires the trade for that agent (canopy-web's runner-credentials doc). A turn canopy-web refused a login (409) never gets one this way.
+
 ## What keeps one agent's secrets from another
 
 What each layer actually enforces, and what it does not:
