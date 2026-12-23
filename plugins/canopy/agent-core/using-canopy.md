@@ -28,9 +28,11 @@ If your recommendation contradicts a page you have just read, say so and reconci
 
 - **Plugin vs instance.** A *plugin* is an agent's code (skills, rails, persona) installed from its
   GitHub repo — or, for a **stored agent**, from a git repo canopy-web hosts, which runners and
-  `canopy agent use` clone (`canopy agent definition clone` gives a person a read-only working
-  copy; `export --to-github` moves it to GitHub). A stored agent changes itself only by
-  proposing a draft (`canopy agent definition edit`); a person who administers it publishes it.
+  `canopy agent use` clone (`canopy agent definition clone` gives a person a working copy whose
+  branches push back as drafts; `export --to-github` moves it to GitHub). It carries whatever a
+  GitHub-hosted agent can (scripts, tests, hooks, MCP servers, subagents, binaries), and its tests
+  run before a draft goes live. A stored agent changes itself only by proposing a draft
+  (`canopy agent definition edit`, or a pushed branch); a person who administers it publishes it.
   An agent's drafts need a person only for ITSELF, or when no agent that administers the target
   publishes them: an agent that administers ANOTHER agent (the agent that created it does) drafts,
   publishes and rolls back that agent's definition signed in as itself, recorded as "<slug> (agent)".

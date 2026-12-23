@@ -52,10 +52,18 @@ class FakeClaude:
 
     def __init__(self, fail_install=()):
         self.calls, self.synced, self.fail_install = [], False, set(fail_install)
+        self.git = {}
 
     def __call__(self, argv, **kw):
         self.calls.append(argv)
         args = argv[1:]
+        if argv[:3] == ["git", "config", "--global"]:
+            key = argv[-1] if "--get-all" in argv else argv[-2]
+            if "--get-all" in argv:
+                got = self.git.get(key)
+                return subprocess.CompletedProcess(argv, 0 if got else 1, got or "", "")
+            self.git[key] = argv[-1]
+            return subprocess.CompletedProcess(argv, 0, "", "")
         if args[:3] == ["plugin", "marketplace", "list"]:
             names = [{"name": "canopy-agents"}] if self.synced else []
             return subprocess.CompletedProcess(argv, 0, json.dumps(names), "")
@@ -147,6 +155,33 @@ def test_failed_install_names_github_access(_cfg):
     with pytest.raises(ws.WorkspaceSetupError) as e:
         ws._connect(install_all=True, runner=FakeClaude(fail_install={"eva"}), transport=transport_for())
     assert "eva" in e.value.message and "GitHub" in e.value.message
+
+
+STORED_CATALOG = {**CATALOG, "plugins": [*CATALOG["plugins"], {"name": "scout", "source": {
+    "source": "url", "url": "https://canopy.dimagi.com/git/scouts/scout.git"}}]}
+HELPER_KEY = "credential.https://canopy.dimagi.com.helper"
+
+
+def test_a_stored_agent_in_the_catalog_registers_the_git_helper_for_canopys_host(_cfg, capsys):
+    claude = FakeClaude()
+    ws._connect(runner=claude, transport=transport_for(body=STORED_CATALOG))
+    assert list(claude.git) == [HELPER_KEY]
+    assert claude.git[HELPER_KEY].endswith("agent definition credential")
+    assert "pat_person" not in str(claude.calls)
+    assert "registered canopy's credential helper" in capsys.readouterr().out
+    ws._connect(runner=claude, transport=transport_for(body=STORED_CATALOG))
+    assert "git        :" not in capsys.readouterr().out        # already ours: nothing to say
+
+
+def test_the_git_helper_is_never_registered_without_need_or_over_someone_elses(_cfg, capsys):
+    claude = FakeClaude()
+    ws._connect(runner=claude, transport=transport_for())       # only GitHub agents
+    assert claude.git == {}
+    claude.git[HELPER_KEY] = "store"
+    ws._connect(runner=claude, transport=transport_for(body=STORED_CATALOG))
+    assert claude.git == {HELPER_KEY: "store"} and "left as it is" in capsys.readouterr().out
+    ws._connect(dry_run=True, runner=(dry := FakeClaude()), transport=transport_for(body=STORED_CATALOG))
+    assert dry.git == {} and dry.calls == []
 
 
 def test_dry_run_changes_nothing(_cfg, capsys):

@@ -18,15 +18,19 @@ boundary, invariants) if you want the why.
 
 ## Repo agent or stored agent?
 
-An agent is one of two kinds; ask which when the person has not said:
-- **Repo agent** (the default, the rest of this skill): its own GitHub repo, changed by PRs; it can
-  carry hooks, scripts, MCP servers and code.
-- **Stored agent**: no repo. Its definition (skills, persona, rails, config; markdown/JSON/YAML only) lives
-  in canopy-web as revisions. Create it with
+An agent is one of two kinds; ask which when the person has not said. Both carry the same things
+(skills, persona, rails, scripts, tests, hooks, MCP servers, subagents, commands, dependencies,
+binary assets) and run the same way; what differs is where the git repository lives:
+- **Repo agent** (the default, the rest of this skill): its own GitHub repo, changed by PRs.
+- **Stored agent**: canopy-web hosts its git repository, changed by drafts and publishes. Pick it when
+  nobody needs GitHub: people need only their canopy sign-in. Create it with
   `canopy create-agent <slug> --mandate "<one line>" --stored --workspace <ws>` (writes nothing locally,
-  publishes revision 1). Add `--from <dir>` to create it WITH a local repo's tracked files in the same call
+  publishes revision 1; `--mailbox` and `--google-account` work as below, and a mailbox on the
+  workspace's own mail domain is routed to it when a workspace admin creates it). Add `--from <dir>` to create it WITH a local repo's tracked files in the same call
   (`--with-history` keeps its `main` history; `--drop-refused` leaves out what the file policy refuses). It changes by **drafts**: anyone with agent-edit, or the agent itself in a turn,
-  runs `canopy agent definition edit --slug <slug> --set <path> <file> -m "<why>"`; an admin
+  runs `canopy agent definition edit --slug <slug> --set <path> <file> -m "<why>"`, or pushes a branch
+  from a clone (`canopy agent definition clone`), several at once if need be; its `tests/` run before
+  one goes live. An admin
   publishes it (`canopy agent definition publish <n>` or the agent's Definition tab): a person, or
   ANOTHER agent that administers it, signed in as itself. An agent that creates an agent administers
   it, so it publishes its own creations; it never publishes itself. People use it with

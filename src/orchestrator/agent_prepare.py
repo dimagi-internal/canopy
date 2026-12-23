@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -519,7 +520,11 @@ class RunnerPreparer(Bootstrapper):
     def install_dir_plugin(self, name: str, marketplace_name: str, path: Path) -> str:
         """A plugin whose marketplace IS a clone on this box. Installing copies it into the
         plugin cache, which is what turns load, so an installed one is refreshed from the
-        clone's HEAD (`refresh_dir_plugin`): pulling the clone alone changes nothing a turn runs."""
+        clone's HEAD (`refresh_dir_plugin`): pulling the clone alone changes nothing a turn runs.
+
+        A box may already have the marketplace from ANOTHER clone of the same repo: an agent
+        that is itself installed here and is also a plugin a second agent requires. There is
+        one install per box, so that one is kept current from where it came from."""
         markets = self._listed(["marketplace", "list"]).split()
         if marketplace_name not in markets:
             err = self._claude(["marketplace", "add", str(path)])
@@ -528,8 +533,47 @@ class RunnerPreparer(Bootstrapper):
         if f"{name}@{marketplace_name}" in self._listed(["list"]):
             if remote_plugin_source(path, name):
                 return self._claude(["update", f"{name}@{marketplace_name}"])
-            return self.refresh_dir_plugin(name, path)
+            other, is_dir = self.other_clone(marketplace_name, path)
+            if other is None:
+                return self.refresh_dir_plugin(name, path)
+            if is_dir:
+                # Bring it to where `path` just got to; a pull that fails leaves a working,
+                # maybe older, copy, as a failed pull of the agent's own clone does.
+                if {self.agent_root, self.plugin_deps_root} & set(other.parents):
+                    self.clone_or_pull("", other, self.creds(self._slug).github_token)
+                return self.refresh_dir_plugin(name, other)
+            return (self._claude(["marketplace", "update", marketplace_name])
+                    or self._claude(["update", f"{name}@{marketplace_name}"]))
         return self._claude(["install", f"{name}@{marketplace_name}"])
+
+    def other_clone(self, marketplace_name: str, path: Path) -> "tuple[Optional[Path], bool]":
+        """Where `marketplace_name` is registered from, when that is a clone other than `path`
+        of the SAME repo, and whether it is a directory this box keeps (else Claude Code's own
+        clone). (None, False) otherwise — including a different repo under the same name, whose
+        refresh from `path` then fails and says so."""
+        try:
+            known = json.loads((self.home / ".claude" / "plugins" / "known_marketplaces.json")
+                               .read_text(encoding="utf-8"))
+            entry = known[marketplace_name]
+            where = Path(entry["installLocation"])
+            kind = str((entry.get("source") or {}).get("source") or "")
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return None, False
+        if os.path.realpath(where) == os.path.realpath(path) or not (where / ".git").exists():
+            return None, False
+        mine, theirs = self._origin(path), self._origin(where)
+        return (where, kind == "directory") if mine and mine == theirs else (None, False)
+
+    def _origin(self, clone: Path) -> str:
+        """`clone`'s origin as `host/owner/repo`, or ""."""
+        try:
+            r = self.run(["git", "-C", str(clone), "remote", "get-url", "origin"],
+                         capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        m = re.match(r"(?:\w+://)?(?:[^@/]+@)?([^/:]+)(?::\d+)?[/:](.+?)(?:\.git)?/?$",
+                     (r.stdout or "").strip()) if r.returncode == 0 else None
+        return f"{m[1]}/{m[2]}".lower() if m else ""
 
     def refresh_dir_plugin(self, name: str, path: Path) -> str:
         """Copy the clone's HEAD into the plugin cache when it is not what is installed, with

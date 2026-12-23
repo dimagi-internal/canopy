@@ -186,6 +186,19 @@ def test_create_agent_stored_posts_and_writes_nothing(web, tmp_path, monkeypatch
     assert list(tmp_path.iterdir()) == []
 
 
+def test_create_agent_stored_sends_the_mailbox_and_says_what_became_of_it(monkeypatch):
+    web = Stored({"slug": "scout", "revision": 1, "mailbox": "scout@dimagi.test",
+                  "mailbox_route": "needs-admin"})
+    monkeypatch.setattr(canopy_web, "call", web.call)
+    res = CliRunner().invoke(main, ["create-agent", "scout", "--mandate", "Help", "--stored",
+                                    "--workspace", "connect", "--mailbox", "scout@dimagi.test",
+                                    "--google-account", "scout@google.test"])
+    assert res.exit_code == 0, res.output
+    body = web.calls[0][2]
+    assert (body["mailbox"], body["google_account"]) == ("scout@dimagi.test", "scout@google.test")
+    assert "workspace admin must add its route" in res.output
+
+
 def _create_from(repo, *extra):
     return CliRunner().invoke(main, ["create-agent", "connect-helper", "--mandate", "Help",
                                      "--stored", "--workspace", "connect", "--from", str(repo),
