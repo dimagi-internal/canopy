@@ -986,7 +986,8 @@ OPEN_TASK_STATUSES = ("suggested", "backlog", "todo", "in_progress")
               help="Only cards whose own account is behind (`stale_reason`): work ran for it "
                    "after it was last reported on, or it has waited on a person for days. "
                    "Re-check each against live state before trusting what it says.")
-def agent_tasks(slug, open_only, statuses, stale):
+@click.option("--json", "--json-output", "_as_json", is_flag=True, help="Accepted; the output is always JSON.")
+def agent_tasks(slug, open_only, statuses, stale, _as_json):
     """List the agent's board tasks (JSON) — e.g. to compute the next ext_id.
 
     Unfiltered by default, because computing the next ext_id needs the FULL set including
