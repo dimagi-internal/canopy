@@ -8,19 +8,19 @@ live revision and rollback. canopy-web's half (models, file policy, API, UI) is 
 **Rule: a stored agent's definition is a real git repository hosted by canopy-web, and its dir on a machine is
 an ordinary clone of it.** Everything downstream of "a clone at `AGENT_ROOT/<slug>`" stays as it is:
 worktrees, `claude plugin marketplace add <dir>`, the fleet updater's `refresh_plugin` / `off_release_branch` /
-`build_and_swap`, `agents_unprepared` all see a repo. canopy-web is the repo's only writer (drafts and publishes
-go through its API); everyone else reads it with git.
+`build_and_swap`, `agents_unprepared` all see a repo. A change is a draft, through canopy-web's API or by
+`git push` to a branch; only a publish moves `main`.
 
 ## The repo
 
-Served read-only over smart HTTP at `<canopy base>/git/<workspace>/<slug>.git` (upload-pack only; a push is
-refused, pointing at `canopy agent definition edit`). canopy-web reports it as `definition.git_url` on the agent
+Served over smart HTTP at `<canopy base>/git/<workspace>/<slug>.git`. Whoever may draft may push a branch; a
+push to `main` or a tag is refused for everyone, as to a protected branch. canopy-web reports it as `definition.git_url` on the agent
 detail, `/runtime` and `credentials/resolve`.
 
 | Ref | Is |
 |---|---|
 | `refs/heads/main` | the LIVE published definition |
-| `refs/heads/draft` | the one draft, if any |
+| `refs/heads/<branch>` | an open draft; `draft` when nobody names a branch |
 | `refs/tags/r<N>` | published revision N |
 | `refs/heads/imported` | history imported from GitHub by `convert --with-history` (people only) |
 
@@ -85,17 +85,18 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
 
 - `canopy agent definition show|files|cat <path>|diff` read it; `edit --set <path> <file> --delete <path> -m <msg>`
   (text or binary; an executable file stays one)
-  creates or replaces the single draft on the live base; `publish <n>` and `rollback <n>` are an admin's:
+  (`--branch B`) creates or replaces the draft on that branch, on the live base; drafts on other branches stay.
+  `publish <n|branch>` and `rollback <n>` are an admin's:
   a person, or ANOTHER agent that administers the target, signed in as itself (its PAT, OAuth or turn
-  login); `discard <n>`. A stored agent edits ITSELF only by proposing a draft (canopy-web files an
+  login); `discard <n|branch>`. A stored agent edits ITSELF only by proposing a draft (canopy-web files an
   approval to its owner and admins); it never publishes or rolls itself back, whatever its role. An agent's
   draft of an agent it administers files no approval: it publishes it. A draft needs a person only when it
   is the agent's own, or when the drafting agent does not administer the target. An agent that creates an
   agent (`create-agent --stored`, or registering one) administers it, also after its ownership moves.
   Convert, export and detach stay a person's. canopy-web's rule: its `docs/architecture/stored-agents.md`.
-- `canopy agent definition clone` makes a person's working copy (main, draft, tags) with the token sent on that
+- `canopy agent definition clone` makes a working copy (main, drafts, tags) with the token sent on that
   command only. Its credential helper (`canopy agent definition credential`, hidden) answers git's `get` with the
-  canopy-web login, for canopy's host only, so a later `git pull` works with nothing stored (`--help`).
+  canopy-web login, for canopy's host only, so a later `git pull` or `git push origin <branch>` works with nothing stored (`--help`).
 - `canopy create-agent <slug> --stored` creates one in canopy-web and writes nothing locally; `--from <dir>`
   lays a local repo's tracked files (the ones `convert` would upload) over the scaffold as revision 1 in the
   same `POST /api/agents/stored` (flags: `canopy create-agent --help`). Each refusal is said as what to do next
