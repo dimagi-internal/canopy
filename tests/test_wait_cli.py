@@ -130,6 +130,25 @@ def test_merged_with_a_token_that_may_not_read_checks_names_failed_runs_and_keep
     assert code == 3 and "auto-merge on" in out
 
 
+def test_merged_names_a_job_that_failed_in_the_queue_and_keeps_waiting(gh):
+    """The queue may test the PR again, so a failure there is told, not settled."""
+    def queued(*nodes):
+        return pull(isInMergeQueue=True, mergeQueueEntry={"headCommit": {"statusCheckRollup": {
+            "contexts": {"nodes": list(nodes)}}}})
+    failed = {"name": "Frontend tests (1/2)", "conclusion": "FAILURE", "detailsUrl": "https://x/job/7"}
+    fine = {"name": "lint", "conclusion": "SUCCESS", "detailsUrl": "u"}
+    gh["answers"] = [queued(fine, failed, {"name": "e2e", "conclusion": None})]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "in the merge queue; failed there so far:" in out
+    assert "FAILURE in the queue: Frontend tests (1/2)  https://x/job/7" in out
+    assert "lint" not in out and "e2e" not in out
+    # Nothing failed, or the checks could not be read: the plain state, as before.
+    for answers in ([queued(fine)], [pull(isInMergeQueue=True), "HTTP 502"]):
+        gh["answers"] = answers
+        code, out = wait("pr", "5", "--merged", "--seconds", "0")
+        assert code == 3 and "in the merge queue\n" in out
+
+
 def test_merged_stops_when_nothing_will_merge_it(gh):
     gh["answers"] = [pull()]
     code, out = wait("pr", "5", "--merged")

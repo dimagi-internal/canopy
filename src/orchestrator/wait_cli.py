@@ -39,6 +39,11 @@ _HEAD_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){reposito
                       "...on CheckRun{name conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number)}"
                       "...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}")
 
+#: The checks on the commit the merge queue is testing now: the PR merged with main.
+_QUEUE_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+                       "{pullRequest(number:$number){mergeQueueEntry{headCommit{statusCheckRollup{contexts(first:100){"
+                       "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}")
+
 #: (verdict or None while it is unsettled, the text to print)
 Reading = tuple[Optional[int], str]
 
@@ -118,12 +123,15 @@ def _ejection(pr: dict) -> str:
     event = next(iter(((pr.get("timelineItems") or {}).get("nodes")) or []), None)
     if not event:
         return ""
-    rollup = (event.get("beforeCommit") or {}).get("statusCheckRollup") or {}
-    failed = [c for c in (rollup.get("contexts") or {}).get("nodes") or []
-              if (c or {}).get("conclusion") in _FAILED]
-    lines = [f"the merge queue dropped it at {event.get('createdAt')}: {event.get('reason') or 'no reason given'}"]
-    lines += [f"  {c['conclusion']} in the queue: {c.get('name')}  {c.get('detailsUrl') or ''}".rstrip() for c in failed]
-    return "\n".join(lines)
+    return "\n".join([f"the merge queue dropped it at {event.get('createdAt')}: {event.get('reason') or 'no reason given'}",
+                      *_failed_in_queue(event.get("beforeCommit"))])
+
+
+def _failed_in_queue(commit: dict | None) -> list:
+    """The failed jobs on a commit the merge queue tested, as lines."""
+    contexts = ((commit or {}).get("statusCheckRollup") or {}).get("contexts") or {}
+    return [f"  {c['conclusion']} in the queue: {c.get('name')}  {c.get('detailsUrl') or ''}".rstrip()
+            for c in contexts.get("nodes") or [] if (c or {}).get("conclusion") in _FAILED]
 
 
 def _pull_request(query: str, number: int, repo: str) -> dict:
@@ -168,7 +176,14 @@ def read_merge(number: int, repo: str) -> Reading:
     if pr["state"] != "OPEN":
         return (0 if pr["state"] == "MERGED" else BAD), f"PR #{number}: {pr['state']}"
     if pr["isInMergeQueue"]:
-        return None, f"PR #{number}: OPEN, in the merge queue"
+        # Named, not settled: the queue may test the PR again before it drops it.
+        head = f"PR #{number}: OPEN, in the merge queue"
+        try:
+            entry = _pull_request(_QUEUE_CHECKS_QUERY, number, repo).get("mergeQueueEntry") or {}
+        except Unreadable:      # extra to the queue state, so not reading it is not news
+            entry = {}
+        failed = _failed_in_queue(entry.get("headCommit"))
+        return None, "\n".join([head + ("; failed there so far:" if failed else ""), *failed])
     if pr["autoMergeRequest"]:
         failed, required = _failed_checks(number, repo)
         head = f"PR #{number}: OPEN, auto-merge on"
