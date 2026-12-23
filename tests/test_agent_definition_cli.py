@@ -396,10 +396,20 @@ def test_a_helper_clone_pulls_with_plain_git(gitsrv, tmp_path, monkeypatch):
     dest = tmp_path / "wc"
     assert cli("agent", "definition", "clone", "--slug", "helper", str(dest)).exit_code == 0
     gitsrv.publish("connect", "helper", {"CLAUDE.md": (b"# v2\n", False)}, 2)
+    # The machine's own helper (a Mac's git ships osxkeychain) must never be handed the
+    # token: git offers a working login to EVERY configured helper to store. A recorder
+    # stands in for it, and NOSYSTEM keeps the real one out: with this HOME there is no
+    # keychain, so it would raise a "Keychain Not Found" dialog on the developer's screen.
+    asked = tmp_path / "machine-helper-asked"
+    recorder = tmp_path / "machine-helper.sh"
+    recorder.write_text(f'#!/bin/sh\necho "$1" >> "{asked}"\ncat >/dev/null\n')
+    recorder.chmod(0o755)
+    (tmp_path / ".gitconfig").write_text(f'[credential]\n\thelper = "{recorder}"\n')
     r = subprocess.run(["git", "-C", str(dest), "pull", "-q", "--ff-only"], capture_output=True,
-                       text=True, env={"PATH": os.environ["PATH"],
+                       text=True, env={"PATH": os.environ["PATH"], "GIT_CONFIG_NOSYSTEM": "1",
                                        "HOME": str(tmp_path), "GIT_TERMINAL_PROMPT": "0"})
     assert r.returncode == 0, r.stderr
+    assert not asked.exists(), f"the machine's helper was asked to: {asked.read_text().split()}"
     assert (dest / "CLAUDE.md").read_text() == "# v2\n"
     assert any(s["auth"].startswith("Basic ") for s in gitsrv.seen)
 
