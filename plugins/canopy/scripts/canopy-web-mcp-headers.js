@@ -232,20 +232,18 @@ function slugEnvPat(slug) {
   return "";
 }
 
-// The agent's own PAT: walk up from cwd for `.claude-plugin/plugin.json`, take
-// its `name` as the slug, read CANOPY_WEB_PAT from that agent's env file.
-function agentEnvPat() {
+// The agent whose repo this is: walk up from cwd for `.claude-plugin/plugin.json`
+// and take its `name`.
+function cwdSlug() {
   let dir = process.cwd();
   for (;;) {
     const manifest = path.join(dir, ".claude-plugin", "plugin.json");
     if (fs.existsSync(manifest)) {
-      let slug = "";
       try {
-        slug = (JSON.parse(fs.readFileSync(manifest, "utf8")) || {}).name || "";
+        return (JSON.parse(fs.readFileSync(manifest, "utf8")) || {}).name || "";
       } catch {
         return "";
       }
-      return slugEnvPat(slug);
     }
     const parent = path.dirname(dir);
     if (parent === dir) return "";
@@ -428,10 +426,10 @@ function turnAgentToken() {
 // canopy-web instead issues a login tied to the SESSION, held while it stays live on this
 // runner. Asked through the canopy CLI (`canopy agent session-token`), which finds the
 // session's turn (EMDASH_TASK_NAME / the caller record) and holds this box's runner token
-// — neither is something this helper should hold. Only for an agent session
-// (CANOPY_AGENT); "" on any miss, and the stored canopy-pat below stays the fallback.
-function sessionAgentToken() {
-  const slug = (process.env.CANOPY_AGENT || "").trim();
+// — neither is something this helper should hold. With no session login the CLI answers
+// with one this machine signed for (src/orchestrator/machine_login.py). "" on any miss,
+// and the stored canopy-pat below stays the fallback.
+function sessionAgentToken(slug) {
   if (!/^[a-z0-9][a-z0-9_-]*$/i.test(slug) || process.env.CANOPY_TURN_AGENT_TOKEN === "0") return "";
   const local = path.join(os.homedir(), ".local", "bin", "canopy");
   for (const cli of [local, "canopy"]) {
@@ -485,13 +483,19 @@ try {
     if (t) fallback = loginFallbackReason();
     return t;
   };
+  // Run in an agent's repo with no CANOPY_AGENT: that agent, when it has a login here.
+  const repoAgentToken = () => {
+    const slug = cwdSlug();
+    const pat = slugEnvPat(slug);
+    return pat && (sessionAgentToken(slug) || stored(pat));
+  };
   const token =
     scoped.token ||
     turnAgentToken() ||
-    sessionAgentToken() ||
+    sessionAgentToken((process.env.CANOPY_AGENT || "").trim()) ||
     stored((process.env.CANOPY_WEB_PAT || "").trim()) ||
     stored(slugEnvPat(process.env.CANOPY_AGENT)) ||
-    stored(agentEnvPat()) ||
+    repoAgentToken() ||
     operatorToken();
   if (token) {
     headers = { ...provenanceHeaders(), Authorization: `Bearer ${token}` };

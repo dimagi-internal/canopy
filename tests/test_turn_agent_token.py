@@ -202,6 +202,17 @@ def test_the_mcp_helper_asks_for_the_laptop_sessions_login(tmp_path):
     assert _helper(home, {**env, "CANOPY_TURN_AGENT_TOKEN": "0"}) == "Bearer stored-pat"
 
 
+def test_the_mcp_helper_asks_for_the_login_of_the_agent_whose_repo_it_runs_in(tmp_path):
+    home = tmp_path / "home"
+    (home / ".hal").mkdir(parents=True)
+    (home / ".hal" / ".env").write_text("CANOPY_WEB_PAT=stored-pat\n")
+    (home / ".claude-plugin").mkdir()
+    (home / ".claude-plugin" / "plugin.json").write_text('{"name": "hal"}')
+    assert _helper(home, {}) == "Bearer stored-pat"           # the CLI had none
+    _fake_cli(home, prints="signed-tok")
+    assert _helper(home, {}) == "Bearer signed-tok"
+
+
 def test_session_token_refuses_to_print_to_a_terminal(monkeypatch):
     from click.testing import CliRunner
 
