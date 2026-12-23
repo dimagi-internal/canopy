@@ -1081,3 +1081,14 @@ def test_no_team_or_a_malformed_one_says_nothing(tmp_path):
     for team in (None, [], "x", {}, {"name": ""}):
         assert "your team" not in cc.summarize({**ENV, "team": team}, str(tmp_path / "e.json"), TID)
     assert "your team: B" in cc.summarize({**ENV, "team": {"name": "B", "agents": "x", "people": [1]}}, str(tmp_path / "e.json"), TID)
+
+
+def test_specialties_say_when_to_open_each_and_grant_nothing(tmp_path):
+    env = {**ENV, "specialties": [
+        {"address": "dimagi/programmer", "name": "Programmer", "use_when": "writing\nor reviewing code"},
+        {"address": "", "name": "Broken", "use_when": "never"}, "junk"]}
+    text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+    assert 'Programmer, when writing or reviewing code: open_project("dimagi/programmer").' in text
+    assert "give you no access" in text and "Broken" not in text
+    for none in ([], None, {"address": "x"}):
+        assert "your specialties" not in cc.summarize({**ENV, "specialties": none}, str(tmp_path / "e"), TID)

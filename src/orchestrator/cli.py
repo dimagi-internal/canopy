@@ -19,6 +19,7 @@ from orchestrator.project_cli import project as project_group
 from orchestrator.runner_cli import runner as runner_group
 from orchestrator.secret_cli import secret_group
 from orchestrator.decide_guard_cli import decide_guard_group
+from orchestrator.ci_cli import ci_group
 from orchestrator.closeout_cli import closeout_group
 from orchestrator.huddle_cli import huddle_group
 from orchestrator.checkin_cli import checkin_group
@@ -135,6 +136,7 @@ main.add_command(runner_group)
 main.add_command(secret_group)
 main.add_command(decide_guard_group)
 main.add_command(closeout_group)
+main.add_command(ci_group)
 main.add_command(huddle_group)
 main.add_command(checkin_group)
 main.add_command(thread_group)

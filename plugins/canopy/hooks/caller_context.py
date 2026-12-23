@@ -447,6 +447,7 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
     lines.extend(_managed_children_lines(env.get("managed_children")))
     lines.extend(_dispatch_approval_lines(env.get("dispatch_approval")))
     lines.extend(_situational_lines(env.get("situational_tools"), tid))
+    lines.extend(_specialty_lines(env.get("specialties")))
     lines.extend(person_lines(env.get("person"), turn_id=tid))
     lines.extend(contact_lines(env.get("contact"), who.get("via")))
     lines.extend(host_context_lines(env.get("host_context")))
@@ -579,6 +580,20 @@ def _situational_lines(block, tid: str) -> list:
     if not rows:
         return []
     return [f"- canopy tools for this situation (load by name with tool search; pass turn_id={tid}): "
+            + "; ".join(rows) + "."]
+
+
+def _specialty_lines(block) -> list:
+    """The specialties this agent holds (canopy-web `specialties`): shared ways of working it
+    adopted. One line, since it is read every turn; the guide loads only when opened."""
+    rows = [f'{_clean(s.get("name"), 80)}, when {_clean(s.get("use_when"), 300)}: '
+            f'open_project("{_clean(s.get("address"), 170)}")'
+            for s in (block if isinstance(block, list) else [])
+            if isinstance(s, dict) and s.get("address") and s.get("use_when")][:8]
+    if not rows:
+        return []
+    return ["- your specialties (open one BEFORE you start work it covers, then read only the skill it "
+            "points you to with project_skill; they are guidance and give you no access or permission): "
             + "; ".join(rows) + "."]
 
 
