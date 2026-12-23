@@ -84,6 +84,7 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
 ## Changing one
 
 - `canopy agent definition show|files|cat <path>|diff` read it; `edit --set <path> <file> --delete <path> -m <msg>`
+  (text or binary; an executable file stays one)
   creates or replaces the single draft on the live base; `publish <n>` and `rollback <n>` are an admin's:
   a person, or ANOTHER agent that administers the target, signed in as itself (its PAT, OAuth or turn
   login); `discard <n>`. A stored agent edits ITSELF only by proposing a draft (canopy-web files an
@@ -103,9 +104,9 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
 ## Moving between canopy and GitHub
 
 - **In:** `canopy agent definition convert --from <dir> [--with-history]` turns a repo agent into a stored one: its
-  tracked files that the policy allows become revision 1. Paths canopy-web generates (`.claude-plugin/*`,
-  `.claude/settings.json`, `bin/<slug>-email`, `.gitignore`) are not uploaded; refused ones (workflows, scripts,
-  `.py` tests) stop it unless `--drop-refused`. `--with-history` adds `bundle_b64` = `git bundle create - main`
+  tracked files become revision 1, each with its executable bit. Paths canopy-web generates
+  (`.claude-plugin/marketplace.json`, `bin/<slug>-email`) are not uploaded; refused ones (links, submodules) stop
+  it unless `--drop-refused`. `--with-history` adds `bundle_b64` = `git bundle create - main`
   (the repo must have `main`); canopy-web imports it to `refs/heads/imported` and makes revision 1's parent its
   tip. A body above `src/orchestrator/agent_definition_cli.py::MAX_CONVERT_BODY` (canopy-web's request cap less
   slack) is refused client-side, and a server 413 likewise, both with the files-only hint. `--dry-run` prints the plan (with the bundle's size).
@@ -119,13 +120,14 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
   `POST /definition/detach {repo_url}`. Either way the canopy repo stays as a read-only archive; runners and the
   fleet updater move to GitHub on their next pass (above).
 
-## The two helpers shared with canopy-web
+## The policy shared with canopy-web
 
-`src/orchestrator/agent_definition.py` is a vendored copy of the SDK's `canopy_sdk.agent_definition`
-(canopy does not depend on the SDK):
+`src/orchestrator/agent_definition.py` is `canopy_sdk/agent_definition.py` from canopy-web's SDK, copied
+unchanged (canopy does not depend on the SDK): change it there, then copy the file.
 
-- `manifest_root(files)` — sha256 of `json.dumps(entries, sort_keys=True, separators=(",",":"))` over
-  `{path, sha256, size, executable}` sorted by path. It MUST match the server byte for byte; the shared test
-  vector is in `tests/test_agent_definition.py`.
-- `check_tree(files, slug)` — the file policy as a pre-check, so `edit`/`convert` name the refused file before
-  uploading. canopy-web is the authority on every write.
+- `manifest_root(files)`: a revision's root. It MUST match the server byte for byte; the shared test vector is
+  in `tests/test_agent_definition.py`.
+- `check_tree(files, slug=…)`: the file policy as a pre-check, so `edit`/`convert` name the refused file before
+  uploading. A definition holds what a GitHub repository may: scripts, tests, hooks, MCP servers, subagents,
+  commands, binaries. The refusals and limits are canopy-web's `docs/architecture/stored-agents.md`; canopy-web is
+  the authority on every write.

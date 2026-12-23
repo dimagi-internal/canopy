@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Optional
 
 from orchestrator import canopy_web
-from orchestrator.agent_definition import file_entry, manifest_root
+from orchestrator.agent_definition import manifest_entry, manifest_root
 
 #: The origin of a dir written by the archive writer: recognised, so such a dir is
 #: converted in place rather than refused.
@@ -162,7 +162,7 @@ def tree_root(repo: Path, commit: str) -> str:
             size = int(data[pos:nl].split()[2])
             content = data[nl + 1:nl + 1 + size]
             pos = nl + 1 + size + 1
-            entries.append(file_entry(path, content, executable))
+            entries.append(manifest_entry(path, content, executable))
     return manifest_root(entries)
 
 

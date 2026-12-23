@@ -74,12 +74,34 @@ def test_edit_creates_a_draft_on_live(web, tmp_path):
         {"path": "CLAUDE.md", "content": "new body\n"}, {"path": "docs/old.md", "content": None}]}
 
 
+def test_edit_sends_a_binary_and_the_executable_bit(web, tmp_path):
+    png, script = tmp_path / "a.png", tmp_path / "run.sh"
+    png.write_bytes(b"\x89PNG\x00\xff")
+    script.write_text("#!/bin/sh\n")
+    script.chmod(0o755)
+    res = cli("agent", "definition", "edit", "--slug", "helper", "--set", "assets/a.png", str(png),
+              "--set", "scripts/run.sh", str(script), "-m", "add")
+    assert res.exit_code == 0, res.output
+    post = [c for c in web.calls if c[0] == "POST"][0]
+    assert post[2]["changes"] == [
+        {"path": "assets/a.png", "content_b64": base64.b64encode(b"\x89PNG\x00\xff").decode()},
+        {"path": "scripts/run.sh", "content": "#!/bin/sh\n", "executable": True}]
+
+
+def test_cat_of_a_binary_points_at_a_clone(web, monkeypatch):
+    def binary(*a, **kw):
+        b"\xff".decode("utf-8")
+    monkeypatch.setattr(canopy_web, "call_text", binary)
+    res = CliRunner().invoke(main, ["agent", "definition", "cat", "--slug", "helper", "a.png"])
+    assert res.exit_code != 0 and "binary file" in res.output
+
+
 def test_edit_is_refused_before_upload(web, tmp_path):
     f = tmp_path / "x"
     f.write_text("x")
     res = CliRunner().invoke(main, ["agent", "definition", "edit", "--slug", "helper", "--set",
-                                    "hooks/hooks.json", str(f), "-m", "m"])
-    assert res.exit_code != 0 and "hooks/ is refused" in res.output
+                                    "a/.git/config", str(f), "-m", "m"])
+    assert res.exit_code != 0 and "inside .git/" in res.output
     assert not [c for c in web.calls if c[0] == "POST"]
 
 
@@ -105,9 +127,10 @@ def _repo(tmp_path):
     (repo / "bin" / "_env.py").write_text("x")
     (repo / "bin" / "helper-email").chmod(0o755)
     (repo / "bin" / "_env.py").chmod(0o755)
+    (repo / "latest.md").symlink_to("CLAUDE.md")
     (repo / ".env").write_text("SECRET=untracked\n")
     subprocess.run(["git", "init", "-q", str(repo)], check=True)
-    subprocess.run(["git", "-C", str(repo), "add", "CLAUDE.md", "skills", "bin",
+    subprocess.run(["git", "-C", str(repo), "add", "CLAUDE.md", "skills", "bin", "latest.md",
                     ".claude-plugin"], check=True)
     return repo
 
@@ -115,23 +138,25 @@ def _repo(tmp_path):
 def test_convert_uploads_tracked_editable_files_only(web, tmp_path):
     repo = _repo(tmp_path)
     res = CliRunner().invoke(main, ["agent", "definition", "convert", "--from", str(repo)])
-    assert res.exit_code != 0 and "bin/_env.py" in res.output and "--drop-refused" in res.output
+    assert res.exit_code != 0 and "latest.md" in res.output and "--drop-refused" in res.output
     res = cli("agent", "definition", "convert", "--from", str(repo), "--drop-refused",
               "-m", "move to canopy")
     assert res.exit_code == 0, res.output
     (method, path, body), = [c for c in web.calls if c[0] == "POST"]
     assert path == "/api/agents/helper/definition/convert"
     assert body["message"] == "move to canopy"
-    assert sorted(f["path"] for f in body["files"]) == ["CLAUDE.md", "skills/turn/SKILL.md"]
-    assert base64.b64decode(body["files"][0]["content_b64"]) == b"# helper\n"
+    assert sorted(f["path"] for f in body["files"]) == [
+        ".claude-plugin/plugin.json", "CLAUDE.md", "bin/_env.py", "skills/turn/SKILL.md"]
+    by_path = {f["path"]: f for f in body["files"]}
+    assert base64.b64decode(by_path["CLAUDE.md"]["content_b64"]) == b"# helper\n"
+    assert by_path["bin/_env.py"]["executable"] and not by_path["CLAUDE.md"]["executable"]
     summary = json.loads(res.output)
-    assert set(summary["generated_by_canopy_web"]) == {".claude-plugin/plugin.json",
-                                                       "bin/helper-email"}
+    assert summary["generated_by_canopy_web"] == ["bin/helper-email"]
 
 
 def test_convert_dry_run_posts_nothing(web, tmp_path):
     res = cli("agent", "definition", "convert", "--from", str(_repo(tmp_path)), "--dry-run")
-    assert json.loads(res.output)["refused"][0].startswith("bin/_env.py")
+    assert json.loads(res.output)["refused"][0].startswith("latest.md")
     assert not [c for c in web.calls if c[0] == "POST"]
 
 
@@ -189,19 +214,21 @@ def test_create_agent_stored_from_sends_the_tracked_files(stored, tmp_path):
     assert {k: body[k] for k in ("name", "slug", "mandate", "workspace")} == {
         "name": "Connect Helper", "slug": "connect-helper", "mandate": "Help",
         "workspace": "connect"}
-    assert sorted(f["path"] for f in body["files"]) == ["CLAUDE.md", "skills/turn/SKILL.md"]
+    assert sorted(f["path"] for f in body["files"]) == [
+        ".claude-plugin/plugin.json", "CLAUDE.md", "bin/_env.py", "bin/helper-email",
+        "skills/turn/SKILL.md"]
     by_path = {f["path"]: f for f in body["files"]}
     assert base64.b64decode(by_path["CLAUDE.md"]["content_b64"]) == b"# helper\n"
     assert body["drop_refused"] is True and body["message"] == "Created from helper"
     assert "bundle_b64" not in body
     assert "revision 1" in res.output and "root abc123" in res.output
-    assert "owner jj@dimagi.com" in res.output and "left out here: bin/_env.py" in res.output
+    assert "owner jj@dimagi.com" in res.output and "left out here: latest.md" in res.output
 
 
 def test_create_agent_stored_from_refuses_a_refused_file_without_drop_refused(stored, tmp_path):
     w = stored(_CREATED)
     res = _create_from(_repo(tmp_path))
-    assert res.exit_code != 0 and "bin/_env.py" in res.output and "--drop-refused" in res.output
+    assert res.exit_code != 0 and "latest.md" in res.output and "--drop-refused" in res.output
     assert w.calls == []
 
 
