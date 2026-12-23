@@ -99,7 +99,8 @@ rejected merge: a `merge_queue` rule means no strategy flag (see below). Repos w
 every workflow's triggers and path filters against your changed files, committed or not. A
 workflow's file name does not say when it runs. `canopy ci speed <owner>/<repo>` measures where
 CI and deploy time goes; `canopy ci health --org <org> --since <date>` tells an Actions outage from
-repos nobody pushed to.
+repos nobody pushed to; `canopy ci failing --org <org> --repos <a,b>` names the scheduled and post-merge
+workflows that keep failing on the default branch, which no PR shows.
 
 **Know the merge latency too, not just the shape.** Time the first merge on a repo; a poll interval
 longer than the merge costs more than the thing it waits on.
