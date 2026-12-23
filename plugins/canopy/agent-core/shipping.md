@@ -622,7 +622,8 @@ Then wait for `MERGED` per Step 1 (bound it — the queue's own check timeout is
 merge already in flight.
 
 **Dropped from the queue?** The queue tests your PR merged with main, so the failure is not on the
-PR's own checks. `canopy wait pr <n> --merged` names the job that failed there, with its link. Read
+PR's own checks. `canopy wait pr <n> --merged` names the job that failed there, with its link, also
+while the PR is still queued. Read
 that job before you re-queue, and never call it a GitHub hiccup without having read it.
 
 **Never report "shipped" on a merge-queue repo without `state=MERGED`.**
