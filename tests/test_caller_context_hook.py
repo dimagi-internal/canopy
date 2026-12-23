@@ -1057,3 +1057,27 @@ def test_situational_tools_are_named_with_when_to_use_them(tmp_path):
     assert "take_session_offline — when the person asks to take the work offline" in text
     empty = {**ENV, "situational_tools": {"situations": [], "tools": []}}
     assert "canopy tools for this situation" not in cc.summarize(empty, str(tmp_path / "e"), TID)
+
+
+_TEAM = {
+    "slug": "strategy-virtual-board-94a5", "name": "Virtual board", "purpose": "Blunt advice\non hard calls.",
+    "address": "virtual-board@x.test", "people_count": 1, "agents_count": 3,
+    "people": [{"name": "Jo", "email": "jo@x.test", "role": "owner"}],
+    "agents": [{"slug": "warren-ai", "name": "Warren (AI)", "description": "Cash and candour."},
+               {"slug": "atul-ai", "name": "Atul (AI)", "description": ""}],
+}
+
+
+def test_a_team_agent_is_told_its_team(tmp_path):
+    out = cc.summarize({**ENV, "team": _TEAM}, str(tmp_path / "e.json"), TID)
+    assert "- your team: Virtual board (mail to virtual-board@x.test reaches all its agents)" in out
+    assert "“Blunt advice on hard calls.”" in out
+    assert "people: Jo (owner)" in out
+    assert "- with you: Warren (AI): Cash and candour." in out and "- with you: Atul (AI)\n" in out
+    assert "- with you: 1 more" in out
+
+
+def test_no_team_or_a_malformed_one_says_nothing(tmp_path):
+    for team in (None, [], "x", {}, {"name": ""}):
+        assert "your team" not in cc.summarize({**ENV, "team": team}, str(tmp_path / "e.json"), TID)
+    assert "your team: B" in cc.summarize({**ENV, "team": {"name": "B", "agents": "x", "people": [1]}}, str(tmp_path / "e.json"), TID)

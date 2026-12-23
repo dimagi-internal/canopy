@@ -29,7 +29,8 @@ A simulation based on their published writing. They haven't seen this.
 <What they would wave away. As telling as what they believe.>
 
 ## The other advisors
-<One line each: how these two get on and what they needle each other about>
+<How you get on with the ones you have a real quarrel or bond with, and what you needle each other about. Not a roster:
+canopy tells every advisor who is on the board now and what each is for. No need to add a line to the others' files when one joins.>
 
 ## <The organisation>
 <Facts they would need, and what they in particular would find interesting about it>
