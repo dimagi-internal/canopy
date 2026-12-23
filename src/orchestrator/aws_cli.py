@@ -335,7 +335,8 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 #    runner it refuses, and the next source is asked.
 # 2. The agent's SEALED source (`orchestrator/aws_sealed.py`): the session an approver's browser
 #    made and sealed to this machine, or, for a standing agent, the role's own key sealed to
-#    this machine, with which it asks STS itself. canopy-web carries only ciphertext.
+#    this machine, with which it asks STS itself. canopy-web carries only ciphertext. A turn that
+#    cannot use the machine's key has this machine's broker open the approved session for it.
 # 3. When canopy-web has nothing sealed for the role, canopy-web itself,
 #    `POST /api/agents/<slug>/aws-credentials`, as this agent's own login (canopy-web's task role
 #    assumes the role). A source that predates `labs-read` refuses the name; the request is then
@@ -348,7 +349,7 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 AWS_CREDENTIALS_CACHE = Path.home() / ".canopy" / "aws-credentials"
 CREDENTIALS_MIN_LIFE = 300
 AWS_BROKER_SOCKET = "/run/canopy-aws/sock"
-#: The only roles a box broker vends. A write role needs a person's approval, which it cannot check.
+#: The only roles a box broker makes a session of. A write role needs a person's approval, which it cannot check.
 BROKER_ROLES = frozenset({"labs-read", "labs-observe"})
 #: The roles a profile can be written for, and the region each lives in.
 KNOWN_ROLES = {"labs-read": "us-east-1", "labs-readwrite": "us-east-1",
@@ -478,7 +479,7 @@ def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCK
 
     doc = from_broker(role, agent, socket_path, call) if agent and role in BROKER_ROLES else None
     if doc is None and agent:
-        doc = aws_sealed.fetch(role, agent, call)
+        doc = aws_sealed.fetch(role, agent, call, socket_path=socket_path)
     if doc is None:
         doc = _with_fallbacks(role, lambda name: from_canopy_web(name, agent, call=call))
     out = _process_json(doc)
@@ -537,12 +538,15 @@ def profile_cmd(role: str):
 
 
 def request_role(role: str, reason: str, minutes: int, agent: str, call: Optional[Callable] = None,
-                 delivery: str = "auto") -> dict:
+                 delivery: str = "auto", socket_path: str = AWS_BROKER_SOCKET) -> dict:
     """File a request for a fenced role (`POST /api/agents/<slug>/aws-role-requests`); the request's card.
 
     `delivery`: `sealed` (the approver's browser makes the keys and seals them to this machine, so
     canopy-web never holds them), `custodial` (canopy-web makes them), or `auto`: sealed when the
-    role has a sealed key, else custodial."""
+    role has a sealed key, else custodial. A session that could not open a sealed grant never asks
+    for one: a person's approval would be wasted."""
+    from orchestrator import aws_sealed
+
     call = call or canopy_web.call
     reason = " ".join((reason or "").split())
     if not reason:
@@ -554,7 +558,17 @@ def request_role(role: str, reason: str, minutes: int, agent: str, call: Optiona
         return call("POST", f"/api/agents/{agent}/aws-role-requests", body if how == "custodial" else
                     {**body, "delivery": how})
 
+    closed = "" if delivery == "custodial" else aws_sealed.cannot_open_here(role, agent, socket_path)
+    if closed and delivery == "sealed":
+        raise click.ClickException(f"not asked: {closed}. Ask from a session on another machine.")
     try:
+        if closed:
+            try:
+                return ask("custodial")
+            except canopy_web.CanopyError as exc:
+                raise click.ClickException(
+                    f"not asked: AWS role {role} comes only sealed here ({exc}), and {closed}. "
+                    "Ask from a session on another machine.") from None
         if delivery != "auto":
             return ask(delivery)
         try:
