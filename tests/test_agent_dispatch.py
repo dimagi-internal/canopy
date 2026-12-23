@@ -1397,6 +1397,14 @@ def test_one_task_is_read_by_key_or_by_number_without_the_board(monkeypatch, ver
     assert r.exit_code == 1 and "no task 'T9'" in r.output
 
 
+def test_one_task_is_read_by_the_option_agent_set_uses(monkeypatch):
+    _reads(monkeypatch, {"/api/tasks/DIM-7/": {"key": "DIM-7"}})
+    r = CliRunner().invoke(main, ["agent", "task", "--task-id", "DIM-7"])
+    assert r.exit_code == 0 and json.loads(r.output) == {"key": "DIM-7"}, r.output
+    assert CliRunner().invoke(main, ["agent", "task"]).exit_code == 2
+    assert CliRunner().invoke(main, ["agent", "task", "DIM-7", "--task-id", "DIM-8"]).exit_code == 2
+
+
 def test_a_task_number_needs_to_know_whose_board(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.agent_context_slug", lambda *a: "")
     r = CliRunner().invoke(main, ["agent", "task", "T191"])
