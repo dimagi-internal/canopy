@@ -412,10 +412,14 @@ def definition_clone(slug, directory, no_helper):
 
     helper_key = f"credential.{_host_of(url).rstrip('/')}.helper"
     if not no_helper:
-        _run_git("-C", str(dest), "config", helper_key, _helper_command())
+        # The empty value first clears the machine's own helpers for this host. Otherwise git
+        # hands a login that worked to all of them to store (a Mac's osxkeychain keeps it).
+        _run_git("-C", str(dest), "config", "--add", helper_key, "")
+        _run_git("-C", str(dest), "config", "--add", helper_key, _helper_command())
     click.echo(f"Cloned {slug} into {dest} (origin {url}).")
     if no_helper:
-        click.echo(f"To pull later: git -C {dest} -c {helper_key}='{_helper_command()}' pull")
+        click.echo(f"To pull later: git -C {dest} -c {helper_key}= "
+                   f"-c {helper_key}='{_helper_command()}' pull")
     else:
         click.echo(f"To pull later: git -C {dest} pull — git asks `canopy agent definition "
                    "credential` for your canopy token each time; nothing is stored.")
