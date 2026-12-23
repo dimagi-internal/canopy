@@ -33,7 +33,8 @@ binary assets) and run the same way; what differs is where the git repository li
   one goes live. An admin
   publishes it (`canopy agent definition publish <n>` or the agent's Definition tab): a person, or
   ANOTHER agent that administers it, signed in as itself. An agent that creates an agent administers
-  it, so it publishes its own creations; it never publishes itself. People use it with
+  it, so it publishes its own creations; it publishes ITSELF only on a turn whose envelope carries a
+  `ship_grant`. People use it with
   `canopy agent use <slug>`; runners materialize it. Skip Steps 2–5 below for a stored agent.
   An existing repo agent moves over with `canopy agent definition convert --from <its checkout>`.
   Contract: canopy `docs/architecture/stored-agents.md`.
