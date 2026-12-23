@@ -1,7 +1,7 @@
 """Is CI broken across repos, or were they only quiet?
 
-    canopy ci health --org <org> --since 2026-08-03
-    canopy ci health --org <org> --since 2026-08-03 --repos api,web
+    canopy ci health --org <org> --since <YYYY-MM-DD>
+    canopy ci health --org <org> --since <YYYY-MM-DD> --repos api,web
 
 "No workflow runs" has two causes that look the same from outside: nothing was pushed, or
 pushes stopped producing runs. Only the second is an outage. This pairs each repo's runs

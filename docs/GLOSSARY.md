@@ -23,7 +23,7 @@ _Avoid_: "the remote way", "the service".
 **Stored agent**: an agent with no GitHub repo; its definition is a git repo canopy-web hosts, changed by proposing a draft that an admin publishes (`canopy agent definition`, `canopy create-agent --stored`). Detail: `docs/architecture/stored-agents.md`.
 _Avoid_: "a repo-less plugin".
 
-**Specialty**: a canopy-web project (`kind: specialty`) holding a way of working that several agents adopt: programming, product management, design. An agent adopts it by being one of its member agents; its turns then name it, and the guide loads with `open_project`. It gives no access. Detail: canopy-web `docs/architecture/specialties.md`.
+**Specialty**: a canopy-web project (`kind: specialty`) holding a way of working that several agents adopt: programming, product management, design. An agent adopts it by being one of its member agents; its turns then name it, and the guide loads with `open_project`. It gives no access. Detail: canopy-web [specialties.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/specialties.md).
 _Avoid_: "persona" (who one agent is: its name and voice), "role" (what a person may do).
 
 **Runner**: a machine that claims queued turns and runs them.
