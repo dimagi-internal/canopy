@@ -293,6 +293,12 @@ def test_agent_tasks_open_excludes_resolved(fake_http):
     assert _tasks(fake_http, "--open") == ["T3", "T4"]
 
 
+@pytest.mark.parametrize("flag", ["--json", "--json-output"])
+def test_agent_tasks_accepts_the_json_flag(fake_http, flag):
+    """The output is always JSON; asking for it must not be an error (as `agent task`)."""
+    assert _tasks(fake_http, "--open", flag) == ["T3", "T4"]
+
+
 def test_agent_tasks_status_filters_to_one(fake_http):
     assert _tasks(fake_http, "--status", "in_progress") == ["T3"]
 
