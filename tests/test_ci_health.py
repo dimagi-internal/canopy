@@ -1,4 +1,6 @@
 """`canopy ci health`: a quiet repo is never evidence of an outage, and one working control disproves one."""
+from datetime import datetime, timedelta, timezone
+
 import pytest
 
 from orchestrator import ci_health as ci
@@ -125,3 +127,18 @@ def test_success_still_parses(capsys):
 def test_paginate_concatenation_is_normalised():
     with patch.object(ci.subprocess, "run", return_value=_run(0, '[{"a":1}][{"a":2}]', "")):
         assert ci.gh_json("/x") == [{"a": 1}, {"a": 2}]
+
+
+def test_pages_of_runs_are_joined():
+    pages = '{"total_count":2,"workflow_runs":[{"id":1}]}\n{"total_count":2,"workflow_runs":[{"id":2}]}'
+    with patch.object(ci.subprocess, "run", return_value=_run(0, pages, "")):
+        assert ci.gh_json("/x")["workflow_runs"] == [{"id": 1}, {"id": 2}]
+
+
+def test_an_open_window_ends_now(monkeypatch):
+    asked = []
+    monkeypatch.setattr(ci, "survey", lambda org, repo, since, until: asked.append(until))
+    monkeypatch.setattr(ci, "incidents_in_window", lambda since, until: [])
+    monkeypatch.setattr(ci.sys, "argv", ["health", "--org", "o", "--repos", "r", "--since", "2026-01-01"])
+    ci.main()
+    assert abs(datetime.now(timezone.utc) - datetime.fromisoformat(asked[0])) < timedelta(minutes=1)

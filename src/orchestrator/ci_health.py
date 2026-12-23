@@ -19,10 +19,32 @@ import argparse
 import json
 import subprocess
 import sys
+from datetime import datetime, timezone
 import urllib.request
 
 STATUS_API = "https://www.githubstatus.com/api/v2/incidents.json"
 TRIGGERED_EVENTS = {"push", "pull_request"}
+
+
+def _one_document(text):
+    """`gh api --paginate` prints one JSON document per page, back to back. Join them: arrays
+    end to end, and an object's lists (`workflow_runs`, `jobs`) likewise."""
+    decoder, at, pages = json.JSONDecoder(), 0, []
+    text = text.strip()
+    while at < len(text) or not pages:
+        page, at = decoder.raw_decode(text, at)
+        pages.append(page)
+        while at < len(text) and text[at].isspace():
+            at += 1
+    whole = pages[0]
+    for page in pages[1:]:
+        if isinstance(whole, list):
+            whole += page
+        else:
+            for key, value in page.items():
+                if isinstance(value, list):
+                    whole[key] = whole.get(key, []) + value
+    return whole
 
 
 def gh_json(path):
@@ -42,8 +64,7 @@ def gh_json(path):
         print(f"  ! gh api {path}: {detail.splitlines()[0][:200]}", file=sys.stderr)
         return None
     try:
-        # --paginate concatenates JSON arrays as `][`; normalise to one array.
-        return json.loads(out.stdout.replace("][", ","))
+        return _one_document(out.stdout)
     except json.JSONDecodeError as e:
         # Silence here reads as "the API said nothing", which is a different and much
         # more benign fact than "we could not parse what it said".
@@ -165,7 +186,9 @@ def main(argv=None):
     args = ap.parse_args(argv)
 
     since = normalize(args.since)
-    until = normalize(args.until, end=True) if args.until else "9999-12-31T00:00:00Z"
+    # A real time, never a far-future one: GitHub answers a `created` range that ends in the
+    # year 9999 with no runs at all, which reads as an outage.
+    until = normalize(args.until, end=True) if args.until else f"{datetime.now(timezone.utc):%Y-%m-%dT%H:%M:%SZ}"
 
     repos = [r.strip() for r in args.repos.split(",") if r.strip()]
     if not repos:
