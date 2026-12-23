@@ -230,6 +230,67 @@ def test_an_installed_directory_plugin_is_refreshed_from_its_clone_not_left_as_i
     assert rep.plugins == "2 ok", rep.notes
 
 
+def _registered_elsewhere(tmp_path, box, origins, kind="directory"):
+    """`chrome-sales` is installed on this box from its own agent's clone, and `ace` requires
+    it, which clones it a second time under deps. `origins`: {clone path: its origin}."""
+    _repo(tmp_path / "agents", required=[{"name": "chrome-sales",
+                                         "marketplace": "dimagi-internal/chrome-sales"}])
+    own, dep = tmp_path / "agents" / "chrome-sales", tmp_path / "deps" / "chrome-sales"
+    for d in (own, dep):
+        (d / ".git").mkdir(parents=True)
+    updater = _canopy_updater(tmp_path / "home")
+    (tmp_path / "home" / ".claude" / "plugins" / "known_marketplaces.json").write_text(json.dumps(
+        {"chrome-sales": {"source": {"source": kind}, "installLocation": str(own)}}))
+    box.markets |= {"ace", "chrome-sales"}
+    box.plugins |= {"ace@ace", "chrome-sales@chrome-sales"}
+
+    def run(argv, **kw):
+        if argv[:1] == ["git"] and argv[3:] == ["remote", "get-url", "origin"]:
+            box(argv, **kw)
+            return SimpleNamespace(returncode=0, stdout=origins[Path(argv[2]).parent.name] + "\n", stderr="")
+        return box(argv, **kw)
+
+    return own, dep, updater, run
+
+
+def test_a_required_plugin_installed_from_its_own_agents_clone_is_refreshed_from_there(tmp_path):
+    """One box, one install: it is current from the clone it came from, not "not installed"."""
+    box = Box(tmp_path)
+    own, dep, updater, run = _registered_elsewhere(tmp_path, box, {
+        "agents": "git@github.com:dimagi-internal/chrome-sales.git",
+        "deps": "https://github.com/Dimagi-Internal/chrome-sales"})
+
+    rep = _prep(tmp_path, run).prepare("ace")
+
+    refreshed = [c[0][3:] for c in box.ran(["python3", str(updater), "--refresh"])]
+    assert ["chrome-sales", "--clone", str(own)] in refreshed
+    assert not any(str(dep) in r for r in refreshed)
+    assert any(str(own) in c[0] and "pull" in c[0] for c in box.ran(["git"])), "pulled first"
+    assert rep.plugins == "2 ok", rep.notes
+
+
+def test_a_different_repo_under_the_same_marketplace_name_is_not_taken_for_it(tmp_path):
+    box = Box(tmp_path)
+    own, dep, updater, run = _registered_elsewhere(tmp_path, box, {
+        "agents": "https://github.com/someone/chrome-sales.git",
+        "deps": "https://github.com/dimagi-internal/chrome-sales.git"})
+    _prep(tmp_path, run).prepare("ace")
+    refreshed = [c[0][3:] for c in box.ran(["python3", str(updater), "--refresh"])]
+    assert ["chrome-sales", "--clone", str(dep)] in refreshed      # which refuses, and says so
+    assert not any(str(own) in r for r in refreshed)
+
+
+def test_a_marketplace_claude_code_cloned_itself_is_updated_by_claude(tmp_path):
+    box = Box(tmp_path)
+    same = "https://github.com/dimagi-internal/chrome-sales.git"
+    _, _, updater, run = _registered_elsewhere(tmp_path, box, {"agents": same, "deps": same}, "github")
+    rep = _prep(tmp_path, run).prepare("ace")
+    ran = [c[0] for c in box.calls]
+    assert ["claude", "plugin", "marketplace", "update", "chrome-sales"] in ran
+    assert ["claude", "plugin", "update", "chrome-sales@chrome-sales"] in ran
+    assert rep.plugins == "2 ok", rep.notes
+
+
 def test_an_updater_without_refresh_is_never_run(tmp_path):
     """An older canopy updater ignores `--refresh` and runs a whole-fleet update instead."""
     _repo(tmp_path / "agents")

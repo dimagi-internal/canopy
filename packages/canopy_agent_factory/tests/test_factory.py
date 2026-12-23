@@ -427,3 +427,39 @@ def test_the_current_state_guard_fails_on_history(tmp_path):
     result = _run_guard(root)
     assert result.returncode != 0
     assert "skills/turn/SKILL.md" in result.stdout
+
+
+def _scaffold(tmp_path, name, **kw):
+    out = tmp_path / name
+    create_agent(AgentSpec(slug="scout", display_name="Scout", mandate="Scouts trails.",
+                           mailbox="scout@dimagi.test", **kw), out)
+    return {p.relative_to(out).as_posix(): p.read_text(encoding="utf-8")
+            for p in out.rglob("*") if p.is_file()}
+
+
+def test_a_canopy_hosted_agent_is_told_how_it_changes_itself_there(tmp_path):
+    repo, hosted = _scaffold(tmp_path, "repo"), _scaffold(tmp_path, "hosted", canopy_hosted=True)
+    assert set(repo) == set(hosted)
+    changed = {p for p in repo if repo[p] != hosted[p]}
+    assert changed == {"CLAUDE.md", "README.md", "skills/shipping/SKILL.md",
+                       "tests/test_docs_current_state.py"}
+    claude = hosted["CLAUDE.md"]
+    assert "canopy agent definition publish\n--slug scout <branch>" in claude
+    assert "branch → commit → PR" not in claude and "PR description" not in claude
+    assert "gh pr checks" not in hosted["skills/shipping/SKILL.md"]
+    assert "{{" not in claude + hosted["README.md"] + hosted["skills/shipping/SKILL.md"]
+
+
+def test_a_canopy_hosted_agents_own_docs_guard_passes(tmp_path):
+    _scaffold(tmp_path, "hosted", canopy_hosted=True)
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "tests"],
+                       cwd=tmp_path / "hosted", capture_output=True, text=True)
+    assert r.returncode == 0, r.stdout
+
+
+def test_hosted_wording_that_no_longer_matches_its_template_is_an_error(monkeypatch):
+    from canopy_agent_factory import _factory
+
+    monkeypatch.setitem(_factory._HOSTED, "README.md", (("words nobody wrote", "x"),))
+    with pytest.raises(AgentFactoryError, match="README.md"):
+        _factory._hosted("README.md", "# Something else")

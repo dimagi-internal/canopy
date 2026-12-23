@@ -1404,6 +1404,11 @@ def create_agent_cmd(slug, name, mandate, mailbox, google_account, stakeholders,
         body = {"name": display, "slug": slug, "mandate": mandate.strip(), "workspace": ws}
         if stakeholders:
             body["stakeholders"] = stakeholders
+        # Sent only when given, so a canopy-web without the field still creates an agent.
+        if mailbox.strip():
+            body["mailbox"] = mailbox.strip()
+        if google_account.strip():
+            body["google_account"] = google_account.strip()
         summary = None
         if from_dir:
             from orchestrator import agent_definition_cli as dc
@@ -1427,6 +1432,17 @@ def create_agent_cmd(slug, name, mandate, mailbox, google_account, stakeholders,
                 f"{out.get('revision', 1)} is likely the bare scaffold. " + dc.TOO_OLD)
         click.echo(f"Created stored agent {display} ({slug}) in workspace {ws} — revision "
                    f"{out.get('revision', 1)}, published. Nothing was written here.", err=True)
+        if out.get("mailbox"):
+            route = {
+                "created": "canopy routes its mail to the agent now",
+                "exists": "canopy already routes its mail to the agent",
+                "taken": "canopy already routes that address somewhere else — fix it in the "
+                         "workspace's Email settings",
+                "needs-admin": "a workspace admin must add its route in the workspace's Email settings",
+                "not-hosted": "not a canopy-hosted address: sign it in under the agent's Settings → "
+                              "External accounts",
+            }.get(str(out.get("mailbox_route")), "")
+            click.echo(f"  mailbox {out['mailbox']}" + (f" — {route}" if route else ""), err=True)
         if out.get("root_sha256") or out.get("owner"):
             click.echo(f"  root {out.get('root_sha256') or '?'}, owner "
                        f"{out.get('owner') or '?'}", err=True)

@@ -6,8 +6,10 @@ every agent in every workspace the signed-in person belongs to — in Claude Cod
 settings with `autoUpdate`, authenticated by the canopy plugin's headers helper in
 `--archive` mode, then prints each agent's install line (`/plugin install
 <agent>@canopy-agents`) and its own setup command. It installs nothing unless
-`--install-all`. Each catalog entry is a `github` source, so installing an agent needs the
-person's OWN GitHub read access to that agent's repo; canopy never lends access.
+`--install-all`. An agent kept on GitHub is a `github` source, so installing it needs the
+person's OWN GitHub read access to that agent's repo; canopy never lends access. A stored
+agent (kept in canopy) is a `url` source on canopy's own git host, which git signs in to
+with the credential helper this command registers for that host (`register_git_helper`).
 
 It also REMOVES the retired per-workspace `canopy-<ws>` entries (`/w/<ws>/marketplace.json`,
 which now answers 410) from user settings, and says so. `canopy workspace connect` is
@@ -381,9 +383,43 @@ def offer_lines(name: str, agents: list[dict], mine: Optional[list[dict]] = None
             "agent's own setup command.",
             "Work with an agent by asking it in your own Claude Code session. `canopy agent "
             "dispatch` is only for handing work to a runner to do unattended.",
-            "Installing an agent needs your own GitHub read access to its repo; a private "
-            "agent's install fails without it (ask its owner for access)."]
+            "Installing an agent kept on GitHub needs your own GitHub read access to its repo; a "
+            "private agent's install fails without it (ask its owner for access). One kept in "
+            "canopy needs only your canopy sign-in."]
     return out
+
+
+def _stored(p: dict) -> bool:
+    """Is this catalog entry fetched from canopy's own git host?"""
+    src = p.get("source")
+    url = str(src.get("url") or "") if isinstance(src, dict) and src.get("source") == "url" else ""
+    return url.startswith(canopy_web.resolve_base_url(None).rstrip("/") + "/git/")
+
+
+def register_git_helper(runner: Runner) -> str:
+    """Tell the person's git to ask `canopy agent definition credential` for canopy's host, so
+    Claude Code can clone and update a stored agent's plugin. Scoped to that one host; a helper
+    they already set for it is left alone. Returns what to say, "" when it was already ours."""
+    from orchestrator.agent_definition_cli import _helper_command
+
+    host = canopy_web.resolve_base_url(None).rstrip("/")
+    key, ours = f"credential.{host}.helper", _helper_command()
+    try:
+        # NOT --get-urlmatch: a global `credential.helper` (a keychain) is not this host's.
+        have = runner(["git", "config", "--global", "--get-all", key], capture_output=True,
+                      text=True, timeout=30)
+        current = (have.stdout or "").strip() if have.returncode == 0 else ""
+        if current == ours:
+            return ""
+        if current and "agent definition credential" not in current:
+            return f"{host} already has its own credential helper; left as it is"
+        done = runner(["git", "config", "--global", "--replace-all", key, ours],
+                      capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"could not register the credential helper for {host}: {exc}"
+    if done.returncode != 0:
+        return f"could not register the credential helper for {host}: {(done.stderr or '').strip()}"
+    return f"registered canopy's credential helper for {host} (stores no token)"
 
 
 def _connect(*, dry_run: bool = False, install_all: bool = False,
@@ -421,6 +457,8 @@ def _connect(*, dry_run: bool = False, install_all: bool = False,
             known = {}
         for old in _legacy_names(known if isinstance(known, dict) else {}):
             click.echo(f"dry run — would remove retired per-workspace marketplace '{old}'")
+        if any(_stored(p) for p in agents):
+            click.echo("dry run — would register canopy's git credential helper for its host")
         if install_all and plugins:
             click.echo(f"dry run — would then install: {', '.join(f'{p}@{name}' for p in plugins)}")
         else:
@@ -433,6 +471,8 @@ def _connect(*, dry_run: bool = False, install_all: bool = False,
         click.echo(f"settings   : removed retired per-workspace marketplace '{old}' — reinstall "
                    f"any agent you had from it as <agent>@{name}; `claude plugin marketplace "
                    f"remove {old}` clears its leftover copy")
+    if any(_stored(p) for p in agents) and (said := register_git_helper(runner)):
+        click.echo(f"git        : {said}")
     ok, how = materialize(name, runner)
     click.echo(f"marketplace: {how}")
     if not ok:
@@ -446,7 +486,8 @@ def _connect(*, dry_run: bool = False, install_all: bool = False,
     bad = [p for p, good, _ in results if not good]
     if bad:
         raise WorkspaceSetupError(f"{len(bad)} plugin(s) did not install: {', '.join(bad)} — "
-                                  f"check you have GitHub read access to their repos, then retry "
+                                  f"check you can read their repos (GitHub access, or your "
+                                  f"canopy sign-in for one kept in canopy), then retry "
                                   f"with `claude plugin install <name>@{name}`")
     click.echo("Restart Claude Code (or /reload-plugins) to load the new agents, then run each "
                "agent's own setup command (e.g. /<agent>:setup).")

@@ -1,6 +1,7 @@
 # Stored agents — the canopy side
 
-A **stored agent** has no GitHub repo. Its whole definition (skills, persona, rails, config) is a git
+A **stored agent** has no GitHub repo. Its whole definition (everything a GitHub-hosted agent's repo
+holds) is a git
 repository hosted by canopy-web: a draft is proposed, an agent-admin publishes it (a person, or ANOTHER agent that administers it), there is a
 live revision and rollback. canopy-web's half (models, file policy, API, UI) is its
 `docs/architecture/stored-agents.md`. This page is what canopy does with it.
@@ -78,7 +79,8 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
 | `canopy agent prepare --runner` (`agent_prepare.py::step_repo`) | the resolve payload's `definition.source == "stored"` (or no repo and a stored dir) → materialize from `definition.git_url` into the clone dest instead of cloning GitHub. A stored dir whose agent is now `source: repo` is repointed at the GitHub repo and pulled. Later steps are unchanged. |
 | canopy-web's runner (`cloud_runner.py`, the laptop runner) | `agent prepare --runner` to stage; `agent sync --runner` where a repo agent is `git pull`ed. Runner code that inspects an origin must accept `<base>/git/` as well as `canopy://`. |
 | `fleet_session_start_update.py::update_one` | a stored origin → no bare `git fetch` (it would carry no token); `canopy agent sync --slug S --dest <clone>`, then the usual `build_and_swap` + `patch_registry` when HEAD moved (the cache dir is keyed by plugin.json's version, `0.<revision>.0`). If the sync repointed the dir at GitHub (exported), the ordinary fetch path runs. |
-| `canopy agent use S` (`agent_use.py`) | agent detail says `definition.source == "stored"` → materialize into `~/.canopy/agents/S`, `claude plugin marketplace add` that dir and install `S@<its marketplace name>`; not the `canopy-agents` catalog |
+| `canopy agent use S` (`agent_use.py`) | agent detail says `definition.source == "stored"` → materialize into `~/.canopy/agents/S`, `claude plugin marketplace add` that dir and install `S@<its marketplace name>`; it needs no catalog |
+| `canopy agents connect` (`workspace_cli.py`) | the person's `canopy-agents` catalog lists stored agents as `url` sources on `<canopy base>/git/…`; when it lists one, connect registers `canopy agent definition credential` in the person's global git config for canopy's host only (`register_git_helper`), so Claude Code's own clone signs in. A helper they already set for that host is left alone. |
 | `canopy agent-publish register` / `skills` (`agent_web.py`) | refused, pointing at `canopy agent definition edit`; the sync/tasks verbs skip their implicit register |
 
 ## Changing one
@@ -99,7 +101,8 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
   canopy-web login, for canopy's host only, so a later `git pull` or `git push origin <branch>` works with nothing stored (`--help`).
 - `canopy create-agent <slug> --stored` creates one in canopy-web and writes nothing locally; `--from <dir>`
   lays a local repo's tracked files (the ones `convert` would upload) over the scaffold as revision 1 in the
-  same `POST /api/agents/stored` (flags: `canopy create-agent --help`). Each refusal is said as what to do next
+  same `POST /api/agents/stored`; `--mailbox` and `--google-account` go with it, and the reply says whether
+  canopy routed the address (flags: `canopy create-agent --help`). Each refusal is said as what to do next
   (`src/orchestrator/agent_definition_cli.py::stored_create_error`).
 
 ## Moving between canopy and GitHub

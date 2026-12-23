@@ -58,6 +58,9 @@ class AgentSpec:
     author_name: str = "Jonathan Jackson"
     author_email: str = "jjackson@dimagi.com"
     channels: list[str] = field(default_factory=lambda: ["email"])
+    # canopy keeps the agent's git repository (a "stored agent") instead of GitHub: the same
+    # files, with the few passages about PRs and GitHub saying how it changes itself there.
+    canopy_hosted: bool = False
 
     def tokens(self) -> dict[str, str]:
         return {
@@ -132,6 +135,8 @@ def create_agent(spec: AgentSpec, target_dir: Path, *, force: bool = False) -> l
             dest.parent.mkdir(parents=True, exist_ok=True)
             # A .json file gets JSON-escaped values, so a mandate with a quote in it
             # cannot stamp an unparseable plugin.json / marketplace.json / agent.json.
+            if spec.canopy_hosted:
+                template = _hosted(rel_path, template)
             body = _render(template, _json_tokens(tokens) if rel.endswith(".json") else tokens)
             if rel == "config/agent.json":
                 body = _stamp_agent_json(body, spec)
@@ -143,6 +148,16 @@ def create_agent(spec: AgentSpec, target_dir: Path, *, force: bool = False) -> l
         _rollback(target, written, remove_target=not pre_existing)
         raise
     return written
+
+
+def _hosted(rel_path: str, template: str) -> str:
+    """`template` as a canopy-hosted agent gets it (`_HOSTED`). A passage not found in
+    its template is an error, never a silently GitHub-only instruction."""
+    for old, new in _HOSTED.get(rel_path, ()):
+        if template.count(old) != 1:
+            raise AgentFactoryError(f"canopy-hosted wording for {rel_path} no longer matches: {old[:60]!r}")
+        template = template.replace(old, new)
+    return template
 
 
 def _json_tokens(tokens: dict[str, str]) -> dict[str, str]:
@@ -967,6 +982,47 @@ def test_config_doc_strings_have_no_history():
                 bad.append(f"{f.relative_to(ROOT)}:{where}: {text[:90]}")
     assert not bad, "state the rule as it holds now; history belongs in git:\n" + "\n".join(bad)
 '''
+
+#: What a canopy-hosted agent's files say instead, per template: (GitHub passage, its own).
+_HOSTED: dict[str, tuple[tuple[str, str], ...]] = {
+    "CLAUDE.md": (
+        ("who decided. History lives in git and the PR description.",
+         "who decided. History lives in git and each revision's message."),
+        (_CLAUDE_MD[_CLAUDE_MD.index("## Shipping"):], """## Shipping — drafts, then publish
+canopy hosts this agent's git repository; there is no GitHub repo, PR or CI for it. Change it on a
+branch of a clone (`canopy agent definition clone --slug {{AGENT_SLUG}}`): `git push origin
+HEAD:<branch>` makes a DRAFT, and several can be open at once. `canopy agent definition publish
+--slug {{AGENT_SLUG}} <branch>` makes one live. Its `tests/` run before it goes live and a failure
+stops it; `canopy agent definition rollback` undoes a publish. When this turn may not
+publish, canopy asks {{AGENT_NAME}}'s admins to approve the draft: say it is waiting, and stop there.
+Never look for a way around it.
+Shipping a change does NOT relax the runtime guardrail: outbound actions still follow the turn mode.
+For code in any other repo, follow `skills/shipping`.
+"""),
+    ),
+    "README.md": (
+        ("In Claude Code, from this repo: ",
+         "In Claude Code, in the folder `canopy agent use {{AGENT_SLUG}}` set up: "),
+        ("## Make it yours\n", """## Where this lives
+canopy hosts this agent's git repository. `canopy agent definition clone --slug {{AGENT_SLUG}}` gets a
+clone; pushing a branch makes a draft, and `canopy agent definition publish` makes it live.
+
+## Make it yours
+"""),
+    ),
+    "skills/shipping/SKILL.md": (
+        ("- `{{AGENT_SLUG}}` (this repo) — re-derive its row with `gh pr checks <n>`; do not assume.",
+         """- `{{AGENT_SLUG}}` (itself) is NOT one: canopy hosts it, so there is no PR or `gh` for it. Push a
+  branch (a draft), then `canopy agent definition publish --slug {{AGENT_SLUG}} <branch>`: see
+  CLAUDE.md § Shipping. The core above is for every OTHER repo.
+- (add each repo it ships into, with how its checks run)"""),
+    ),
+    "tests/test_docs_current_state.py": (
+        ("and put when, why and who in the PR description.",
+         "and put when, why and who in the revision's message."),
+    ),
+}
+
 
 _TEMPLATES: dict[str, str] = {
     ".claude-plugin/plugin.json": _PLUGIN_JSON,

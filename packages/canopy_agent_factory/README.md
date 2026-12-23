@@ -16,7 +16,9 @@ from canopy_agent_factory import AgentSpec, create_agent, normalize_slug, AgentF
 from canopy_agent_factory import templates, gating_config  # canonical stamp-table baseline
 ```
 
-- `AgentSpec` — dataclass describing the agent to scaffold.
+- `AgentSpec` — dataclass describing the agent to scaffold. `canopy_hosted=True` is for an agent
+  whose git repository canopy keeps: the same files, telling it to change itself with drafts and
+  `canopy agent definition publish` instead of PRs.
 - `create_agent(spec, target_dir, *, force=False) -> list[Path]` — writes the templated
   files into `target_dir` (caller-supplied; this function does no `git init` and no other
   I/O beyond writing the scaffold) and returns the paths it wrote.
