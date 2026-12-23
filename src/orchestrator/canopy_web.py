@@ -448,6 +448,22 @@ def _local_turn_token(slug: str) -> str:
         raise RuntimeError(f"this is a local turn, which acts as you, but {e.message}") from None
 
 
+def _signed_for(slug: str, stored: str) -> str:
+    """Agent ``slug``'s stored login traded for one this machine signed for, or ""
+    (`orchestrator.machine_login`)."""
+    from orchestrator import machine_login, provenance
+
+    token = machine_login.resolve(slug, stored)
+    if token:
+        provenance.note_login_fallback("")
+        _SIGNED_FOR[token] = slug
+    return token
+
+
+#: Logins this process got from `_signed_for`, by agent: a 401 on one drops its cache.
+_SIGNED_FOR: "dict[str, str]" = {}
+
+
 def _note_stored_login_fallback(slug: str) -> None:
     """Why this process acts with agent ``slug``'s stored login (`provenance.login_fallback`)."""
     from orchestrator import provenance
@@ -474,7 +490,8 @@ def resolve_token(token: Optional[str], *, agent_strict: bool = False) -> str:
     Precedence otherwise: explicit arg → env ``CANOPY_WEB_PAT`` (a cloud runner's turn login) →
     in a runner turn, the login canopy-web issues for that turn
     (:mod:`orchestrator.turn_agent_token`) → the agent's own stored PAT
-    (``~/.<slug>/.env``, slug from :func:`agent_context_slug`) → the operator's
+    (``~/.<slug>/.env``, slug from :func:`agent_context_slug`), traded for a login this
+    machine signed for when it can (:mod:`orchestrator.machine_login`) → the operator's
     ``TOKEN_FILE``.
 
     In an agent's session (:func:`agent_context_slug` is non-empty) that last tier
@@ -508,6 +525,10 @@ def resolve_token(token: Optional[str], *, agent_strict: bool = False) -> str:
         if slug and not allow_operator and from_env == _operator_token():
             raise _agent_identity_error(
                 slug, "CANOPY_WEB_PAT holds the operator's workbench-token, not its own PAT")
+        # The env may hold the turn's own login, or just the stored one (a script that loaded
+        # ~/.<slug>/.env, or a runner that says it fell back): only that is signed for.
+        if slug and (from_env == _slug_env_pat(slug) or os.environ.get("CANOPY_LOGIN_FALLBACK", "").strip()):
+            return _signed_for(slug, from_env) or from_env
         return from_env
     # Then, in a runner turn, the login canopy-web issued for THAT turn, asked with
     # this box's runner token — preferred over the agent's stored, never-expiring
@@ -526,6 +547,9 @@ def resolve_token(token: Optional[str], *, agent_strict: bool = False) -> str:
     # every operator laptop, so checking it first is exactly what masked the bug.
     agent_pat = _slug_env_pat(slug) or _agent_env_pat()
     if agent_pat:
+        signed = _signed_for(slug, agent_pat)
+        if signed:
+            return signed
         # The agent's STORED login, not its turn's or session's own: canopy-web records
         # every use of it, and each request says why in `X-Canopy-Login-Fallback`.
         _note_stored_login_fallback(slug)
@@ -699,6 +723,10 @@ def call(method: str, path: str, body=None, *,
         return transport(method, base + p, headers, data)
 
     status, text = send(path)
+    if status == 401 and tok in _SIGNED_FOR:
+        from orchestrator import machine_login
+
+        machine_login.forget(_SIGNED_FOR[tok])  # the next call signs for a new one
     if status in (401, 403) and not _proof_problem(text):
         # Refused as whoever the token is (a revoked PAT, or an agent's own PAT, which
         # /credentials/resolve never serves): a runner retries a credential read as

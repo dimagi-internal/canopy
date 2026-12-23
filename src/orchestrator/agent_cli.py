@@ -2633,8 +2633,8 @@ def agent_token_cmd(slug):
 @click.option("--slug", required=True, help="The agent this session runs as.")
 def agent_session_token_cmd(slug):
     """Print the login canopy-web issued for THIS laptop session as agent SLUG (tied to the
-    session its turn opened),
-    or nothing. For the canopy-web MCP headers helper, which connects once per session and
+    session its turn opened), else one this machine signed for (`machine_login`), or
+    nothing. For the canopy-web MCP headers helper, which connects once per session and
     so needs a login that lasts it. Refuses to print to a terminal: it is a credential."""
     import sys
 
@@ -2643,6 +2643,11 @@ def agent_session_token_cmd(slug):
     if sys.stdout.isatty():
         raise click.ClickException("this prints a credential: pipe it to the program that needs it")
     token = turn_agent_token.resolve(slug, session_only=True)
+    if not token:
+        from orchestrator import canopy_web, private_runner_session
+
+        if not private_runner_session.in_local_turn():  # a local turn acts as the person
+            token = canopy_web._signed_for(slug, canopy_web._slug_env_pat(slug))
     if token:
         click.echo(token)
 

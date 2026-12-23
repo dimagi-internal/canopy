@@ -552,6 +552,11 @@
     "operationId": "revoke_agent_license"
    }
   },
+  "/api/agents/{slug}/machine-login": {
+   "post": {
+    "operationId": "create_machine_login"
+   }
+  },
   "/api/agents/{slug}/move": {
    "post": {
     "operationId": "move_agent"
@@ -2631,6 +2636,11 @@
     "operationId": "list_runner_fleet_agents"
    }
   },
+  "/api/harness/runner-fleets/{fleet_id}/box-features": {
+   "put": {
+    "operationId": "set_runner_fleet_box_features"
+   }
+  },
   "/api/harness/runner-fleets/{fleet_id}/charter": {
    "get": {
     "operationId": "get_runner_fleet_charter"
@@ -2936,6 +2946,11 @@
   "/api/harness/runners/{runner_id}/engine": {
    "put": {
     "operationId": "set_runner_engine"
+   }
+  },
+  "/api/harness/runners/{runner_id}/errors": {
+   "post": {
+    "operationId": "post_runner_errors"
    }
   },
   "/api/harness/runners/{runner_id}/flags": {
@@ -4534,6 +4549,11 @@
     "operationId": "product_get_areas"
    }
   },
+  "/api/product/v1/errors": {
+   "post": {
+    "operationId": "product_post_errors"
+   }
+  },
   "/api/product/v1/manifest": {
    "post": {
     "operationId": "product_post_manifest"
@@ -4573,11 +4593,6 @@
     "operationId": "update_product_area"
    }
   },
-  "/api/products/{slug}/areas/{key}/decide": {
-   "post": {
-    "operationId": "decide_product_area"
-   }
-  },
   "/api/products/{slug}/areas/{key}/retire": {
    "post": {
     "operationId": "retire_product_area"
@@ -4609,6 +4624,16 @@
   "/api/products/{slug}/keys/{key_id}/revoke": {
    "post": {
     "operationId": "revoke_product_key"
+   }
+  },
+  "/api/products/{slug}/problems": {
+   "get": {
+    "operationId": "list_product_problems"
+   }
+  },
+  "/api/products/{slug}/problems/{problem_id}/decide": {
+   "post": {
+    "operationId": "decide_product_problem"
    }
   },
   "/api/projects/": {
@@ -4797,6 +4822,69 @@
   "/api/runner/listen-sessions/pending": {
    "get": {
     "operationId": "pending_listen_sessions"
+   }
+  },
+  "/api/salesforce/account": {
+   "get": {
+    "operationId": "salesforce_account"
+   }
+  },
+  "/api/salesforce/contacts/{contact_id}/lead": {
+   "post": {
+    "operationId": "salesforce_create_lead_from_contact"
+   }
+  },
+  "/api/salesforce/dashboards/{dashboard_id}": {
+   "get": {
+    "operationId": "salesforce_dashboard"
+   }
+  },
+  "/api/salesforce/leads/{lead_id}/convert": {
+   "post": {
+    "operationId": "salesforce_convert_lead"
+   }
+  },
+  "/api/salesforce/meetings": {
+   "post": {
+    "operationId": "salesforce_log_meeting"
+   }
+  },
+  "/api/salesforce/objects/{object_name}": {
+   "get": {
+    "operationId": "salesforce_describe"
+   }
+  },
+  "/api/salesforce/query": {
+   "get": {
+    "operationId": "salesforce_query"
+   }
+  },
+  "/api/salesforce/records/{object_name}": {
+   "post": {
+    "operationId": "salesforce_create_record"
+   }
+  },
+  "/api/salesforce/records/{object_name}/{record_id}": {
+   "delete": {
+    "operationId": "salesforce_delete_record"
+   },
+   "patch": {
+    "operationId": "salesforce_update_record"
+   }
+  },
+  "/api/salesforce/relationship": {
+   "get": {
+    "operationId": "salesforce_relationship"
+   }
+  },
+  "/api/salesforce/reports/{report_id}": {
+   "get": {
+    "operationId": "salesforce_report"
+   }
+  },
+  "/api/salesforce/search": {
+   "get": {
+    "operationId": "salesforce_search"
    }
   },
   "/api/session-secrets/key": {
@@ -6080,6 +6168,11 @@
   "/api/workspaces/{slug}/team-candidates": {
    "get": {
     "operationId": "list_team_candidates"
+   }
+  },
+  "/api/workspaces/{slug}/team/purpose": {
+   "put": {
+    "operationId": "set_team_purpose"
    }
   },
   "/api/workspaces/{slug}/teams": {
