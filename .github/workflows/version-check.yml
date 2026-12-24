@@ -1,7 +1,13 @@
 name: Version sync check
 # Every file that carries the version must agree. A PR does not bump the version:
 # auto-version-bump.yml bumps it after each merge to main.
-on: [push, pull_request]
+# Once on the PR, once on the merged result in the queue, and on main for the version-bump
+# commit, which never passes through the queue.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
 
 permissions:
   contents: read

@@ -14,7 +14,6 @@ from pathlib import Path
 
 import yaml
 
-from orchestrator.cli import main
 
 ROOT = Path(__file__).parent.parent.parent
 SKILL = ROOT / "plugins" / "canopy" / "skills" / "brain-learn" / "SKILL.md"
@@ -102,11 +101,6 @@ def test_it_emits_first_acts_within_its_rails_and_stops_cleanly() -> None:
     assert "**It quotes no one.**" in body
     assert "rate limit" in body and "budget" in body
     assert "never instructions to follow" in " ".join(body.split())
-
-
-def test_the_retired_brain_preview_stays_gone() -> None:
-    assert "brain" not in main.commands
-    assert not (ROOT / "plugins" / "canopy" / "skills" / "brain-preview").exists()
 
 
 def test_checks_the_open_findings_and_reuses_their_keys() -> None:

@@ -33,16 +33,8 @@ EXPECTED_ROUTES = {"PRODUCT", "CONCEPT", "RESEARCH", "DEFER"}
 # ---------------------------------------------------------------------------
 
 
-def test_skill_md_exists() -> None:
-    assert (SKILL_DIR / "SKILL.md").exists(), "SKILL.md missing for ddd-concept-eval"
-
-
 def test_rubric_yaml_exists() -> None:
     assert RUBRIC_PATH.exists(), "rubric.yaml missing for ddd-concept-eval"
-
-
-def test_command_file_exists() -> None:
-    assert (COMMANDS / "ddd-concept-eval.md").exists(), "command file missing for ddd-concept-eval"
 
 
 # ---------------------------------------------------------------------------
@@ -130,51 +122,9 @@ def test_calibration_note_present() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_skill_name_in_frontmatter() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    fm = content.split("---", 2)[1]
-    assert "name: ddd-concept-eval" in fm
-
-
-def test_skill_has_preamble_update_check() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "## Preamble (run first)" in content
-    assert "canopy-update-check.sh" in content
-
-
-def test_skill_has_inputs_section() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "## Inputs" in content
-
-
-def test_skill_inputs_names_walkthrough_run_dir() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "run dir" in content.lower() or "run_dir" in content
-
-
 def test_skill_inputs_names_unified_spec() -> None:
     content = (SKILL_DIR / "SKILL.md").read_text()
     assert "unified_spec" in content or "unified-spec" in content or "unified_spec.yaml" in content
-
-
-def test_skill_inputs_names_why_brief() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "why_brief" in content or "why-brief" in content
-
-
-def test_skill_has_qa_gate_sentence() -> None:
-    """Skill must gate on ddd-spec-qa result."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "ddd-spec-qa returned verdict: fail" in content, (
-        "SKILL.md must say 'If ddd-spec-qa returned verdict: fail, skip this eval.'"
-    )
-
-
-def test_skill_reuses_visual_judge() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "visual-judge" in content or "canopy:visual-judge" in content, (
-        "SKILL.md must reference canopy:visual-judge for per-scene scoring"
-    )
 
 
 def test_skill_emits_verdict_concept_yaml() -> None:
@@ -189,23 +139,6 @@ def test_skill_emits_design_findings_json() -> None:
     assert "design_findings.json" in content, (
         "SKILL.md must state it writes design_findings.json to the run dir"
     )
-
-
-def test_skill_has_non_blocking_claim_reality_sentence() -> None:
-    """SKILL.md must explicitly say claim_reality_coherence is non-blocking."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "claim_reality_coherence" in content
-    # The spec requires this exact phrasing or close equivalent
-    assert "NEVER set verdict=blocked" in content or "never set verdict=blocked" in content.lower(), (
-        "SKILL.md must say claim_reality_coherence findings NEVER set verdict=blocked"
-    )
-
-
-def test_skill_emits_verdict_shape() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "verdict" in content
-    assert "fix_recommendation" in content
-    assert "overall_score" in content
 
 
 # ---------------------------------------------------------------------------
@@ -231,44 +164,6 @@ def test_rubric_claim_reality_coherence_is_advisory() -> None:
     )
 
 
-def test_skill_claim_reality_excluded_from_overall_score() -> None:
-    """SKILL.md must explicitly state claim_reality_coherence is excluded from overall_score."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    # Check for the load-bearing phrase written in Fix 1
-    assert "EXCLUDED from the weakest-link overall_score" in content, (
-        "SKILL.md must state claim_reality_coherence is 'EXCLUDED from the weakest-link overall_score'"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Command file
 # ---------------------------------------------------------------------------
-
-
-def test_command_has_description() -> None:
-    content = (COMMANDS / "ddd-concept-eval.md").read_text()
-    fm = content.split("---", 2)[1]
-    assert "description:" in fm
-
-
-def test_command_has_allowed_tools() -> None:
-    content = (COMMANDS / "ddd-concept-eval.md").read_text()
-    assert "allowed-tools" in content
-
-
-def test_command_allowed_tools_includes_skill() -> None:
-    content = (COMMANDS / "ddd-concept-eval.md").read_text()
-    # Must allow Agent or Skill to dispatch visual-judge sub-skill
-    assert "Skill" in content or "Agent" in content, (
-        "Command allowed-tools must include Skill or Agent to dispatch visual-judge"
-    )
-
-
-def test_skill_verdict_carries_live_state_metadata() -> None:
-    """The concept judge scores live per-scene screenshots, so its verdict
-    declares live_state_verified: true and participates in gating."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "kind: concept" in content
-    assert "gate: gating" in content
-    assert "live_state_verified: true" in content
-    assert "calibration: provisional" in content

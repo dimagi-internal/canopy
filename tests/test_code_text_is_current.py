@@ -252,6 +252,7 @@ def scan_artifacts() -> list[tuple[str, int, str, str]]:
     return hits
 
 
+@pytest.mark.advisory
 def test_comment_text_has_no_number_removal_artifacts():
     bad = [h for h in scan_artifacts() if not _allowed(h)]
     assert not bad, (
@@ -274,6 +275,7 @@ def _allowed(hit: tuple[str, int, str, str]) -> bool:
     return any(hit[0] == path and re.search(rx, hit[3]) for path, rx, _ in ALLOW)
 
 
+@pytest.mark.advisory
 def test_code_text_is_current_state():
     bad = [h for h in scan() if not _allowed(h)]
     assert not bad, (
@@ -284,6 +286,7 @@ def test_code_text_is_current_state():
     )
 
 
+@pytest.mark.advisory
 def test_runtime_strings_cite_no_issue_numbers():
     bad = [h for h in scan_strings() if not _allowed(h)]
     assert not bad, (
@@ -293,6 +296,7 @@ def test_runtime_strings_cite_no_issue_numbers():
     )
 
 
+@pytest.mark.advisory
 def test_allowlist_has_no_stale_entries():
     hits = scan() + scan_strings()
     stale = [(p, rx) for p, rx, _ in ALLOW if not any(h[0] == p and re.search(rx, h[3]) for h in hits)]

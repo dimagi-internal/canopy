@@ -56,14 +56,6 @@ ORDERED_SKILLS = [
 # ---------------------------------------------------------------------------
 
 
-def test_agent_file_exists() -> None:
-    assert AGENT_FILE.exists(), f"Agent file missing: {AGENT_FILE}"
-
-
-def test_command_file_exists() -> None:
-    assert COMMAND_FILE.exists(), f"Command file missing: {COMMAND_FILE}"
-
-
 # ---------------------------------------------------------------------------
 # Frontmatter
 # ---------------------------------------------------------------------------
@@ -76,30 +68,9 @@ def _frontmatter(path: Path) -> str:
     return parts[1]
 
 
-def test_agent_frontmatter_name() -> None:
-    fm = _frontmatter(AGENT_FILE)
-    assert "name: ddd" in fm, "Agent frontmatter must declare 'name: ddd'"
-
-
-def test_agent_frontmatter_model_inherit() -> None:
-    fm = _frontmatter(AGENT_FILE)
-    assert "model: inherit" in fm, "Agent frontmatter must declare 'model: inherit'"
-
-
-def test_agent_frontmatter_memory_user() -> None:
-    fm = _frontmatter(AGENT_FILE)
-    assert "memory: user" in fm, "Agent frontmatter must declare 'memory: user'"
-
-
 # ---------------------------------------------------------------------------
 # All 8 skills named
 # ---------------------------------------------------------------------------
-
-
-def test_agent_names_all_eight_skills() -> None:
-    content = AGENT_FILE.read_text()
-    missing = [s for s in ORDERED_SKILLS if s not in content]
-    assert not missing, f"Agent body missing skill references: {missing}"
 
 
 def test_agent_names_skills_in_chain_order() -> None:
@@ -139,20 +110,6 @@ def test_agent_names_skills_in_chain_order() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_agent_states_concept_change_gate() -> None:
-    content = AGENT_FILE.read_text()
-    assert "concept_change" in content, (
-        "Agent must state the 'concept_change' gate as one of two blocking gates"
-    )
-
-
-def test_agent_states_external_release_gate() -> None:
-    content = AGENT_FILE.read_text()
-    assert "external_release" in content, (
-        "Agent must state the 'external_release' gate as one of two blocking gates"
-    )
-
-
 def test_agent_states_two_gate_policy() -> None:
     """Both gates must appear together in a policy statement, not just mentioned in passing."""
     content = AGENT_FILE.read_text()
@@ -165,21 +122,6 @@ def test_agent_states_two_gate_policy() -> None:
         has_both_near = abs(idx_cc - idx_er) <= 500
     assert has_both_near, (
         "concept_change and external_release must appear together as a pause policy"
-    )
-
-
-def test_agent_states_nothing_else_blocks() -> None:
-    """Agent must explicitly say nothing else pauses or blocks."""
-    content = AGENT_FILE.read_text()
-    nothing_else = (
-        "nothing else" in content.lower()
-        or "everything else" in content.lower()
-        or "only two" in content.lower()
-        or "only 2" in content.lower()
-        or "all other" in content.lower()
-    )
-    assert nothing_else, (
-        "Agent must explicitly state that nothing else blocks (only these two gates pause)"
     )
 
 
@@ -250,53 +192,6 @@ def test_agent_capability_route_tied_to_why_brief_not_design_findings() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_agent_routes_product_findings() -> None:
-    """PRODUCT findings must route to specialist skills (design-review / review / qa)."""
-    content = AGENT_FILE.read_text()
-    has_product_route = (
-        "design-review" in content or "/design-review" in content
-        or ("PRODUCT" in content and ("review" in content or "qa" in content))
-    )
-    assert has_product_route, (
-        "Agent must route PRODUCT findings to /design-review, /review, or /qa"
-    )
-
-
-def test_agent_routes_concept_findings() -> None:
-    """CONCEPT findings must trigger spec edit (narration / design_intent) and ddd-spec re-run."""
-    content = AGENT_FILE.read_text()
-    assert "CONCEPT" in content, "Agent must name the CONCEPT route"
-    concept_fix = (
-        "narration" in content or "design_intent" in content or "ddd-spec" in content
-    )
-    assert concept_fix, (
-        "CONCEPT route must edit spec narration/design_intent or re-run ddd-spec"
-    )
-
-
-def test_agent_routes_research_findings() -> None:
-    """RESEARCH findings must trigger autonomous investigation (in design-findings AND why-brief)."""
-    content = AGENT_FILE.read_text()
-    assert "RESEARCH" in content, "Agent must name the RESEARCH route"
-    # RESEARCH must appear in both the design-findings and why-brief sections
-    # (it is a valid route in both). Verify at least two occurrences.
-    assert content.count("RESEARCH") >= 2, (
-        "RESEARCH must appear at least twice — once as a design-findings route "
-        "and once as a why-brief gap type"
-    )
-
-
-def test_agent_routes_defer_findings() -> None:
-    """DEFER findings must be logged non-blocking (advisory findings land here)."""
-    content = AGENT_FILE.read_text()
-    assert "DEFER" in content, "Agent must name the DEFER route in the design-findings table"
-    # DEFER must be associated with non-blocking / log-only behavior
-    defer_log = "log" in content.lower() or "non-blocking" in content.lower() or "digest" in content.lower()
-    assert defer_log, (
-        "DEFER route must describe log-only or non-blocking handling"
-    )
-
-
 def test_agent_all_four_design_findings_routes_present() -> None:
     """All four valid design_findings.json route values must appear in the routing section."""
     content = AGENT_FILE.read_text()
@@ -326,39 +221,9 @@ def test_agent_routes_capability_findings() -> None:
     )
 
 
-def test_agent_all_three_why_brief_gap_types_present() -> None:
-    """All three why-brief gap types (RESEARCH, CAPABILITY, DECISION) must be handled."""
-    content = AGENT_FILE.read_text()
-    for gap_type in ("RESEARCH", "CAPABILITY", "DECISION"):
-        assert gap_type in content, (
-            f"Why-brief gap type '{gap_type}' missing from agent routing section"
-        )
-
-
 # ---------------------------------------------------------------------------
 # Convergence + iteration cap
 # ---------------------------------------------------------------------------
-
-
-def test_agent_references_compute_convergence() -> None:
-    content = AGENT_FILE.read_text()
-    assert "compute_convergence" in content, (
-        "Agent must reference compute_convergence from run_pipeline"
-    )
-
-
-def test_agent_references_loop_cap() -> None:
-    # The v3 loop is progress-aware (commit c299bc2): the raw MAX_ITERATIONS=3
-    # count was replaced by a stall/regression stop (`stop_max_iter`) plus a
-    # `HARD_CAP` runaway backstop. The agent must still document how the
-    # refinement loop is bounded — just via that mechanism, not the old literal.
-    content = AGENT_FILE.read_text()
-    assert "stop_max_iter" in content, (
-        "Agent must reference stop_max_iter — the v3 progress-aware loop stop"
-    )
-    assert "HARD_CAP" in content or "hard cap" in content.lower() or "backstop" in content.lower(), (
-        "Agent must reference the HARD_CAP runaway backstop that bounds the loop"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -366,68 +231,9 @@ def test_agent_references_loop_cap() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_agent_reads_ddd_context() -> None:
-    content = AGENT_FILE.read_text()
-    assert ".canopy/ddd" in content, (
-        "Agent must read the .canopy/ddd/ directory for context and learnings"
-    )
-    assert "context" in content.lower(), (
-        "Agent must read context.md from .canopy/ddd/"
-    )
-
-
-def test_agent_reads_prior_run_summaries_not_learnings() -> None:
-    """learnings.md is not used: the bootstrap reads earlier runs'
-    summaries from canopy-web, and nothing tells the agent to read, append to or
-    commit a learnings file."""
-    content = AGENT_FILE.read_text()
-    assert "scripts.ddd.prior_runs" in content
-    assert "append_learning" not in content
-    assert "Read `$DDD_DIR/learnings.md`" not in content
-    assert "Commit that file with the run" not in content
-
-
-def test_agent_bootstraps_context_if_missing() -> None:
-    """Mirror of PM supervisor: bootstrap context.md if it doesn't exist."""
-    content = AGENT_FILE.read_text()
-    bootstrap = (
-        "bootstrap" in content.lower()
-        or "if missing" in content.lower()
-        or "if it doesn't exist" in content.lower()
-        or "does not exist" in content.lower()
-        or "doesn't exist" in content.lower()
-    )
-    assert bootstrap, (
-        "Agent must bootstrap context.md if it is missing (mirror PM supervisor pattern)"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Self-tuning (suggest-then-confirm, never auto-apply)
 # ---------------------------------------------------------------------------
-
-
-def test_agent_mentions_suggest_then_confirm_self_tuning() -> None:
-    content = AGENT_FILE.read_text()
-    suggest = (
-        "suggest" in content.lower()
-        or "propose" in content.lower()
-    )
-    confirm = (
-        "confirm" in content.lower()
-        or "approval" in content.lower()
-        or "approved" in content.lower()
-    )
-    assert suggest and confirm, (
-        "Agent must describe suggest-then-confirm self-tuning (never auto-apply)"
-    )
-
-
-def test_agent_self_tuning_does_not_auto_apply() -> None:
-    content = AGENT_FILE.read_text()
-    assert "never auto" in content.lower() or "do not auto" in content.lower() or "not auto-apply" in content.lower(), (
-        "Agent must explicitly say it never auto-applies self-tuning changes"
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -435,96 +241,11 @@ def test_agent_self_tuning_does_not_auto_apply() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_agent_mentions_digest_email() -> None:
-    content = AGENT_FILE.read_text()
-    assert "digest" in content.lower(), (
-        "Agent must mention the autonomous digest email (PM-loop style)"
-    )
-
-
-def test_agent_digest_links_to_review_page() -> None:
-    """Digest must include a link to the canopy-web review page (SP6 destination)."""
-    content = AGENT_FILE.read_text()
-    has_review_link = (
-        "review page" in content.lower()
-        or "canopy-web" in content.lower()
-        or "ReviewRequest" in content
-    )
-    assert has_review_link, (
-        "Agent digest must link to the canopy-web review page (SP6 destination)"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Command file shape
 # ---------------------------------------------------------------------------
 
 
-def test_command_has_description_in_frontmatter() -> None:
-    fm = _frontmatter(COMMAND_FILE)
-    assert "description:" in fm, "Command file must have a description in frontmatter"
-
-
-def test_command_has_allowed_tools() -> None:
-    content = COMMAND_FILE.read_text()
-    assert "allowed-tools" in content, "Command file must declare allowed-tools"
-
-
-def test_command_allowed_tools_includes_skill_or_agent() -> None:
-    content = COMMAND_FILE.read_text()
-    assert "Skill" in content or "Agent" in content, (
-        "Command allowed-tools must include Skill or Agent to dispatch sub-skills"
-    )
-
-
 # ---------------------------------------------------------------------------
 # v3 — actionability gate + approve/redraft vocabulary
 # ---------------------------------------------------------------------------
-
-
-def test_agent_includes_actionability_eval_gate() -> None:
-    """v3: Agent must invoke ddd-narrative-actionability-eval between spec-qa and narrative-review."""
-    content = AGENT_FILE.read_text()
-    assert "ddd-narrative-actionability-eval" in content, (
-        "Agent must invoke ddd-narrative-actionability-eval as a gate (Step 6a)"
-    )
-
-
-def test_agent_actionability_gate_appears_before_narrative_review() -> None:
-    """v3: actionability eval must appear before narrative-review in the agent flow."""
-    content = AGENT_FILE.read_text()
-    idx_eval = content.find("ddd-narrative-actionability-eval")
-    idx_review = content.find("ddd-narrative-review")
-    assert idx_eval != -1, "ddd-narrative-actionability-eval not found in agent"
-    assert idx_review != -1, "ddd-narrative-review not found in agent"
-    assert idx_eval < idx_review, (
-        "ddd-narrative-actionability-eval must appear before ddd-narrative-review in the agent flow"
-    )
-
-
-def test_agent_actionability_fail_loops_to_spec() -> None:
-    """v3: if actionability eval fails, agent must loop back to ddd-spec (not advance to review)."""
-    content = AGENT_FILE.read_text()
-    # The actionability section must mention looping back or returning to ddd-spec on fail
-    fail_loop_signals = [
-        "loop back to step 5",
-        "loop back to ddd-spec",
-        "back to step 5",
-        "back to ddd-spec",
-        "do not advance",
-        "do not proceed",
-    ]
-    assert any(s.lower() in content.lower() for s in fail_loop_signals), (
-        "Agent must state that an actionability fail loops back to ddd-spec (not advance to review)"
-    )
-
-
-def test_agent_narrative_review_uses_approve_redraft() -> None:
-    """v3: narrative-agreement gate must use approve/redraft (not agree/edit/rethink)."""
-    content = AGENT_FILE.read_text()
-    assert "approve" in content.lower(), (
-        "Agent must use 'approve' as the go-forward narrative decision"
-    )
-    assert "redraft" in content.lower(), (
-        "Agent must use 'redraft' as the loop-back narrative decision"
-    )

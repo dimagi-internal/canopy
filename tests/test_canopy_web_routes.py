@@ -66,12 +66,14 @@ def test_every_canopy_web_call_is_a_route_canopy_web_serves(extracted, routes):
         "(or, if canopy-web just added the route, refresh the vendored schema):\n" + _fmt(gone))
 
 
+@pytest.mark.advisory
 def test_the_allowlist_holds_only_calls_that_are_still_made_and_still_missing(extracted, routes):
     still_missing = {(c["method"], c["path"]) for c in R.missing(extracted["calls"], routes)}
     stale = sorted(set(ALLOWED_MISSING) - still_missing)
     assert not stale, f"drop these from ALLOWED_MISSING — fixed or no longer called: {stale}"
 
 
+@pytest.mark.advisory
 def test_unresolved_calls_do_not_grow(extracted):
     got = Counter(u["where"].rsplit(":", 1)[0] for u in extracted["unresolved"])
     grew = {f: (n, UNRESOLVED_CEILING.get(f, 0)) for f, n in got.items()

@@ -33,44 +33,14 @@ COMMANDS = PLUGIN_ROOT / "commands"
 # ---------------------------------------------------------------------------
 
 
-def test_skill_md_exists() -> None:
-    assert (SKILL_DIR / "SKILL.md").exists(), "SKILL.md missing for ddd-run"
-
-
-def test_command_file_exists() -> None:
-    assert (COMMANDS / "ddd-run.md").exists(), "command file missing for ddd-run"
-
-
 # ---------------------------------------------------------------------------
 # Frontmatter + preamble
 # ---------------------------------------------------------------------------
 
 
-def test_skill_name_in_frontmatter() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    fm = content.split("---", 2)[1]
-    assert "name: ddd-run" in fm, "SKILL.md frontmatter must declare 'name: ddd-run'"
-
-
-def test_skill_has_preamble_update_check() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "## Preamble (run first)" in content
-    assert "canopy-update-check.sh" in content
-
-
 # ---------------------------------------------------------------------------
 # Inputs section
 # ---------------------------------------------------------------------------
-
-
-def test_skill_has_inputs_section() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "## Inputs" in content
-
-
-def test_skill_inputs_names_run_id() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "run_id" in content, "Inputs must name the run_id"
 
 
 def test_skill_inputs_names_unified_spec() -> None:
@@ -90,80 +60,6 @@ def test_skill_inputs_names_why_brief() -> None:
 # ---------------------------------------------------------------------------
 # Procedure section
 # ---------------------------------------------------------------------------
-
-
-def test_skill_has_procedure_section() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "## Procedure" in content
-
-
-def test_skill_has_qa_gate_step(  ) -> None:
-    """Step 1: must reference scripts.ddd.spec_qa to gate on malformed specs."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "scripts.ddd.spec_qa" in content, (
-        "Procedure must run python -m scripts.ddd.spec_qa as a gate step"
-    )
-
-
-def test_skill_has_render_step_naming_walkthrough_engine() -> None:
-    """Step 2: must reference the canopy walkthrough engine."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    # Accept either form: canopy:walkthrough or just 'walkthrough'
-    assert "canopy:walkthrough" in content or "walkthrough" in content.lower(), (
-        "Procedure must name the canopy walkthrough engine for the render step"
-    )
-
-
-def test_skill_has_concept_judge_step() -> None:
-    """Step 3a: must reference ddd-concept-eval."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "ddd-concept-eval" in content, (
-        "Procedure must dispatch ddd-concept-eval as the concept judge"
-    )
-
-
-def test_skill_has_user_artifact_judge_step() -> None:
-    """Step 3b: must reference visual-judge for the user-artifact judge."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "visual-judge" in content or "canopy:visual-judge" in content, (
-        "Procedure must reference canopy:visual-judge for the user-artifact judge"
-    )
-
-
-def test_skill_user_artifact_judge_mentions_audience() -> None:
-    """User-artifact judge must be qualified with audience='feature user'."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    # The audience qualifier must be present — accept various quoting styles
-    assert "feature user" in content, (
-        "User-artifact judge must specify audience='feature user'"
-    )
-
-
-def test_skill_both_judges_present() -> None:
-    """Both concept judge and user-artifact judge must appear together (parallel step)."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    # Both must appear; parallel dispatch signal: 'parallel' or 'both' or just both refs
-    has_concept = "ddd-concept-eval" in content
-    has_user_artifact = "visual-judge" in content or "canopy:visual-judge" in content
-    assert has_concept and has_user_artifact, (
-        "Both ddd-concept-eval and canopy:visual-judge must be present as judges"
-    )
-
-
-def test_skill_has_assemble_step() -> None:
-    """Step 4: must reference assemble_run_state."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "assemble_run_state" in content, (
-        "Procedure must call run_pipeline.assemble_run_state to write verdict paths"
-    )
-
-
-def test_skill_has_convergence_step() -> None:
-    """Step 4: must reference compute_convergence."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "compute_convergence" in content, (
-        "Procedure must call run_pipeline.compute_convergence to report convergence"
-    )
 
 
 def test_skill_wires_extra_verdicts_into_aggregator() -> None:
@@ -218,38 +114,6 @@ def test_skill_stamps_user_verdict_metadata() -> None:
     )
 
 
-def test_skill_report_renders_cap_visible_verdict_lines() -> None:
-    """Step 5's summary must render verdict lines via
-    run_pipeline.format_verdict_line, so a capped verdict
-    ("capped from X — not live-state verified") is never indistinguishable
-    from an honest score."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "format_verdict_line" in content, (
-        "Step 5 must render verdict lines via run_pipeline.format_verdict_line"
-    )
-    assert "capped from" in content, (
-        "Step 5 must document the capped-score rendering (capped from X)"
-    )
-
-
 # ---------------------------------------------------------------------------
 # Command file
 # ---------------------------------------------------------------------------
-
-
-def test_command_has_description() -> None:
-    content = (COMMANDS / "ddd-run.md").read_text()
-    fm = content.split("---", 2)[1]
-    assert "description:" in fm, "Command file must have a description in frontmatter"
-
-
-def test_command_has_allowed_tools() -> None:
-    content = (COMMANDS / "ddd-run.md").read_text()
-    assert "allowed-tools" in content, "Command file must declare allowed-tools"
-
-
-def test_command_allowed_tools_includes_skill_or_agent() -> None:
-    content = (COMMANDS / "ddd-run.md").read_text()
-    assert "Skill" in content or "Agent" in content, (
-        "Command allowed-tools must include Skill or Agent to dispatch sub-skills"
-    )

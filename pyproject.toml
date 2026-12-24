@@ -65,6 +65,7 @@ orchestrator = ["static/*.html", "TIERS.md"]
 dev = [
     "pytest>=9.0.2",
     "pytest-cov>=7.0.0",
+    "pytest-xdist>=3.8",
 ]
 
 [tool.uv.sources]
@@ -77,6 +78,7 @@ canopy-agent-factory = { path = "packages/canopy_agent_factory", editable = true
 testpaths = ["tests"]
 norecursedirs = ["tests/fixtures"]
 markers = [
+    "advisory: a check on wording, docs or bookkeeping; it warns on the PR and never blocks a merge",
     "slow: tests that take >1s; skip with -m 'not slow'",
     "integration: end-to-end flow tests touching multiple subsystems",
 ]

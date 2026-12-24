@@ -128,6 +128,7 @@ def test_dated_slug_of_a_file_is_not_history(tmp_path):
     assert _run("find_history.py", str(doc)).returncode == 0
 
 
+@pytest.mark.advisory
 def test_repo_docs_are_clean_and_the_ignore_file_has_no_stale_entry():
     refs = _run("check_refs.py", *PAGES)
     assert refs.returncode == 0 and "UNUSED" not in refs.stdout, refs.stdout
@@ -135,17 +136,20 @@ def test_repo_docs_are_clean_and_the_ignore_file_has_no_stale_entry():
     assert hist.returncode == 0 and "UNUSED" not in hist.stdout, hist.stdout
 
 
+@pytest.mark.advisory
 def test_no_history_docs_exist():
     """Specs, plans and changelogs are history: git keeps them, the working tree does not."""
     for gone in ("docs/superpowers", "docs/plans", "docs/archive", "CHANGELOG.md"):
         assert not (ROOT / gone).exists(), f"{gone} is history; delete it (git keeps it)"
 
 
+@pytest.mark.advisory
 def test_the_page_list_covers_every_doc():
     assert {"README.md", "docs/documentation.md", "docs/architecture/modules.md",
             "plugins/canopy/agent-core/turn.md", "plugins/canopy/agent-core/using-canopy.md"} <= set(PAGES)
 
 
+@pytest.mark.advisory
 def test_plugin_skills_agents_and_commands_carry_no_history():
     """The procedure docs agents load (skills, agents, commands) hold current state too."""
     pages = _procedure_docs()
