@@ -152,6 +152,7 @@ def test_text_that_only_names_env_passes(call, cmd):
     "bash -c 'cd x; @ | sort'",
     "eval 'cd x; @ | sort'",
     "echo 'cd x; @ | sort' | bash",
+    "printf 'ls\n@\n' | sh",
     "bash <<'EOF'\n@\nEOF",
     "cat <<'EOF' | sudo bash\nls\n@\nEOF",
     "bash -c \"$(cat <<'EOF'\nls\n@ | sort\nEOF\n)\"",
