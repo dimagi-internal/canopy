@@ -1,4 +1,4 @@
-"""`canopy ci`: what a repo's CI runs, how fast it is, whether it is down, and what keeps failing.
+"""`canopy ci`: what a repo's CI runs, how fast it is, whether it is down, what keeps failing, and what it catches.
 
 Each command keeps its own argparse parser (`ci_gates`, `ci_speed`, …), so its
 `--help` carries the whole explanation; click only routes to it. Nothing here writes: they
@@ -15,7 +15,7 @@ _RAW = {"ignore_unknown_options": True, "help_option_names": []}
 
 @click.group("ci")
 def ci_group() -> None:
-    """CI for any repo: which gates fire, how fast it is, is it down, what keeps failing."""
+    """CI for any repo: which gates fire, how fast it is, is it down, what keeps failing, what it catches."""
 
 
 def _command(name: str, short: str):
@@ -33,3 +33,4 @@ gates = _command("gates", "Which CI gates fire on this branch's changes, and why
 speed = _command("speed", "Measure PR feedback, merge queue and deploy time from real runs.")
 health = _command("health", "Tell a CI outage from repos that were only quiet.")
 failing = _command("failing", "Workflows that keep failing on the default branch.")
+caught = _command("caught", "What each merge-queue check caught: real problems, or noise?")
