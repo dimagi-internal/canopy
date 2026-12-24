@@ -1444,7 +1444,9 @@ def _no_such_task(ref):
 @click.option("--source-url", default=None)
 @click.option("--plan", default=None)
 @click.option("--status", default=None)
-@click.option("--assigned", default=None, help="Who the next action waits on. Max 120 chars.")
+@click.option("--assigned", default=None,
+              help="Who the next action waits on, as a label. Max 120 chars. Changing it ends the "
+                   "card's wait on a person unless --waiting-on-email is sent too.")
 @click.option("--waiting-on-email", default=None, metavar="EMAIL",
               help="The person whose move the next step is: puts the card on THEIR "
                    "'Waiting on you' page. --assigned is a label and reaches nobody's "
@@ -1452,7 +1454,8 @@ def _no_such_task(ref):
                    "Pass \"\" to clear it once they have answered.")
 @click.option("--next-action", default=None,
               help="The single concrete next step, verb-first. Max 300 chars — over-length "
-                   "is REJECTED, never truncated.")
+                   "is REJECTED, never truncated. Changing it ends the card's wait on a person "
+                   "unless --waiting-on-email is sent too.")
 @click.option("--owner", default=None, help="The human who owns the outcome. Max 120 chars.")
 @click.option("--done-when", default=None,
               help="The check that proves this card done: a command, a URL that loads, a "
@@ -1531,7 +1534,13 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
             fields["links"] = _appended_links(client, task_id, append_link)
         if append_notes is not None:
             fields["notes"] = _appended_notes(client, task_id, append_notes)
-        _emit(client.patch_task(task_id, **fields))
+        answer = client.patch_task(task_id, **fields)
+        _emit(answer)
+        if answer.get("stopped_waiting_on"):
+            who = answer["stopped_waiting_on"]
+            click.echo(f"{task_id} no longer waits on {who}: a new next step or --assigned ends the wait. Still "
+                       f"their move? canopy agent set --slug {slug} --task-id {task_id} --waiting-on-email {who}",
+                       err=True)
     except CanopyError as e:
         if f"/tasks/{task_id}/ -> 404" in str(e):
             raise _no_such_task(task_id)
