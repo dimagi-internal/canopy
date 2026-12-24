@@ -1058,6 +1058,9 @@ def _scan_commands(text, depth=0):
             continue
         if c in " \t":
             end_word(); i += 1; continue
+        if c == "#" and not in_word:           # a comment, up to the newline
+            j = text.find("\n", i)
+            i = n if j < 0 else j; continue
         if c == "<" and text.startswith("<<", i) and not text.startswith("<<<", i):
             m = re.match(r"<<-?\s*(['\"]?)([A-Za-z0-9_.-]+)\1", text[i:])
             if m:

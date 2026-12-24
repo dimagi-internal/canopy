@@ -183,6 +183,12 @@ def test_editor_admin_owner_may(world, cmd, perms, rel):
     assert hook(world, cmd.replace("{other}", str(world["other"])))[0] == 0, cmd
 
 
+def test_a_comment_is_no_write_and_hides_none(world):
+    envelope(world, READ_WRITE)
+    assert hook(world, "ls # then; git push origin main")[0] == 0
+    assert hook(world, "# don't wait\ngit push origin main")[0] == 2
+
+
 def test_push_from_another_repos_checkout_is_allowed(world):
     envelope(world, READ_WRITE)
     assert hook(world, "git push", cwd=world["other"])[0] == 0
