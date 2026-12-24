@@ -647,11 +647,38 @@ def _one_shot(env) -> bool:
     return "CANOPY_REQUESTED_BY" in env
 
 
+_GH_WAITED = re.compile(r"\bgh\s+(?P<kind>pr|run)\s+(?:checks|view|watch)\b(?P<args>[^|;&\n)`]*)")
+
+
+def ready_command(cmd: str) -> str:
+    """The `canopy wait` that does what this hand-written GitHub wait is for, or "" when the call does not
+    name exactly one pull request or run by number."""
+    found = set()
+    for m in _GH_WAITED.finditer(cmd):
+        kind, args = m["kind"], m["args"]
+        url = re.search(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|actions/runs)/(\d+)", args)
+        number = url[2] if url else next(iter(re.findall(r"(?<![\w=/.-])\d+(?![\w/.-])", args)), "")
+        if not number:
+            return ""
+        repo = re.search(r"(?:^|\s)(?:-R|--repo)[\s=]+[\"']?([\w.-]+/[\w.-]+)", args)
+        repo = url[1] if url else repo[1] if repo else ""
+        found.add((kind, number, repo))
+    if len(found) != 1:
+        return ""
+    [(kind, number, repo)] = found
+    merged = " --merged" if kind == "pr" and re.search(r"\bMERGED\b|\bmergedAt\b", cmd) else ""
+    return f"canopy wait {kind} {number}{merged}{f' -R {repo}' if repo else ''}"
+
+
 def decide(tool: str, tool_input: dict, env=None):
     """None to allow, else the refusal text (naming the rest of the call it also stopped)."""
     reason = _decide(tool, tool_input, env)
     if reason and tool == "Bash":
-        reason += rest_of_call(tool_input.get("command") or "")
+        cmd = tool_input.get("command") or ""
+        ready = ready_command(cmd)
+        if ready:
+            reason = f"canopy: run this instead, with `timeout: 270000`: `{ready}` (exit 3: not yet, run it again).\n{reason}"
+        reason += rest_of_call(cmd)
     return reason
 
 

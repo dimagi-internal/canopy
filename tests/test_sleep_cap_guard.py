@@ -305,3 +305,26 @@ def test_a_canopy_wait_is_told_the_seconds_left_and_other_verbs_are_untouched(sh
     first, second, third, other = r.stdout.splitlines()
     assert first == "wait pr 1" and third == "wait pr 3 --seconds 0" and other == "email read x"
     assert second in ("wait pr 2 --seconds 20", "wait pr 2 --seconds 19")
+
+
+@pytest.mark.parametrize("env", [{}, {"CANOPY_ONE_SHOT_TURN": "1"}])
+@pytest.mark.parametrize("cmd, ready", [
+    ("for i in $(seq 1 60); do gh pr checks 3 && break; sleep 25; done", "canopy wait pr 3"),
+    ("until gh pr view 9 --json state | grep -q MERGED; do sleep 30; done", "canopy wait pr 9 --merged"),
+    ("while true; do gh pr view 12 -R o/r --json state; sleep 30; done", "canopy wait pr 12 -R o/r"),
+    ("while true; do gh pr checks https://github.com/o/r/pull/77; sleep 30; done", "canopy wait pr 77 -R o/r"),
+    ("sleep 400; gh run view 123456 --repo o/r", "canopy wait run 123456 -R o/r"),
+])
+def test_the_refusal_opens_with_the_command_to_run(cmd, ready, env):
+    reason = g.decide("Bash", _bash(cmd), env=env)
+    assert reason.splitlines()[0] == (
+        f"canopy: run this instead, with `timeout: 270000`: `{ready}` (exit 3: not yet, run it again).")
+
+
+@pytest.mark.parametrize("cmd", [
+    "while true; do curl -s x; sleep 15; done",
+    "while true; do gh pr checks $PR; sleep 15; done",
+    "while true; do gh pr checks 3; gh pr checks 4; sleep 15; done",
+])
+def test_no_command_is_guessed(cmd):
+    assert "run this instead" not in g.decide("Bash", _bash(cmd), env={})
