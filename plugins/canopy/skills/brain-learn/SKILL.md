@@ -151,7 +151,8 @@ as having come back (the fix did not hold): give it the same key.
 Then call `brain_emit` once per output:
 
 - `kind`: one of the learner's declared output kinds (§4). Any other kind is refused.
-- `title`: short and specific, at most 300 characters. "ACE turn re-runs phase 3 after a 422 from
+- `title`: one line a person reads in a list: aim for 80 characters, never over 300, what goes wrong and where,
+  with the how and the numbers left to the body. "ACE turn re-runs phase 3 after a 422 from
   Nova" rather than "Error handling issue".
 - `body`: one JSON object, at most 20,000 characters, shaped as the lens says. Its `evidence` **must** be a list
   of `{source, index, quote}` (at most 30), every quote copied from that message as `brain_read` served it: a
