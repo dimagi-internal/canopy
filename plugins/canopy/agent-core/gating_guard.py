@@ -63,6 +63,11 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
   unquoted       match the shell subject with its quoted strings ('…', "…") blanked out first, so
                  a rail about a COMMAND does not fire on a commit message or echo that only
                  mentions it (and a `;` inside quotes does not split a statement).
+  inert_text     for a whole-string rail that has to see a whole pipe: match with the separators
+                 inside TEXT (quoted strings, comments, heredoc bodies) blanked out, so a `|` or
+                 newline there does not look like the start of a command (`_blank_inert`). Text
+                 a shell will run (`bash -c '…'`, `… | bash`, `bash <<EOF`, `$(…)`) stays live.
+                 Quoted words stay readable, unlike `unquoted`. Bash only.
   agent_only     skip this `always` rail in a session that belongs to no agent. For rails that
                  translate an AGENT's own rails (e.g. PowerShell HTTP writes -> the agent's curl
                  rails): a human's session has no such rails, so the translation only blocks.
@@ -207,6 +212,135 @@ def _command_lines(subject, depth=0):
             if k + 1 < len(words):
                 lines.extend(_command_lines(words[k + 1], depth + 1))
     return lines
+
+
+# A command that runs text it is handed: as an argument, on stdin or from a heredoc.
+# (`.` only as the command itself: as an argument it is a directory.)
+_TEXT_RUNNER = re.compile(r"(?:^|[\s/])(?:bash|sh|zsh|dash|ksh|eval|ssh|su|trap|watch|source)(?=\s|$)"
+                          r"|(?:^|\|)\s*\.(?=\s)")
+
+
+def _blank_inert(subject):
+    """`subject`, same length, with text that no shell runs unable to look like a command.
+
+    Separators (`;`, `|`, `&`, newline) become spaces inside quoted strings and heredoc bodies;
+    comments are blanked whole. Whether a string or body is inert is decided per pipeline, once
+    it is all read: when any part of it is a `_TEXT_RUNNER`, its text is left as it is.
+    `$(…)` and backticks are always live, inside double quotes and unquoted heredocs too."""
+    n = len(subject)
+    out = list(subject)
+
+    def blank(start, end, chars=";|&\n"):
+        for k in range(start, end):
+            if chars is None or subject[k] in chars:
+                out[k] = " "
+
+    def expanding(i, stop, spans):
+        """Scan text in which `$(…)` and backticks run, up to `stop` (an index, or a closing
+        `"`); its inert stretches go to `spans`. Returns the index it stopped at."""
+        start = i
+        end = n if stop == '"' else stop
+        while i < end and not (stop == '"' and subject[i] == '"'):
+            if subject[i] == "\\":
+                i += 2
+            elif subject.startswith("$(", i) or subject[i] == "`":
+                spans.append((start, i))
+                tick = subject[i] == "`"
+                i = start = code(i + (1 if tick else 2), "`" if tick else ")", spans)
+            else:
+                i += 1
+        i = min(i, end)
+        spans.append((start, i))
+        return i
+
+    def code(i, closer, parent):
+        """Scan commands up to the unquoted `closer`; returns the index after it. The text of
+        a nested scan is the enclosing pipeline's too (`bash -c "$(cat <<EOF …)"`)."""
+        spans, words, heredocs = [], [], []
+
+        def end_pipeline():
+            if not _TEXT_RUNNER.search("".join(words)):
+                if parent is None:
+                    for span in spans:
+                        blank(*span)
+                else:
+                    parent.extend(spans)
+            spans.clear()
+            words.clear()
+
+        while i < n:
+            c = subject[i]
+            if c == closer:
+                i += 1
+                break
+            if c == "\\":
+                if subject[i + 1:i + 2] == "\n":       # a continued line is one line
+                    blank(i, i + 2, None)
+                    words.append(" ")
+                else:
+                    blank(i + 1, min(n, i + 2))
+                    words.append("_")
+                i += 2
+            elif c == "'" or subject.startswith("$'", i):
+                j = i + (1 if c == "'" else 2)
+                start = j
+                while j < n and subject[j] != "'":
+                    j += 2 if c == "$" and subject[j] == "\\" else 1
+                spans.append((start, min(n, j)))
+                words.append("_")
+                i = j + 1
+            elif c == '"':
+                i = expanding(i + 1, '"', spans) + 1
+                words.append("_")
+            elif c == "`" or c == "(" or subject.startswith("$(", i):
+                i = code(i + (2 if c == "$" else 1), "`" if c == "`" else ")", spans)
+                words.append("_")
+            elif subject.startswith("${", i):          # `${x# }`: no comment, no quote
+                j = subject.find("}", i)
+                i = n if j < 0 else j + 1
+                words.append("_")
+            elif c == "#" and (i == 0 or subject[i - 1] in " \t\n;|&("):
+                j = subject.find("\n", i)
+                j = n if j < 0 else j
+                blank(i, j, None)
+                i = j
+            elif subject.startswith("<<<", i):
+                words.append(" ")
+                i += 3
+            elif c == "<" and _HEREDOC_HEAD.match(subject, i):
+                m = _HEREDOC_HEAD.match(subject, i)
+                heredocs.append(m)
+                words.append(" ")
+                i = m.end()
+            elif c == "\n":
+                i += 1
+                for m in heredocs:
+                    end = re.compile(r"^[ \t]*" + re.escape(m.group(3)) + r"[ \t]*$", re.M).search(subject, i)
+                    if end is None:                    # not a heredoc after all (`1 << x`)
+                        continue
+                    if m.group(2):
+                        spans.append((i, end.start()))
+                    else:
+                        expanding(i, end.start(), spans)
+                    i = end.end()
+                heredocs.clear()
+                if not "".join(words).rstrip().endswith("|"):
+                    end_pipeline()
+            elif c == ";" or subject.startswith(("&&", "||"), i):
+                # A heredoc opened on this line is read at its end: it is decided there, with
+                # every command on the line.
+                if not heredocs:
+                    end_pipeline()
+                words.append(" ")
+                i += 1 if c == ";" else 2
+            else:
+                words.append(" | " if c == "|" else c)
+                i += 1
+        end_pipeline()
+        return i
+
+    code(0, None, None)
+    return "".join(out)
 
 
 def config_path(repo_dir):
@@ -481,6 +615,11 @@ def matches(rule, tool_name, subject):
         if rule.get("per_statement"):
             return any(re.search(pat, _unquoted(s) if unquote else s) is not None
                        for s in _statements(subject))
+        if rule.get("inert_text") and tool_name == "Bash":
+            try:
+                subject = _blank_inert(subject)
+            except RecursionError:
+                pass    # nested past reading: match the raw text, the stricter of the two
         return re.search(pat, _unquoted(subject) if unquote else subject) is not None
     except re.error:
         return False
@@ -919,6 +1058,9 @@ def _scan_commands(text, depth=0):
             continue
         if c in " \t":
             end_word(); i += 1; continue
+        if c == "#" and not in_word:           # a comment, up to the newline
+            j = text.find("\n", i)
+            i = n if j < 0 else j; continue
         if c == "<" and text.startswith("<<", i) and not text.startswith("<<<", i):
             m = re.match(r"<<-?\s*(['\"]?)([A-Za-z0-9_.-]+)\1", text[i:])
             if m:
