@@ -619,7 +619,8 @@ def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str)
     card = request_role(role, reason, minutes, agent, delivery=delivery)
     click.echo(f"aws/{role}: requested for {agent} (#{card.get('id')}, {card.get('status')}), {card.get('minutes')} minutes once approved. "
                f"An owner of {agent}'s workspace approves it with a passkey at:\n  {card.get('approval_url', '')}\n"
-               f"Then: canopy aws credentials --role {role} (or a profile from `canopy aws profile --role {role}`).")
+               f"Once approved: `canopy aws profile --role {role}` (once per machine), then "
+               f"`aws <service> <command> --profile {role}`.")
 
 
 @aws_group.command("requests")

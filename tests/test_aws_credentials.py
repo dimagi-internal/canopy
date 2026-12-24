@@ -17,6 +17,7 @@ from pathlib import Path
 
 import click
 import pytest
+from click.testing import CliRunner
 
 from orchestrator import aws_cli
 
@@ -113,6 +114,16 @@ def test_rail_blocks_printing_keys(cmd):
 ])
 def test_rail_lets_the_profile_path_and_mentions_pass(cmd):
     assert not blocks(cmd)
+
+
+def test_request_recommends_no_command_the_rail_blocks(monkeypatch):
+    monkeypatch.setattr(aws_cli, "request_role", lambda role, *a, **k: {
+        "id": 1, "status": "pending", "minutes": 60, "approval_url": "https://canopy.example/approvals/1"})
+    out = CliRunner().invoke(aws_cli.aws_group, ["request", "--role", "labs-read", "--reason", "r", "--agent", "hal"])
+    assert out.exit_code == 0, out.output
+    commands = re.findall(r"canopy aws [^`\n]+", out.output)
+    assert "canopy aws profile --role labs-read" in commands
+    assert not [c for c in commands if blocks(c)]
 
 
 def test_labs_read_falls_back_to_the_old_name_where_a_source_predates_it(tmp_path):
