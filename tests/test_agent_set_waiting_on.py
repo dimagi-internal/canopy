@@ -59,10 +59,18 @@ def test_an_edit_that_ended_the_wait_says_so_and_how_to_restore_it(monkeypatch):
     _c, result = _run(monkeypatch, "--next-action", "Approve both keys")
     assert result.exit_code == 0, result.output
     assert "T9 no longer waits on jj@example.org" in result.stderr
-    assert "canopy agent set --slug hal --task-id T9 --waiting-on-email jj@example.org" in result.stderr
+    assert "canopy agent set --slug hal --task-id T9 --waiting-on-email jj@example.org --ask" in result.stderr
     assert result.stdout.startswith("{") and "no longer" not in result.stdout
 
 
 def test_an_edit_that_ended_no_wait_says_nothing(monkeypatch):
     _c, result = _run(monkeypatch, "--next-action", "Approve both keys")
     assert result.stderr == ""
+
+
+def test_the_ask_goes_with_the_wait(monkeypatch):
+    c, result = _run(monkeypatch, "--waiting-on-email", "jj@example.org", "--ask", "Send it today?",
+                     "--ask-kind", "review")
+    assert result.exit_code == 0, result.output
+    assert c.patched == [("T9", {"waiting_on_email": "jj@example.org", "ask_body": "Send it today?",
+                                 "ask_kind": "review"})]
