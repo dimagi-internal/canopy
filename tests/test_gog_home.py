@@ -92,7 +92,8 @@ def test_confined_mail_env_carries_only_this_agents_pair(secret_file, tmp_path):
     assert env["GOG_HOME"] == str(tmp_path / ".gog" / "eva")
     assert env["GOG_KEYRING_PASSWORD"] == gh.derive_password(SECRET, "eva")
     values = " ".join(env.values())
-    assert "hal" not in values
+    # its folder, not its bare name: tmp_path holds the machine's username (`ct-dimagi-hal`)
+    assert box["GOG_HOME"] not in values
     assert gh.derive_password(SECRET, "hal") not in values
     assert str(secret_file) not in values and "CANOPY_GOG_SECRET_FILE" not in env
     assert SECRET.hex() not in values
