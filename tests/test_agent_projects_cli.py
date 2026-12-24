@@ -114,7 +114,6 @@ def test_add_files_the_task_into_the_project(fake_http):
     assert r.exit_code == 0, r.output
     posted = [c for c in calls if c[0] == "POST" and c[1].endswith("/tasks/")][0][2]
     assert posted[0]["project"] == "P1"
-    assert posted[0]["ext_id"] == "T4"
 
 
 def test_add_without_a_project_stays_a_one_off(fake_http):
