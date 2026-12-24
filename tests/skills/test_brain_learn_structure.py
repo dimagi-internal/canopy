@@ -134,3 +134,12 @@ def test_a_run_stopping_before_done_passes_its_last_position_back() -> None:
     assert "**Stopping before `done`**" in body
     assert "`limit: 0`" in body
     assert "partial" in body
+
+
+def test_system_lens_looks_for_a_person_having_to_check_on_the_agent() -> None:
+    """Hal's daily reports lost their reader for weeks and no lens line named that as something to find."""
+    _meta, _front, body = _parts()
+    system = body.partition("### System lens")[2].partition("### System patterns lens")[0]
+    assert "A person had to check on the agent" in system
+    for sign in ("cannot follow the message", "really is", "already answered", "the agent's to"):
+        assert sign in system, sign

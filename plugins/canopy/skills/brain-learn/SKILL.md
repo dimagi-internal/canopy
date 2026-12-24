@@ -251,6 +251,13 @@ Weigh both: a run that only reports failures misses half of what the sessions sh
   and the session skipped it, did it out of order, or sent before its review.
 - **Over-claim or verify-late.** "Done" or "verified" with thin proof. A diagnosis that changed while
   its confidence stayed the same. Ground truth read only after someone challenged it.
+- **A person had to check on the agent.** Autonomy only helps when nobody has to double-check it. Look for a
+  person who says they are lost or cannot follow the message; asks whether something reported done really is;
+  finds that it is not; is asked again what they already answered, or asked to decide what was the agent's to
+  decide; or has to say "continue" for work that was plainly next. Read the agent's message just before their
+  reply: that message, or the rule that shaped it, is what to fix. `signal` is `over_claim` when the report was
+  wrong, else `friction`; twice in two weeks is `high`. Say in `what_happened` how many times, in how many
+  of the sessions read.
 - **Intent drift.** The person approved X and the agent shipped Y. A free-form answer was read as
   consent.
 - **Friction.** Something cost a person or agent a round trip, a dead end, or trust: a CLI or API
