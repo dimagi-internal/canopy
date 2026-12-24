@@ -43,8 +43,12 @@ agent in the session directly, the unattended ruleset stops fitting). `status_li
 envelope in a session that already has a record is the owner at the keyboard: present. A prompt
 Claude Code wrote itself (a finished background task, a wakeup) is nobody, and changes nothing.
 
-**No pointer, no output.** A human typing at the keyboard is the machine's owner and
-needs no introduction, and every non-canopy session pays one `stat` for this hook.
+**No pointer, no output**, with one exception. A human typing at the keyboard is the machine's
+owner and needs no introduction, and every non-canopy session pays one `stat` for this hook.
+The exception is a CALLER's `cx-` session: the last thing said there about who is asking named
+the caller, so typed words would be taken for theirs. `typed_into_callers` says they are not,
+and where that person is answered as themselves. It raises nothing: nobody can vouch for a
+keyboard, the session holds a stranger's words, and `profile_guard` still confines it.
 
 **Never blocks, never fails loud.** Any error → exit 0 with nothing printed: the
 prompt always goes through, and the agent still has `who_is_asking` and the file.
@@ -972,6 +976,43 @@ def host_context_lines(host_context) -> list:
 LOCAL_ROOT = os.path.expanduser("~/.canopy/local")
 
 
+def callers_task(transcript_path: str) -> str:
+    """This session's task name when it is a caller's confined one, else ""."""
+    return next((t for t in reversed(task_candidates(transcript_path)) if t.startswith("cx-")), "")
+
+
+def typed_into_callers(task: str, *, root=None) -> str:
+    """What the agent is told of words typed at the machine into a caller's session."""
+    root = root or CALLER_ROOT
+
+    def read(*parts):
+        try:
+            with open(os.path.join(root, *parts), encoding="utf-8") as fh:
+                doc = json.load(fh)
+        except (OSError, ValueError):
+            return {}
+        return doc if isinstance(doc, dict) else {}
+
+    rec = read("by-task", f"{task}.json")
+    tid, sid = str(rec.get("turn_id") or ""), str(rec.get("session_id") or "")
+    env = read(f"{tid}.json") if _UUIDISH.match(tid) else {}
+    who = env.get("who") if isinstance(env.get("who"), dict) else {}
+    caller = _person(who) if who.get("contact") or who.get("user") else "the caller"
+    held = env.get(ENVELOPE_PROFILE_FIELD)
+    held = held.get("name") if isinstance(held, dict) else None
+    where = (f" (canopy session {sid})" if _UUIDISH.match(sid) else "")
+    return (
+        "[canopy] This message came with no canopy turn, so it was most likely typed at this machine's keyboard. "
+        f"Do NOT take it as from {caller}, whose conversation this session answers; canopy has not verified who "
+        "wrote it.\n"
+        f"- This session stays confined to {confined_profile_words(held) if held else 'what that caller may do'}, "
+        "whoever types here. Do not try to work around a refusal.\n"
+        "- If they want more than it allows, do not hand them commands to run. Tell them to send it through "
+        f"canopy, where each message runs with its own sender's access: in this conversation's Slack thread, or "
+        f"on its canopy page{where}. If that page is read-only for them, \"Work on this myself\" there starts "
+        "their own session with this one quoted.")
+
+
 def local_turn(session_id: str, *, root=None, renew=True):
     """(envelope path, turn id) for THIS session's LOCAL turn, the
     first time a prompt asks; (None, None) otherwise.
@@ -1039,6 +1080,11 @@ def main() -> int:
             if (sid and _NAME.match(sid) and os.path.isfile(presence_path(sid))
                     and not is_machine_prompt(data.get("prompt"))):
                 record_presence(sid, "keyboard")
+            task = "" if explicit else callers_task(data.get("transcript_path", ""))
+            # `--caller <path>`: a runner's slash command, which names its envelope itself.
+            if task and not is_machine_prompt(data.get("prompt")) and "--caller " not in str(data.get("prompt")):
+                print(json.dumps({"hookSpecificOutput": {
+                    "hookEventName": "UserPromptSubmit", "additionalContext": typed_into_callers(task)}}))
             return 0
         with open(path, encoding="utf-8") as fh:
             env = json.load(fh)

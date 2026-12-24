@@ -1093,3 +1093,53 @@ def test_specialties_say_when_to_open_each_and_grant_nothing(tmp_path):
     assert "load the skill it names" in text  # opening the guide alone is not using it
     for none in ([], None, {"address": "x"}):
         assert "your specialties" not in cc.summarize({**ENV, "specialties": none}, str(tmp_path / "e"), TID)
+
+
+# ── typed at the machine into a CALLER's `cx-` session: no turn, so nobody said who wrote it ──
+
+CX = "cx-where-is-it-7ask"
+CX_TP = f"/Users/a/.claude/projects/-Users-a-emdash-worktrees-hal-0ceb29c5-emdash-{CX}-x7o1w/0e1f.jsonl"
+CONFINED = {**ENV, "profile": "confined", "capability": {"name": "ask"},
+            "conversation": {"session_id": "cc778799-0000-4000-8000-000000000002"}}
+
+
+def _callers_session(box, monkeypatch, capsys):
+    (box / f"{TID}.json").write_text(json.dumps(CONFINED))
+    _point(box, CX)
+    assert "Xavier" in _prompt(monkeypatch, capsys, tp=CX_TP)     # the caller's own message
+
+
+def test_words_typed_into_a_callers_session_are_not_the_callers(box, monkeypatch, capsys):
+    _callers_session(box, monkeypatch, capsys)
+    ctx = json.loads(_prompt(monkeypatch, capsys, tp=CX_TP, prompt="fix it"))["hookSpecificOutput"]["additionalContext"]
+    assert "Do NOT take it as from Xavier" in ctx and "keyboard" in ctx
+    assert "read mode" in ctx                                     # still confined, and says to what
+    assert "cc778799-0000-4000-8000-000000000002" in ctx          # where to write as themselves
+    assert _presence(box)["origin"] == "keyboard"
+
+
+def test_the_callers_next_message_is_theirs_again(box, monkeypatch, capsys):
+    _callers_session(box, monkeypatch, capsys)
+    _prompt(monkeypatch, capsys, tp=CX_TP, prompt="fix it")
+    _point(box, CX)
+    out = _prompt(monkeypatch, capsys, tp=CX_TP)
+    assert "Xavier <x@partner.org> (contact)" in out and "Do NOT take it" not in out
+
+
+def test_a_callers_session_with_no_record_still_says_it_was_typed(box, monkeypatch, capsys):
+    out = _prompt(monkeypatch, capsys, tp=CX_TP, prompt="fix it")
+    assert "Do NOT take it as from the caller" in out and "keyboard" in out
+
+
+@pytest.mark.parametrize("tp,prompt", [
+    (CX_TP, "<task-notification>\n</task-notification>"),        # nobody typed it
+    (CX_TP, "/hal:turn --caller /x/env.json"),                   # a runner's slash command
+    (TP, "fix it"),                                              # a full session: its owner's
+])
+def test_nothing_is_said_when_no_one_typed_or_the_session_is_not_a_callers(box, monkeypatch, capsys, tp, prompt):
+    assert _prompt(monkeypatch, capsys, tp=tp, prompt=prompt) == ""
+
+
+def test_a_cloud_turn_without_its_envelope_is_not_called_typed(box, monkeypatch, capsys):
+    monkeypatch.setenv("CANOPY_CALLER", str(box.parent / "elsewhere.json"))
+    assert _prompt(monkeypatch, capsys, tp=CX_TP, prompt="fix it") == ""
