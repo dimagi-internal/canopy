@@ -61,10 +61,16 @@ canopy CLI (`canopy agent --help`: `add`, `set`, `tasks`, `actions`, `applied`, 
   `canopy agent-publish tasks <file.json>`); a task with no ask is simply work in flight.
   **A next step that belongs to a person needs `waiting_on_email` or an ask.** Writing their name
   in the next action does not reach their page, and neither does `--assigned`. On an existing
-  card: `canopy agent set --slug <slug> --task-id <T> --waiting-on-email <their email>`
-  (`""` clears it once they have moved). Write the ask or next action for
+  card: `canopy agent set --slug <slug> --task-id <T> --waiting-on-email <their email> --ask "<the
+  one thing they should answer>"` (`--ask-kind review` when you want a yes; `--waiting-on-email ""`
+  clears it once they have moved). canopy-web refuses a wait that asks nothing: if you cannot write
+  the question, it is not their move. Write the ask or next action for
   someone who has not seen the task: what it is, why they'd care, exactly what to do, and what
   happens if they do nothing.
+- **Unanswered** — a wait nobody answers for 3 days comes back to you: canopy ends it, puts a `lapsed`
+  action on your queue and starts one turn for all of them. Check the live state, then close the card,
+  go on without them, or ask once more with a better question. No answer is never a yes, and after two
+  unanswered asks do not ask a third time.
 
 The board groups by **who has the ball**: Suggested · Waiting on a human · agent
 working · Done.

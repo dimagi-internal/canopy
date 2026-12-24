@@ -607,7 +607,8 @@ better than suppressing them with a read-mark (an unrecoverable one).
   and a sibling turn should stand down rather than re-work it.
 - **…and put the parked body where the approver and the next turn can read it: the task card.**
   `canopy agent set --task-id <T> --append-notes "PARKED REPLY (thread <id>, to <recipients>): <the
-  full body>"` and `--waiting-on-email <approver>`. Your chat summary is not enough: an unattended
+  full body>"`, `--waiting-on-email <approver>` and `--ask "Send this reply to <who>? <what it says, in
+  a line>" --ask-kind review`. Your chat summary is not enough: an unattended
   turn's closeout reaches canopy-web, but a laptop session's transcript does not, so the draft
   exists only on that machine. The approver opens the board and finds a card that says "reply
   drafted" with no reply on it, and every later turn that stands down on the thread can't show
@@ -706,7 +707,8 @@ Before you start:
    <slug> --stale` (work ran after the card was last reported on, or it has waited for days). Already
    done? Close it with the evidence (`set --status done --verified pass --verified-note …`). The
    owner's part done? Drop the wait (`--waiting-on-email ""`) and carry on. Still really theirs?
-   Only then set `waiting_on_email` on one that says so only in text, so it reaches their page, and
+   Only then set `waiting_on_email` on one that says so only in text, with `--ask "<the one thing they
+   should answer>"` (canopy-web refuses a wait with no question), so it reaches their page, and
    record what you checked (`--verified-note`). Never promote a card's text to a wait unchecked: that
    is how finished work sat on an owner's page as an ask. **Never write "nothing waiting on you"
    while such a task is open**: check the list, don't recall it.

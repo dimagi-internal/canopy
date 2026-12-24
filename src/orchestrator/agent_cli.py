@@ -1451,7 +1451,14 @@ def _no_such_task(ref):
               help="The person whose move the next step is: puts the card on THEIR "
                    "'Waiting on you' page. --assigned is a label and reaches nobody's "
                    "page; this is what turn.md Step 2.9 means by 'set waiting_on_email'. "
+                   "Needs --ask, unless the card's ask is already open. "
                    "Pass \"\" to clear it once they have answered.")
+@click.option("--ask", "ask_body", default=None,
+              help="The one thing you ask the person the card waits on, in words they can answer "
+                   "in a line without opening anything else. New words open the ask again.")
+@click.option("--ask-kind", default=None, type=click.Choice(["question", "review"]),
+              help="What --ask is: a question (the default), or a review (\"should I do this?\", "
+                   "which they approve or decline).")
 @click.option("--next-action", default=None,
               help="The single concrete next step, verb-first. Max 300 chars — over-length "
                    "is REJECTED, never truncated. Changing it ends the card's wait on a person "
@@ -1539,7 +1546,8 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
         if answer.get("stopped_waiting_on"):
             who = answer["stopped_waiting_on"]
             click.echo(f"{task_id} no longer waits on {who}: a new next step or --assigned ends the wait. Still "
-                       f"their move? canopy agent set --slug {slug} --task-id {task_id} --waiting-on-email {who}",
+                       f"their move? canopy agent set --slug {slug} --task-id {task_id} --waiting-on-email {who} "
+                       f"--ask \"<what they should answer>\"",
                        err=True)
     except CanopyError as e:
         if f"/tasks/{task_id}/ -> 404" in str(e):
