@@ -810,7 +810,11 @@ the supervisor feed and the phone tell "your move: it asks" from "your move: fin
 parsing your prose, so a person working their list top to bottom can trust it. Say `asks` whenever
 your last message holds a question, even alongside a report: a question shown as "finished" is the
 worst miss this signal can make. Saying nothing is safe (the session reads plain "your move"); a
-wrong `finished` is not. It counts for this turn only, and the next turn clears it. A managed child
+wrong `finished` is not. **A session set to close when finished** (`close_when_finished`: a finding's Fix
+conversation, or any session its starter set it on) closes itself at the end of the turn in which you say
+`finished` and its work is done; without `finished` it stays open, and with `asks` it goes to its person.
+So do not leave an optional offer in the last message of finished work: put what they should know where
+the work lives (`worth_knowing` when you set a finding done). It counts for this turn only, and the next turn clears it. A managed child
 still reports back to its parent (`report_back_to_parent`); that is what makes it done.
 
 ### Close-out requirements
