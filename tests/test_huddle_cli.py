@@ -25,6 +25,10 @@ class FakeWeb:
                       "ask_body", "on_approve", "batch_key", "idempotency_key", "origin",
                       "origin_ref", "raised_by"}
 
+    @staticmethod
+    def _next_number(rows):
+        return f"T{max([int(r['ext_id'][1:]) for r in rows], default=0) + 1}"
+
     def __init__(self):
         self.patches = []
         self.calls = []
@@ -87,7 +91,7 @@ class FakeWeb:
                 seen = next((r for r in rows if key and r.get("idempotency_key") == key), None)
                 if seen is None:
                     seen = {"source_url": "", "rationale": "", "plan": "", **t,
-                            "ext_id": t.get("ext_id") or f"T{len(rows) + 1}"}
+                            "ext_id": t.get("ext_id") or self._next_number(rows)}
                     rows.append(seen)
                 out.append(seen)
             return 201, json.dumps(out)
@@ -513,7 +517,6 @@ def test_file_creates_tasks_with_every_field_and_repatches_on_rerun(tmp_path, we
     assert lead["rationale"].startswith("Serves: Q4 funder pipeline")
     assert lead["plan"] == "- start Joint Q4 brief\n- then more"
     assert lead["origin"] == "huddle"
-    assert lead["idempotency_key"] == f"eva:{lead['ext_id']}"
     assert web.tasks["echo"][0]["source_url"] == page and web.tasks["echo"][0]["rationale"]
     assert web.patches == []                               # first run: create only
     r = run("file", "--plan", str(p), "--outcomes", str(props), "--local", str(tmp_path / "r"))

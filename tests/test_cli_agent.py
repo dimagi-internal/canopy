@@ -131,10 +131,9 @@ def test_agent_error_exits_nonzero(fake_http):
     assert "404" in r.output
 
 
-def test_agent_add_creates_task_with_next_ext_id(fake_http):
+def test_agent_add_leaves_the_number_to_canopy_web(fake_http):
     calls, responses = fake_http
-    responses[("GET", "agents/hal/tasks/")] = (
-        200, json.dumps([{"ext_id": "T3", "title": "a"}, {"ext_id": "junk", "title": "b"}]))
+    responses[("POST", "agents/hal/tasks/")] = (201, json.dumps([{"ext_id": "T4"}]))
     r = CliRunner().invoke(main, [
         "agent", "add", "--slug", "hal", "--title", "Track the thing",
         "--next-action", "Read the doc", "--status", "In progress",
@@ -144,8 +143,9 @@ def test_agent_add_creates_task_with_next_ext_id(fake_http):
     method, url, body = calls[-1]
     assert (method, url) == ("POST", "https://x.test/api/agents/hal/tasks/")
     task = body[0]                                     # a BARE list
-    assert task["ext_id"] == "T4"                      # next free after T3; "junk" ignored
-    assert task["idempotency_key"] == "hal:T4"         # a retried add replays, never duplicates
+    # A number picked here could be one a concurrent add also picked: the second add would be
+    # handed the first one's card back and report success.
+    assert "ext_id" not in task and "idempotency_key" not in task
     assert task["origin"] == "task-tracker" and "source" not in task
     assert task["status"] == "in_progress"             # human text normalized
     assert task["links"] == [
@@ -166,7 +166,7 @@ def test_agent_add_explicit_ext_id_skips_board_read(fake_http):
 
 
 def test_task_status_normalization_and_links_parsing():
-    from orchestrator.agent_cli import normalize_task_status, parse_task_links, next_task_ext_id
+    from orchestrator.agent_cli import normalize_task_status, parse_task_links
     assert normalize_task_status("Shipped") == "done"
     assert normalize_task_status("won't do") == "declined"
     assert normalize_task_status("Blocked") == "in_progress"   # waiting is assigned, not status
@@ -174,8 +174,6 @@ def test_task_status_normalization_and_links_parsing():
     assert parse_task_links("") == []
     assert parse_task_links("A|u1, B|u2") == [
         {"label": "A", "url": "u1"}, {"label": "B", "url": "u2"}]
-    assert next_task_ext_id([]) == "T1"
-    assert next_task_ext_id([{"ext_id": "T7"}, {"ext_id": "row2"}]) == "T8"
 
 
 def test_agent_coverage_cli_json_output(monkeypatch):

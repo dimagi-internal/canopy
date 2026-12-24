@@ -216,8 +216,7 @@ def fallback_task(project: dict, body: dict, run_id) -> dict:
            "rationale": body.get("why") or "", "plan": "\n".join(f"- {s}" for s in steps),
            "notes": f"Done when: {body.get('done_when') or title}\nFrom check-in run {run_id}.",
            "origin": "checkin", "source_url": body.get("source_url") or ""}
-    from orchestrator.agent_cli import next_task_ext_id
-    made = client.create_tasks([{**row, "ext_id": next_task_ext_id(tasks)}])
+    made = client.create_tasks([row])  # canopy-web numbers it
     return {"created": True, "task": (made or [{}])[0]}
 
 

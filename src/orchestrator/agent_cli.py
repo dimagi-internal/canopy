@@ -1837,23 +1837,11 @@ def parse_task_links(cell):
     return out
 
 
-def next_task_ext_id(tasks):
-    """Next free T<N> given the board's current tasks, so adds don't collide."""
-    import re
-
-    mx = 0
-    for t in tasks or []:
-        m = re.match(r"^T(\d+)$", str(t.get("ext_id") or "").strip())
-        if m:
-            mx = max(mx, int(m.group(1)))
-    return f"T{mx + 1}"
-
-
 @agent.command("add")
 @click.option("--slug", required=True)
 @click.option("--title", required=True, help="The card's one-line headline (max 300 chars).")
 @click.option("--ext-id", default=None,
-              help="Stable id (default: next free T<N> from the board). Max 64 chars.")
+              help="Stable id (default: canopy-web assigns the next free T<N>). Max 64 chars.")
 @click.option("--next-action", default="",
               help="The single concrete next step, verb-first. Max 300 chars — over-length "
                    "is REJECTED, never truncated, so a card never shows a half instruction.")
@@ -1887,8 +1875,9 @@ def agent_add(slug, title, ext_id, next_action, status, owner, assigned, confide
               links, notes, project, parent, quote, quote_by, quote_url, quote_at):
     """Create ONE task on the board (auto-assigns the next T<N>).
 
-    Safe to repeat: the create is keyed `<slug>:<ext_id>`, so re-running it hands back
-    the task already made instead of a duplicate — and does NOT change it (`agent set`)."""
+    With --ext-id it is safe to repeat: the create is keyed `<slug>:<ext_id>`, so re-running
+    it hands back the task already made instead of a duplicate — and does NOT change it
+    (`agent set`). Without it every run makes a new card, numbered by canopy-web."""
     import re
 
     conf = confidence.strip().lower()
@@ -1908,7 +1897,9 @@ def agent_add(slug, title, ext_id, next_action, status, owner, assigned, confide
         # not leave a task filed nowhere with a success on stdout.
         filing = resolve_project_ref(client, project) if project.strip() else ""
         task = {
-            "ext_id": ext_id or next_task_ext_id(client.list_tasks()),
+            # Without --ext-id the server numbers the card. A number picked here is one another
+            # add may pick at the same moment, and the loser is handed the winner's card back.
+            **({"ext_id": ext_id} if ext_id else {}),
             "project": filing,
             "title": title,
             "next_action": next_action,
@@ -1928,7 +1919,7 @@ def agent_add(slug, title, ext_id, next_action, status, owner, assigned, confide
         if human_why:
             task["human_why"] = human_why
         created = client.create_tasks([task])
-        _emit({"added": (created[0].get("ext_id") if created else None) or task["ext_id"],
+        _emit({"added": (created[0].get("ext_id") if created else None) or ext_id,
                "result": created})
     except (CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
@@ -2295,9 +2286,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         client = _client(slug)
         # Board first: the agent must find the task already there when it arrives.
         if make_task:
-            task_ext_id = next_task_ext_id(client.list_tasks())
-            created = client.create_tasks([{
-                "ext_id": task_ext_id,
+            created = client.create_tasks([{  # canopy-web numbers it
                 "title": title,
                 "next_action": next_action,
                 "status": "in_progress",
@@ -2306,7 +2295,11 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
                 "notes": preview_for_card(prompt, 2000),
                 "origin": "dispatch",
             }])
-            task_key = next((str(t.get("key") or "") for t in created if isinstance(t, dict)), "")
+            card = next((t for t in created if isinstance(t, dict)), {})
+            task_ext_id = str(card.get("ext_id") or "")
+            if not task_ext_id:
+                raise RuntimeError("canopy-web returned no task for the card; nothing was dispatched")
+            task_key = str(card.get("key") or "")
 
         # No agent repo underfoot means a person is dispatching from their own Claude Code:
         # name them, or the footer cannot say who sent the work.

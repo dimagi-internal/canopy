@@ -165,8 +165,8 @@ def _fake_transport(calls, turn_status="done"):
         if "/harness/turns/" in url and method == "POST":
             return 201, json.dumps({"id": "turn-123", "status": turn_status,
                                     "result_note": "created session 'hal-api-x-0728'"})
-        if "/tasks" in url:
-            return 200, json.dumps({"synced": 1})
+        if "/tasks" in url and method == "POST":  # canopy-web numbers a card sent without an ext_id
+            return 201, json.dumps([{"ext_id": "T1", **t} for t in body])
         return 200, json.dumps([])
     return transport
 
@@ -202,7 +202,7 @@ def test_cli_dispatch_names_the_task_by_its_key(monkeypatch):
     """T7 is the agent's own number; the key is what canopy's task tools take."""
     def transport(method, url, headers, data):
         if "/tasks" in url and method == "POST":
-            return 200, json.dumps([{"key": "DIM-142", "ext_id": json.loads(data)[0]["ext_id"]}])
+            return 200, json.dumps([{"key": "DIM-142", "ext_id": "T1"}])
         return _fake_transport([])(method, url, headers, data)
     _patch(monkeypatch, transport)
     args = ["agent", "dispatch", "--managed", "--slug", "hal", "--title", "Fix the cursor", "--prompt", "do it"]
@@ -210,6 +210,22 @@ def test_cli_dispatch_names_the_task_by_its_key(monkeypatch):
     assert r.exit_code == 0, r.output
     assert "Task:   DIM-142 (T1 on hal's board)  Fix the cursor" in r.output
     assert json.loads(CliRunner().invoke(main, [*args, "--json-output"]).output)["task_key"] == "DIM-142"
+
+
+def test_cli_dispatch_sends_the_agent_to_the_card_canopy_web_numbered(monkeypatch):
+    calls = []
+
+    def transport(method, url, headers, data):
+        if "/tasks" in url and method == "POST":
+            calls.append(json.loads(data)[0])
+            return 201, json.dumps([{"ext_id": "T58"}])
+        return _fake_transport([])(method, url, headers, data)
+    _patch(monkeypatch, transport)
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--title", "x",
+                                  "--prompt", "do it", "--json-output"])
+    assert r.exit_code == 0, r.output
+    assert json.loads(r.output)["task_ext_id"] == "T58"
+    assert "ext_id" not in calls[0]
 
 
 def test_cli_no_task_skips_the_board_write(monkeypatch):
@@ -663,8 +679,8 @@ def _mode_transport(calls, *, record=True, runners=RUNNERS):
             if record:
                 out["requested_turn_mode"] = (body or {}).get("turn_mode") or ""
             return 201, json.dumps(out)
-        if "/tasks" in url:
-            return 200, json.dumps({"synced": 1})
+        if "/tasks" in url and method == "POST":  # canopy-web numbers a card sent without an ext_id
+            return 201, json.dumps([{"ext_id": "T1", **t} for t in body])
         return 200, json.dumps([])
     return transport
 
@@ -824,6 +840,8 @@ def _behalf_setup(monkeypatch, tmp_path, *, verified=True, kind="user"):
         if "/harness/turns/" in url and method == "POST":
             return 201, json.dumps({"id": "t-9", "status": "queued", "origin_ref": {
                 "on_behalf_of": {"email": "jj@dimagi.com", "decided": ["pin eva's turn to cloud-ec2-2"]}}})
+        if "/tasks" in url and method == "POST":  # canopy-web numbers a card sent without an ext_id
+            return 201, json.dumps([{"ext_id": "T1", **t} for t in json.loads(data)])
         return 200, json.dumps([])
 
     monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")

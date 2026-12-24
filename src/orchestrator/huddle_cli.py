@@ -1422,7 +1422,6 @@ def _filed_here(t: dict, page: str, title: str) -> bool:
 def _find_or_add_task(client: AgentClient, task: dict, page: str) -> dict:
     """Reuse a task already filed for this huddle with this title (re-patching its
     source_url/rationale/plan); else create the next T<N> with every field at once."""
-    from orchestrator.agent_cli import next_task_ext_id
     tasks = client.list_tasks()
     found = next((t for t in tasks if _filed_here(t, page, task["title"])), None)
     if found is not None:
@@ -1430,7 +1429,7 @@ def _find_or_add_task(client: AgentClient, task: dict, page: str) -> dict:
         client.patch_task(ext_id, **{k: task[k] for k in _REPATCH_ON_REUSE if k in task})
         return {"agent": client.slug, "ext_id": ext_id,
                 "project": found.get("project_ext_id") or task.get("project", ""), "reused": True}
-    created = client.create_tasks([{**task, "ext_id": next_task_ext_id(tasks)}])
+    created = client.create_tasks([task])  # canopy-web numbers it
     if not created or not created[0].get("ext_id"):
         raise RuntimeError(f"{client.slug}: creating {task['title']!r} returned no task")
     return {"agent": client.slug, "ext_id": created[0]["ext_id"],

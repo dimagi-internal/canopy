@@ -339,6 +339,8 @@ def _transport(calls, runners, *, turn_status="done"):
         calls.append((method, url, body))
         if "/harness/runners/" in url and method == "GET":
             return 200, json.dumps(runners)
+        if "/tasks" in url and method == "POST":  # canopy-web numbers a card sent without an ext_id
+            return 201, json.dumps([{"ext_id": "T1", **t} for t in body])
         if "/harness/runners/" in url and method == "PATCH":
             for r in runners:                       # mutate so the re-read sees it
                 if r["id"] in url:
