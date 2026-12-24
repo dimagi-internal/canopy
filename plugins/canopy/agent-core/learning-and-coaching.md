@@ -3,11 +3,12 @@
 Reading how people and agents work, and helping them do it better, is canopy's capability. An agent
 takes it on by holding a role in a workspace; it needs no skills of its own and no second instance.
 The procedures ship in this plugin, which every agent loads, so any agent in any organisation can hold
-either role.
+any of them.
 
 | Role | Granted on canopy-web | What it runs | Reads with |
 |---|---|---|---|
 | **Learning operator** | the learner's `operators` on the brain page (`/w/<ws>/brain`), for agents of that workspace and below; each target names which operator runs it | `/canopy:brain-learn` (the learner's entry), started by the target's schedule | `brain_read` only: what everyone in a session agreed to |
+| **Findings keeper** | an admin agent of the workspace, in a turn of someone who manages learning there | `/canopy:brain-recheck`: looks again at findings a month old and closes the ones no longer true | `list_outputs`: the findings, never the sessions |
 | **Coach** | the workspace's coach list (`GET /api/coaching/workspaces/<slug>/coaches/`, kept by its owners) | `/canopy:coach` (the weekly pass, one person, one asked session, an explanation) | `canopy coach …`: only people who opted in to coaching, and of their direct sessions only those they ticked in Settings → Learning |
 | **Reviewer** (an asked, one-off look) | nothing new: its own login, a coaching grant, or a step-up as the person asking | the `canopy:review-*` skills | the access path `canopy:review-who-may-read` picks |
 
