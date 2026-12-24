@@ -51,3 +51,18 @@ def test_over_length_is_rejected_before_writing(monkeypatch):
     assert result.exit_code != 0
     assert "--waiting-on-email" in result.output
     assert c.patched == []
+
+
+def test_an_edit_that_ended_the_wait_says_so_and_how_to_restore_it(monkeypatch):
+    monkeypatch.setattr(RecordingClient, "patch_task", lambda self, task_id, **fields: {
+        "ext_id": task_id, "waiting_on_email": None, "stopped_waiting_on": "jj@example.org"})
+    _c, result = _run(monkeypatch, "--next-action", "Approve both keys")
+    assert result.exit_code == 0, result.output
+    assert "T9 no longer waits on jj@example.org" in result.stderr
+    assert "canopy agent set --slug hal --task-id T9 --waiting-on-email jj@example.org" in result.stderr
+    assert result.stdout.startswith("{") and "no longer" not in result.stdout
+
+
+def test_an_edit_that_ended_no_wait_says_nothing(monkeypatch):
+    _c, result = _run(monkeypatch, "--next-action", "Approve both keys")
+    assert result.stderr == ""
