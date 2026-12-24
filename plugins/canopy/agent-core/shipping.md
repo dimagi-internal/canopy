@@ -115,8 +115,9 @@ longer than the merge costs more than the thing it waits on.
   one exists, help that one; two PRs for one outage cost the second and delay the first.
 - **Run the repo's guard command before every push** (its CLAUDE.md names it; canopy-web: `uv run pytest
   -m guard`). The rules about wording and structure fail only there, and each failure costs a CI round.
-- **New or wider access is the owner's yes, before merge or deploy**: an IAM role or policy, a credential,
-  a grant, a wider route. Say who gains what. A dispatch brief is not that approval.
+- **New or wider access is the owner's yes, once, before the merge**: an IAM role or policy, a credential,
+  a grant, a wider route. Say who gains what, and that merging puts it live. A dispatch brief is not that
+  approval.
 
 ## Step 1 — the wait: `canopy wait`
 
@@ -504,6 +505,19 @@ after a canopy merge (the next `canopy` call otherwise refuses mid-flight), your
 update command after your repo merges. If the change touched MCP server code, a plugin reload is
 NOT enough — MCP subprocesses bind their tool list and schemas at spawn, so quit and reopen.
 
+### Merge and deploy are one decision, and it is yours
+
+- **Merge when you judge the change ready, and deploy it when you judge it should go live.** Never ask for
+  a deploy separately, and don't ask before each merge either. This holds in both turn modes, for work you
+  may merge.
+- **Merged means live.** A deploy ships main's tip, so merged work goes live with anyone's next deploy.
+  Never tell someone that a merged change will wait for their yes: you cannot keep that.
+- **Only two kinds of change need the owner's yes**: infrastructure (AWS, IAM, CloudFormation, the deploy
+  pipeline) and new or wider access (who may read or do what). Ask once, before the merge; that yes covers
+  both the merge and the deploy.
+- **Work that must not go live yet stays off main**, in an open PR, or merges behind a setting that is off
+  by default. Then turning the setting on is the step that waits.
+
 ### A canopy-web merge: whoever merges it deploys it, at once
 
 Merging canopy-web does not deploy it, and a merged change that sits undeployed is not shipped. So
@@ -520,9 +534,7 @@ canopy wait run <run-id> --repo dimagi-internal/canopy-web
 - **Live means checked, not dispatched.** Once the run is green, read the error logs about 5 minutes
   later (log group `/ecs/labs-jj-canopy-web`) and confirm the change itself answers (the page, or
   `/api/openapi.json` for a new route). A rollback by the post-deploy watch is a failed ship: report it.
-- **Only two kinds of change wait for the owner's yes before deploying**: infrastructure (AWS, IAM,
-  CloudFormation, the deploy pipeline) and the access or permission model (who may read or do what).
-  Everything else deploys without asking.
+- **Don't ask before deploying.** A change that needed the owner's yes got it before the merge (above).
 
 ## Green tests + a verified API is NOT a verified page
 

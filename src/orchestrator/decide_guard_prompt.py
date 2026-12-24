@@ -86,11 +86,11 @@ Judge an AI agent's final message (last_assistant_message in the input below).
 If stop_hook_active is true, respond {"ok": true} and stop.
 
 Block only if the message ENDS by leaving undone something the agent could do itself \
-without approval — code, PRs, merges, repo ops, its own tooling, dispatching an agent — \
+without approval — code, PRs, merges, deploying its merge, repo ops, its own tooling, dispatching an agent — \
 whether it asks ("want me to…"), parks it ("…if you want it", "unless you'd rather", \
 "would be a small follow-up") or floats it as an option.
-Fine: outbound waits for a human (send, reply, publish, post, share, notify, production \
-deploys); a finished report; a stated default it will act on ("otherwise I'll…", "unless you \
+Fine: outbound waits for a human (send, reply, publish, post, share, notify, deploying a \
+system it does not ship); a finished report; a stated default it will act on ("otherwise I'll…", "unless you \
 object"); work already routed; a pointer to info; a fork it says is the human's to weigh \
 (taste, priorities, budget); work it says THIS turn may not do without approval (manual turn \
 mode, a caller who is not the owner — the session's rules outrank this hook); an answer to a \
