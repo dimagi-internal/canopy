@@ -20,6 +20,13 @@ gives the commands.
 - **A flaky test is a bug**, fixed at its cause: frozen clocks, no shared state, no fixed sleeps. Never
   retried or skipped green, except behind a tracked issue.
 
+## Is a check worth it
+
+`canopy ci caught <owner>/<repo>` reads the merge queue's failures and says, per check, how often the pull
+request then changed (it caught something) and how often the same code merged anyway (noise), plus what
+was reverted. Look before adding a slow check, and when a queue feels stuck. Before deleting a test of
+real code, plant a bug in that code: if nothing else fails, keep the test.
+
 ## How it runs
 
 - **On the engine production uses.** PostgreSQL code is tested on PostgreSQL.
