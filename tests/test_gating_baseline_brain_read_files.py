@@ -69,6 +69,8 @@ BLOCKED_BASH = [
     f"rsync -a {PROJ}/tool-results/ /tmp/scratch/",
     f"jq -c . {TRANSCRIPT} > /tmp/scratch/s.jsonl",
     f"cat {OTHER} >> scratch/out.txt",
+    f"cat {OTHER} > 2026-copy.txt",
+    f"awk 'NR>150' {OTHER} > out.txt",
 ]
 
 FREE_BASH = [
@@ -76,6 +78,9 @@ FREE_BASH = [
     f"wc -l {TRANSCRIPT}",
     f"jq -c . {TRANSCRIPT} 2>/dev/null | head -3",
     f"cat {OTHER} > /dev/null",
+    # A comparison inside a filter is not a redirect.
+    f"jq -r '.rows[]' {OTHER} | awk 'NR==1||NR%5==0||NR>150'",
+    f"jq '.rows[] | select(.size >= 10 and .n > 3)' {OTHER}",
     "cp notes.md /tmp/notes.md",
     "grep -rn brain_" + "read plugins/canopy/skills/brain-learn/SKILL.md",
 ]

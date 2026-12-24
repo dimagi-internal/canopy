@@ -42,6 +42,9 @@ whole command (`no matches found`). Quote globs you pass to a program and URLs c
 `pkill -x <name>` or `pkill -f '[R]idgeRally'`, never a bare `pkill -f <pattern>` (it matches your
 own shell's command line and kills the call).
 
+**A picture of a page.** `canopy screenshot <address or local file> <out.png>` (`--phone`, `--expect TEXT`)
+uses the browser canopy already has. Never look for a browser on the machine or download one.
+
 **Other sessions run on your machine, as your user.** Stop only what you started: keep its PID
 (`cmd & echo $! > "$WD/pid"`) and kill that. A name (`pkill -x postgres`) or a PID you found with
 `ps` may be another session's. Scratch files, databases and their start scripts go in

@@ -33,7 +33,7 @@ FRAMEWORK = {
     "session_sources", "session_liveness", "work_cursor", "kb_engine", "kb_cli", "kb_remote", "kb_mcp", "agent_dispatch", "agent_ask", "llm_output",
     "project_dispatch", "project_cli", "project_audit", "project_folder", "task_folder", "runner_cli", "secret_cli", "people_cli", "act_as_cli", "slack_ingest_cli", "aws_cli", "aws_sealed", "agent_cred_cli", "cred_cli", "cred_resolve", "local_cli", "agent_use", "private_runner_session", "device_key", "device_key_aws", "device_key_kms", "device_key_tpm", "runner_session", "machine_login", "turn_agent_token", "vault_cli", "vault_zk", "vault_zk_cli", "vault_mint", "vault_mint_cli", "vault_keeper", "fleet_vouch", "vault_record", "fleet_approve_cli", "connections", "google_account", "google_mint", "workspace_cli", "onepassword",
     "provenance", "session_ownership", "session_ops",
-    "huddle", "huddle_store", "huddle_cli", "checkin_cli", "huddle_types", "thread", "thread_cli", "turn_cli", "wait_cli", "runner_pin",
+    "huddle", "huddle_store", "huddle_cli", "checkin_cli", "huddle_types", "thread", "thread_cli", "turn_cli", "wait_cli", "runner_pin", "screenshot_cli",
 }
 # Orchestration hubs / composition roots — wire product features into the CLI, the
 # improvement pipeline, and the web server. Allowed to import product (like
