@@ -211,10 +211,10 @@ def test_unstamp_drops_an_emptied_stop_list(tmp_path):
     assert dg.unstamp_settings(settings) is False
 
 
-def test_production_deploy_asks_are_fine():
-    """Fleet authority: deploys of other systems are not pre-approved."""
+def test_asking_to_deploy_its_own_merge_is_a_handback():
+    """Merge and deploy are one decision, the agent's (agent-core/shipping.md)."""
     (row,) = [r for r in dg.load_examples() if "production deploy" in r["closing"]]
-    assert row["handback"] is False
+    assert row["handback"] is True
 
 
 def test_the_retired_regex_engine_is_a_silent_no_op():

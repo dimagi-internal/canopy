@@ -342,8 +342,8 @@ def drives_agent(env: dict) -> bool:
     canopy-web defines `write` as "drive the whole agent" (access.md § permission), so a
     verified asker it granted `write` on an unconfined turn gets what the owner gets: the
     agent does for them anything it knows how to do, code shipping included. The turn mode
-    still gates sends, publishing and deploys, for them and the owner alike: in manual, on
-    THEIR explicit yes. An older
+    still gates sends, publishing and public writes, for them and the owner alike: in manual,
+    on THEIR explicit yes. An older
     canopy-web that sent no `permissions` list falls back to the relationship."""
     if not env.get("verified"):
         return False
@@ -365,10 +365,11 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
     tid = turn_id or env.get("turn_id") or ""
     # Manual mode gates what reaches PEOPLE or other systems, and the approval it waits for
     # comes from whoever drives the agent on this turn: a verified asker holding `write`
-    # approves their own sends and deploys, as the owner does his. Manual means "ask first",
-    # not "ask the owner" (an editor's kid deploying their own game needs their own yes, not
+    # approves their own sends and publishing, as the owner does his. Manual means "ask first",
+    # not "ask the owner" (an editor's kid publishing their own game needs their own yes, not
     # a parent's). A yes relayed from someone else is still not approval. It does not gate code
-    # shipping for anyone who drives the agent (`drives_agent`: its owner, an admin,
+    # shipping, the deploy of what was merged included (a merge goes live with anyone's next
+    # deploy, so a yes between the two holds nothing back), for anyone who drives the agent (`drives_agent`: its owner, an admin,
     # canopy itself, or a verified asker canopy-web granted `write`): the GitHub
     # credential the agent holds is already the record of which repos it may push
     # to, so a second approval would only duplicate it. A read-only or confined
@@ -382,12 +383,15 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
     elif held:
         mode_note = (" — sends, publishing, public writes and deploys need an ADMIN's or the OWNER's "
                      "approval first (their access line is marked manual-only); push / PR / merge "
-                     "do not, your GitHub credentials are the boundary")
+                     "do not, your GitHub credentials are the boundary. Merged work goes live with "
+                     "anyone's next deploy, so where a deploy needs that approval, get it before the merge")
     elif own:
-        mode_note = (" — sends, publishing, public writes and deploys need an explicit yes first "
+        mode_note = (" — sends, publishing and public writes need an explicit yes first "
                      "from THIS person: they hold `write`, so their own yes in this conversation is "
                      "the approval (not the owner's or an admin's); a yes relayed from someone else "
-                     "is not. Push / PR / merge need none, your GitHub credentials are the boundary")
+                     "is not. Push / PR / merge need none, your GitHub credentials are the boundary, "
+                     "nor does the deploy that ships what you merged: merge and deploy are one "
+                     "decision, yours")
     else:
         mode_note = (" — outbound or irreversible actions (push, deploy, merge, send, publish) "
                      "need the OWNER's approval first")

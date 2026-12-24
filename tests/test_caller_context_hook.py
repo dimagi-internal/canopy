@@ -226,7 +226,7 @@ def _mode_line(text):
 @pytest.mark.parametrize("rel", ["owner", "admin", "system"])
 def test_the_agents_own_manual_turn_does_not_gate_shipping(tmp_path, rel):
     line = _mode_line(cc.summarize({**OWN, "relationship": rel}, str(tmp_path / "e.json"), TID))
-    assert "sends, publishing, public writes and deploys need an explicit yes first" in line
+    assert "sends, publishing and public writes need an explicit yes first" in line
     assert "Push / PR / merge need none, your GitHub credentials are the boundary" in line
     assert "(push, deploy, merge, send, publish)" not in line
 
@@ -239,8 +239,8 @@ WRITER = {**OWN, "relationship": "member", "profile": "full", "role": "editor",
 
 def test_a_member_holding_write_drives_the_agent_and_ships_without_the_owner(tmp_path):
     # `write` is "drive the whole agent" (canopy-web access.md),
-    # so an editor's ask to fix code is pushed and merged without the owner. Sends,
-    # publishing and deploys stay gated by the mode for them as for the owner.
+    # so an editor's ask to fix code is pushed, merged and deployed without the owner. Sends
+    # and publishing stay gated by the mode for them as for the owner.
     text = cc.summarize(WRITER, str(tmp_path / "e.json"), TID)
     line = _mode_line(text)
     assert "Push / PR / merge need none, your GitHub credentials are the boundary" in line
@@ -249,9 +249,9 @@ def test_a_member_holding_write_drives_the_agent_and_ships_without_the_owner(tmp
     assert "does not hold the agent's authority" not in text
 
 
-def test_a_writer_approves_their_own_deploy_in_manual_not_the_owner(tmp_path):
+def test_a_writer_approves_their_own_outbound_in_manual_not_the_owner(tmp_path):
     # Manual means "ask first", and the person asked is whoever drives the agent on this
-    # turn: an editor deploying their own work approves it, no owner or admin needed.
+    # turn: an editor publishing their own work approves it, no owner or admin needed.
     # A yes passed along from someone else is still not approval.
     text = cc.summarize(WRITER, str(tmp_path / "e.json"), TID)
     line = _mode_line(text)

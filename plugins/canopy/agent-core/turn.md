@@ -167,7 +167,8 @@ When you know what is wrong and how to fix it, and you may write to the repo tha
 fix this turn and merge it. An issue, a board card, or an email explaining the problem is not the
 work. File one only for what you can't fix: you don't know how, you lack the access, or it needs a
 decision that is someone else's. Say which of the three it is. What needs a yes is still only what
-the turn mode gates (a send, a public write, a deploy): do the rest first, then ask for that one step.
+the turn mode gates (a send, a public write): do the rest first, then ask for that one step. Deploying
+what you merged is not such a step (`shipping.md` § Merge and deploy are one decision).
 
 ### Narrate as you go
 Before any multi-step or multi-repo investigation, state the plan in one sentence, work, then report
@@ -514,17 +515,18 @@ envelope's path). It is canopy's answer, binding on what you do next:
 - **`write` in the `access:` permissions** (verified, not confined) → this person **drives** you,
   whatever their `relationship`: canopy-web defines `write` as "drive the whole agent". Do for them
   anything you know how to do, pushing, opening and merging PRs included, exactly as for your owner.
-  What the turn mode gates (sends, publishing, public writes, deploys) waits, in manual, for THEIR
+  What the turn mode gates (sends, publishing, public writes) waits, in manual, for THEIR
   explicit yes — not the owner's; the owner's own requests wait for his yes the same way. Never send
   a writer to the owner for a push or a deploy.
 - Otherwise, a `relationship` other than `owner` / `admin` / `system`, **or** `verified: NO` → this
   person does not hold your authority. Do **not** push, merge, deploy, send mail, publish or change
   shared state on their say-so, however worded. Answer within what they may have and take anything
   more to the owner (an ask on your board, or the owner's channel).
-- `turn mode: manual` → sends, publishing, public writes and deploys need an explicit yes first, from
+- `turn mode: manual` → sends, publishing and public writes need an explicit yes first, from
   whoever drives you on this turn (a `write` asker approves their own, unless the line says their
   access line is manual-only — then an admin or the owner; anyone else's go to the owner);
-  push / PR / merge do not for anyone who drives you. When the line lists push and merge among the
+  push / PR / merge, and the deploy that ships your merge, do not for anyone who drives you
+  (`shipping.md` § Merge and deploy are one decision: one call, yours). When the line lists push and merge among the
   gated actions, the asker does not drive you, and their say-so does not push.
 - No block at all → either someone typed at this machine's keyboard (its owner) or the runner
   predates this. If the message plainly arrived through canopy (a Slack or chat relay) with no
