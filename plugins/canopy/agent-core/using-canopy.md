@@ -98,6 +98,7 @@ Verify against canopy-web [access.md](https://github.com/dimagi-internal/canopy-
 | Stored agents (repo hosted by canopy-web): create (with files: `--from`), drafts, publish, rollback, clone, convert/export | `docs/architecture/stored-agents.md` | `canopy create-agent <slug> --stored --workspace <ws> --from <dir>`, `canopy agent definition show --slug <slug>`, `canopy agent definition --help` |
 | Sessions an agent starts: who owns them (managed vs handoff), closing, handing off, the reaper | `agent-core/turn.md` § Spawning sessions: managed or handoff; canopy-web [session-ownership.md](https://github.com/dimagi-internal/canopy-web/blob/main/docs/architecture/session-ownership.md) | `canopy sessions children`, `canopy agent dispatch --help`; test it: `canopy sessions smoke --agent <slug>`, `sessions doctor`, `sessions reap`, `sessions settle`, `sessions nudge-handoffs` (dry runs unless `--apply`) |
 | Learning and coaching: who may operate a learner, who coaches a workspace, reviewing sessions | `agent-core/learning-and-coaching.md` | `brain_state`, `list_coaches`, `canopy coach whoami` |
+| Where a skill belongs: canopy, a specialty or one agent; testing whether guidance helps | `agent-core/where-skills-belong.md`; the `blind-compare` skill | the skill list, `open_project` |
 | Words used here (plugin, instance, runner, local turn…) | `docs/GLOSSARY.md` | — |
 | How this repo's docs are kept honest | `docs/documentation.md` | — |
 
