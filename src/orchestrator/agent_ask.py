@@ -14,7 +14,7 @@ from pathlib import Path
 import click
 
 from orchestrator.agent_client import CanopyError
-from orchestrator.agent_dispatch import unreachable_agent_hint
+from orchestrator.agent_dispatch import ownership_fields, unreachable_agent_hint
 
 PATH = "/api/agent-tasks/"
 #: What an ask with no --schema answers with: its words.
@@ -83,7 +83,10 @@ def ask(slug, question, schema, name, timeout_s, wait, task_id):
         else:
             task = canopy_web.call("POST", PATH, {
                 "agent": slug.strip(), "name": name, "instructions": question, "input": None,
-                "output_schema": _read_schema(schema), "timeout_s": timeout_s})
+                "output_schema": _read_schema(schema), "timeout_s": timeout_s,
+                # canopy-web refuses an agent's ask with no owner (422 `ownership_required`). An ask
+                # is read-and-answer, so its session is always AI-managed: there is nothing to hand off.
+                **ownership_fields("managed")})
     except (CanopyError, RuntimeError) as e:
         raise click.ClickException(unreachable_agent_hint(slug, e) if slug else str(e))
     if wait:
