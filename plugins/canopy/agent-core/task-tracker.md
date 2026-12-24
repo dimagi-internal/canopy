@@ -172,9 +172,8 @@ one of its member agents is adopting it: every full turn then names it, when to 
 `open_project` call that loads its guide. Open it before the work it covers and read only the
 skill its guide points you to. Adopting gives no access and changes nothing about who you are.
 To improve one, put a draft on its files (`put_project_files_draft`); its lead agent or its
-people publish. **Where a skill belongs:** every agent needs it → canopy's plugin; several agents
-do → a specialty; one does → that agent's own repo; steps a script can get right → a canopy CLI
-command the skill calls.
+people publish. Which skills belong in a specialty, in canopy or in one agent:
+[where-skills-belong.md](where-skills-belong.md).
 
 Then **file the work into it**: `agent add|set --project "<Project>"` (or its `P<N>`; `--project ""`
 takes it out again). An unknown `--project` is **rejected and writes nothing** — it names what

@@ -1,5 +1,8 @@
 # Authoring skills and commands
 
+First decide whether it is canopy's at all:
+[where-skills-belong.md](../../plugins/canopy/agent-core/where-skills-belong.md).
+
 ## Bash positional parameters
 Bash code blocks in skill/command markdown must NOT use `$1`, `$2`, etc. for function arguments. Claude
 Code's slash-command argument expansion strips them before the shell sees them, so they silently become
