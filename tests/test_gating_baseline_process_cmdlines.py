@@ -119,3 +119,45 @@ def test_printing_the_turns_own_environment_is_blocked(call, cmd):
 ])
 def test_environment_names_and_running_under_env_pass(call, cmd):
     assert call(cmd)[0] == 0, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "grep -nE 'a||@|b' f.py",
+    'grep -nE "x;@|y" .',
+    "git commit -m 'never run: x; @ | sort'",
+    "cat > notes.md <<'EOF'\n@\nEOF",
+    "cat > notes.md <<'EOF'\ndon't run:\n@ | grep KEY\nEOF\nls",
+    "cat > notes.md <<EOF\n@ | sort\nEOF",
+    "git commit -m \"$(cat <<'EOF'\ndon't; @ | sort\nEOF\n)\"",
+    "ls  # not this; @ | sort",
+    "@ | grep 'a;b' | cut -d= -f1",
+])
+def test_text_that_only_names_env_passes(call, cmd):
+    cmd = cmd.replace("@", "env")
+    assert call(cmd)[0] == 0, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    # after text the reader has to get past
+    "echo 'x;y'; @ | sort",
+    "# don't\n@ | sort",
+    "echo $'it\\'s'; @",
+    "echo \\'; @",
+    "echo ${HOME/ #/}; @",
+    "echo $((1<<n))\n@",
+    "cat > a <<'EOF'\nit's\nEOF\n@",
+    "cd x && \\\n@ | sort",
+    "@ | grep '| wc '",
+    # text a shell runs
+    "bash -c 'cd x; @ | sort'",
+    "eval 'cd x; @ | sort'",
+    "echo 'cd x; @ | sort' | bash",
+    "bash <<'EOF'\n@\nEOF",
+    "cat <<'EOF' | sudo bash\nls\n@\nEOF",
+    "bash -c \"$(cat <<'EOF'\nls\n@ | sort\nEOF\n)\"",
+    'echo "$(cd x; @ | sort)"',
+    "cat <<EOF\n$(cd x; @ | sort)\nEOF",
+])
+def test_an_environment_dump_among_quotes_and_heredocs_is_blocked(call, cmd):
+    cmd = cmd.replace("@", "env")
+    assert call(cmd)[0] == 2, cmd

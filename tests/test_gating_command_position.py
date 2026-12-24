@@ -93,3 +93,15 @@ def test_statements_split_only_outside_quotes_and_heredocs():
     assert engine._statements("sh <<EOF\nx; y\nEOF") == ["sh <<EOF", "x", "y"]
     # redirections are not a background `&`
     assert engine._statements("make 2>&1 | tail; ls &>/dev/null") == ["make 2>&1", "tail", "ls &>/dev/null"]
+
+
+@pytest.mark.parametrize("cmd,blocked", [
+    ('grep -nE "(task|set|new|add)" f.py', False),
+    ("awk '/(task|set|new|add)/' f.py", False),
+    ("cat > notes.md <<'EOF'\nuse\nset\nor (task|set|new)\nEOF", False),
+    ("set", True),
+    ("cd x; set | sort", True),
+])
+def test_a_bare_set_rail_ignores_the_word_in_a_pattern_or_heredoc(cmd, blocked):
+    rule = {"tool": "Bash", "per_statement": True, "pattern": r"^(?:export|set)\s*$"}
+    assert fires(rule, cmd) is blocked, cmd
