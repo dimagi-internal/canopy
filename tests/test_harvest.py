@@ -2,13 +2,11 @@
 import json
 import os
 
-import pytest
 
 from orchestrator.harvest import (
     assemble_corpus,
     find_initiative_sessions,
     human_messages,
-    user_session_roots,
 )
 
 
@@ -46,7 +44,7 @@ def test_finds_across_users_oldest_first(tmp_path):
     users = _fake_machine(tmp_path)
     roots = _roots(users)
     # make the jjk seed the OLDEST
-    import os, time
+    import time
     seed = users / "jjk" / ".claude" / "projects" / "-x-emdash-ddd-seed" / "seed.jsonl"
     old = users / "ace" / ".claude" / "projects" / "-x-emdash-ddd-origin" / "old.jsonl"
     os.utime(seed, (time.time() - 3000, time.time() - 3000))
@@ -86,15 +84,6 @@ def test_human_messages_filters_noise(tmp_path):
     ]) + "\n")
     msgs = human_messages(str(p))
     assert msgs == ["real intent here", "more steering"]
-
-
-@pytest.mark.skipif(not os.path.isdir("/Users/acedimagi"),
-                    reason="walks the real /Users/* of THIS machine (asserts the "
-                           "acedimagi account exists) — meaningless on CI or a cloud box")
-def test_user_session_roots_real_machine():
-    # smoke: on the real machine this should at least find acedimagi
-    roots = user_session_roots()
-    assert any(r["user"] == "acedimagi" for r in roots)
 
 
 def test_strip_session_final_vs_full(tmp_path):

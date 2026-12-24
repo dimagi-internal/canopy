@@ -21,7 +21,13 @@
 # CWD, so `default_repo_root()` resolves on its first rung.
 name: Structure drift
 
-on: [push, pull_request]
+# Once on the PR, once on the merged result in the queue, and on main for the version-bump
+# commit, which never passes through the queue.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
 
 permissions:
   contents: read

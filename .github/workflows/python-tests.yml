@@ -11,10 +11,21 @@
 # CI, and not locally either unless someone remembered `uv sync --extra browser`,
 # so a syntax error in record_video.py would survive a full local `pytest tests/`.
 name: Python tests
-on: [push, pull_request]
+# Once on the PR, once on the merged result in the queue, and on main for the version-bump
+# commit, which never passes through the queue.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
+  actions: read  # has the queue already tested this commit?
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   pytest:
@@ -26,11 +37,53 @@ jobs:
       UV_PYTHON: "3.13"
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 20
       - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+
+      # The job itself always reports: `pytest` is a required check, and fleet-stable.yml reads
+      # it on main. On main the tree is one the queue just passed, alone or with new version
+      # numbers on top; running the suite on it again proves nothing.
+      - name: Was this tree already tested?
+        id: tested
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sha=$GITHUB_SHA
+          passed() {
+            [ "$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/python-tests.yml/runs?head_sha=$1&event=merge_group&status=success" --jq .total_count)" -gt 0 ]
+          }
+          # Step over version-bump commits, each only if it touches nothing but the version files.
+          for _ in 1 2 3 4 5; do
+            if passed "$sha"; then
+              echo "The merge queue passed $sha."
+              echo "done=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            other=$(git diff --name-only "$sha^" "$sha" | grep -vxE 'VERSION|pyproject\.toml|plugins/canopy/\.claude-plugin/plugin\.json|\.claude-plugin/marketplace\.json' || true)
+            case "$(git log -1 --format=%s "$sha")" in *'[skip bump]'*) ;; *) break ;; esac
+            [ -z "$other" ] || break
+            sha=$(git rev-parse "$sha^")
+          done
+          echo "No queue run passed this tree; running the suite."
+
       - name: Run pytest (full suite; playwright package only, no browsers)
+        if: steps.tested.outputs.done != 'true'
         run: |
           uv sync --extra browser
-          uv run pytest -q -p no:cacheprovider
+          uv run pytest -q -p no:cacheprovider -n logical -m "not advisory" --durations=15
+
+      # Wording, docs and bookkeeping (the `advisory` marker): warnings on the PR, never red.
+      - name: Advisory checks (warnings only)
+        if: github.event_name == 'pull_request'
+        run: |
+          uv run pytest -q -p no:cacheprovider -m advisory --junitxml=advisory.xml || true
+          python3 scripts/ci_advisory_report.py advisory.xml
 
       # canopy_agent_factory (packages/canopy_agent_factory) is a standalone,
       # zero-runtime-dependency distribution — the agent-scaffolding factory,
@@ -40,5 +93,6 @@ jobs:
       # it needs its own step, run in its own directory with no orchestrator
       # on the path, exactly as this package's own suite proves it stands alone.
       - name: Run canopy_agent_factory tests
+        if: steps.tested.outputs.done != 'true'
         working-directory: packages/canopy_agent_factory
         run: uv run --with pytest pytest -q

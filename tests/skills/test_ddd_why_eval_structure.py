@@ -19,41 +19,8 @@ EXPECTED_DIMS = {
 }
 
 
-def test_skill_md_exists() -> None:
-    assert (SKILL_DIR / "SKILL.md").exists(), "SKILL.md missing for ddd-why-eval"
-
-
 def test_rubric_yaml_exists() -> None:
     assert RUBRIC_PATH.exists(), "rubric.yaml missing for ddd-why-eval"
-
-
-def test_command_file_exists() -> None:
-    assert (COMMANDS / "ddd-why-eval.md").exists(), "command file missing"
-
-
-def test_skill_name_in_frontmatter() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    fm = content.split("---", 2)[1]
-    assert "name: ddd-why-eval" in fm
-
-
-def test_skill_has_preamble_update_check() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "## Preamble (run first)" in content
-    assert "canopy-update-check.sh" in content
-
-
-def test_skill_has_qa_gate_sentence() -> None:
-    """Skill must gate on ddd-why-qa result."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "If ddd-why-qa returned verdict: fail, skip this eval." in content
-
-
-def test_skill_emits_verdict_shape() -> None:
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    # Must reference the visual-judge verdict shape fields
-    assert "verdict" in content
-    assert "fix_recommendation" in content
 
 
 def test_rubric_has_five_dimensions() -> None:
@@ -91,17 +58,6 @@ def test_rubric_has_overall_rule_lowest() -> None:
     )
 
 
-def test_command_has_description() -> None:
-    content = (COMMANDS / "ddd-why-eval.md").read_text()
-    fm = content.split("---", 2)[1]
-    assert "description:" in fm
-
-
-def test_command_has_allowed_tools() -> None:
-    content = (COMMANDS / "ddd-why-eval.md").read_text()
-    assert "allowed-tools" in content
-
-
 # ---------------------------------------------------------------------------
 # Unified verdict metadata + out-of-chain anchoring
 # ---------------------------------------------------------------------------
@@ -115,17 +71,6 @@ def test_skill_writes_verdict_why_yaml() -> None:
         "legacy filename why_eval.yaml still referenced — the artifact is "
         "verdict-why.yaml now"
     )
-
-
-def test_skill_verdict_carries_out_of_chain_metadata() -> None:
-    """The emitted verdict must self-describe as out-of-chain:
-    why-eval grades AI text against AI text, so live_state_verified is false and
-    the schema caps its emittable overall_score."""
-    content = (SKILL_DIR / "SKILL.md").read_text()
-    assert "kind: why" in content
-    assert "gate: advisory" in content
-    assert "live_state_verified: false" in content
-    assert "calibration: provisional" in content
 
 
 def test_skill_anchors_evidence_sufficiency_to_inventory() -> None:

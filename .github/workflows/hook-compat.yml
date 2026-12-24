@@ -15,7 +15,13 @@ name: Hook Python compatibility
 
 # Runs on every push and PR (no path filter) because it is a REQUIRED check: a path-filtered
 # required check never reports on unrelated PRs and blocks them. It takes seconds.
-on: [push, pull_request]
+# Once on the PR, once on the merged result in the queue, and on main for the version-bump
+# commit, which never passes through the queue.
+on:
+  pull_request:
+  merge_group:
+  push:
+    branches: [main]
 
 permissions:
   contents: read

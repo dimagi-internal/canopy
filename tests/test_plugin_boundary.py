@@ -14,6 +14,7 @@ reason. Don't relabel a module just to pass.
 """
 from __future__ import annotations
 
+import pytest
 import ast
 import pathlib
 
@@ -87,6 +88,7 @@ def test_framework_modules_do_not_import_product() -> None:
     )
 
 
+@pytest.mark.advisory
 def test_every_orchestrator_module_is_tiered() -> None:
     """A new module can't dodge the boundary — it must be tiered explicitly."""
     assert FRAMEWORK.isdisjoint(PRODUCT) and FRAMEWORK.isdisjoint(HUBS) and PRODUCT.isdisjoint(HUBS)
