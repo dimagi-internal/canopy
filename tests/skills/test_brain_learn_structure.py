@@ -137,3 +137,12 @@ def test_system_lens_looks_for_a_person_having_to_check_on_the_agent() -> None:
     assert "A person had to check on the agent" in system
     for sign in ("cannot follow the message", "really is", "already answered", "the agent's to"):
         assert sign in system, sign
+
+
+def test_system_lens_leaves_out_what_the_session_was_itself_fixing() -> None:
+    """A session that found, fixed and merged a bug came back to its own person as a finding to fix."""
+    _meta, _front, body = _parts()
+    system = body.partition("### System lens")[2].partition("### System patterns lens")[0]
+    leave_out = system.partition("**Don't emit when:**")[2].partition("**A `finding` body:**")[0]
+    for words in ("the session was itself fixing it", "`open_findings`", "`judgment.link`"):
+        assert words in leave_out, words

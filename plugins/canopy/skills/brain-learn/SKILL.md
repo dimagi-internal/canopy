@@ -284,7 +284,13 @@ Weigh both: a run that only reports failures misses half of what the sessions sh
 
 **Don't emit when:** it was a one-off that recovered cleanly and cost nothing; a rail did its job once;
 the cause is a person's habit (that is the individual lens, never a system finding that names them);
-or the "failure" was the system correctly refusing something it should refuse.
+the "failure" was the system correctly refusing something it should refuse;
+or **the session was itself fixing it**: people and agents were already working on that problem there. A session that
+finds a bug, fixes it and merges the pull request is the system working, however bad the bug was, and a finding about it
+hands its people back their own work. Emit only what that session shows is still broken and nobody in it took up, as its
+own finding about that alone, or a problem in how the work went. If the problem is one of `open_findings`, do send the
+repeat with the pull request as `judgment.link`. canopy-web refuses a new finding whose `link` is a pull request its own
+session opened and merged; never drop the link to get past that.
 
 **A `finding` body:**
 
