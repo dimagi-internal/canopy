@@ -817,7 +817,7 @@ def test_allowed_skips_canopy_web_row_when_not_named(res):
     assert any(CW[:8] in s for s in res.skipped)
 
 
-@pytest.mark.parametrize("bad", ["", None, "short", CW + "="])
+@pytest.mark.parametrize("bad", ["", None, "short", CW + "="], ids=["empty", "none", "short", "padded"])
 def test_a_malformed_canopy_web_admits_nobody(bad, res):
     st = _statement(canopy_web=bad)
     m = _cw_material(st)
