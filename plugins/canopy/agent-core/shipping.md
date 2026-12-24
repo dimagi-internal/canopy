@@ -47,10 +47,13 @@ call, and the answer is **not guessable** ("agent repos have no CI" is not a saf
 re-derive each repo's row, do not carry a table of them):
 
 ```bash
-gh pr checks <n> 2>&1 | head -3     # "no checks reported" => nothing to wait for, merge now
+gh run list --commit "$(gh pr view <n> --json headRefOid -q .headRefOid)"   # no rows => nothing to wait for, merge now
 ```
 
-⚠️ **"no checks reported" has TWO meanings and this command cannot tell them apart.** It is also
+An agent's lent token is refused `gh pr checks` ("Resource not accessible by personal access token");
+it can read workflow runs, so ask this way.
+
+⚠️ **No rows has TWO meanings and this command cannot tell them apart.** It is also
 what you get when a provider outage DROPPED the `pull_request` event on a repo that does have
 gates — and merging on the Step-0 reading then ships unverified code. Disambiguate before acting on it:
 
@@ -59,7 +62,7 @@ gates — and merging on the Step-0 reading then ships unverified code. Disambig
 gh api repos/<owner>/<repo>/branches/main/protection --jq .required_status_checks.contexts
 ```
 
-**Required contexts non-empty + `gh pr checks` reporting none = the event was dropped**, not "no
+**Required contexts non-empty + no runs = the event was dropped**, not "no
 CI here."
 
 ⚠️ **That call 403s on a private repo without branch protection** (`Upgrade to GitHub Pro or make

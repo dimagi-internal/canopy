@@ -365,7 +365,7 @@ directly. Spending a subagent per PR buys nothing.
 For each open PR, gather:
 
 ```bash
-gh pr checks <n> --repo "$SLUG"                      # per-check pass/fail
+canopy wait pr <n> --repo "$SLUG" --seconds 0        # per-check pass/fail, once
 gh pr view <n> --repo "$SLUG" --json files,body,mergeStateStatus,isDraft
 gh run view <failed-run-id> --repo "$SLUG" --log-failed | tail -30   # WHY it failed
 ```
@@ -650,7 +650,7 @@ gh pr edit <n> --repo "$SLUG" --body "$(gh pr view <n> --repo "$SLUG" --json bod
 Docs-not-needed: <the honest one-sentence reason>"
 
 git push
-gh pr checks <n> --repo "$SLUG" --watch    # required checks must go green FIRST
+canopy wait pr <n> --repo "$SLUG"          # required checks must go green FIRST (exit 3: run it again)
 gh pr merge <n> --repo "$SLUG" --merge
 ```
 
