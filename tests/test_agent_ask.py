@@ -44,7 +44,7 @@ def test_an_ask_is_one_agent_task_and_names_how_to_read_it(http):
     # Flat even with a workspace active: the agent asked may live in another one.
     assert (method, path) == ("POST", "agent-tasks/")
     assert body == {"agent": "eva", "name": "ask", "instructions": "Which source?", "input": None,
-                    "output_schema": agent_ask.ANSWER_SCHEMA, "timeout_s": 900}
+                    "output_schema": agent_ask.ANSWER_SCHEMA, "timeout_s": 900, "ownership": "managed"}
     assert '"id": "t1"' in r.output and "canopy agent ask --id t1 --wait" in r.output
 
 
