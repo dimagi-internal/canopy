@@ -32,8 +32,11 @@ If your recommendation contradicts a page you have just read, say so and reconci
   branches push back as drafts; `export --to-github` moves it to GitHub). It carries whatever a
   GitHub-hosted agent can (scripts, tests, hooks, MCP servers, subagents, binaries), and its tests
   run before a draft goes live. A stored agent changes itself only by proposing a draft
-  (`canopy agent definition edit`, or a pushed branch); a person who administers it publishes it.
-  An agent's drafts need a person only for ITSELF, or when no agent that administers the target
+  (`canopy agent definition edit`, or a pushed branch). It publishes that draft itself on a turn
+  whose asker holds `agent_edit` (in the envelope's `permissions`: the rule under which a GitHub-hosted
+  agent merges in its own repo, [own-repo.md](own-repo.md)), asking first when the turn's mode says
+  to; on any other turn its admins are asked to approve it.
+  An agent's drafts need a person only for ITSELF on those other turns, or when no agent that administers the target
   publishes them: an agent that administers ANOTHER agent (the agent that created it does) drafts,
   publishes and rolls back that agent's definition signed in as itself, recorded as "<slug> (agent)".
   Convert, export and detach stay a person's. An *instance* is canopy-web's `Agent` record: identity, workspace, vault. A local
