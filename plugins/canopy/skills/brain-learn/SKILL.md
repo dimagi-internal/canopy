@@ -148,6 +148,14 @@ of `dismissed_findings`, drop it unless something changed; a repeat sent anyway 
 new `key` only for a problem none of them is. A repeat of a finding already marked `done` becomes a new finding marked
 as having come back (the fix did not hold): give it the same key.
 
+**A session that looks at a finding is not the problem happening again.** People and agents go through findings, ask
+about them and fix them, so the problem's words turn up in sessions that never had it. When a session opened the finding
+(`get_output`, `list_outputs`), was asked to fix it, or names it by number, what it says about it from there on is talk:
+don't cite it, don't count it, and don't mint a new key for it. Only what went wrong in that session itself, before it
+opened the finding, is a sighting. canopy-web refuses such an emit (422) and names the sources: leave them out, and if
+nothing else shows the problem, drop it. Trouble the session had while reviewing (a page that hid something, a call that
+failed) is its own candidate, judged like any other.
+
 Then call `brain_emit` once per output:
 
 - `kind`: one of the learner's declared output kinds (§4). Any other kind is refused.
