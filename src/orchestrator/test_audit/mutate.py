@@ -157,8 +157,12 @@ def _passes(command: list[str], repo: Path, timeout: float) -> bool:
         return False  # the bug made it hang, which a test run does notice
 
 
-def run(repo: Path, chosen: list[tuple[str, Mutant]], command: list[str], report=lambda *_: None) -> dict:
-    """Plant each bug in turn, run `command`, put the file back. Refuses a command that already fails."""
+def run(repo: Path, chosen: list[tuple[str, Mutant]], command: list[str], report=lambda *_: None,
+        wider: list[str] | None = None) -> dict:
+    """Plant each bug in turn, run `command`, put the file back. Refuses a command that already fails.
+
+    `wider` is a second, slower command for the bugs the first one missed: a test that goes through a page
+    or an API never names the module it checks, so `{tests}` alone calls a caught bug a gap."""
     commands, limits = {}, {}
     for file in dict.fromkeys(f for f, _ in chosen):
         tests = tests_of(repo, file) if "{tests}" in command else []
@@ -169,15 +173,26 @@ def run(repo: Path, chosen: list[tuple[str, Mutant]], command: list[str], report
         if not _passes(commands[file], repo, 3600):
             raise RuntimeError(f"the tests for {file} fail before any bug is planted")
         limits[file] = max(30.0, 4 * (time.monotonic() - start))
-    survived, caught = [], 0
+    survived, caught, wide_limit = [], 0, None
     for file, mutant in chosen:
         path = repo / file
         original = path.read_bytes()
-        try:
-            path.write_bytes(mutant.source.encode())
-            alive = _passes(commands[file], repo, limits[file])
-        finally:
-            path.write_bytes(original)
+
+        def lives(command, limit):
+            try:
+                path.write_bytes(mutant.source.encode())
+                return _passes(command, repo, limit)
+            finally:
+                path.write_bytes(original)
+
+        alive = lives(commands[file], limits[file])
+        if alive and wider:
+            if wide_limit is None:
+                start = time.monotonic()
+                if not _passes(wider, repo, 3600):
+                    raise RuntimeError("the wider tests fail before any bug is planted")
+                wide_limit = max(30.0, 4 * (time.monotonic() - start))
+            alive = lives(wider, wide_limit)
         report(file, mutant, alive)
         if alive:
             survived.append({"file": file, "line": mutant.line, "kind": mutant.kind, "change": mutant.change})
