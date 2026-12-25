@@ -172,6 +172,9 @@ is the failure.
 
 ## Adding a new value — the recipe
 
+A credential for another system comes after the decision that the agent should have its own access
+there: [whose-access.md](whose-access.md).
+
 Store it in the agent's Settings → Security tab on
 canopy-web (or `canopy vault zk set --agent <slug> <NAME>`, value on stdin), named as the env var
 it becomes; a value every agent in the workspace needs goes in the workspace vault instead

@@ -158,6 +158,10 @@ real work. Its `command` starts that session; in it, apply the judgment below.
    (exit 2 = blocked). Never register a PreToolUse gating hook in the agent itself: plugins
    install user-scope, so it would fire in every other agent's sessions too.
 
+4. **Whose access** — for each other system the job touches, settle one of the three with the owner from
+   what they want the agent to be (`agent-core/whose-access.md`: ask another agent, borrow the owner's
+   access, or its own account), recommend one, and write it in `persona.md`.
+
 Secrets the domain skill needs are stored in the agent's Canopy vault (canopy-web → its
 Settings → Security tab), named as the env var each becomes — that vault is the ONE declaration;
 the repo holds no secrets list (agent-core/agent-runtime.md § One declaration). `/<slug>:setup`
