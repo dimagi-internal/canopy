@@ -694,8 +694,9 @@ def test_audit_profile(command, repo, folder, vitest_log, out, as_json, plugin_p
 @click.option("--base", default="origin/main", show_default=True, help="What the branch is compared with.")
 @click.option("--max", "limit", default=30, show_default=True, help="Bugs to try at most, spread over the files.")
 @click.option("--seed", default=0, help="Another seed tries other ones.")
+@click.option("--wider", help="A second command, in quotes, for the bugs COMMAND missed: more tests, or all of them.")
 @click.option("--json", "as_json", is_flag=True)
-def test_audit_mutate(command, repo, files, base, limit, seed, as_json):
+def test_audit_mutate(command, repo, files, base, limit, seed, wider, as_json):
     """Plant small bugs in the Python code this branch wrote, one at a time, and see if its tests notice.
 
     COMMAND runs the tests that should notice, after `--`. `{tests}` stands for every test file
@@ -703,9 +704,13 @@ def test_audit_mutate(command, repo, files, base, limit, seed, as_json):
 
         canopy test-audit mutate -- uv run pytest -x -q {tests}
 
+    A test that goes through a page or an API never names the module. Before you call a bug a gap, let
+    `--wider "uv run pytest -x -q -n 4 tests"` look again at the ones COMMAND missed.
+
     Files are changed in place and put back, so don't edit or run them meanwhile.
     """
     import json as json_mod
+    import shlex
 
     from orchestrator.test_audit import mutate
 
@@ -723,7 +728,7 @@ def test_audit_mutate(command, repo, files, base, limit, seed, as_json):
             click.echo(f"  not noticed: {file}:{mutant.line} {mutant.kind}: {mutant.change[:100]}", err=True)
 
     try:
-        result = mutate.run(root, chosen, list(command), report)
+        result = mutate.run(root, chosen, list(command), report, wider=shlex.split(wider) if wider else None)
     except RuntimeError as exc:
         raise click.ClickException(str(exc))
     if as_json:
@@ -732,6 +737,8 @@ def test_audit_mutate(command, repo, files, base, limit, seed, as_json):
     click.echo(f"The tests noticed {result['caught']} of {result['planted']} planted bugs.")
     if result["survived"]:
         click.echo("For each one above: add the case that tells the two versions apart, or remove code nobody needs.")
+        if not wider:
+            click.echo("First check that no other test notices it: run again with --wider.")
 
 
 @test_audit.command("apply")

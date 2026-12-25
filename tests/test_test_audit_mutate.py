@@ -78,6 +78,19 @@ def test_tests_that_already_fail_prove_nothing(tmp_path):
     assert outcome.exit_code == 1 and "fail before any bug" in outcome.output
 
 
+def test_what_a_narrow_run_misses_is_tried_on_the_wider_one(tmp_path):
+    repo = repo_with(tmp_path, "assert adult(30)")
+    (repo / "wide.py").write_text("from rules import adult\n\ndef test_limit():\n    assert adult(18) and not adult(17)\n",
+                                  encoding="utf-8")
+    wide = f"'{sys.executable}' -m pytest -x -q -p no:cacheprovider "
+    assert result_of(run(repo))["survived"]
+    assert result_of(run(repo, "--wider", wide + "wide.py"))["survived"] == []
+    assert (repo / "rules.py").read_text(encoding="utf-8") == "def adult(age):\n    return age >= 18\n"
+
+    refused = run(repo, "--wider", wide + "missing.py")
+    assert refused.exit_code == 1 and "the wider tests fail before any bug is planted" in refused.output
+
+
 def test_by_default_only_what_the_branch_wrote(tmp_path):
     def git(*args):
         subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.org", *args], cwd=tmp_path, check=True,

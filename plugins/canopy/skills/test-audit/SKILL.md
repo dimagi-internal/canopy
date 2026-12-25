@@ -43,6 +43,7 @@ shard with `CANOPY_PROFILE_OUT=<dir> PYTHONPATH=<its folder>` and `-p canopy_sui
 ```bash
 canopy test-audit mutate -- uv run pytest -x -q {tests}                     # lines this branch wrote
 canopy test-audit mutate --file <code file> --max 20 -- uv run pytest -x -q {tests}
+canopy test-audit mutate --wider "uv run pytest -x -q -n 4 tests" -- uv run pytest -x -q {tests}   # before calling one a gap
 ```
 
 Python only. `{tests}` is every test file that names the module; with fewer, a good suite looks bad.
