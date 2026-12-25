@@ -1455,3 +1455,36 @@ def test_dispatch_help_offers_approved():
     from orchestrator.cli import main
     out = " ".join(CliRunner().invoke(main, ["agent", "dispatch", "--help"]).output.split())
     assert "--approved" in out and "NOT human approval" in out
+
+
+def _dispatch_from_a_turn(monkeypatch, *flags, present=True, in_agent=True):
+    calls = []
+    _patch(monkeypatch, _mode_transport(calls))
+    monkeypatch.setattr("orchestrator.act_as_cli.person_present", lambda: present)
+    monkeypatch.setattr("orchestrator.agent_dispatch.in_agent_context", lambda *a: in_agent)
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task",
+                                  "--prompt", "ping", *flags])
+    assert r.exit_code == 0, r.output
+    return r.output
+
+
+def test_a_dispatch_with_a_person_present_says_no_approval_was_carried(monkeypatch):
+    out = _dispatch_from_a_turn(monkeypatch)
+    assert "no approval carried" in out and "--approved" in out
+
+
+@pytest.mark.parametrize("kw,flags", [
+    ({}, ("--approved", "ship the fix")),
+    ({}, ("--mode", "manual")),
+    ({"present": False}, ()),
+    ({"present": None}, ()),
+    ({"in_agent": False}, ()),
+])
+def test_the_approval_note_stays_quiet_when_it_does_not_apply(monkeypatch, kw, flags):
+    assert "no approval carried" not in _dispatch_from_a_turn(monkeypatch, *flags, **kw)
+
+
+def test_dispatching_again_with_the_approval_is_a_new_turn():
+    plain = derive_idempotency_key("hal", "Fix it", "2026-12-25")
+    assert plain == derive_idempotency_key("hal", "Fix it", "2026-12-25", approved=" ")
+    assert plain != derive_idempotency_key("hal", "Fix it", "2026-12-25", approved="ship it")

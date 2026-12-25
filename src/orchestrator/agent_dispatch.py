@@ -187,7 +187,7 @@ def untitled_work_basis(prompt: str) -> str:
 
 
 def derive_idempotency_key(slug: str, title: str, day: str, runner_id: str = "",
-                           mode: str = "", prompt: str = "") -> str:
+                           mode: str = "", prompt: str = "", approved: str = "") -> str:
     """Stable key for (agent, work, day[, runner]) so a repeat dispatch is one turn, not two.
 
     Scoped to the day rather than forever: dispatching the same title tomorrow is
@@ -213,6 +213,10 @@ def derive_idempotency_key(slug: str, title: str, day: str, runner_id: str = "",
     m = (mode or "").strip().lower()
     if m:
         basis += f"|mode={m}"
+    # Sent again WITH the person's yes, it must not dedupe onto the turn sent without it.
+    yes = " ".join((approved or "").split())
+    if yes:
+        basis += f"|approved={yes}"
     digest = hashlib.sha256(basis.encode()).hexdigest()[:12]
     return f"dispatch-{(slug or '').strip().lower()}-{digest}"
 
@@ -860,6 +864,19 @@ def reply_send_path(ref: str, call) -> str:
     raise DispatchError(
         f"turn {uid} ({status or 'unknown status'}) has no recorded canopy session. If you have "
         f"the session's canopy-web link, pass that instead.")
+
+
+def no_approval_note(*, approved: str, turn_mode: str | None) -> str:
+    """'' unless an agent dispatches while a person is in its conversation and passes neither
+    their yes (`--approved`) nor a mode: then the child may stop for a yes already given."""
+    if approved.strip() or turn_mode or not in_agent_context():
+        return ""
+    from orchestrator.act_as_cli import person_present
+    if person_present() is not True:
+        return ""
+    return ("note: no approval carried. If the person here already approved this work, the child may "
+            "still stop to ask them: close this session, then send it again with "
+            '--approved "<what they approved>". If they did not, nothing to do.')
 
 
 def reply_hint(turn_id) -> str:
