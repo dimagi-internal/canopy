@@ -349,6 +349,10 @@ class AgentClient:
         raw = self._call("GET", f"/api/agents/{self.slug}/setup")
         return list(raw.get("result", []) if isinstance(raw, dict) else raw or [])
 
+    def facts(self) -> dict:
+        """What the agent is made of (`GET /api/agents/<slug>/runtime` -> `facts`)."""
+        return self._call("GET", f"/api/agents/{self.slug}/runtime")["facts"]
+
     def pending_actions(self) -> "list[TaskAction]":
         """The agent's queue: actions people took on its tasks that it has not yet
         carried out, oldest first — the order to carry them out in."""

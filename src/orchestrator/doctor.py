@@ -43,9 +43,21 @@ class CheckResult:
     ok: bool
     detail: str
     warn: bool = False
+    #: `canopy agent doctor` only: a failure the agent cannot work with. Any other failure
+    #: is a problem to fix while it keeps working.
+    blocks: bool = False
+    #: Who fixes it: the `agent`'s owner, whoever looks after the `machine`, or `canopy`.
+    fixed_by: str = "agent"
+
+    @property
+    def level(self) -> str:
+        """`ok`, `advice` (nothing is broken), `problem` or `blocker`."""
+        if self.ok:
+            return "advice" if self.warn else "ok"
+        return "blocker" if self.blocks else "problem"
 
     def to_dict(self) -> dict:
-        return asdict(self)
+        return {**asdict(self), "level": self.level}
 
 
 def _claude_dir(home: Path) -> Path:
