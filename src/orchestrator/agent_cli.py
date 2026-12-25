@@ -2288,6 +2288,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         pin_verdict,
         github_links_in,
         local_agent_slug,
+        no_approval_note,
         reply_hint,
         resolve_runner,
         summarize_turn,
@@ -2347,7 +2348,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     day = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%d")
     key = idempotency_key or derive_idempotency_key(
         slug, title, day, runner_id=str(pinned["id"]) if pinned else "",
-        mode=(turn_mode or "") + (f"+as-{acts_as}" if acts_as else ""), prompt=prompt)
+        mode=(turn_mode or "") + (f"+as-{acts_as}" if acts_as else ""), prompt=prompt, approved=approved)
 
     task_key = ""  # its name anywhere on canopy (DIM-142); the T number is the agent's own
     try:
@@ -2396,6 +2397,9 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         raise click.ClickException(unreachable_agent_hint(slug, e))
 
     summary = summarize_turn(turn)
+    note = no_approval_note(approved=approved, turn_mode=turn_mode)
+    if note:
+        click.echo(note, err=True)  # stderr: --json-output stays pure JSON
     # What the server RECORDED, not what we asked for: an older canopy-web ignores the
     # field, and saying "auto" when it was dropped is the exact falsehood to avoid.
     turn = turn or {}
