@@ -155,6 +155,13 @@ is the failure.
   (`GET /api/tokens/`), find the leaked one (the long-lived one, not the new `<slug> agent
   (rotated …)`), revoke it (`DELETE /api/tokens/<id>/`), and confirm the leaked value now gets
   401. canopy-web retires the token you called with, but verify either way.
+- **The GitHub token a person lent you** — it is not in your vault, so `request_agent_secret` refuses
+  it, and only the person who lent it can replace it. In your FIRST message about the leak, give them
+  the steps with their links, in this order: (1) make a new token at the `create_url` from your GitHub
+  record (`get_agent_github`; its `token_steps` say what to pick); (2) paste it on your settings page,
+  `<canopy-web>/w/<workspace>/agents/<slug>/settings/accounts#cred-github`, never in the chat; (3) delete
+  the leaked one at https://github.com/settings/personal-access-tokens. Record the same steps as a board
+  task waiting on them. It is not over until the leaked token is deleted.
 - **Any other secret** (a gog token, an API key, a vault credential) — you cannot mint a replacement,
   so the request IS the action: ask your owner right away with `request_agent_secret` (it puts a
   card in front of them) naming the secret and where it went, and record it as a board task. Never
