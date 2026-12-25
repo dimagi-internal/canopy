@@ -369,6 +369,39 @@ class TestCheckCliInstallSource:
         assert doctor.CLI_REMEDY in r.detail
 
 
+class TestSharedInstall:
+    """A cloud machine keeps one CLI for every login, outside any home's uv folder."""
+
+    @pytest.fixture
+    def shared(self, tmp_path, monkeypatch):
+        root = tmp_path / "shared"
+        tool = root / "gens" / "g1" / "uv-tools" / "canopy"
+        (tool / "lib/python3.13/site-packages/canopy-0.2.100.dist-info").mkdir(parents=True)
+        monkeypatch.setattr(doctor, "SHARED_INSTALL_ROOT", root, raising=False)
+        monkeypatch.setattr(doctor.sys, "prefix", str(tool))
+        home = tmp_path / "home"
+        clone = home / ".claude/plugins/marketplaces/canopy"
+        clone.mkdir(parents=True)
+        return home, clone / "VERSION"
+
+    @pytest.mark.parametrize("marketplace, warns", [
+        ("0.2.100", False), ("0.2.99", False), ("0.2.101", True)])
+    def test_passes_and_only_warns_when_it_trails(self, shared, marketplace, warns):
+        home, version = shared
+        version.write_text(marketplace + "\n")
+        source, sync = doctor.check_cli_install_source(home=home), doctor.check_cli_version_sync(home=home)
+        assert source.ok, source.detail
+        assert sync.ok and sync.warn is warns, sync.detail
+        assert "uv tool install" not in source.detail + sync.detail
+
+    def test_a_cli_run_from_elsewhere_is_still_checked_as_the_logins_own(self, shared, monkeypatch, tmp_path):
+        home, version = shared
+        version.write_text("0.2.100\n")
+        monkeypatch.setattr(doctor.sys, "prefix", str(tmp_path / "venv"))
+        assert not doctor.check_cli_install_source(home=home).ok
+        assert not doctor.check_cli_version_sync(home=home).ok
+
+
 class TestCheckCliVersionSync:
     def test_in_sync_passes(self, tmp_path):
         _make_cli_install(tmp_path, version="0.2.342")
