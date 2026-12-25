@@ -11,7 +11,10 @@ empty-state page or a blank frame and report success:
 - blank page: the top document (``page_guards.main_document_blank``) or any content
   frame (``orchestrator.frame_texts``) shows < 20 chars and no media >= 48 px, after
   one re-read 1.5 s later;
-- ``expect_text`` / ``forbid_text`` against the top document + content frames.
+- ``expect_text`` / ``forbid_text`` against the top document + content frames;
+- pictures: every ``<img>`` the capture would show is loaded first, those a page loads
+  only on scroll included; one that fails, or is still loading after 20 s, fails the shot
+  (``allow_missing_pictures`` makes it a warning).
 
 A shot that fails writes NO png (a stale one at ``out`` is removed first), so the
 file existing means the guards passed.
@@ -35,7 +38,7 @@ was captured), ``page_text`` (top document + content frames, first 50k chars),
 ``page_text_path`` (``<out>.txt``, the full text, written whenever text was read, pass
 or fail), ``captured_at`` (ISO UTC), ``warnings`` and ``error`` (null or
 ``{kind, message, ...}``; kinds: auth_bounce, http_error, navigation_failed,
-wait_for_timeout, click_missing, blank_page, expected_missing, forbidden_text,
+wait_for_timeout, click_missing, blank_page, expected_missing, forbidden_text, picture_missing,
 selector_missing, clip_missing, clip_invalid, capture_failed, browser_launch_failed,
 skipped). Exit 0 when every shot
 passed, 1 when any failed, 2 on a usage error (bad arguments or shots file; no
@@ -63,11 +66,13 @@ NAV_TIMEOUT_MS = 90_000
 DEFAULT_WAIT_MS = 1500
 DEFAULT_WAIT_FOR_TIMEOUT_S = 60
 WAIT_FOR_POLL_MS = 500
+PICTURE_TIMEOUT_S = 20
 REPORT_TEXT_LIMIT = 50_000
 SHOT_KEYS = frozenset({
     "id", "url", "out", "storage_state", "viewport", "phone", "phone_only", "phone_out",
     "full_page", "wait_for", "wait_for_timeout_s", "wait_ms", "click", "selector", "clip",
     "expect_text", "forbid_text", "allow_auth_url", "allow_blank",
+    "allow_missing_pictures",
 })
 
 
@@ -164,6 +169,7 @@ def validate_shots(raw: Any, *, default_storage_state: str | None = None) -> lis
             "forbid_text": _str_list(shot, "forbid_text", where),
             "allow_auth_url": bool(shot.get("allow_auth_url")),
             "allow_blank": bool(shot.get("allow_blank")),
+            "allow_missing_pictures": bool(shot.get("allow_missing_pictures")),
         })
     return shots
 
@@ -253,6 +259,76 @@ def _wait_for_any_frame(page: Any, target: str, timeout_s: float) -> bool:
         page.wait_for_timeout(WAIT_FOR_POLL_MS)
 
 
+# --------------------------------------------------------------------------- pictures
+
+# The pictures a capture would show, and whether each has loaded. Asks for the ones a page
+# leaves until they are scrolled to. Skipped: not displayed, smaller than 8 px, no address,
+# cut off by a scrolling or clipping box, or outside ``region`` (page coordinates), the
+# window (``windowOnly``) or the ``selector`` element. ``decode()`` tells a broken picture
+# from an SVG that states no size.
+_PICTURES_JS = """async ({selector, region, windowOnly}) => {
+  let root = document;
+  if (selector) {
+    try { root = document.querySelector(selector); } catch (e) { root = document; }
+    if (!root) return {loading: [], missing: []};
+  }
+  const imgs = [...root.querySelectorAll('img')];
+  if (root.tagName === 'IMG') imgs.push(root);
+  const cut = (a, b) => ({l: Math.max(a.l, b.l), t: Math.max(a.t, b.t), r: Math.min(a.r, b.r), b: Math.min(a.b, b.b)});
+  const box = (r) => ({l: r.left, t: r.top, r: r.right, b: r.bottom});
+  const shown = (img) => {
+    if (!(img.currentSrc || img.src) || getComputedStyle(img).visibility === 'hidden') return false;
+    let v = box(img.getBoundingClientRect());
+    for (let e = img.parentElement; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
+      const s = getComputedStyle(e);
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') v = cut(v, box(e.getBoundingClientRect()));
+    }
+    if (windowOnly) v = cut(v, {l: 0, t: 0, r: innerWidth, b: innerHeight});
+    if (region) v = cut(v, {l: region.x - scrollX, t: region.y - scrollY,
+                            r: region.x - scrollX + region.width, b: region.y - scrollY + region.height});
+    return v.r - v.l >= 8 && v.b - v.t >= 8;
+  };
+  const loading = [], missing = [];
+  await Promise.all(imgs.filter(shown).map(async (img) => {
+    const src = (img.currentSrc || img.src).slice(0, 300);
+    img.loading = 'eager';
+    if (!img.complete) { loading.push(src); return; }
+    try { await img.decode(); } catch (e) { missing.push(src); }
+  }));
+  return {loading, missing};
+}"""
+
+
+def _load_pictures(page: Any, shot: dict, region: dict | None, warnings: list[str]) -> None:
+    """Wait for every picture the capture would show; ShotError('picture_missing') if one never comes."""
+    deadline = time.monotonic() + PICTURE_TIMEOUT_S
+    while True:
+        loading: list[str] = []
+        missing: list[str] = []
+        for fr in page.frames:
+            inner = fr != page.main_frame  # a frame shows only its own window, whatever the page does
+            if inner and region:
+                continue  # a clip is found by text in the top document
+            try:
+                got = fr.evaluate(_PICTURES_JS, {
+                    "selector": shot["selector"], "region": region,
+                    "windowOnly": inner or not (shot["full_page"] or shot["selector"] or region)})
+            except Exception:  # noqa: BLE001 — a frame that went away has no pictures
+                continue
+            loading += got["loading"]
+            missing += got["missing"]
+        if not loading or time.monotonic() >= deadline:
+            break
+        page.wait_for_timeout(WAIT_FOR_POLL_MS)
+    bad = sorted({*loading, *missing})
+    if not bad:
+        return
+    message = f"{len(bad)} picture(s) did not load: {', '.join(bad[:5])}"
+    if not shot["allow_missing_pictures"]:
+        raise ShotError("picture_missing", message, pictures=bad)
+    warnings.append(message)
+
+
 # --------------------------------------------------------------------------- one capture
 
 def _navigate(page: Any, url: str, warnings: list[str]):
@@ -277,6 +353,16 @@ def _check_auth(shot: dict, landed: str) -> None:
         raise ShotError("auth_bounce",
                         f"asked for {shot['url']} but landed on a sign-in page {landed}; "
                         "the session (storage_state) is missing or expired")
+
+
+def _clip_region(page: Any, clip: dict) -> dict:
+    start = _find_box(page, clip["from_text"], clip["last"])
+    end = _find_box(page, clip["to_text"], clip["last"])
+    if start is None or end is None:
+        missing = clip["from_text"] if start is None else clip["to_text"]
+        raise ShotError("clip_missing", f"clip text {missing!r} is not on the page")
+    size = page.evaluate(_PAGE_SIZE_JS)
+    return clip_rect(start, end, pad=clip["pad"], page_width=size["width"], page_height=size["height"])
 
 
 def _capture(browser: Any, shot: dict, *, phone: bool, path: str, result: dict) -> None:
@@ -336,19 +422,14 @@ def _capture(browser: Any, shot: dict, *, phone: bool, path: str, result: dict) 
             el = _first_in_frames(page, shot["selector"])
             if el is None:
                 raise ShotError("selector_missing", f"no element matches {shot['selector']!r} in any frame")
+            _load_pictures(page, shot, None, warnings)
             el.screenshot(path=path)
         elif shot["clip"]:
-            c = shot["clip"]
-            start = _find_box(page, c["from_text"], c["last"])
-            end = _find_box(page, c["to_text"], c["last"])
-            if start is None or end is None:
-                missing = c["from_text"] if start is None else c["to_text"]
-                raise ShotError("clip_missing", f"clip text {missing!r} is not on the page")
-            size = page.evaluate(_PAGE_SIZE_JS)
-            rect = clip_rect(start, end, pad=c["pad"], page_width=size["width"],
-                             page_height=size["height"])
+            _load_pictures(page, shot, _clip_region(page, shot["clip"]), warnings)
+            rect = _clip_region(page, shot["clip"])  # a picture that arrived may have moved the text
             page.screenshot(path=path, full_page=True, clip=rect)
         else:
+            _load_pictures(page, shot, None, warnings)
             page.screenshot(path=path, full_page=shot["full_page"])
     finally:
         context.close()

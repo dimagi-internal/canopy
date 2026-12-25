@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
@@ -157,8 +158,31 @@ PAGES = {
 }
 
 
+PICTURE = "<h1>Photos sent with this visit</h1>{}"
+PAGES.update({
+    "/lazy": (200, "<html><body style='margin:0'>" + PICTURE.format(
+        "<div style='height:9000px'></div><img loading=lazy width=200 height=200 src=/slow.svg>") + "</body></html>"),
+    "/broken": (200, "<html><body>" + PICTURE.format("<img width=200 height=200 src=/gone.png>") + "</body></html>"),
+    "/broken-unseen": (200, "<html><body>" + PICTURE.format(
+        "<img hidden src=/gone.png><img width=1 height=1 src=/gone.png>"
+        "<div style='width:200px;height:200px;overflow:hidden;position:relative'>"
+        "<img style='position:absolute;left:400px' width=200 height=200 src=/gone.png></div>"
+        "<div style='height:3000px'></div><img width=200 height=200 src=/gone.png>") + "</body></html>"),
+})
+RED_SVG = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
+           "<rect width='10' height='10' fill='red'/></svg>")
+
+
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):  # noqa: N802
+        if self.path == "/slow.svg":
+            time.sleep(2)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/svg+xml")
+            self.send_header("Content-Length", str(len(RED_SVG)))
+            self.end_headers()
+            self.wfile.write(RED_SVG.encode())
+            return
         if self.path == "/report":
             self.send_response(302)
             self.send_header("Location", "/accounts/login/?next=/report")
@@ -245,3 +269,32 @@ def test_cli_end_to_end(server, chromium, tmp_path):
     with Image.open(tmp_path / "chat.png") as img:
         w, h = img.size
     assert w == 1280 and 40 < h < 200  # one turn, not the whole 40-turn page
+
+
+def test_pictures_are_waited_for_and_a_missing_one_fails_the_shot(server, chromium, tmp_path):
+    def shot(name, path, **kw):
+        return {"id": name, "url": f"{server}{path}", "out": str(tmp_path / f"{name}.png"), "wait_ms": 0, **kw}
+
+    shots = still.validate_shots([
+        shot("lazy", "/lazy"),
+        shot("broken", "/broken"),
+        shot("broken-allowed", "/broken", allow_missing_pictures=True),
+        # Hidden, a tracking pixel, clipped by its box, and below a one-screen capture.
+        shot("unseen", "/broken-unseen", full_page=False),
+        shot("other-part", "/broken", selector="h1"),
+    ])
+    by_id = {r["id"]: r for r in still.run_batch(shots)["shots"]}
+
+    # A picture far down the page, loaded only when it is near the window, is in the capture.
+    assert by_id["lazy"]["ok"], by_id["lazy"]["error"]
+    from PIL import Image
+    with Image.open(tmp_path / "lazy.png") as img:
+        assert img.convert("RGB").getpixel((100, img.height - 100)) == (255, 0, 0)
+
+    assert by_id["broken"]["error"]["kind"] == "picture_missing"
+    assert by_id["broken"]["error"]["pictures"] == [f"{server}/gone.png"]
+    assert not (tmp_path / "broken.png").exists()
+    assert by_id["broken-allowed"]["ok"]
+    assert "gone.png" in by_id["broken-allowed"]["warnings"][0]
+    assert by_id["unseen"]["ok"], by_id["unseen"]["error"]
+    assert by_id["other-part"]["ok"], by_id["other-part"]["error"]
