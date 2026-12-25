@@ -1376,7 +1376,7 @@ def test_cli_dispatch_no_task_title_names_the_session(monkeypatch):
         return {"id": "t-1", "status": "queued", "ownership": "managed"}
 
     monkeypatch.setattr("orchestrator.canopy_web.call", fake_call)
-    monkeypatch.setattr("orchestrator.agent_dispatch.local_agent_slug", lambda: "ace")
+    monkeypatch.setattr("orchestrator.agent_dispatch.local_agent_slug", lambda *a: "ace")
     from orchestrator.cli import main
     res = CliRunner().invoke(main, ["agent", "dispatch", "--slug", "ace", "--no-task",
                                     "--title", "Recipe v3: Niger", "--prompt", "do it",
