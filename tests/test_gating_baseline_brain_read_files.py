@@ -23,6 +23,7 @@ PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
 PROJ = "/home/ada/.claude/" + "projects/-home-ada-work-x/3cfc42e2"
 SAVED = PROJ + "/tool-results/mcp-plugin_canopy_canopy-web-brain_" + "read-1765190000000-ab12cd.txt"
 OTHER = PROJ + "/tool-results/mcp-plugin_canopy_canopy-web-list_" + "tasks-1765190000000.txt"
+FETCHED = PROJ + "/tool-results/webfetch-1765190000000-ab12cd.pdf"
 TRANSCRIPT = "/home/ada/.claude/" + "projects/-home-ada-work-x/3cfc42e2.jsonl"
 
 
@@ -71,6 +72,10 @@ BLOCKED_BASH = [
     f"cat {OTHER} >> scratch/out.txt",
     f"cat {OTHER} > 2026-copy.txt",
     f"awk 'NR>150' {OTHER} > out.txt",
+    # A fetched page is free to copy; session text beside it, or reached through its name, is not.
+    f"cp {FETCHED} {TRANSCRIPT} /tmp/scratch/",
+    f"cp {FETCHED} {OTHER} /tmp/scratch/",
+    f"cp {PROJ}/tool-results/webfetch-x/../list_tasks.txt /tmp/scratch/",
 ]
 
 FREE_BASH = [
@@ -82,6 +87,10 @@ FREE_BASH = [
     f"jq -r '.rows[]' {OTHER} | awk 'NR==1||NR%5==0||NR>150'",
     f"jq '.rows[] | select(.size >= 10 and .n > 3)' {OTHER}",
     "cp notes.md /tmp/notes.md",
+    # WebFetch saves a PDF it downloaded beside the tool results: a web page, not session text.
+    f"cp {FETCHED} /tmp/scratch/report.pdf",
+    f"cp '{FETCHED}' /tmp/scratch/report.pdf",
+    f"pdftotext {FETCHED} - > /tmp/scratch/report.txt",
     "grep -rn brain_" + "read plugins/canopy/skills/brain-learn/SKILL.md",
 ]
 
@@ -91,6 +100,7 @@ def test_on_a_shared_runner_reading_or_copying_is_blocked_and_names_the_path(sha
     code, _, err = shared("Bash", {"command": cmd})
     assert code == 2, cmd
     assert "next_index" in err and "brain_read again" in err
+    assert "read it where it is" in err
 
 
 @pytest.mark.parametrize("cmd", FREE_BASH)

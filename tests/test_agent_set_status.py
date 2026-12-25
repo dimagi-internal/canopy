@@ -125,3 +125,21 @@ def test_backlog_and_todo_are_open_work_for_the_drain():
 
     assert {"suggested", "backlog", "todo", "in_progress"} == set(OPEN_TASK_STATUSES)
     assert normalize_task_status("todo") == "todo" and normalize_task_status("backlog") == "backlog"
+
+
+class TestSetMovesTheDueDate:
+    """`agent add` took --due and `agent set` did not, so a card's date could not be moved."""
+
+    def test_the_date_reaches_the_board(self, client):
+        res = CliRunner().invoke(agent, [
+            "set", "--slug", "hal", "--task-id", "T27", "--due", "2027-01-05"])
+        assert res.exit_code == 0, res.output
+        assert client.patched == [("T27", {"due": "2027-01-05"})]
+
+    @pytest.mark.parametrize("due", ["5 Jan", "2027-1-5", "2027-02-30", "20270105", ""])
+    def test_anything_else_writes_nothing(self, client, due):
+        res = CliRunner().invoke(agent, [
+            "set", "--slug", "hal", "--task-id", "T27", "--due", due])
+        assert res.exit_code != 0
+        assert "YYYY-MM-DD" in res.output and "Nothing was written" in res.output
+        assert client.patched == []
