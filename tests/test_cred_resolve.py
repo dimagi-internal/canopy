@@ -152,3 +152,9 @@ def test_the_request_names_the_command_never_its_arguments():
 
     CliRunner().invoke(canopy, ["exec", "an-argument"], prog_name="canopy", catch_exceptions=False)
     assert s.requests[0][2][cred_resolve.COMMAND_HEADER] == "canopy exec"
+
+
+def test_a_401_for_another_reason_does_not_send_the_person_to_approve_a_device():
+    with pytest.raises(canopy_web.CanopyError) as e:
+        _resolve(FakeServer({}, status=401, body={"error": "token_revoked"}), turn_id="")
+    assert not isinstance(e.value, cred_resolve.DeviceProofRequired)

@@ -1,4 +1,4 @@
-"""The own-repo rail, run through the REAL session hook (`gating_guard.py --session`).
+"""The own-repo rail, run through the session hook's own `main()` (`gating_guard.py --session`).
 
 A turn whose asker lacks `agent_edit` may not change THE AGENT'S OWN REPO (push, PR/release/
 repo-settings/workflow/secret/variable writes, mutating `gh api repos/<it>/...` or the same through
@@ -9,11 +9,16 @@ or the turn id.
 
 Run: uv run pytest tests/test_gating_baseline_own_repo.py
 """
+import contextlib
+import importlib.util
+import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
+from unittest import mock
 
 import pytest
 
@@ -21,14 +26,18 @@ PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
 GUARD = PLUGIN / "agent-core" / "gating_guard.py"
 TURN = "11111111-2222-3333-4444-555555555555"
 OWN = "https://github.com/dimagi-internal/trellis.git"
+_spec = importlib.util.spec_from_file_location("gating_guard_own_repo", GUARD)
+gating_guard = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gating_guard)
 
 
 def _git(*args, cwd):
     subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
 
 
-@pytest.fixture
-def world(tmp_path):
+@pytest.fixture(scope="module")
+def _built_world(tmp_path_factory):
+    tmp_path = tmp_path_factory.mktemp("own-repo")
     home = tmp_path / "home"
     (home / ".canopy" / "caller").mkdir(parents=True)
     agent = tmp_path / "trellis"
@@ -43,7 +52,15 @@ def world(tmp_path):
     _git("remote", "add", "origin", "https://github.com/dimagi-internal/connect-hub.git", cwd=other)
     plain = tmp_path / "plain"
     plain.mkdir()
-    return {"home": home, "agent": agent, "other": other, "plain": plain}
+    return tmp_path
+
+
+@pytest.fixture
+def world(_built_world, tmp_path):
+    """A copy for each test: git makes the clones once, not 1,100 times."""
+    shutil.copytree(_built_world, tmp_path, dirs_exist_ok=True)
+    return {"home": tmp_path / "home", "agent": tmp_path / "trellis", "other": tmp_path / "other",
+            "plain": tmp_path / "plain"}
 
 
 def envelope(world, perms=None, relationship="member", **extra):
@@ -53,7 +70,24 @@ def envelope(world, perms=None, relationship="member", **extra):
     (world["home"] / ".canopy" / "caller" / f"{TURN}.json").write_text(json.dumps(doc))
 
 
-def hook(world, command, *, cwd=None, turn=TURN, agent="trellis", tool="Bash", tool_input=None, extra_env=None):
+def _in_a_process(payload, env):
+    r = subprocess.run([sys.executable, str(GUARD), "--session"], input=json.dumps(payload),
+                       capture_output=True, text=True, env=env)
+    return r.returncode, r.stderr
+
+
+def _in_this_process(payload, env):
+    """The same `main()`, without starting a Python for each of 1,100 commands."""
+    err = io.StringIO()
+    with (mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "stdin", io.StringIO(json.dumps(payload))),
+          contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err),
+          pytest.raises(SystemExit) as exited):
+        gating_guard.main(argv=["--session"])
+    return exited.value.code or 0, err.getvalue()
+
+
+def hook(world, command, *, cwd=None, turn=TURN, agent="trellis", tool="Bash", tool_input=None, extra_env=None,
+         run=_in_this_process):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("CANOPY_", "CLAUDE_"))}
     env.pop("XDG_CONFIG_HOME", None)                       # GitHub's runners set it; gh's config is
     env.pop("GH_CONFIG_DIR", None)                         # looked for under the fake HOME below
@@ -66,9 +100,16 @@ def hook(world, command, *, cwd=None, turn=TURN, agent="trellis", tool="Bash", t
         env["CANOPY_TURN_ID"] = turn
     env.update(extra_env or {})
     payload = {"tool_name": tool, "tool_input": tool_input or {"command": command}, "cwd": cwd}
-    r = subprocess.run([sys.executable, str(GUARD), "--session"], input=json.dumps(payload),
-                       capture_output=True, text=True, env=env)
-    return r.returncode, r.stderr
+    return run(payload, env)
+
+
+@pytest.mark.parametrize("command", ["git push origin main", "git push fork main", "git status"])
+def test_the_real_hook_process_answers_as_main_does(world, command):
+    """Every other test here calls `main()`; this is the command Claude Code runs."""
+    envelope(world, READ_WRITE)
+    code, err = hook(world, command, run=_in_a_process)
+    assert (code, err) == hook(world, command)
+    assert code == (2 if command == "git push origin main" else 0)
 
 
 READ_WRITE = ["read", "write"]

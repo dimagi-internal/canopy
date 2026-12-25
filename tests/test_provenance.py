@@ -69,6 +69,15 @@ def test_by_task_record_is_found_from_the_worktree_path(root):
     assert not any("Task" in k or "Host" in k for k in h)
 
 
+def test_a_record_adds_only_what_the_environment_does_not_say(root, monkeypatch):
+    (root / "by-task" / f"{TASK}.json").write_text(json.dumps(
+        {"turn_id": "11111111-0000-4000-8000-000000000000", "claude_session_id": CLAUDE}))
+    monkeypatch.setenv("CANOPY_TURN_ID", TURN)
+    monkeypatch.setenv("CANOPY_SESSION_ID", SESSION)
+    p = pv.resolve_parent(cwd=CWD)
+    assert (p["turn_id"], p["session_id"], p["claude_session_id"]) == (TURN, SESSION, CLAUDE)
+
+
 def _pointer(root, *, task=TASK, turn=TURN, age=5.0):
     (root / "pending").mkdir(exist_ok=True)
     path = root / "pending" / f"{task}.json"

@@ -5,7 +5,9 @@ environment and the real home's agent .env files. Left live, every preflight-bas
 test would pass or fail by the developer's own Mac setup — so it is off by default here
 and switched on, with every input faked, only by the tests that are about it.
 """
+import itertools
 import os
+import socketserver
 import webbrowser
 
 import pytest
@@ -27,6 +29,18 @@ def drop_turn_env(environ) -> None:
 
 
 drop_turn_env(os.environ)
+
+# `server.shutdown()` waits for the server's next look at its stop flag: half a second unless told
+# otherwise, at the end of every test that runs a fake one.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
+
+
+@pytest.fixture(scope="session")
+def _empty_folders(tmp_path_factory):
+    """Paths under one folder, not a `mktemp` each: that lists the whole folder every time, for all
+    11,000 tests. Nothing is there until a test writes it."""
+    root = tmp_path_factory.mktemp("empty")
+    return (root / str(n) for n in itertools.count())
 
 
 @pytest.fixture(autouse=True)
@@ -87,7 +101,7 @@ def _no_ambient_agent_identity(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def _no_ambient_dispatched_turn(monkeypatch, tmp_path_factory):
+def _no_ambient_dispatched_turn(monkeypatch, _empty_folders):
     """A dispatched turn's caller envelope also marks the session as an agent's,
     and is found from env or — on a laptop — from the emdash task the
     cwd belongs to. A suite run inside a turn would inherit the real one, so point
@@ -96,21 +110,21 @@ def _no_ambient_dispatched_turn(monkeypatch, tmp_path_factory):
 
     for var in ("CANOPY_CALLER", "CANOPY_TURN_ID", "CANOPY_SESSION_ID", "CANOPY_SCOPED_TURN"):
         monkeypatch.delenv(var, raising=False)
-    monkeypatch.setattr(provenance, "CALLER_ROOT", tmp_path_factory.mktemp("caller"))
+    monkeypatch.setattr(provenance, "CALLER_ROOT", next(_empty_folders))
     # Nor a runner-left scoped caller token: it would make every
     # resolve in a project-repo worktree act as that conversation's asker.
-    scoped = tmp_path_factory.mktemp("scoped")
+    scoped = next(_empty_folders)
     monkeypatch.setattr(canopy_web, "scoped_root", lambda: scoped)
     canopy_web._reset_identity_announcements()
 
 
 @pytest.fixture(autouse=True)
-def _no_ambient_device_key(monkeypatch, tmp_path_factory):
+def _no_ambient_device_key(monkeypatch, _empty_folders):
     """A resolve attaches a DPoP proof when THIS machine holds a registered device key.
     The suite must not sign with — or create — the real one in
     ~/.canopy/device-key, so point the key dir at an empty temp dir and the Secure
     Enclave helper at nothing."""
-    monkeypatch.setenv("CANOPY_DEVICE_KEY_DIR", str(tmp_path_factory.mktemp("device-key")))
+    monkeypatch.setenv("CANOPY_DEVICE_KEY_DIR", str(next(_empty_folders)))
     monkeypatch.setenv("CANOPY_DEVICE_KEY_BIN", "/nonexistent/canopy-device-key")
     # Nor probe a real EC2 instance metadata service (aws-iam): a closed
     # local port refuses at once, so "not EC2" costs nothing and a CI VM's IMDS is never hit.
@@ -119,10 +133,10 @@ def _no_ambient_device_key(monkeypatch, tmp_path_factory):
     device_key_aws._reset_cache()
     # Nor reuse (or delete) a real runner token this machine cached.
     from orchestrator import runner_session
-    monkeypatch.setattr(runner_session, "CACHE", tmp_path_factory.mktemp("runner-session") / "t.json")
+    monkeypatch.setattr(runner_session, "CACHE", next(_empty_folders) / "t.json")
     # Nor a turn-scoped agent login cached by a real turn (turn_agent_token).
     from orchestrator import turn_agent_token
-    monkeypatch.setattr(turn_agent_token, "CACHE_DIR", tmp_path_factory.mktemp("agent-token"))
+    monkeypatch.setattr(turn_agent_token, "CACHE_DIR", next(_empty_folders))
 
 
 _LOOPBACK = {"127.0.0.1", "localhost", "::1", ""}

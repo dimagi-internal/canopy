@@ -1,7 +1,9 @@
 # Testing standard
 
 What a test suite in one of our repos is for, and how it runs. The repo's own CLAUDE.md or testing doc
-gives the commands.
+gives the commands. **How to write a good test, and how to judge or speed up a whole suite, is method, and lives
+in the shared `connect/programmer` guide**: `testing-a-change` before you write one, `improving-a-test-suite` for a
+suite (`project_skill`). This file is only what our repos agree on.
 
 ## What earns a test
 
@@ -9,6 +11,8 @@ gives the commands.
   a published contract, a page that stops working. Test it through the route or function a person's
   action reaches.
 - **A failure path and an edge**, and every bug that happened, written so it fails without the fix.
+- **The value, at its limit.** Not that something exists or answered 200. Where the code says `>=`, test the
+  limit and one step past it.
 - **Not**: a sentence appearing in a document, a constant equal to itself, a mock called with what the
   test handed it, a class name, a page that merely renders. Delete these when you meet them.
 
@@ -35,4 +39,9 @@ real code, plant a bug in that code: if nothing else fails, keep the test.
 - **In parallel, in random order where the suite allows it**, split by measured time.
 - **Fake only what is outside the repo**, and type the fake against the real thing, so a changed answer
   fails the type check instead of passing against an old one.
-- **Shared set-up lives in one helper**, not a copy per file.
+- **Rows are built once per file**, each test in its own savepoint over them: `@built_once` from the canopy SDK
+  in a Django repo. Shared set-up lives in one helper, not a copy per file.
+- **Set-up under a fifth of all test time.** `canopy test-audit profile` says how much it is and which set-up is
+  repeated. Look at it when a suite gets slow, before adding machines.
+- **The tests of code where a mistake hurts notice planted bugs.** `canopy test-audit mutate` plants them.
+- **The code scanner reads the code we ship, not the tests**: made-up passwords there only raise false alarms.
