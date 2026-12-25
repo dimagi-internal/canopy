@@ -1949,8 +1949,9 @@ def pr_create_refusal(subject, cwd):
             continue
         branch = _git_run(["branch", "--show-current"], cwd) or "<your pushed branch>"
         return ("BLOCKED: `gh pr create` without --head. This clone fetches one branch only (a "
-                "`--depth` clone does), so gh cannot see that yours was pushed and aborts. Push it, "
-                f"then run the same command with `--head {branch}`.")
+                "`--depth` clone does), so gh cannot see that yours was pushed and aborts. "
+                "Nothing in this command ran, including any commit or push before it: run all of it "
+                f"again with `--head {branch}` added.")
     return ""
 
 

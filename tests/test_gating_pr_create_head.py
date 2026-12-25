@@ -47,6 +47,7 @@ def test_refused_in_a_single_branch_clone_with_the_corrected_flag(clones, cmd):
     message = guard.pr_create_refusal(cmd, str(clones[0]))
     assert message.startswith("BLOCKED")
     assert "--head fix/x" in message
+    assert "Nothing in this command ran" in message
 
 
 def test_the_directory_the_command_moves_to_is_the_one_checked(clones):

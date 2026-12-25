@@ -279,6 +279,28 @@ def _uv_tool_dir(home: Path) -> Path:
     return home / ".local" / "share" / "uv" / "tools"
 
 
+#: Where a shared cloud machine keeps the one canopy CLI every login runs. The machine's own
+#: updater replaces it; a login can neither reinstall it nor should.
+SHARED_INSTALL_ROOT = Path("/opt/canopy-shared")
+
+
+def _shared_install(prefix: str | None = None) -> Path | None:
+    """The shared install this process runs from, or None when it runs from anywhere else.
+
+    Asked of the running interpreter, not the disk: a login with its own older per-user
+    install on the same machine is still checked against that one."""
+    here = Path(prefix or sys.prefix)
+    try:
+        inside = here.resolve().is_relative_to(SHARED_INSTALL_ROOT.resolve())
+    except OSError:
+        return None
+    return here if inside else None
+
+
+def _version_key(version: str) -> tuple[int, ...]:
+    return tuple(int(part) if part.isdigit() else 0 for part in version.split("."))
+
+
 def _uv_receipt(home: Path) -> Path:
     return _uv_tool_dir(home) / "canopy" / "uv-receipt.toml"
 
@@ -290,7 +312,7 @@ def _canopy_dist_infos(home: Path) -> list[Path]:
     with no interpreter-version segment. Globbing only the first found nothing on
     Windows even though the dist-info was present and correct.
     """
-    tool_root = _uv_tool_dir(home) / "canopy"
+    tool_root = _shared_install() or _uv_tool_dir(home) / "canopy"
     found = [
         *tool_root.glob("lib/python*/site-packages/canopy-*.dist-info"),
         *tool_root.glob("Lib/site-packages/canopy-*.dist-info"),
@@ -400,6 +422,8 @@ def check_cli_install_source(home: Path | None = None) -> CheckResult:
     """
     home = home or Path.home()
     name = "CLI install source"
+    if shared := _shared_install():
+        return CheckResult(name, True, f"this machine's shared install ({shared}), kept current by its updater")
     expected = _marketplace_clone(home)
     remedy = _cli_remedy(home, expected)
     source, err = _receipt_source_dir(home)
@@ -448,6 +472,17 @@ def check_cli_version_sync(home: Path | None = None) -> CheckResult:
         )
     # canopy-0.2.342.dist-info -> 0.2.342
     installed = dist_infos[-1].name[len("canopy-"):-len(".dist-info")]
+
+    if _shared_install():
+        # Updated on its own clock, so it may briefly lead or trail the plugin, and nobody here
+        # can reinstall it: trailing is worth saying, not a failure.
+        behind = _version_key(installed) < _version_key(clone_version)
+        return CheckResult(
+            name, True,
+            f"shared CLI {installed}, marketplace {clone_version}"
+            + (": the machine's updater has not caught up yet" if behind else ""),
+            warn=behind,
+        )
 
     if installed != clone_version:
         return CheckResult(
