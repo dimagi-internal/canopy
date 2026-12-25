@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import uuid
+from datetime import date
 from pathlib import Path
 
 import click
@@ -1515,6 +1516,8 @@ def _no_such_task(ref):
                    "is REJECTED, never truncated. Changing it ends the card's wait on a person "
                    "unless --waiting-on-email is sent too.")
 @click.option("--owner", default=None, help="The human who owns the outcome. Max 120 chars.")
+@click.option("--due", default=None, metavar="YYYY-MM-DD",
+              help="Move the card's due date. Any other shape is refused and writes nothing.")
 @click.option("--done-when", default=None,
               help="The check that proves this card done: a command, a URL that loads, a "
                    "state anyone can read (\"aws rds describe-db-instances shows "
@@ -1572,6 +1575,8 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
             fields[name] = check_task_field(name, value)
     if fields.get("status") is not None:
         fields["status"] = check_task_status(fields["status"])
+    if fields.get("due") is not None:
+        fields["due"] = check_due_date(fields["due"])
     try:
         client = _client(slug)
         # The ext_id IS the address — no board read just to resolve it.
@@ -1718,6 +1723,19 @@ def check_task_status(value):
             f"are accepted). Nothing was written."
         )
     return token
+
+
+def check_due_date(value):
+    """`value` as a real YYYY-MM-DD date, or raise `ClickException` (nothing is written)."""
+    text = value.strip()
+    try:
+        if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+            raise ValueError(text)
+        date.fromisoformat(text)
+    except ValueError:
+        raise click.ClickException(
+            f"--due {value!r} is not a YYYY-MM-DD date. Nothing was written.") from None
+    return text
 
 
 # The board's per-field caps, MIRRORING canopy-web `apps/agents/schemas.py`
