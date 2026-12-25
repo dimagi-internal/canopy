@@ -1,5 +1,5 @@
 ---
-description: Audit a Python/pytest test suite and (by default) open a PR pruning dumb tests
+description: Audit a test suite. Shows where its time goes, whether it notices bugs, and which tests to prune (opens a PR)
 allowed-tools: [Read, Bash]
 ---
 

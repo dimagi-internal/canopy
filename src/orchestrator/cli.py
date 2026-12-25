@@ -634,6 +634,106 @@ def test_audit_collect(repo, no_run, reruns, framework, source_roots, junit):
     click.echo(f"ran_tests: {result.ran_tests}")
 
 
+@test_audit.command("profile", context_settings={"ignore_unknown_options": True})
+@click.argument("command", nargs=-1, type=click.UNPROCESSED)
+@click.option("--repo", type=click.Path(exists=True, file_okay=False, path_type=Path), default=".",
+              help="Where to run COMMAND.")
+@click.option("--read", "folder", type=click.Path(exists=True, file_okay=False, path_type=Path),
+              help="Report on rows already recorded (CI artifacts) instead of running anything.")
+@click.option("--vitest-log", type=click.Path(exists=True, dir_okay=False, path_type=Path),
+              help="Report where a vitest run's time went, from its saved output.")
+@click.option("--out", type=click.Path(file_okay=False, path_type=Path),
+              help="Keep the recorded rows here (default: a temporary folder).")
+@click.option("--json", "as_json", is_flag=True, help="Print the result as JSON.")
+@click.option("--plugin-path", is_flag=True,
+              help="Print the recording plugin's path, to copy into a CI run, and stop.")
+def test_audit_profile(command, repo, folder, vitest_log, out, as_json, plugin_path):
+    """Show where a suite's time goes: set-up, tests or clean-up, and which set-up every test repeats.
+
+    COMMAND is the repo's own pytest command, after `--`:
+
+        canopy test-audit profile -- uv run pytest tests -n 4
+    """
+    import json as json_mod
+    import tempfile
+
+    from orchestrator.test_audit import profile
+
+    if plugin_path:
+        click.echo(profile.PLUGIN_DIR / f"{profile.PLUGIN}.py")
+        return
+    if vitest_log:
+        phases = profile.vitest_phases(vitest_log.read_text(encoding="utf-8", errors="replace"))
+        if phases is None:
+            raise click.ClickException("no vitest `Duration ... (...)` line in that log")
+        click.echo(json_mod.dumps(phases) if as_json else profile.render_vitest(phases))
+        return
+    code = 0
+    with tempfile.TemporaryDirectory() as tmp:
+        if not folder:
+            if not command:
+                raise click.UsageError("give the pytest command after `--`, or --read / --vitest-log")
+            folder = out or Path(tmp)
+            code = profile.run(Path(repo), folder, list(command))
+        phases, fixtures, workers = profile.load(folder)
+        if not phases:
+            raise click.ClickException(f"no tests were recorded (the command exited {code})")
+        result = profile.analyse(phases, fixtures)
+    result["workers"] = workers
+    click.echo(json_mod.dumps(result, indent=1) if as_json else profile.render(result))
+    if code:
+        # Some failed or never ran, so the numbers are not the whole suite's.
+        click.echo(f"\nThe test command exited {code}: not every test passed.", err=True)
+        raise SystemExit(code)
+
+
+@test_audit.command("mutate", context_settings={"ignore_unknown_options": True})
+@click.argument("command", nargs=-1, required=True, type=click.UNPROCESSED)
+@click.option("--repo", type=click.Path(exists=True, file_okay=False, path_type=Path), default=".")
+@click.option("--file", "files", multiple=True, help="A file to plant bugs in. Default: the lines this branch wrote.")
+@click.option("--base", default="origin/main", show_default=True, help="What the branch is compared with.")
+@click.option("--max", "limit", default=30, show_default=True, help="Bugs to try at most, spread over the files.")
+@click.option("--seed", default=0, help="Another seed tries other ones.")
+@click.option("--json", "as_json", is_flag=True)
+def test_audit_mutate(command, repo, files, base, limit, seed, as_json):
+    """Plant small bugs in the Python code this branch wrote, one at a time, and see if its tests notice.
+
+    COMMAND runs the tests that should notice, after `--`. `{tests}` stands for every test file
+    that names the changed module; too few tests make a good suite look bad:
+
+        canopy test-audit mutate -- uv run pytest -x -q {tests}
+
+    Files are changed in place and put back, so don't edit or run them meanwhile.
+    """
+    import json as json_mod
+
+    from orchestrator.test_audit import mutate
+
+    root = Path(repo)
+    targets = {f: None for f in files} or mutate.changed_lines(root, base)
+    found = [(f, m) for f, lines in targets.items() if (root / f).is_file()
+             for m in mutate.mutants((root / f).read_text(encoding="utf-8"), lines)]
+    if not found:
+        raise click.ClickException("no line to plant a bug in: commit the change, or name a --file")
+    chosen = mutate.sample(found, limit, seed)
+    click.echo(f"{len(found)} bugs could be planted; trying {len(chosen)}.", err=True)
+
+    def report(file, mutant, alive):
+        if alive:
+            click.echo(f"  not noticed: {file}:{mutant.line} {mutant.kind}: {mutant.change[:100]}", err=True)
+
+    try:
+        result = mutate.run(root, chosen, list(command), report)
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc))
+    if as_json:
+        click.echo(json_mod.dumps(result, indent=1))
+        return
+    click.echo(f"The tests noticed {result['caught']} of {result['planted']} planted bugs.")
+    if result["survived"]:
+        click.echo("For each one above: add the case that tells the two versions apart, or remove code nobody needs.")
+
+
 @test_audit.command("apply")
 @click.argument("stamp_dir", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--repo", type=click.Path(exists=True, file_okay=False, path_type=Path),
