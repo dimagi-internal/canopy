@@ -13,7 +13,9 @@ from orchestrator.agent_doctor import (
     check_identity,
     check_setup,
     run_agent_doctor,
+    verdict,
 )
+from orchestrator.agent_facts import AgentFacts
 from orchestrator.agent_email import gog_data_dir
 from orchestrator.canopy_web import CanopyError
 from orchestrator.cli import main
@@ -41,6 +43,10 @@ def _env_materialized(monkeypatch, tmp_path_factory):
     (home / ".hal").mkdir()
     (home / ".hal" / ".env").write_text("CANOPY_WEB_PAT=pat-value\n")
     monkeypatch.setenv("HOME", str(home))
+
+
+def _facts(**kw):
+    return AgentFacts(**{"code_host": "none", "mail_kind": "none", "canopy_login": True, "asked": True, **kw})
 
 
 def _agent_repo(tmp_path, *, email="hal@dimagi-ai.com", slug="hal",
@@ -73,7 +79,7 @@ def _agent_repo(tmp_path, *, email="hal@dimagi-ai.com", slug="hal",
 
 def _gog_home(tmp_path, *, slug="hal", account="hal@dimagi-ai.com"):
     home = tmp_path / "gogcli"
-    home.mkdir()
+    home.mkdir(exist_ok=True)
     data = Path(gog_data_dir(str(home)))   # where gog reads the client file on this OS
     data.mkdir(parents=True, exist_ok=True)
     (data / f"credentials-{slug}.json").write_text('{"client_id": "x"}')
@@ -125,19 +131,28 @@ def test_identity_ok_reports_slug_mailbox_client(tmp_path):
     assert "gog_client=hal" in result.detail
 
 
-def test_identity_missing_mailbox_fails(tmp_path):
-    result, ident = check_identity(_agent_repo(tmp_path, email=""))
-    assert not result.ok
-    assert ident is None
+def test_an_agent_with_no_mailbox_is_whole(tmp_path):
+    result, ident = check_identity(_agent_repo(tmp_path, email=""), _facts())
+    assert result.level == "ok" and "mailbox=none" in result.detail
+    assert ident.slug == "hal"
 
 
-def test_identity_placeholder_mailbox_fails(tmp_path):
-    # A resolvable-but-placeholder mailbox (`<slug>@example.com`, the factory default) used to
-    # pass "OK" — the trap that let eva sit on eva@example.com. It must now FAIL.
+def test_canopys_address_wins_over_what_the_file_says(tmp_path):
+    result, ident = check_identity(_agent_repo(tmp_path, slug="eva", email="eva@example.com"),
+                                   _facts(mail_kind="hosted", mail_address="eva@dimagi.org"))
+    assert ident.email == "eva@dimagi.org" and ident.account == ""
+    assert result.level == "advice" and "correct the file" in result.detail
+
+
+def test_a_placeholder_address_is_no_mailbox_when_canopy_cannot_be_asked(tmp_path):
     result, ident = check_identity(_agent_repo(tmp_path, slug="eva", email="eva@example.com"))
-    assert not result.ok
-    assert ident is not None                      # it resolved; it's just not a real address
-    assert "PLACEHOLDER" in result.detail
+    assert result.level == "advice" and "canopy could not say" in result.detail
+    assert ident.account == ""
+
+
+def test_an_agent_whose_code_is_not_here_cannot_run(tmp_path):
+    results, ok = run_agent_doctor(tmp_path)
+    assert not ok and [r.level for r in results] == ["blocker"]
 
 
 def test_gating_missing_file_fails(tmp_path):
@@ -175,7 +190,7 @@ def test_setup_reads_canopy_webs_checklist_not_a_second_opinion(tmp_path):
     assert check_setup(ident, client_factory=_client_factory(steps=optional)).ok
     result = check_setup(ident, client_factory=_client_factory(
         steps=_steps(vault="todo", runner="waiting")))
-    assert not result.ok
+    assert result.level == "advice"      # a to-do list, not something broken
     assert "2 of 7 setup step(s) left" in result.detail
     assert "Vault (todo) — run `canopy agent use hal`" in result.detail
     assert "Runner (waiting)" in result.detail
@@ -197,66 +212,184 @@ def test_fix_registers_only_an_unregistered_agent_not_a_step_left(tmp_path):
 # composition + CLI
 # --------------------------------------------------------------------------------------
 
+def _doctor(tmp_path, repo, facts, **kw):
+    return run_agent_doctor(repo, **{"gog_dir": _gog_home(tmp_path), "runner": _ok_runner, "facts": facts,
+                                     "client_factory": _client_factory(),
+                                     "registry_path": str(_plugin_registry(tmp_path)), **kw})
+
+
 def test_run_agent_doctor_all_green(tmp_path):
-    repo = _agent_repo(tmp_path)
-    results, ok = run_agent_doctor(
-        repo, gog_dir=_gog_home(tmp_path), runner=_ok_runner,
-        client_factory=_client_factory(),
-        registry_path=str(_plugin_registry(tmp_path)))
-    assert ok
-    assert [r.ok for r in results] == [True] * 16
+    results, ok = _doctor(tmp_path, _agent_repo(tmp_path), _facts(
+        mail_kind="google", mail_address="hal@dimagi-ai.com", google_account="hal@dimagi-ai.com"))
+    assert ok and verdict(results) == "ready", [r for r in results if not r.ok]
 
 
-def test_run_agent_doctor_hosted_only_agent_skips_gog_and_stays_green(tmp_path, monkeypatch):
-    # An SES mailbox with no google_account is complete for mail: the four gog checks skip
-    # (naming google_account as the way to turn Google on) instead of failing the agent.
-    monkeypatch.setattr("orchestrator.agent_doctor.hosted_only", lambda identity: True)
+def test_an_agent_with_no_google_account_is_never_asked_about_google(tmp_path, monkeypatch):
+    monkeypatch.setattr("orchestrator.agent_doctor.check_auth_client",
+                        lambda *a, **k: pytest.fail("it has no Google account"))
+    results, _ = _doctor(tmp_path, _agent_repo(tmp_path, email=""), _facts(
+        code_host="canopy", mail_kind="hosted", mail_address="hal@dimagi.org"))
+    assert verdict(results) == "ready", [r for r in results if not r.ok]
+    assert [r.detail for r in results if r.name == "Google account"] == ["it uses none"]
+
+
+def test_mail_canopy_hosts_needs_no_gmail_whatever_the_google_account_is_for(tmp_path, monkeypatch):
     monkeypatch.setattr("orchestrator.agent_doctor.check_email_auth",
-                        lambda *a, **k: pytest.fail("a hosted mailbox needs no gog probe"))
-    repo = _agent_repo(tmp_path, email="hal@marshellis.com")
-    results, ok = run_agent_doctor(
-        repo, gog_dir=str(tmp_path / "no-gog"), runner=_ok_runner,
-        client_factory=_client_factory(),
-        registry_path=str(_plugin_registry(tmp_path)))
-    by_name = {r.name: r for r in results}
-    assert ok, [r for r in results if not r.ok]
-    assert len(results) == 16
-    assert "google_account" in by_name["Email auth (gog)"].detail
-    for name in ("Auth client", "Auth services", "Gog keychain trust"):
-        assert by_name[name].detail.startswith("skipped — hosted mailbox")
+                        lambda *a, **k: pytest.fail("its mail is not in Gmail"))
+
+    def runner(cmd, **kw):
+        out = json.dumps({"accounts": [{"email": "hal@dimagi-ai.com", "client": "hal",
+                                        "services": ["drive", "docs", "sheets", "forms"]}]})
+        return SimpleNamespace(returncode=0, stderr="", stdout=out if cmd[:3] == ["gog", "auth", "list"] else "")
+    results, _ = _doctor(tmp_path, _agent_repo(tmp_path), _facts(
+        mail_kind="hosted", mail_address="hal@dimagi.org", google_account="hal@dimagi-ai.com"), runner=runner)
+    assert verdict(results) == "ready", [r for r in results if not r.ok]
 
 
-def test_run_agent_doctor_identity_failure_degrades_dependents(tmp_path):
+def test_a_scope_the_agent_never_said_it_uses_is_advice_and_one_it_did_is_a_problem():
+    from orchestrator.agent_doctor import check_auth_services
+    runner = _accounts_runner([{"email": "hal@dimagi-ai.com", "client": "hal", "services": ["gmail"]}])
+    assert check_auth_services(_hal_identity(), runner=runner).level == "advice"
+
+
+def test_a_problem_never_stops_the_agent_and_rails_not_in_force_do(tmp_path):
     repo = _agent_repo(tmp_path, email="")
-    results, ok = run_agent_doctor(
-        repo, gog_dir=_gog_home(tmp_path), runner=_ok_runner,
-        client_factory=_client_factory())
-    assert not ok
-    by_name = {r.name: r for r in results}
-    assert not by_name["Identity"].ok
-    assert "skipped" in by_name["Email auth (gog)"].detail
-    assert "skipped" in by_name["canopy-web setup"].detail
-    # non-identity checks still ran
-    assert by_name["Gating rails"].ok
+    no_secrets = str(tmp_path / "none.json")
+    results, ok = _doctor(tmp_path, repo, _facts(canopy_login=False), registry_path=no_secrets)
+    assert ok and verdict(results) == "problems"
+    assert [r.name for r in results if not r.ok] == ["canopy-web setup"]
+    (repo / "config" / "gating.json").unlink()
+    (repo / "bin").mkdir()
+    (repo / "bin" / "hal-email").write_text("")
+    results, ok = _doctor(tmp_path, repo, _facts())
+    assert not ok and verdict(results) == "cannot_run"
+
+
+def test_secrets_are_asked_for_only_when_some_are_declared(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path / "bare"))
+    from orchestrator.agent_doctor import check_secrets_materialized
+    repo = _agent_repo(tmp_path)
+    assert check_secrets_materialized(repo, declared=()).level == "ok"
+    needs = check_secrets_materialized(repo, declared=("X",))
+    assert needs.level == "problem" and needs.fixed_by == "machine"
+
+
+def test_not_opening_the_vault_is_fine_once_the_values_are_here(tmp_path):
+    from orchestrator.agent_doctor import check_secrets_backend
+    _, ident = check_identity(_agent_repo(tmp_path))
+    shut = lambda slug: {"enabled": True, "kv": 1, "this_device": False, "error": ""}  # noqa: E731
+    assert check_secrets_backend(ident, probe=shut, written=True).level == "ok"
+    assert check_secrets_backend(ident, probe=shut).level == "problem"
+
+
+def _github(*codes):
+    import io
+    import urllib.error
+    answers = iter(codes)
+
+    def opener(req, timeout):
+        raise urllib.error.HTTPError(req.full_url, next(answers), "", {}, io.BytesIO())
+    return opener
+
+
+def test_github_is_asked_only_of_an_agent_whose_code_is_there():
+    from orchestrator.agent_doctor import check_github
+    never = lambda *a, **k: pytest.fail("no GitHub repo to ask about")  # noqa: E731
+    assert check_github(_facts(code_host="canopy"), token="t", opener=never) is None
+    there = _facts(code_host="github", github_repo="org/hal")
+    assert check_github(there, token="t", opener=_github(422, 422)).level == "ok"
+    refused = check_github(there, token="t", opener=_github(422, 403))
+    assert refused.level == "problem" and "cannot push on org/hal" in refused.detail
+    assert check_github(there, token="", opener=never).level == "problem"
+    assert check_github(there, token="t", opener=_github(500)).level == "advice"
+    assert "reconnect" in check_github(there, token="t", opener=_github(401)).detail
+
+
+FACTS = json.dumps({"code_host": "canopy", "github_repo": "", "google_account": "", "canopy_login": True,
+                    "mail": {"kind": "none", "address": "", "live": None}, "secrets": []})
+REPORT = "https://canopy.test/api/harness/drills/7/report?t=x"
+
+
+@pytest.fixture
+def reported(monkeypatch):
+    """What the report link was sent."""
+    sent = []
+    monkeypatch.setattr("orchestrator.agent_facts.send_report", lambda url, body, **k: sent.append((url, body)))
+    monkeypatch.setattr("orchestrator.agent_doctor.AgentClient", _client_factory())
+    return sent
+
+
+def test_a_readiness_check_reports_every_finding_and_who_fixes_it(tmp_path, monkeypatch, reported):
+    monkeypatch.chdir(_agent_repo(tmp_path, email=""))
+    result = CliRunner().invoke(main, ["agent", "doctor", "--slug", "hal", "--report", REPORT,
+                                       "--facts", FACTS, "--problem", "the sales database refuses its key"])
+    assert result.exit_code == 0, result.output
+    [(url, body)] = reported
+    assert url == REPORT and body["outcome"] == "warn"
+    assert "the sales database refuses its key" in body["summary"]
+    assert "code: kept by canopy" in body["checks"][0]["detail"]
+    assert {"name": "Found by the agent", "level": "problem", "owner": "agent",
+            "detail": "the sales database refuses its key"} in body["checks"]
+
+
+def test_a_readiness_check_reports_even_when_the_agents_files_are_not_here(tmp_path, monkeypatch, reported):
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(main, ["agent", "doctor", "--slug", "nobody-here", "--report", REPORT])
+    assert result.exit_code == 0, result.output
+    assert reported[0][1]["outcome"] == "fail" and reported[0][1]["checks"][0]["level"] == "blocker"
+
+
+def test_a_report_that_was_refused_is_said(tmp_path, monkeypatch, reported):
+    monkeypatch.chdir(_agent_repo(tmp_path, email=""))
+
+    def refuse(*a, **k):
+        raise OSError("HTTP Error 404")
+    monkeypatch.setattr("orchestrator.agent_facts.send_report", refuse)
+    result = CliRunner().invoke(main, ["agent", "doctor", "--slug", "hal", "--report", REPORT])
+    assert result.exit_code != 0 and "NOT accepted" in result.output
+
+
+def test_facts_that_are_not_json_are_refused(tmp_path):
+    assert CliRunner().invoke(main, ["agent", "doctor", "--facts", "nope"]).exit_code == 2
+
+
+def test_a_report_goes_only_to_a_secure_link(tmp_path):
+    result = CliRunner().invoke(main, ["agent", "doctor", "--report", "http://elsewhere.test/x"])
+    assert result.exit_code == 2
+
+
+def test_facts_come_from_canopy_and_an_unreachable_canopy_is_said():
+    from orchestrator.agent_doctor import check_facts, facts_for
+
+    class Web:
+        def __init__(self, cfg):
+            pass
+
+        def facts(self):
+            return {"code_host": "canopy", "github_repo": "", "google_account": "", "canopy_login": True,
+                    "mail": {"kind": "none", "address": "", "live": None}, "secrets": []}
+    facts = facts_for("hal", client_factory=Web)
+    assert facts.asked and facts.code_host == "canopy" and facts.secrets == ()
+    assert check_facts(facts).level == "ok"
+
+    def offline(cfg):
+        raise RuntimeError("no login")
+    assert "no login" in check_facts(facts_for("hal", client_factory=offline)).detail
 
 
 def test_cli_agent_doctor_json_and_exit_code(tmp_path, monkeypatch):
     repo = _agent_repo(tmp_path)
-    monkeypatch.setattr(
-        "orchestrator.agent_doctor.preflight",
-        lambda identity, gog_dir=None, runner=None: (True, ["OK: gog Gmail ready"]))
-    monkeypatch.setattr(
-        "orchestrator.agent_doctor.AgentClient", _client_factory())
+    monkeypatch.setattr("orchestrator.agent_doctor.preflight",
+                        lambda identity, gog_dir=None, runner=None: (True, ["OK: gog Gmail ready"]))
+    monkeypatch.setattr("orchestrator.agent_doctor.AgentClient", _client_factory(error=CanopyError("not found")))
     result = CliRunner().invoke(main, ["agent", "doctor", "--repo", str(repo), "--json-output"])
-    assert result.exit_code == 1  # secrets not materialized here
     payload = json.loads(result.output)
-    assert payload["ok"] is False
-    names = [c["name"] for c in payload["checks"]]
-    assert names == ["Identity", "Plugin install", "Required plugins", "Gating rails",
-                     "Hook wiring", "canopy-web token source", "Secrets materialized",
-                     "Secrets backend", "Rails enforced", "Email auth (gog)", "Auth client", "Auth services",
-                     "State files (Drive)",
-                     "canopy-web setup", "Dependency upgrades", "Gog keychain trust"]
+    # Something to fix, and it can work: the exit code says only the second.
+    assert result.exit_code == 0 and payload["ok"] is True and payload["verdict"] == "problems"
+    assert all(c["level"] in ("ok", "advice", "problem", "blocker") for c in payload["checks"])
+    (repo / ".claude-plugin" / "plugin.json").unlink()
+    result = CliRunner().invoke(main, ["agent", "doctor", "--repo", str(repo), "--json-output"])
+    assert result.exit_code == 1 and json.loads(result.output)["ok"] is False
 
 
 def test_cli_agent_doctor_all_sweeps_fleet_and_gates_on_any_failure(tmp_path, monkeypatch):

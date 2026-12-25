@@ -64,7 +64,7 @@ steps 3–6 with you.
    [§5a](onboarding-a-new-operator.md#5a-mailbox-setup-on-windows)
    first. If Google refuses the sign-in with *"couldn't verify this account belongs to you"*,
    a dimagi-ai.com admin has to lift the login challenge for that account for a few minutes.
-5. **Run `canopy agent doctor --repo .` until it is all green.** It names every remaining fix.
+5. **Run `canopy agent doctor --repo .` until it lists nothing to fix.** It names every remaining fix.
    Anything it cannot explain is a bug — email it to hal@dimagi-ai.com.
 6. **Run the first turn yourself**: `/<slug>:turn` — [§7](onboarding-a-new-operator.md#7-your-first-turn).
 

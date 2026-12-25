@@ -22,6 +22,14 @@ goes stale between claims). The doctor keeps only what is true of THIS machine (
 firing, the materialized per-agent env file); every fleet fact comes from `agent_setup`, so the doctor and
 the Settings page cannot disagree.
 
+**What an agent is made of is canopy-web's answer, never a guess from its files** (`agent_facts.py`: where its
+code lives, its mailbox, its Google account, its login, the names of its secrets). The doctor checks only for
+what the agent has: no mailbox, canopy-hosted mail or no GitHub repo is not a fault. Only its code missing, or
+its safety rules not in force, stops it (`CheckResult.blocks`); every other finding is a problem to fix while
+it keeps working, with who fixes it (`fixed_by`), and what is left to set up is advice. A readiness check
+(canopy-web) runs `canopy agent doctor --facts <json> --report <link>`: the same checks on the facts it was handed, plus what the turn's GitHub token
+may do, sent to the link, which needs no login.
+
 ## What a person types vs what the system produces
 
 Each credential in an agent's Canopy vault has a kind: **minted** (`canopy-pat`, by canopy-web),

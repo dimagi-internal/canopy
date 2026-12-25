@@ -16,6 +16,7 @@ the logic here keeps all of them:
 from __future__ import annotations
 
 import json
+import subprocess
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -363,13 +364,44 @@ def test_a_crashed_refresh_reports_the_exception_not_the_traceback_header(tmp_pa
     rep = _prep(tmp_path, run).prepare("ace")
     assert any("refresh ace: TypeError: unsupported operand" in n for n in rep.notes), rep.notes
 
-def test_an_agent_repo_without_a_marketplace_manifest_fails_the_plugins_step(tmp_path):
+def test_an_agent_repo_without_a_marketplace_file_is_given_one_and_installed(tmp_path):
+    """Several agents' repos carry only plugin.json: their plugin was never installed."""
     repo = _repo(tmp_path / "agents")
     (repo / ".claude-plugin" / "marketplace.json").unlink()
     rep = _prep(tmp_path, Box(tmp_path)).prepare("ace")
-    assert not rep.ok
-    assert any("no .claude-plugin/marketplace.json" in n for n in rep.notes), rep.notes
-    assert rep.plugins == "0 ok FAIL"
+    assert rep.plugins == "1 ok", rep.notes
+    market = json.loads((repo / ".claude-plugin" / "marketplace.json").read_text())
+    assert market["name"] == "ace" and market["plugins"] == [{"name": "ace", "source": "./"}]
+
+
+def test_an_agent_repo_with_no_plugin_at_all_fails_the_plugins_step(tmp_path):
+    repo = _repo(tmp_path / "agents")
+    (repo / ".claude-plugin" / "marketplace.json").unlink()
+    (repo / ".claude-plugin" / "plugin.json").unlink()
+    rep = _prep(tmp_path, Box(tmp_path)).prepare("ace")
+    assert not rep.ok and any("no plugin to install" in n for n in rep.notes), rep.notes
+
+
+def test_the_added_marketplace_file_leaves_the_clone_clean_and_gives_way_to_the_repos_own(tmp_path):
+    from orchestrator.agent_prepare import add_marketplace_manifest
+
+    def git(where, *args):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-C", str(where), *args],
+                              check=True, capture_output=True, text=True).stdout
+    origin, clone = tmp_path / "origin", tmp_path / "clone"
+    (origin / ".claude-plugin").mkdir(parents=True)
+    (origin / ".claude-plugin" / "plugin.json").write_text('{"name": "sift"}')
+    git(origin, "init", "-q")
+    git(origin, "add", "-A")
+    git(origin, "commit", "-qm", "one")
+    git(tmp_path, "clone", "-q", str(origin), str(clone))
+    assert add_marketplace_manifest(clone) == ""
+    assert git(clone, "status", "--porcelain") == ""
+    (origin / ".claude-plugin" / "marketplace.json").write_text('{"name": "its-own"}')
+    git(origin, "add", "-A")
+    git(origin, "commit", "-qm", "two")
+    git(clone, "pull", "-q", "--ff-only")
+    assert "its-own" in (clone / ".claude-plugin" / "marketplace.json").read_text()
 
 
 def test_the_mailbox_is_the_instances_and_a_token_for_another_is_refused(tmp_path):

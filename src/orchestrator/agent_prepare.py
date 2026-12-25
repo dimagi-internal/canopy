@@ -197,6 +197,33 @@ def failure_line(text: str, limit: int = 300) -> str:
     return lines[0][:limit]
 
 
+def add_marketplace_manifest(repo: Path) -> str:
+    """Give a clone the one-plugin marketplace file Claude Code installs from, when its repo
+    has a plugin.json and no marketplace.json: "" once written, else why it cannot be.
+
+    Listed in the clone's own exclude file, so the clone stays clean and a pull that brings
+    the repo's own file replaces this one."""
+    folder = repo / ".claude-plugin"
+    try:
+        name = json.loads((folder / "plugin.json").read_text(encoding="utf-8")).get("name")
+    except (OSError, ValueError, AttributeError):
+        name = None
+    if not name:
+        return f"no .claude-plugin/plugin.json with a name in {repo}, so it has no plugin to install"
+    try:
+        info = repo / ".git" / "info"
+        if (repo / ".git").is_dir():
+            info.mkdir(exist_ok=True)
+            with open(info / "exclude", "a", encoding="utf-8") as f:
+                f.write("\n/.claude-plugin/marketplace.json\n")
+        (folder / "marketplace.json").write_text(json.dumps(
+            {"name": name, "owner": {"name": name}, "plugins": [{"name": name, "source": "./"}]},
+            indent=2) + "\n", encoding="utf-8")
+    except OSError as e:
+        return f"could not write .claude-plugin/marketplace.json: {e}"
+    return ""
+
+
 def remote_plugin_source(clone: Path, name: str) -> str:
     """'' when `clone`'s marketplace.json gives plugin `name` a path in the clone (or says
     nothing); otherwise what the remote source is, e.g. "url https://…/nova-plugin.git".
@@ -647,24 +674,20 @@ class RunnerPreparer(Bootstrapper):
         installed = 0
         problems: list[str] = []
         manifest = repo / ".claude-plugin" / "marketplace.json"
-        if manifest.is_file():
+        if not manifest.is_file() and not self.dry_run:
+            if err := add_marketplace_manifest(repo):
+                problems.append(f"{slug}: {err}")
+        if self.dry_run:
+            rep.notes.append(f"plugins: would install {slug} from {repo}")
+        elif manifest.is_file():
             try:
                 mname = json.loads(manifest.read_text(encoding="utf-8")).get("name") or slug
             except (OSError, ValueError):
                 mname = slug
-            if self.dry_run:
-                rep.notes.append(f"plugins: would install {slug}@{mname} from {repo}")
-            elif err := self.install_dir_plugin(slug, mname, repo):
+            if err := self.install_dir_plugin(slug, mname, repo):
                 problems.append(err)
             else:
                 installed += 1
-        else:
-            # No manifest = the agent's own plugin is never installed, so its turns run
-            # without its skills. Counting it as "0 ok" would hide it; it is a failure the box's
-            # report must show (the factory stamps this file).
-            problems.append(f"{slug}: no .claude-plugin/marketplace.json in {repo} — the "
-                            f"agent's own plugin cannot be installed; add one (name "
-                            f"'{slug}', plugins[0] source './')")
         specs, bad = declared_required_plugins(repo)
         problems += [f"required_plugins entry with no name: {b!r}" for b in bad]
         for s in specs:

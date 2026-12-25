@@ -268,8 +268,9 @@ This is the step that replaces guesswork. From inside the agent's repo:
 uv run --project "$CANOPY_ROOT" canopy agent doctor --repo .
 ```
 
-It prints one line per check (`src/orchestrator/agent_doctor.py` defines them) and, for anything failing,
-**the exact command that fixes it**. On a fresh scaffold, expect failures on the plugin install, the
+It prints one line per check (`src/orchestrator/agent_doctor.py` defines them) and, for anything to fix,
+**the exact command that fixes it**. `BLOCKER` means the agent cannot work here, `PROBLEM` that it works and
+something needs fixing, `NOTE` that nothing is broken. On a fresh scaffold, expect problems with the plugin install, the
 secrets (no `~/.<slug>/.env` yet), the email auth (no gog client or token yet) and the canopy-web
 setup check (the agent has no canopy-web login and is not registered). They are the things the factory
 cannot do for you. Work them in this order:
@@ -298,7 +299,7 @@ cannot do for you. Work them in this order:
    <slug>` writes `~/.<slug>/.env` here; `doctor`'s *Secrets backend* line says whether this device has
    access.
 
-Re-run `agent doctor` after each. **Do not move on until it is all green** — and
+Re-run `agent doctor` after each. **Do not move on while it lists a BLOCKER or a PROBLEM** — and
 re-run it on any new machine, since it catches setup that only ever existed on
 the old one.
 

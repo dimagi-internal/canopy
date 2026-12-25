@@ -3,7 +3,7 @@
 `canopy doctor` diagnoses the canopy plugin install; THIS module diagnoses one
 agent repo's operational readiness: identity config, gating rails, the materialized
 env, gog email auth, and canopy-web registration + board reachability.
-Composes the point-checks that already exist (`resolve_email_identity`,
+Composes the point-checks that already exist (`resolve_identity`,
 `agent_email.preflight`,
 `AgentClient.pending_actions`) into one command, so "the agent was set up on
 some machine once" stops diverging from "this machine can run the agent".
@@ -29,6 +29,13 @@ injectable dependencies for tests, `run_agent_doctor` composes them. Unlike
 the plugin doctor, two checks are intentionally LIVE (gog token liveness,
 canopy-web reachability) — an agent doctor that can't see dead auth would
 miss the exact failures it exists to catch.
+
+Two rules decide what a finding means:
+- It checks only for what the agent HAS, as canopy-web records it (`agent_facts`): no
+  mailbox, canopy-hosted mail or no GitHub repo is how some agents are made, not a fault.
+- A finding stops the agent (`CheckResult.blocks`) only when its code is not here or its
+  safety rules are not in force. Everything else is a problem for `fixed_by` to put right
+  while the agent keeps working, so the doctor's verdict (`verdict`) has three values.
 """
 from __future__ import annotations
 
@@ -37,26 +44,28 @@ import os
 import re
 import subprocess
 import sys
+import urllib.error
+import urllib.request
 from copy import copy
 from pathlib import Path
 
+from orchestrator import agent_facts
+from orchestrator.agent_facts import AgentFacts
 from orchestrator.doctor import CheckResult
 from orchestrator.agent_email import (
     GOG_CONFIG_DIR,
-    AgentEmailError,
     EmailIdentity,
     clients_for_account,
-    granted_services,
     hosted_only,
-    hosted_only_note,
     preflight,
     reconcile_client,
-    resolve_email_identity,
+    DEFAULT_CLIENT,
     button_remedy,
     is_fleet_client,
     login_command,
 )
 from orchestrator.agent_client import AgentClient, CanopyError
+from orchestrator.agent_web import AgentWebError, resolve_identity
 from orchestrator.dependency_health import (
     check_dependency_upgrades,
     check_gog_keychain_trust,
@@ -71,6 +80,7 @@ _PLACEHOLDER_DOMAINS = {"example.com", "example.org", "example.net"}
 # neither uses, while missing that echo genuinely needs `slides` (not in the constant at all).
 # Agents extend this by declaring `gog_services` in config/agent.json.
 CORE_SERVICES = ("gmail", "drive", "docs", "sheets", "forms")
+CORE_SOURCE = "fleet core"
 
 
 def _canopy_plugin_dir() -> str:
@@ -109,12 +119,13 @@ def _baseline_rails(cfg: dict) -> list | None:
     return rails
 
 
-def required_services(identity: EmailIdentity | None) -> tuple[set[str], str]:
+def required_services(identity: EmailIdentity | None, *, gmail: bool = True) -> tuple[set[str], str]:
     """(required services, where that came from) for an agent's gog login.
 
     Per-agent via `gog_services` in config/agent.json; otherwise CORE_SERVICES. Lets echo
     require `slides` and hal not require `appscript`, instead of one fleet-wide list that is
-    simultaneously too strict for some agents and too loose for others.
+    simultaneously too strict for some agents and too loose for others. `gmail` False: its
+    mail is not in Google (canopy hosts it), so the core list asks for no Gmail.
     """
     repo = getattr(identity, "repo", None)
     if repo:
@@ -129,7 +140,7 @@ def required_services(identity: EmailIdentity | None) -> tuple[set[str], str]:
             svc = {s.strip() for s in declared if isinstance(s, str) and s.strip()}
             if svc:
                 return svc, "config/agent.json gog_services"
-    return set(CORE_SERVICES), "fleet core"
+    return {s for s in CORE_SERVICES if gmail or s != "gmail"}, CORE_SOURCE
 
 
 def _is_placeholder_mailbox(addr: str) -> bool:
@@ -139,28 +150,54 @@ def _is_placeholder_mailbox(addr: str) -> bool:
     return not a or a.rsplit("@", 1)[-1] in _PLACEHOLDER_DOMAINS
 
 
-def check_identity(repo: Path) -> tuple[CheckResult, EmailIdentity | None]:
-    """config/agent.json (+ plugin.json) must yield a full, NON-placeholder email identity."""
+def check_identity(repo: Path, facts: AgentFacts | None = None) -> tuple[CheckResult, EmailIdentity | None]:
+    """Who the agent is: its slug from the files here, its addresses from canopy (`facts`).
+
+    An agent with no mailbox is whole. Only when canopy could not be asked do the addresses
+    come from config/agent.json, where the factory's `<slug>@example.com` means "none yet"."""
     name = "Identity"
     try:
-        ident = resolve_email_identity(repo)
-    except AgentEmailError as e:
-        return CheckResult(name, False, str(e)), None
-    detail = f"slug={ident.slug} mailbox={ident.email} gog_client={ident.client}"
-    if ident.account.lower() != ident.email.lower():
-        detail += f" google_account={ident.account}"
-    others = sorted(ident.addresses - {ident.email.lower(), ident.account.lower()})
+        cfg = resolve_identity(Path(repo))
+    except (AgentWebError, OSError, ValueError) as e:
+        return CheckResult(name, False, str(e), blocks=True, fixed_by="machine"), None
+    written = str(cfg.get("email") or "").strip()
+    google = str(cfg.get("google_account") or "").strip()
+    note = ""
+    if facts is not None and facts.asked:
+        email = facts.mail_address
+        account = facts.google_account
+        if written.lower() != email.lower():
+            note = (f"config/agent.json says mailbox {written or '(none)'}, canopy says "
+                    f"{email or 'none'}: correct the file")
+    else:
+        email = "" if _is_placeholder_mailbox(written) else written
+        account = google or email
+        if not email:
+            note = "no mailbox in config/agent.json, and canopy could not say whether it has one"
+    extra = cfg.get("addresses") or []
+    ident = EmailIdentity(
+        slug=cfg["slug"], account=account, email=email, repo=Path(repo),
+        client=str(cfg.get("gog_client") or "").strip() or DEFAULT_CLIENT, google_account=google,
+        addresses=frozenset(str(a) for a in ([extra] if isinstance(extra, str) else extra)))
+    detail = f"slug={ident.slug} mailbox={email or 'none'}"
+    if account:
+        detail += f" google_account={account} gog_client={ident.client}"
+    others = sorted(ident.addresses - {email.lower(), account.lower(), google.lower()})
     if others:
         detail += f" addresses={','.join(others)}"
-    # A resolvable-but-placeholder mailbox passes the resolver but silently reads as "ready" — the
-    # exact trap that let eva sit on `eva@example.com`. Flag it instead of rubber-stamping it.
-    if _is_placeholder_mailbox(ident.email):
-        return CheckResult(
-            name, False,
-            f"{detail} — mailbox is the factory PLACEHOLDER; set a real address in "
-            'config/agent.json ("email") and mint/vault it before wiring email',
-        ), ident
-    return CheckResult(name, True, detail), ident
+    return CheckResult(name, True, f"{detail} — {note}" if note else detail, warn=bool(note)), ident
+
+
+def uses_google(identity: EmailIdentity | None, facts: AgentFacts) -> bool:
+    """Does the agent sign in to Google at all? canopy's answer, else the files' best guess."""
+    if identity is None or not identity.account:
+        return False
+    return True if facts.asked else not hosted_only(identity)
+
+
+def _can_send(repo: Path) -> bool:
+    """The agent ships a way to send mail, so it must not run without rails."""
+    return any((Path(repo) / "bin").glob("*-email"))
 
 
 def check_gating(repo: Path) -> CheckResult:
@@ -173,15 +210,15 @@ def check_gating(repo: Path) -> CheckResult:
     name = "Gating rails"
     path = Path(repo) / "config" / "gating.json"
     if not path.exists():
-        return CheckResult(name, False, f"{path} not found — the agent has no rails")
+        return CheckResult(name, False, f"{path} not found — the agent has no rails",
+                           blocks=_can_send(repo))
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as e:
-        return CheckResult(name, False, f"{path} unreadable: {e}")
+        return CheckResult(name, False, f"{path} unreadable: {e}", blocks=True)
     deny, approve = data.get("deny", []), data.get("approve", [])
     channels = data.get("channels") or []
     baseline = _baseline_rails(data)
-    shims = list((Path(repo) / "bin").glob("*-email"))
     if baseline is None:
         return CheckResult(
             name, False,
@@ -189,14 +226,16 @@ def check_gating(repo: Path) -> CheckResult:
             "(agent-core/gating-baseline.json) is unresolvable — gating_guard fails CLOSED, "
             "so every guarded tool call is blocked until the canopy plugin is installed or "
             "updated (/canopy:update)",
+            blocks=True, fixed_by="machine",
         )
     effective = len(baseline) + len(deny)
-    if not effective and shims:
+    if not effective and _can_send(repo):
         return CheckResult(
             name, False,
-            f"0 effective deny rails but {shims[0].name} exists — an outbound-capable agent "
+            "0 effective deny rails but it has a bin/*-email — an outbound-capable agent "
             "needs at least the raw-send rail: mount it with \"channels\": [\"email\"] or add "
             "a local rail (see the factory's templated gating.json)",
+            blocks=True,
         )
     return CheckResult(
         name, True,
@@ -354,13 +393,17 @@ def env_home(repo: Path, home: Path | None = None) -> Path:
     return agent_env_path(slug, home or Path.home())
 
 
-def check_secrets_materialized(repo: Path, *, home: Path | None = None) -> CheckResult:
+def check_secrets_materialized(repo: Path, *, home: Path | None = None,
+                               declared: tuple[str, ...] | None = None) -> CheckResult:
     """The agent's env file EXISTS on this machine and holds values.
 
     The agent's Canopy vault on canopy-web declares what the agent needs; this proves THIS
     machine has it written out (`~/.<slug>/.env`, or the turn's env file). A fresh machine
-    has every repo and none of the resolved files. Values are read, never shown."""
+    has every repo and none of the resolved files. Values are read, never shown.
+    `declared` is canopy's list of names: an agent that declares none needs no file."""
     name = "Secrets materialized"
+    if declared == ():
+        return CheckResult(name, True, "it needs none")
     target = env_home(Path(repo), home)
     slug = target.parent.name.lstrip(".")
     if not target.exists():
@@ -368,6 +411,7 @@ def check_secrets_materialized(repo: Path, *, home: Path | None = None) -> Check
             name, False,
             f"{target} does not exist on this machine — run `/{slug}:setup` "
             f"(`canopy agent env --plugin {slug}`)",
+            fixed_by="machine",
         )
     have = {}
     for line in target.read_text(encoding="utf-8").splitlines():
@@ -376,7 +420,8 @@ def check_secrets_materialized(repo: Path, *, home: Path | None = None) -> Check
             have[k.strip()] = bool(v.strip())
     empty = [k for k, filled in have.items() if not filled]
     if not have:
-        return CheckResult(name, False, f"{target} holds no variables — run `/{slug}:setup`")
+        return CheckResult(name, False, f"{target} holds no variables — run `/{slug}:setup`",
+                           fixed_by="machine")
     if empty:
         return CheckResult(
             name, False,
@@ -443,6 +488,7 @@ def check_rails_fire(repo: Path, *, runner=subprocess.run) -> CheckResult:
             name, False,
             "the canopy gating engine (agent-core/gating_guard.py) is not installed — nothing "
             "enforces config/gating.json. Install or update the canopy plugin (/canopy:update)",
+            blocks=True, fixed_by="machine",
         )
     # Probe the hook that actually runs: canopy's SESSION hook, as it would fire in this
     # agent's own session. Probing an agent's legacy loader proved only the loader.
@@ -458,7 +504,8 @@ def check_rails_fire(repo: Path, *, runner=subprocess.run) -> CheckResult:
             proc = runner([sys.executable, str(guard), "--session"], input=payload,
                           capture_output=True, text=True, timeout=30, env=env)
         except Exception as e:  # noqa: BLE001 — any launch failure is a real finding
-            return CheckResult(name, False, f"could not execute {guard}: {e}")
+            return CheckResult(name, False, f"could not execute {guard}: {e}",
+                               blocks=True, fixed_by="machine")
         if proc.returncode != 2:
             return CheckResult(
                 name, False,
@@ -467,6 +514,7 @@ def check_rails_fire(repo: Path, *, runner=subprocess.run) -> CheckResult:
                 f"NOT ENFORCED from {shell}"
                 + (f"; stderr: {proc.stderr.strip()[:200]}"
                    if (proc.stderr or "").strip() else ""),
+                blocks=True, fixed_by="machine",
             )
     return CheckResult(name, True,
                        f"guard blocked the raw-send probe (exit 2) from every shell "
@@ -588,6 +636,7 @@ def check_auth_services(
     identity: EmailIdentity | None,
     *,
     runner=subprocess.run,
+    gmail: bool = True,
 ) -> CheckResult:
     """Every service THIS agent requires is actually granted for its gog auth.
 
@@ -612,7 +661,7 @@ def check_auth_services(
     name = "Auth services"
     if identity is None:
         return CheckResult(name, False, "skipped — identity unresolved")
-    required, source = required_services(identity)
+    required, source = required_services(identity, gmail=gmail)
     found = clients_for_account(identity.account, runner=runner)
     if found is None:
         return CheckResult(name, True, "skipped — gog auth not introspectable (see Email auth)")
@@ -643,10 +692,15 @@ def check_auth_services(
         # grant set, so remediating with the required list alone would silently revoke scopes
         # the agent had and uses.
         relogin = ",".join(sorted(required | granted))
+        # Its own list is a requirement; the fleet's default is what most agents use, which
+        # this one never said it does.
+        advice = source == CORE_SOURCE
         return CheckResult(
-            name, False,
+            name, advice,
             f"missing scope(s) {missing} for {identity.account} (required per {source}) — "
-            f"re-run: {login_command(identity.account, identity.client, relogin)}",
+            f"re-run: {login_command(identity.account, identity.client, relogin)}"
+            + (" (or list what it does use as gog_services in config/agent.json)" if advice else ""),
+            warn=advice,
         )
     return CheckResult(
         name, True,
@@ -693,6 +747,7 @@ def check_plugin_install(repo: Path, *, registry_path: str | None = None) -> Che
             f"plugin {plugin_name!r} is NOT installed — its repo is here but none of its "
             f"skills can be invoked on this machine. Install it: "
             f"`/plugin marketplace add {source}` then `/plugin install {plugin_name}@{plugin_name}`",
+            fixed_by="machine",
         )
     key, entries = next(iter(matches.items()))
     entry = (entries or [{}])[0]
@@ -846,6 +901,7 @@ def check_required_plugins(repo: Path, *, registry_path: str | None = None) -> C
             name, False,
             f"{len(missing)} declared dependency plugin(s) NOT installed — the skills that "
             f"call them will fail mid-turn. " + " | ".join(missing),
+            fixed_by="machine",
         )
     names = ", ".join(sorted(s.name for s in declared))
     return CheckResult(name, True, f"all {len(declared)} declared plugin(s) installed ({names})")
@@ -875,8 +931,12 @@ def probe_secrets_backend(slug: str) -> dict:
     return out
 
 
-def check_secrets_backend(identity: EmailIdentity | None, *, probe=None) -> CheckResult:
-    """Say whether this device can open the agent's secrets in the Canopy vault."""
+def check_secrets_backend(identity: EmailIdentity | None, *, probe=None,
+                          written: bool = False) -> CheckResult:
+    """Say whether this device can open the agent's secrets in the Canopy vault.
+
+    `written`: the values are already here (a runner wrote them out for the turn, whose own
+    account holds no vault key), so not opening the vault costs nothing."""
     name = SECRETS_BACKEND_CHECK
     if identity is None:
         return CheckResult(name, False, "skipped — identity unresolved")
@@ -898,6 +958,8 @@ def check_secrets_backend(identity: EmailIdentity | None, *, probe=None) -> Chec
                                        "sealed to each approved device)")
     access = "yes" if b.get("this_device") else "no"
     detail = f"secrets: canopy vault (zero-knowledge, kv {kv}), this device has access: {access}"
+    if not b.get("this_device") and written:
+        return CheckResult(name, True, detail + " (not needed: its values are already here)")
     if not b.get("this_device"):
         return CheckResult(name, False, detail + f" — `canopy agent use {slug}` says who "
                                                  f"grants it (often a keeper, by itself; "
@@ -912,6 +974,7 @@ def check_setup(
     identity: EmailIdentity | None,
     *,
     client_factory=AgentClient,
+    facts: AgentFacts | None = None,
 ) -> CheckResult:
     """Everything about the agent that is FLEET state — repo, GitHub identity, mailbox, vault,
     runner, job, first turn — read from canopy-web's own setup checklist (one live GET), not
@@ -922,6 +985,9 @@ def check_setup(
     name = SETUP_CHECK
     if identity is None:
         return CheckResult(name, False, "skipped — identity unresolved")
+    if facts is not None and facts.canopy_login is False:
+        return CheckResult(name, False, "it has no canopy login of its own, so it cannot read its board or "
+                                        f"tasks: give it one on canopy-web (/agents/{identity.slug} → Settings)")
     try:
         steps = client_factory({"slug": identity.slug}).setup_steps()
     except CanopyError as e:
@@ -934,9 +1000,9 @@ def check_setup(
             )
         return CheckResult(name, False, msg)
     except RuntimeError as e:  # missing PAT / transport config
-        return CheckResult(name, False, str(e))
+        return CheckResult(name, False, str(e), fixed_by="machine")
     except OSError as e:  # canopy-web unreachable: one failed check, not a doctor with no output
-        return CheckResult(name, False, f"canopy-web unreachable: {e}")
+        return CheckResult(name, False, f"canopy-web unreachable: {e}", fixed_by="machine")
     left = [s for s in steps if s.get("status") not in ("done", "optional")]
     if not left:
         return CheckResult(name, True, f"registered; all {len(steps)} setup step(s) done")
@@ -945,8 +1011,9 @@ def check_setup(
         how = (f" — run `{s['command']}`" if s.get("where") == "terminal" and s.get("command")
                else "")
         parts.append(f"{s.get('title', s.get('key'))} ({s.get('status')}){how}")
-    return CheckResult(name, False, f"{len(left)} of {len(steps)} setup step(s) left on "
-                                    f"canopy-web: " + "; ".join(parts))
+    # What is left to set up is a to-do list, not something broken.
+    return CheckResult(name, True, f"{len(left)} of {len(steps)} setup step(s) left on "
+                                   f"canopy-web: " + "; ".join(parts), warn=True)
 
 
 def _default_registrar(repo: Path) -> str:
@@ -983,25 +1050,70 @@ def heal_agent(repo: Path, results: list[CheckResult], *, fixers=None) -> list[t
     return actions
 
 
-def _gog_checks(identity, *, gog_dir, runner) -> tuple[CheckResult, ...]:
-    """(Email auth, Auth client, Auth services, Gog keychain trust).
+NO_GOOGLE = "Google account"
 
-    A hosted-only agent (SES mailbox, no `google_account`) has no gog surface: canopy-web
-    carries its mail. All four skip for it — an agent that simply hasn't connected Google is
-    not misconfigured, and failing here made every hosted agent read red."""
-    if identity is not None and hosted_only(identity):
-        see = "skipped — hosted mailbox (see Email auth)"
-        return (CheckResult("Email auth (gog)", True, f"skipped — {hosted_only_note(identity)}"),
-                CheckResult("Auth client", True, see),
-                CheckResult("Auth services", True, see),
-                CheckResult("Gog keychain trust", True, see))
-    email_result = check_email_auth(identity, gog_dir=gog_dir, runner=runner)
-    return (email_result,
-            check_auth_client(identity, runner=runner),
-            check_auth_services(identity, runner=runner),
-            # The live gog call above is the "gog was used" evidence that lets a
-            # prompt-free keychain log confirm (or clear) the date heuristic.
-            check_gog_keychain_trust(identity, runner=runner, gog_used=email_result.ok))
+
+def _gog_checks(identity, facts: AgentFacts, *, gog_dir, runner) -> list[CheckResult]:
+    """Its Google sign-in, asked only of an agent that has one. Mail that canopy hosts needs
+    no Gmail, whatever the account is used for."""
+    if not uses_google(identity, facts):
+        return [CheckResult(NO_GOOGLE, True, "it uses none")]
+    gmail = facts.mail_kind != agent_facts.HOSTED
+    client = check_auth_client(identity, runner=runner)
+    out = [check_email_auth(identity, gog_dir=gog_dir, runner=runner)] if gmail else []
+    works = out[0].ok if gmail else client.ok
+    # The live gog call is the "gog was used" evidence that lets a prompt-free keychain log
+    # confirm (or clear) the date heuristic.
+    trust = check_gog_keychain_trust(identity, runner=runner, gog_used=gmail and works)
+    trust.fixed_by = "machine"
+    return [*out, client, check_auth_services(identity, runner=runner, gmail=gmail),
+            check_state_readable(identity.repo, identity, gog_ok=works, runner=runner), trust]
+
+
+GITHUB_PROBES = (
+    # Asks for something that cannot exist, so nothing is created: GitHub checks permission
+    # first, and answers 422 only to a token that has it.
+    ("open pull requests", "pulls", {"title": "canopy readiness probe", "base": "main",
+                                     "head": "canopy-drill-probe/does-not-exist"}),
+    ("push", "git/refs", {"ref": "refs/heads/canopy-drill-probe/does-not-exist",
+                          "sha": "0" * 39 + "1"}),
+)
+
+
+def check_github(facts: AgentFacts, *, token: str | None = None,
+                 opener=urllib.request.urlopen) -> CheckResult | None:
+    """Can this turn's GitHub token change the agent's own repo? None when its code is not on
+    GitHub. Run in a readiness check only: elsewhere the token here is a person's."""
+    name = "GitHub"
+    if facts.code_host != agent_facts.GITHUB or not facts.github_repo:
+        return None
+    token = os.environ.get("GH_TOKEN", "") if token is None else token
+    if not token:
+        return CheckResult(name, False, f"this turn was given no GitHub access, so it cannot change its own "
+                                        f"code ({facts.github_repo}): connect GitHub in its settings on canopy-web")
+    refused = []
+    for what, path, body in GITHUB_PROBES:
+        req = urllib.request.Request(
+            f"https://api.github.com/repos/{facts.github_repo}/{path}", method="POST",
+            data=json.dumps(body).encode(),
+            headers={"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+        try:
+            with opener(req, timeout=20):
+                code = 200
+        except urllib.error.HTTPError as e:
+            code = e.code
+        except OSError as e:
+            return CheckResult(name, True, f"could not ask GitHub ({e})", warn=True)
+        if code == 401:
+            return CheckResult(name, False, "its GitHub token is expired or revoked: reconnect GitHub in its "
+                                            "settings on canopy-web")
+        if code in (403, 404):
+            refused.append(what)
+        elif code != 422:
+            return CheckResult(name, True, f"could not tell: GitHub answered {code}", warn=True)
+    if refused:
+        return CheckResult(name, False, f"its GitHub token cannot {' or '.join(refused)} on {facts.github_repo}")
+    return CheckResult(name, True, f"can push and open pull requests on {facts.github_repo}")
 
 
 def check_state_readable(repo: Path, identity: EmailIdentity | None, *, gog_ok: bool,
@@ -1013,7 +1125,7 @@ def check_state_readable(repo: Path, identity: EmailIdentity | None, *, gog_ok: 
     The Drive root comes from the AGENT's own env file, not this process's: under `--all` the
     environment is the current directory's agent."""
     name = "State files (Drive)"
-    if identity is None or not gog_ok or hosted_only(identity):
+    if identity is None or not gog_ok:
         return CheckResult(name, True, "skipped — no working Google login (see Email auth)")
     from orchestrator.agent_env_file import read_env_value
     from orchestrator.agent_gdoc import GDRIVE_ROOT_ENV, AgentGdocError
@@ -1028,41 +1140,97 @@ def check_state_readable(repo: Path, identity: EmailIdentity | None, *, gog_ok: 
     return CheckResult(name, True, f"read {read}" if read else "no state files yet")
 
 
+def facts_for(slug: str, *, client_factory=AgentClient) -> AgentFacts:
+    """What canopy says the agent is made of, asked as the agent."""
+    try:
+        return agent_facts.from_canopy(client_factory({"slug": slug}).facts())
+    except KeyError:
+        return AgentFacts(why_not="its answer did not say")
+    except (CanopyError, RuntimeError, OSError, ValueError, AttributeError, TypeError) as e:
+        return AgentFacts(why_not=(str(e).splitlines() or [""])[0][:200] or type(e).__name__)
+
+
+def check_facts(facts: AgentFacts) -> CheckResult:
+    """Whether canopy said what the agent is made of, and what it said."""
+    name = "What it is made of"
+    if not facts.asked:
+        return CheckResult(name, True, f"canopy could not be asked ({facts.why_not}), so this went by the "
+                                       "files here", warn=True)
+    code = {agent_facts.GITHUB: f"GitHub ({facts.github_repo})", agent_facts.CANOPY: "kept by canopy"}
+    mail = {agent_facts.HOSTED: "kept by canopy", agent_facts.GOOGLE: "Gmail"}
+    return CheckResult(name, True, f"code: {code.get(facts.code_host, 'none recorded')}; "
+                                   f"mail: {mail.get(facts.mail_kind, 'none')}; "
+                                   f"Google account: {'yes' if facts.google_account else 'none'}")
+
+
+READY, PROBLEMS, CANNOT_RUN = "ready", "problems", "cannot_run"
+
+
+def verdict(results: list[CheckResult]) -> str:
+    """Can the agent work here: `ready`, `problems` (it can, and something needs fixing) or
+    `cannot_run`."""
+    levels = {r.level for r in results}
+    return CANNOT_RUN if "blocker" in levels else PROBLEMS if "problem" in levels else READY
+
+
+def report_body(results: list[CheckResult]) -> dict:
+    """The doctor's answer in the shape a readiness check reports (canopy-web `DrillReportIn`)."""
+    v = verdict(results)
+    worst = [r for r in results if r.level == ("blocker" if v == CANNOT_RUN else "problem")]
+    said = "; ".join(f"{r.name}: {r.detail}" for r in worst)
+    summary = {READY: "It can work here, and nothing needs fixing.",
+               PROBLEMS: f"It can work here. To fix: {said}",
+               CANNOT_RUN: f"It cannot work here: {said}"}[v]
+    return {"outcome": {READY: "pass", PROBLEMS: "warn", CANNOT_RUN: "fail"}[v], "summary": summary[:8000],
+            "checks": [{"name": r.name[:120], "level": r.level, "detail": r.detail[:2000],
+                        "owner": r.fixed_by} for r in results[:100]]}
+
+
 def run_agent_doctor(
     repo: Path,
     *,
     gog_dir: str | None = None,
     runner=subprocess.run,
-    client_factory=AgentClient,
+    client_factory=None,
     registry_path: str | None = None,
     secrets_probe=None,
+    facts: AgentFacts | None = None,
+    github: bool = False,
 ) -> tuple[list[CheckResult], bool]:
-    """Run every per-agent check and return (results, overall_ok).
+    """Run every check that applies to this agent: (results, whether it can work here).
 
-    ``gog_dir``, ``runner`` and ``client_factory`` are injectable for testing;
-    production callers pass nothing and the real dependencies are used.
+    ``gog_dir``, ``runner``, ``client_factory`` and ``facts`` are injectable for testing;
+    production callers pass nothing and the real dependencies are used. ``github`` also asks
+    GitHub what this turn's token may do.
     """
     repo = Path(repo)
-    ident_result, identity = check_identity(repo)
-    email_result, auth_client, auth_services, keychain_trust = _gog_checks(
-        identity, gog_dir=gog_dir, runner=runner)
+    client_factory = client_factory or AgentClient
+    try:
+        slug = resolve_identity(repo)["slug"]
+    except (AgentWebError, OSError, ValueError):
+        # Its code is not here: nothing else can be looked at, and nothing else matters.
+        return [check_identity(repo)[0]], False
+    if facts is None:
+        facts = facts_for(slug, client_factory=client_factory)
+    ident_result, identity = check_identity(repo, facts)
+    secrets = check_secrets_materialized(repo, declared=facts.secrets)
+    upgrades = check_dependency_upgrades(runner=runner)
+    upgrades.fixed_by = "machine"
+    on_github = check_github(facts) if github else None
     results = [
+        check_facts(facts),
         ident_result,
         check_plugin_install(repo, registry_path=registry_path),
         check_required_plugins(repo, registry_path=registry_path),
         check_gating(repo),
         check_hook_wiring(repo),
         check_token_source(repo),
-        check_secrets_materialized(repo),
-        check_secrets_backend(identity, probe=secrets_probe),
+        secrets,
+        check_secrets_backend(identity, probe=secrets_probe, written=secrets.ok),
         check_rails_fire(repo),
-        email_result,
-        auth_client,
-        auth_services,
-        check_state_readable(repo, identity, gog_ok=email_result.ok, runner=runner),
-        check_setup(identity, client_factory=client_factory),
-        check_dependency_upgrades(runner=runner),
-        keychain_trust,
+        *_gog_checks(identity, facts, gog_dir=gog_dir, runner=runner),
+        *([on_github] if on_github else []),
+        check_setup(identity, client_factory=client_factory, facts=facts),
+        upgrades,
     ]
-    overall_ok = all(r.ok for r in results)
-    return results, overall_ok
+    return results, verdict(results) != CANNOT_RUN

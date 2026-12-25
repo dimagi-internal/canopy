@@ -488,29 +488,50 @@ def agent_actions(slug):
               help="Attempt the safe, non-interactive repairs (register on "
                    "canopy-web), then re-check. Interactive steps are still only printed.")
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
-def agent_doctor(repo, slug, all_agents, do_fix, as_json):
+@click.option("--report", "report_url", default="",
+              help="A readiness check's report link: also test this turn's GitHub access, and "
+                   "send the result there.")
+@click.option("--facts", "facts_json", default="",
+              help="What the agent is made of, as JSON, when canopy already said (a readiness "
+                   "check does). Otherwise doctor asks canopy.")
+@click.option("--problem", "problems", multiple=True,
+              help="Something else that needs fixing, to list with the rest. It never makes the "
+                   "agent count as unable to run. Repeatable.")
+def agent_doctor(repo, slug, all_agents, do_fix, as_json, report_url, facts_json, problems):
     """Diagnose ONE agent's operational readiness on THIS machine (or the whole fleet with --all).
 
-    Read-only composition of the existing point-checks: identity
-    (config/agent.json), gating rails, the materialized env,
-    live gog email auth, canopy-web registration + board. Exits non-zero
-    if any check fails. `canopy doctor` covers the plugin install; this
-    covers the agent. `--all` sweeps every discovered agent and exits
-    non-zero if ANY agent has a failing check — the fleet readiness gate
-    that complements `canopy fleet-align` (which checks shared-artifact drift).
+    Asks canopy what the agent is made of (GitHub or canopy-kept code, its mailbox, its
+    Google account, its secrets) and checks only that. Each finding is advice, a problem
+    to fix while the agent keeps working, or a blocker: its code is not here, or its safety
+    rules are not in force. Exits non-zero only when it cannot work here. `canopy doctor`
+    covers the plugin install; this covers the agent. `--all` sweeps every discovered agent
+    and exits non-zero if ANY cannot work (it complements `canopy fleet-align`, which
+    checks shared-artifact drift).
     """
     from pathlib import Path
 
-    from orchestrator.agent_doctor import heal_agent, run_agent_doctor
-    from orchestrator.agent_email import AgentEmailError, find_agent_repo
+    from orchestrator import agent_facts
+    from orchestrator.agent_doctor import (
+        CANNOT_RUN, PROBLEMS, heal_agent, report_body, run_agent_doctor, verdict)
+    from orchestrator.agent_email import AgentEmailError
+    from orchestrator.doctor import CheckResult
 
     def _heal_and_recheck(path, results):
         """Apply the safe fixers, then re-run the checks so the verdict reflects reality."""
         actions = heal_agent(path, results)
         if not actions:
-            return results, all(r.ok for r in results), []
+            return results, verdict(results) != CANNOT_RUN, []
         fresh, ok = run_agent_doctor(path)
         return fresh, ok, actions
+
+    marks = {"ok": "OK     ", "advice": "NOTE   ", "problem": "PROBLEM", "blocker": "BLOCKER"}
+    if report_url and (all_agents or do_fix or not agent_facts.valid_report_url(report_url)):
+        raise click.UsageError("--report takes one agent's https report link, without --all or --fix")
+
+    try:
+        facts = agent_facts.from_canopy(json.loads(facts_json)) if facts_json else None
+    except (ValueError, TypeError, AttributeError) as e:
+        raise click.UsageError(f"--facts is not the JSON canopy gives: {e}")
 
     if all_agents:
         from orchestrator.fleet_align import checkout_warnings, discover_agents
@@ -518,7 +539,7 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json):
         healed = []
         for a in sorted(discover_agents(), key=lambda x: x.slug):
             results, ok = run_agent_doctor(a.path)
-            if do_fix and not ok:
+            if do_fix and not all(r.ok for r in results):
                 results, ok, actions = _heal_and_recheck(a.path, results)
                 healed.extend((a.slug, *act) for act in actions)
             fleet.append((a.slug, str(a.path), results, ok))
@@ -533,7 +554,7 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json):
                 "discovered": len(fleet),
                 "checkout_warnings": drift,
                 "agents": [
-                    {"slug": s, "repo": p, "ok": ok,
+                    {"slug": s, "repo": p, "ok": ok, "verdict": verdict(rs),
                      "checks": [r.to_dict() for r in rs]}
                     for s, p, rs, ok in fleet
                 ],
@@ -551,52 +572,82 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json):
                     click.echo(f"  ! {w}")
                 click.echo()
             for s, p, rs, ok in fleet:
-                click.echo(f"[{'OK  ' if ok else 'FAIL'}] {s}")
+                says = {CANNOT_RUN: "CANNOT RUN", PROBLEMS: "WORKS, TO FIX"}.get(verdict(rs), "READY")
+                click.echo(f"[{says}] {s}")
                 for r in rs:
                     if not r.ok:
                         click.echo(f"         - {r.name}: {r.detail}")
             click.echo()
             n_fail = sum(1 for *_, ok in fleet if not ok)
+            n_fix = sum(1 for *_, rs, _ok in fleet if verdict(rs) == PROBLEMS)
             # Never print a bare "all ready" under a drift list — a stale or off-branch
             # checkout is exactly how an agent goes missing from the sweep unnoticed.
             caveat = f" ({len(drift)} checkout warning(s) above)" if drift else ""
-            click.echo(f"{n_fail}/{len(fleet)} agent(s) have failing checks — fix above.{caveat}"
+            click.echo(f"{n_fail}/{len(fleet)} agent(s) cannot work on this machine — fix above.{caveat}"
                        if any_fail
-                       else f"All {len(fleet)} discovered agent(s) ready on this machine.{caveat}")
+                       else f"All {len(fleet)} discovered agent(s) can work on this machine"
+                            f"{', ' + str(n_fix) + ' with something to fix' if n_fix else ''}.{caveat}")
         if any_fail:
             raise SystemExit(1)
         return
 
     try:
-        repo_dir = Path(repo) if repo else (find_agent_repo(slug) if slug else Path.cwd())
+        repo_dir = Path(repo) if repo else (_agent_dir(slug) if slug else Path.cwd())
     except AgentEmailError as e:
-        raise click.ClickException(str(e))
-    results, overall_ok = run_agent_doctor(repo_dir)
+        if not report_url:
+            raise click.ClickException(str(e))
+        repo_dir = None
+        results = [CheckResult("Its files", False, str(e), blocks=True, fixed_by="machine")]
+    if repo_dir is not None:
+        results, _ = run_agent_doctor(repo_dir, facts=facts, github=bool(report_url))
+    results += [CheckResult("Found by the agent", False, text) for text in problems if text.strip()]
     actions = []
-    if do_fix and not overall_ok:
-        results, overall_ok, actions = _heal_and_recheck(repo_dir, results)
+    if do_fix and not all(r.ok for r in results):
+        results, _, actions = _heal_and_recheck(repo_dir, results)
+    says = verdict(results)
 
     if as_json:
         click.echo(json.dumps({
-            "ok": overall_ok, "repo": str(repo_dir),
+            "ok": says != CANNOT_RUN, "verdict": says, "repo": str(repo_dir or ""),
             "fixes": [{"action": a, "ok": o, "detail": d} for a, o, d in actions],
             "checks": [r.to_dict() for r in results]}, indent=2))
     else:
         width = max(len(r.name) for r in results)
         for r in results:
-            status = "WARN" if (r.ok and r.warn) else ("OK  " if r.ok else "FAIL")
-            click.echo(f"  [{status}] {r.name.ljust(width)}  {r.detail}")
+            click.echo(f"  [{marks[r.level]}] {r.name.ljust(width)}  {r.detail}")
         click.echo()
         for label, ok_, detail in actions:
             click.echo(f"  [{'FIXED' if ok_ else 'FAILED'}] {label} — {detail}")
         if actions:
             click.echo()
-        if overall_ok:
-            click.echo(f"All checks passed — agent at {repo_dir} is ready on this machine.")
-        else:
-            click.echo("Some checks failed — fix lines above.")
-    if not overall_ok:
+        click.echo({CANNOT_RUN: "The agent cannot work on this machine until each BLOCKER above is fixed.",
+                    PROBLEMS: "The agent can work on this machine. Each PROBLEM above needs fixing."}
+                   .get(says, "The agent is ready on this machine."))
+    if report_url:
+        try:
+            agent_facts.send_report(report_url, report_body(results))
+        except OSError as e:
+            raise click.ClickException(f"the report was NOT accepted ({e}): send it yourself")
+        click.echo("Report accepted. Nothing more to do.", err=as_json)
+        return
+    if says == CANNOT_RUN:
         raise SystemExit(1)
+
+
+def _agent_dir(slug: str):
+    """The agent's files: this directory when it is that agent's (a turn runs in its own
+    checkout), else wherever this machine keeps them."""
+    from pathlib import Path
+
+    from orchestrator.agent_email import find_agent_repo
+    from orchestrator.agent_web import AgentWebError, resolve_identity
+
+    try:
+        if resolve_identity(Path.cwd())["slug"] == slug:
+            return Path.cwd()
+    except (AgentWebError, OSError, ValueError):
+        pass
+    return find_agent_repo(slug)
 
 
 @agent.command("use")
