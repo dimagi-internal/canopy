@@ -835,6 +835,7 @@ def test_an_emailed_turn_the_owner_then_joins_in_chat_flips_to_present(box, monk
     out = _prompt(monkeypatch, capsys)
     rec = _presence(box)
     assert "presence: PRESENT" in out and rec["present"] is True
+    assert "never end a reply on" in out  # a promised step nobody started strands the person
     assert rec["origin"] == "canopy_web_chat" and rec["turn_id"] == TID
 
 

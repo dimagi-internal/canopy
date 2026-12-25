@@ -296,7 +296,9 @@ def _presence_line(origin: str) -> str:
     if is_present(origin):
         return ("- presence: PRESENT — the person is in this conversation now. Answer here, not by "
                 "email; ask when a call is genuinely theirs; do work inside your authority now "
-                "rather than \"next turn\"; no closeout status line (\"Session complete\" / "
+                "rather than \"next turn\"; never end a reply on \"next I'll…\" or \"I'm now…\" for work "
+                "you have not started: nothing resumes a reply once it ends, so do it first, or say it "
+                "is not started and what it waits for; no closeout status line (\"Session complete\" / "
                 "\"Session paused\"). Turn mode above still governs sends.")
     return ("- presence: ABSENT — nobody is watching this channel. Unattended rules apply: never "
             "ask, finish in the foreground, record what is open, end on the status line.")
