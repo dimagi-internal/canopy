@@ -165,6 +165,11 @@ instead of pause, end on "Session complete") from running in front of a person w
 `hooks/status_line_guard.py` blocks a stop that carries "Session complete" / "Session paused" while
 presence is PRESENT.
 
+**Never end a reply on work you have not started.** A reply that closes on "next I'll…" or "I'm
+now…" leaves the person waiting on nothing: once it ends, only their next message resumes you, or a
+background task that is really running. Do the step before you reply; otherwise say it is not
+started and what it waits for.
+
 ### Fix it, don't file it
 When you know what is wrong and how to fix it, and you may write to the repo that owns it, build the
 fix this turn and merge it. An issue, a board card, or an email explaining the problem is not the
