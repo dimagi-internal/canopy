@@ -814,6 +814,37 @@ def own_files_only(rule, tool_name, subject, payload):
                    "`..`, `cd` or variable, and no other session file in the same call.")
 
 
+def without_dropped(rule, tool_name, payload, subject):
+    """The Bash command with what the rule's `drop` pattern matches taken out of each place the rule fires, or None
+    when the call is refused instead. For a rule with one mechanical correction (`2>&1` before a JSON parser). Only in
+    `bypassPermissions` mode, as `with_head`; never inside quoted text, which the caller meant as written."""
+    if not rule.get("drop") or tool_name != "Bash" or payload.get("permission_mode") != "bypassPermissions":
+        return None
+    try:
+        live = _blank_inert(subject)
+        cuts = [(m.start() + d.start(), m.start() + d.end()) for m in re.finditer(rule["pattern"], live)
+                for d in [re.search(rule["drop"], m.group(0))] if d and d.end() > d.start()]
+    except (re.error, RecursionError):
+        return None
+    for start, end in reversed(cuts):
+        subject = subject[:start] + subject[end:]
+    return subject if cuts and not matches(rule, tool_name, subject) else None
+
+
+def _run_corrected(cfg, repo_dir, payload, slug, name, agent, command):
+    """The verdict on the corrected `command`, as a call of its own: any other rail still refuses it, and an `approve`
+    rule leaves the refusal standing (None). No permissionDecision: every permission rule still judges the command."""
+    fixed = {**payload, "tool_input": {**payload["tool_input"], "command": command}}
+    code, out, err = _evaluate(cfg, repo_dir, fixed, slug, name, agent)
+    if code:
+        return code, out, err
+    said = json.loads(out)["hookSpecificOutput"] if out else {}
+    if "permissionDecision" in said:
+        return None
+    return 0, json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "updatedInput": said.get("updatedInput") or fixed["tool_input"]}}), ""
+
+
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     tool_name = payload.get("tool_name", "")
     shared = on_shared_runner()
@@ -845,6 +876,10 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
                 passes, hint = own_files_only(rule, tool_name, subject, payload)
                 if passes:
                     continue
+            command = without_dropped(rule, tool_name, payload, subject)
+            corrected = command and _run_corrected(cfg, repo_dir, payload, slug, name, agent, command)
+            if corrected:
+                return corrected
             msg = rule.get("message") or ("BLOCKED by " + slug + " gating policy (deny rule).")
             return 2, "", msg.rstrip() + hint + "\n"
 
