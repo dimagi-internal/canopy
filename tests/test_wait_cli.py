@@ -183,6 +183,27 @@ def test_run(gh):
     assert code == 1 and "failure: ship" in out
 
 
+def test_a_cancelled_run_names_the_newer_run_that_took_its_place(gh):
+    """GitHub keeps one waiting run per concurrency group: queueing another cancels it. The change
+    may ship with that one, so say which to wait on."""
+    run = {"status": "completed", "conclusion": "cancelled", "workflowName": "deploy", "workflowDatabaseId": 7,
+           "headBranch": "main", "jobs": []}
+
+    def other(id_, status, conclusion):
+        return {"databaseId": id_, "status": status, "conclusion": conclusion, "headSha": "abcdef1234567"}
+    newer = [other(103, "queued", ""), other(102, "in_progress", ""), other(101, "completed", "cancelled"),
+             other(99, "completed", "cancelled"), other(98, "completed", "success")]
+    gh["answers"] = [run, newer]
+    code, out = wait("run", "99", "--repo", "o/r")
+    assert code == 1 and "run 102 (in_progress, commit abcdef123)" in out and "canopy wait run 102" in out
+    assert "103" not in out and "98" not in out
+    gh["answers"] = [run, newer[2:]]
+    assert "canopy wait run" not in wait("run", "99")[1]
+    gh["answers"] = [run, "HTTP 500"]
+    code, out = wait("run", "99")
+    assert code == 1 and "cancelled" in out
+
+
 def test_gh_style_repo_and_timeout_flags_mean_repo_and_seconds(gh):
     """`-R` (as gh spells it) and `--timeout` are what agents type first; both work."""
     gh["answers"] = [[check("a", "SUCCESS", "pass")]]
