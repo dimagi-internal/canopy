@@ -2736,7 +2736,9 @@ def agent_session_token_cmd(slug):
 
 
 from orchestrator.agent_ask import ask as _ask  # noqa: E402
+from orchestrator.agent_request_work import request_work as _request_work  # noqa: E402
 from orchestrator.agent_definition_cli import definition as _definition_group  # noqa: E402
 
 agent.add_command(_ask)
+agent.add_command(_request_work)
 agent.add_command(_definition_group)

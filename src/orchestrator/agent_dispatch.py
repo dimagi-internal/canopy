@@ -905,7 +905,9 @@ def unreachable_agent_hint(slug: str, error) -> str:
             f"Your login cannot see agent '{slug}'. Check the slug (`canopy agent list`). If it is "
             f"right, '{slug}' is in a workspace or organisation your login is not in: agents "
             f"dispatch to and ask each other only inside one organisation. Do not email its "
-            f"mailbox (you would be an outside sender, and that mail starts no turn). Tell the "
-            f"person you are working for, in your reply: they can dispatch it themselves, or "
-            f"approve `canopy act-as` so you dispatch on their access, or grant your login a "
-            f"role where '{slug}' lives.")
+            f"mailbox (you would be an outside sender, and that mail starts no turn). If it is an "
+            f"agent of the person you are working for, ask them to hand it the work: `canopy agent "
+            f"request-work --slug {slug} --title ... --covers ... --prompt-file ...`. They approve the "
+            f"brief with their passkey, and '{slug}' gets it as their own approved request. Do not use "
+            f"`canopy act-as` for this: work sent that way arrives without their yes, and stops to "
+            f"ask for it.")

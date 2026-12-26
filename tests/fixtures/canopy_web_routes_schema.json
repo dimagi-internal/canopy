@@ -405,6 +405,11 @@
     "operationId": "get_agent_definition_archive"
    }
   },
+  "/api/agents/{slug}/definition/checks/{turn_id}/archive": {
+   "get": {
+    "operationId": "get_definition_check_archive"
+   }
+  },
   "/api/agents/{slug}/definition/convert": {
    "post": {
     "operationId": "convert_agent_definition"
@@ -1058,6 +1063,16 @@
     "operationId": "add_my_device_zk_wraps"
    }
   },
+  "/api/app-jobs/record": {
+   "get": {
+    "operationId": "get_app_job_record"
+   }
+  },
+  "/api/app-jobs/record/actions/{action}": {
+   "post": {
+    "operationId": "act_app_job_record"
+   }
+  },
   "/api/approvals/": {
    "get": {
     "operationId": "list_approvals"
@@ -1157,6 +1172,16 @@
     "operationId": "label_audit"
    }
   },
+  "/api/brain/autonomy": {
+   "get": {
+    "operationId": "get_autonomy"
+   }
+  },
+  "/api/brain/autonomy/level": {
+   "put": {
+    "operationId": "set_autonomy"
+   }
+  },
   "/api/brain/capabilities/": {
    "get": {
     "operationId": "list_capabilities"
@@ -1238,6 +1263,11 @@
     "operationId": "list_outputs"
    }
   },
+  "/api/brain/outputs/{output_id}": {
+   "get": {
+    "operationId": "get_output"
+   }
+  },
   "/api/brain/outputs/{output_id}/fix": {
    "get": {
     "operationId": "get_output_fix_plan"
@@ -1264,6 +1294,11 @@
   "/api/brain/outputs/{output_id}/status": {
    "post": {
     "operationId": "set_output_status"
+   }
+  },
+  "/api/brain/outputs/{output_id}/uncount": {
+   "post": {
+    "operationId": "uncount_output"
    }
   },
   "/api/brain/review": {
@@ -1375,6 +1410,11 @@
   "/api/brain/workspaces/{slug}/projects/{handle}/learning/": {
    "get": {
     "operationId": "project_learning"
+   }
+  },
+  "/api/brain/workspaces/{slug}/projects/{handle}/learning/audience": {
+   "put": {
+    "operationId": "set_project_learning_audience"
    }
   },
   "/api/brain/workspaces/{slug}/projects/{handle}/learning/names": {
@@ -1648,6 +1688,11 @@
   "/api/canopy-sessions/{session_id}/close": {
    "post": {
     "operationId": "close_session"
+   }
+  },
+  "/api/canopy-sessions/{session_id}/close-when-finished": {
+   "post": {
+    "operationId": "set_close_when_finished"
    }
   },
   "/api/canopy-sessions/{session_id}/content": {
@@ -2611,6 +2656,11 @@
     "operationId": "approve_runner_fleet_tree"
    }
   },
+  "/api/harness/runner-fleets/trees/{tree_id}/box-features": {
+   "put": {
+    "operationId": "set_runner_fleet_tree_box_features"
+   }
+  },
   "/api/harness/runner-fleets/trees/{tree_id}/name": {
    "put": {
     "operationId": "rename_runner_fleet_tree"
@@ -2629,6 +2679,19 @@
   "/api/harness/runner-fleets/{fleet_id}": {
    "get": {
     "operationId": "get_runner_fleet"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/admins": {
+   "get": {
+    "operationId": "list_runner_fleet_admins"
+   },
+   "post": {
+    "operationId": "grant_runner_fleet_admin"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/admins/{user_id}": {
+   "delete": {
+    "operationId": "revoke_runner_fleet_admin"
    }
   },
   "/api/harness/runner-fleets/{fleet_id}/agents": {
@@ -2682,6 +2745,11 @@
   "/api/harness/runner-fleets/{fleet_id}/replacements/{replacement_id}/cancel": {
    "post": {
     "operationId": "cancel_runner_fleet_replacement"
+   }
+  },
+  "/api/harness/runner-fleets/{fleet_id}/report": {
+   "get": {
+    "operationId": "get_runner_fleet_report"
    }
   },
   "/api/harness/runner-fleets/{fleet_id}/retire": {
@@ -3145,6 +3213,11 @@
     "operationId": "set_runner_only_agents"
    }
   },
+  "/api/harness/runners/{runner_id}/pack-checks": {
+   "post": {
+    "operationId": "post_pack_check"
+   }
+  },
   "/api/harness/runners/{runner_id}/pause": {
    "post": {
     "operationId": "pause_runner"
@@ -3271,6 +3344,11 @@
   "/api/harness/runners/{runner_id}/turns/{turn_id}/agent-token": {
    "post": {
     "operationId": "turn_agent_token"
+   }
+  },
+  "/api/harness/runners/{runner_id}/turns/{turn_id}/app-job": {
+   "post": {
+    "operationId": "turn_app_job"
    }
   },
   "/api/harness/runners/{runner_id}/turns/{turn_id}/attachments/{attachment_id}/content": {
@@ -3462,6 +3540,11 @@
   "/api/harness/turns/unclaimable": {
    "get": {
     "operationId": "list_unclaimable_turns"
+   }
+  },
+  "/api/harness/turns/unclaimable/mine": {
+   "get": {
+    "operationId": "list_my_unclaimable_turns"
    }
   },
   "/api/harness/turns/{turn_id}": {
@@ -3892,6 +3975,21 @@
     "operationId": "list_inbound_log"
    }
   },
+  "/api/mail/domains/{workspace}/{domain_id}/products": {
+   "get": {
+    "operationId": "list_product_mail"
+   }
+  },
+  "/api/mail/domains/{workspace}/{domain_id}/products/{slug}": {
+   "put": {
+    "operationId": "set_product_mail"
+   }
+  },
+  "/api/mail/domains/{workspace}/{domain_id}/products/{slug}/suppressed/{suppressed_id}": {
+   "delete": {
+    "operationId": "allow_product_mail_address"
+   }
+  },
   "/api/mail/domains/{workspace}/{domain_id}/refresh": {
    "post": {
     "operationId": "refresh_mail_domain"
@@ -4036,9 +4134,19 @@
     "operationId": "list_alerts"
    }
   },
+  "/api/me/alerts/{id}": {
+   "get": {
+    "operationId": "get_alert"
+   }
+  },
   "/api/me/alerts/{id}/act": {
    "post": {
     "operationId": "act_on_alert"
+   }
+  },
+  "/api/me/alerts/{id}/hand-off": {
+   "post": {
+    "operationId": "hand_off_alert"
    }
   },
   "/api/me/alerts/{id}/history": {
@@ -4229,6 +4337,16 @@
   "/api/me/tasks/": {
    "get": {
     "operationId": "list_my_tasks"
+   }
+  },
+  "/api/me/work-requests/": {
+   "post": {
+    "operationId": "create_work_request"
+   }
+  },
+  "/api/me/work-requests/{request_id}": {
+   "get": {
+    "operationId": "get_work_request"
    }
   },
   "/api/meetings/": {
@@ -4552,6 +4670,14 @@
   "/api/product/v1/errors": {
    "post": {
     "operationId": "product_post_errors"
+   }
+  },
+  "/api/product/v1/mail": {
+   "get": {
+    "operationId": "product_get_mail"
+   },
+   "post": {
+    "operationId": "product_send_mail"
    }
   },
   "/api/product/v1/manifest": {
@@ -4952,6 +5078,29 @@
     "operationId": "public_share_view"
    }
   },
+  "/api/shared-specialties/": {
+   "get": {
+    "operationId": "list_shared_specialties"
+   }
+  },
+  "/api/shared-specialties/{grant_id}/": {
+   "delete": {
+    "operationId": "decline_shared_specialty"
+   }
+  },
+  "/api/shared-specialties/{grant_id}/accept/": {
+   "post": {
+    "operationId": "accept_shared_specialty"
+   }
+  },
+  "/api/shared-specialties/{grant_id}/agents/{slug}/": {
+   "delete": {
+    "operationId": "drop_shared_specialty"
+   },
+   "put": {
+    "operationId": "adopt_shared_specialty"
+   }
+  },
   "/api/shareouts/": {
    "get": {
     "operationId": "list_shareouts"
@@ -5333,6 +5482,11 @@
     "operationId": "person_vault_waits"
    }
   },
+  "/api/vault/app-keys": {
+   "get": {
+    "operationId": "my_app_keys"
+   }
+  },
   "/api/vault/client-report": {
    "post": {
     "operationId": "post_vault_client_report"
@@ -5669,6 +5823,39 @@
     "operationId": "act_workspace_app_task"
    }
   },
+  "/api/workspace-apps/{workspace}/{key}/vault": {
+   "get": {
+    "operationId": "get_workspace_app_vault"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/vault/approved-version": {
+   "put": {
+    "operationId": "approve_workspace_app_version"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/vault/enable": {
+   "post": {
+    "operationId": "enable_workspace_app_vault"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/vault/reseal": {
+   "get": {
+    "operationId": "list_workspace_app_reseal"
+   },
+   "post": {
+    "operationId": "reseal_workspace_app_records"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/vault/rotate": {
+   "post": {
+    "operationId": "rotate_workspace_app_vault"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/vault/wraps": {
+   "post": {
+    "operationId": "add_workspace_app_vault_wraps"
+   }
+  },
   "/api/workspace-apps/{workspace}/{key}/versions": {
    "get": {
     "operationId": "list_workspace_app_versions"
@@ -5865,6 +6052,19 @@
   "/api/workspace-projects/{workspace}/{handle}/updates/{update_id}/publish": {
    "post": {
     "operationId": "publish_project_update"
+   }
+  },
+  "/api/workspace-projects/{workspace}/{handle}/use-grants/": {
+   "get": {
+    "operationId": "list_specialty_grants"
+   },
+   "post": {
+    "operationId": "offer_specialty"
+   }
+  },
+  "/api/workspace-projects/{workspace}/{handle}/use-grants/{grant_id}/": {
+   "delete": {
+    "operationId": "withdraw_specialty"
    }
   },
   "/api/workspaces/": {

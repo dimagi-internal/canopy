@@ -114,7 +114,7 @@ def test_an_agent_the_login_cannot_see_names_the_routes_that_work(http):
     assert "agent 'ada' not found" in out.output
     assert "inside one organisation" in out.output
     assert "Do not email its mailbox" in out.output
-    assert "canopy act-as" in out.output
+    assert "canopy agent request-work --slug ada" in out.output
 
 
 def test_the_hint_is_only_for_an_agent_not_found():
