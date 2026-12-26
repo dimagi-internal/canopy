@@ -117,7 +117,30 @@ def test_merged_counts_only_the_newest_run_of_a_check(gh):
     for later in ("SUCCESS", None):                     # None: the new run is still going
         gh["answers"] = [pull(**AUTO), head_checks(run(later, new), run("FAILURE", old))]
         code, out = wait("pr", "5", "--merged", "--seconds", "0")
-        assert code == 3 and "check-version" not in out
+        assert code == 3 and "FAILURE" not in out
+
+
+def test_merged_says_what_auto_merge_is_waiting_for(gh):
+    """The same "auto-merge on" line hid a slow check, a CI run that never started and a PR the queue never took."""
+    done = {"name": "lint", "conclusion": "SUCCESS", "isRequired": True}
+    running = {"name": "guards", "conclusion": None, "isRequired": True}
+    pending = {"context": "ci/tests", "state": "PENDING", "isRequired": True}
+    gh["answers"] = [pull(**AUTO), head_checks(done, running, pending)]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "still running: ci/tests, guards" in out and "no check is running" not in out
+    gh["answers"] = [pull(**AUTO), head_checks(done)]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "no check is running (1 finished)" in out and "gh pr merge 5 --auto" in out
+    gh["answers"] = [pull(**AUTO), head_checks()]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "no check has started" in out and "empty commit" in out
+
+
+def test_merged_says_what_auto_merge_waits_for_through_actions_too(gh):
+    runs = {"workflow_runs": [{"name": "Tests", "status": "in_progress", "conclusion": None}]}
+    gh["answers"] = [pull(**AUTO), REFUSED, {"headRefOid": "s"}, runs, {"statuses": []}]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "still running: Tests" in out
 
 
 def test_merged_with_a_token_that_may_not_read_checks_names_failed_runs_and_keeps_waiting(gh):

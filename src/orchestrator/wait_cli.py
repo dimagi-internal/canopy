@@ -29,6 +29,8 @@ BAD, NOT_YET, UNREADABLE = 1, 3, 4
 #: What `gh pr checks` says when the PR has none; it exits 1 with no JSON.
 _NO_CHECKS = "no checks reported"
 _FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
+#: A commit status that has not reported yet. A check run still going has no conclusion at all.
+_RUNNING = {"PENDING", "EXPECTED"}
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
                 "{pullRequest(number:$number){state isDraft isInMergeQueue autoMergeRequest{enabledAt} "
                 "timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{"
@@ -141,20 +143,32 @@ def _pull_request(query: str, number: int, repo: str) -> dict:
     return ((doc.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
 
 
-def _failed_checks(number: int, repo: str) -> tuple[list, bool]:
-    """The head commit's failed checks as lines, and whether a required one is among them. Extra to
-    the merge state, so checks that cannot be read are no failure. A token refused the rollup gets
-    the names from Actions, which does not say which are required."""
+def _waiting_for(number: int, running: list, finished: int) -> str:
+    """What auto-merge is waiting for. With nothing running the PR may be stuck, not slow, so say how to move it."""
+    if running:
+        return f"  still running: {', '.join(sorted(running))}"
+    if finished:
+        return (f"  no check is running ({finished} finished). If it stays like this and they passed, the queue never "
+                f"took it: gh pr merge {number} --disable-auto, then gh pr merge {number} --auto")
+    return "  no check has started on its last commit. If it stays like this, push an empty commit to start CI"
+
+
+def _head_checks(number: int, repo: str) -> tuple[list, bool, str]:
+    """The head commit's failed checks as lines, whether a required one is among them, and what the
+    PR is waiting for. Extra to the merge state, so checks that cannot be read are no failure. A token
+    refused the rollup gets the names from Actions, which does not say which are required."""
     try:
         commits = (_pull_request(_HEAD_CHECKS_QUERY, number, repo).get("commits") or {}).get("nodes") or []
     except Unreadable as exc:
         if _TOKEN_REFUSED not in str(exc):
-            return [], False
+            return [], False, ""
         try:
             rows = _rows_from_actions(number, repo)
         except Unreadable:
-            return [], False
-        return [f"  {r['state']}: {r['name']}" for r in rows if r["bucket"] in ("fail", "cancel")], False
+            return [], False, ""
+        running = [r["name"] for r in rows if r["bucket"] == "pending"]
+        return ([f"  {r['state']}: {r['name']}" for r in rows if r["bucket"] in ("fail", "cancel")], False,
+                _waiting_for(number, running, len(rows) - len(running)))
     # A check run again as a new run leaves the old one listed: only the newest of each name counts.
     newest: dict = {}
     for commit in commits:
@@ -166,7 +180,9 @@ def _failed_checks(number: int, repo: str) -> tuple[list, bool]:
     failed = {n: c for n, c in newest.items() if (c.get("conclusion") or c.get("state")) in _FAILED}
     lines = [f"  {c.get('conclusion') or c.get('state')}{' (required)' if c.get('isRequired') else ''}: "
              f"{name}  {c.get('detailsUrl') or c.get('targetUrl') or ''}".rstrip() for name, c in failed.items()]
-    return lines, any(c.get("isRequired") for c in failed.values())
+    running = [n for n, c in newest.items() if (c.get("conclusion") or c.get("state") or "PENDING") in _RUNNING]
+    return (lines, any(c.get("isRequired") for c in failed.values()),
+            _waiting_for(number, running, len(newest) - len(running)))
 
 
 def read_merge(number: int, repo: str) -> Reading:
@@ -192,13 +208,13 @@ def read_merge(number: int, repo: str) -> Reading:
                 f"input:{{id:\"{queued.get('id') or '<PR node id>'}\"}}){{clientMutationId}}}}'"])
         return None, "\n".join([head + ("; failed there so far:" if failed else ""), *failed])
     if pr["autoMergeRequest"]:
-        failed, required = _failed_checks(number, repo)
+        failed, required, waiting_for = _head_checks(number, repo)
         head = f"PR #{number}: OPEN, auto-merge on"
         if required:
             head += ", but a required check failed: it will not merge until that passes"
         elif failed:
             head += "; failed so far:"
-        return (BAD if required else None), "\n".join([head, *failed])
+        return (BAD if required else None), "\n".join([head, *failed, *([waiting_for] if waiting_for and not required else [])])
     why = _ejection(pr)
     return BAD, (f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
                  + (f"\n{why}" if why else ""))
