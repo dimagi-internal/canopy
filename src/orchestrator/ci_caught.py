@@ -37,7 +37,7 @@ FAILED = {"failure", "timed_out", "startup_failure"}
 QUEUE_BRANCH = re.compile(r"/pr-(\d+)-([0-9a-f]{40})$")
 WORKERS = 8
 #: How pytest, vitest and Playwright name a failed test at the end of their logs.
-FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+::[^\[\s]+(?:\[.*?\])?)(?: - .*)?$|^ ?FAIL  (\S+ > .+)$|^ +✘ .*?› (\S+ › .+?)(?: \(.*\))*$")
+FAILED_TEST = re.compile(r"^(?:FAILED|ERROR) (\S+::[^\[\s]+(?:\[.*?\])?)(?: - .*)?$|^ ?FAIL  (\S+ > .+)$|^ +✘ [^›]*› (\S+ › [^(]*[^( ])")
 TIMESTAMP_OR_COLOUR = re.compile(r"^\S+Z |\x1b\[[0-9;]*m")
 
 
