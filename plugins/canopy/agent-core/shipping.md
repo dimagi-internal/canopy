@@ -130,7 +130,8 @@ longer than the merge costs more than the thing it waits on.
 ```bash
 canopy wait pr <n> --repo <owner>/<repo>            # until every check has finished
 canopy wait pr <n> --repo <owner>/<repo> --merged   # until it is merged, or nothing will merge it
-canopy wait run <run-id> --repo <owner>/<repo>      # until a workflow run (a deploy) has finished
+canopy wait run <run-id> --repo <owner>/<repo>      # until a workflow run has finished
+canopy wait deploy <n> --repo <owner>/<repo>        # until a deploy that carries merged PR <n> has finished
 ```
 
 Run it in the FOREGROUND with the Bash call's `timeout: 270000`, in any kind of turn. Each call waits
@@ -548,8 +549,13 @@ the one who merged a canopy-web change deploys it straight after, and checks it 
 gh issue list -R dimagi-internal/canopy-web --label deploy-hold --state open   # expect empty
 gh workflow run "Deploy to Labs (AWS)" -R dimagi-internal/canopy-web --ref main \
   -f reason="<what ships>" -f session="<agent + session/run id>"
-canopy wait run <run-id> --repo dimagi-internal/canopy-web
+canopy wait deploy <pr number> --repo dimagi-internal/canopy-web
 ```
+
+`canopy wait deploy` follows your change, not a run number: a newer waiting deploy cancels an older one, and
+a run ships main as it is when the run starts. If a deploy is already waiting, it will carry a merge that
+landed first, so wait for that one instead of requesting another.
+
 
 - **An open `deploy-hold` issue means don't deploy**: say it is held and by which issue, and stop there.
 - **Live means checked, not dispatched.** Once the run is green, read the error logs about 5 minutes

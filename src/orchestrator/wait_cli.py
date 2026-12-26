@@ -1,4 +1,4 @@
-"""`canopy wait pr|run` — one bounded wait on GitHub: the state table and a verdict.
+"""`canopy wait pr|run|deploy` — one bounded wait on GitHub: the state table and a verdict.
 
 An agent waits for CI in steps the prompt cache survives (`plugins/canopy/hooks/sleep_cap_guard.py`):
 one foreground call of at most 270 s, then another if it is not done. This is that call, so nobody
@@ -7,6 +7,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait pr 42             until every check has finished
     canopy wait pr 42 --merged    until the PR is merged, or nothing will merge it
     canopy wait run 1234567       until a workflow run has finished
+    canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
 merge queue or is unmergeable in it, a required check failed under auto-merge, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
@@ -16,6 +17,7 @@ A PR with no checks at all is 3, never 0: no checks is also what a dropped event
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from typing import Callable, Optional
@@ -285,6 +287,67 @@ def read_run(run_id: int, repo: str) -> Reading:
     return (0 if doc["conclusion"] in ("success", "skipped", "neutral") else BAD), "\n".join([head, *jobs])
 
 
+#: What a deploy workflow that ships main as it is when the run STARTS prints once it has picked its commit
+#: (canopy-web's guard job). The run's own headSha is main when it was requested, which can be older.
+_SHIPS = re.compile(r"Deploying main tip ([0-9a-f]{40})")
+
+
+def _contains(sha: str, commit: str, where: str) -> bool:
+    """Is ``commit`` in ``sha``'s history?"""
+    if sha == commit:
+        return True
+    return gh_json(["api", f"repos/{where}/compare/{commit}...{sha}?per_page=1"]).get("status") == "ahead"
+
+
+def _shipped_sha(run_id: int, where: str) -> str:
+    """The commit a started run says it ships, from its first job's log; "" when it does not say (yet)."""
+    jobs = gh_json(["api", f"repos/{where}/actions/runs/{run_id}/jobs"]).get("jobs") or []
+    if not jobs or jobs[0].get("status") != "completed":
+        return ""       # GitHub has no log for a job before it ends
+    try:
+        r = subprocess.run(["gh", "api", "--allow-escape-sequences", f"repos/{where}/actions/jobs/{jobs[0]['id']}/logs"],
+                           capture_output=True, text=True, errors="replace", timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Unreadable(str(exc)) from exc
+    found = _SHIPS.search(r.stdout or "")
+    return found.group(1) if found else ""
+
+
+def read_deploy(number: int, repo: str, workflow: str) -> Reading:
+    """Has a deploy carrying this merged PR finished? A newer waiting run cancels an older one, so no single run
+    number answers that: look at every run that ended after the merge, oldest first, for one that has the commit."""
+    in_repo = ["--repo", repo] if repo else []
+    where = repo or "{owner}/{repo}"
+    pr = gh_json(["pr", "view", str(number), "--json", "state,mergeCommit,mergedAt,baseRefName", *in_repo])
+    if pr["state"] != "MERGED":
+        return (None if pr["state"] == "OPEN" else BAD), f"PR #{number}: {pr['state']}, not merged, so no deploy can carry it"
+    commit = pr["mergeCommit"]["oid"]
+    head = f"PR #{number}: merged as {commit[:9]}"
+    runs = gh_json(["run", "list", "--workflow", workflow, "--branch", pr["baseRefName"], "--limit", "30",
+                    "--json", "databaseId,status,conclusion,headSha,updatedAt", *in_repo])
+    waiting, failed = [], []
+    for run in sorted(runs, key=lambda r: r["databaseId"]):
+        done = run["status"] == "completed"
+        if run["conclusion"] in ("cancelled", "skipped") or (done and run["updatedAt"] < pr["mergedAt"]):
+            continue
+        name = f"run {run['databaseId']}"
+        carries = _contains(run["headSha"], commit, where)
+        if not carries and run["status"] in ("completed", "in_progress"):
+            ships = _shipped_sha(run["databaseId"], where)
+            carries = bool(ships) and _contains(ships, commit, where)
+            if not carries and (done or ships):
+                continue        # it started before the merge: it ships without this change
+        if not done:
+            waiting.append(f"{name}: {run['status']}, " + ("carries it" if carries else "may carry it: not known until it starts"))
+        elif run["conclusion"] == "success":
+            return 0, f"{head}\n{name} deployed it"
+        else:
+            failed.append(f"{name}: {run['conclusion']}, and it carried this change")
+    if waiting:
+        return None, "\n".join([head, *failed, *waiting])
+    return BAD, "\n".join([head, *failed, f"no {workflow} run carries it now: start a deploy"])
+
+
 def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False,
                sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
     """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
@@ -324,7 +387,7 @@ _repo = click.option("--repo", "-R", default="", metavar="OWNER/REPO", help="Def
 
 @click.group("wait")
 def wait_group():
-    """Wait for a PR's checks, its merge, or a workflow run: at most 270 s a call.
+    """Wait for a PR's checks, its merge, its deploy, or a workflow run: at most 270 s a call.
 
     Exit 0 settled and good, 1 settled and not good, 3 not yet (run it again), 4 unreadable.
     Give the Bash call a timeout of 270000 so it is not moved to the background.
@@ -349,3 +412,17 @@ def wait_pr(number: int, merged: bool, repo: str, seconds: int):
 def wait_run(run_id: int, repo: str, seconds: int):
     """Wait until workflow run RUN_ID has finished."""
     _finish(*wait_until(lambda: read_run(run_id, repo), seconds))
+
+
+@wait_group.command("deploy")
+@click.argument("number", type=int)
+@click.option("--workflow", default="deploy-labs.yml", show_default=True, help="The deploy workflow's file name.")
+@_repo
+@_seconds
+def wait_deploy(number: int, workflow: str, repo: str, seconds: int):
+    """Wait until a deploy that carries merged PR NUMBER has finished.
+
+    Follows the change, not a run: a waiting deploy that a newer one replaces does not end the wait.
+    """
+    # Confirmed, because a deploy just requested takes a moment to be listed.
+    _finish(*wait_until(lambda: read_deploy(number, repo, workflow), seconds, confirm=seconds >= INTERVAL))
