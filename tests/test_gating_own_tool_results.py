@@ -13,7 +13,9 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -350,3 +352,52 @@ def test_a_learning_run_does_not_read_notes(w, notes):
 def test_a_rail_that_names_the_memory_folder_is_left_alone(w, notes):
     w.rails([{"tool": "Read", "message": RAIL, "pattern": r"/\.claude/projects/.*(memory|jsonl)"}])
     assert refused(w.read(notes / "note.md"))
+
+
+# ── a linked git worktree: Claude Code keeps its notes under the main checkout's project ──
+
+def _flat(path):
+    return "".join(c if c.isascii() and c.isalnum() else "-" for c in str(path))
+
+
+@pytest.fixture
+def worktree(w, tmp_path):
+    """The session runs in a linked worktree; the notes sit in the main checkout's project folder."""
+    main, tree = tmp_path / "main", tmp_path / "tree"
+    git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
+    subprocess.run([*git, "init", "-q", str(main)], check=True)
+    subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "x"], cwd=main, check=True)
+    subprocess.run([*git, "worktree", "add", "-q", "--detach", str(tree)], cwd=main, check=True)
+    projects = w.project.parent
+    (projects / _flat(tree)).mkdir()
+    for project in (_flat(main), "-other"):
+        (projects / project / "memory").mkdir(parents=True)
+        (projects / project / "memory" / "note.md").write_text("a note")
+    w.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tree))
+    here = {"transcript_path": str(projects / _flat(tree) / f"{OWN}.jsonl")}
+    return SimpleNamespace(main=main, tree=tree, projects=projects, here=here,
+                           note=projects / _flat(main) / "memory" / "note.md")
+
+
+def test_a_worktree_session_reads_the_notes_of_its_main_checkout(w, worktree):
+    assert w.read(worktree.note, **worktree.here) == (0, "")
+    assert w.bash(f"cat {worktree.note}", **worktree.here) == (0, "")
+    assert w.bash(f"cat {worktree.note} 2>/dev/null | head -60; git status", **worktree.here) == (0, "")
+
+
+def test_a_worktree_session_reads_no_other_projects_notes_or_sessions(w, worktree):
+    assert refused(w.read(worktree.projects / "-other" / "memory" / "note.md", **worktree.here))
+    theirs = worktree.note.parent.parent / f"{OTHER}.jsonl"
+    theirs.write_text("{}")
+    assert refused(w.read(theirs, **worktree.here))
+    assert refused(w.bash(f"cat {worktree.note} {theirs}", **worktree.here))
+
+
+def test_only_a_worktree_git_itself_links_both_ways_counts(w, worktree):
+    back = next((worktree.main / ".git" / "worktrees").iterdir()) / "gitdir"
+    linked = back.read_text()
+    back.write_text("/somewhere/else/.git\n")
+    assert refused(w.read(worktree.note, **worktree.here)), "the main checkout does not name this worktree"
+    back.write_text(linked)
+    w.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(worktree.main))
+    assert refused(w.read(worktree.note, **worktree.here)), "the folder is not the one the transcript is kept for"

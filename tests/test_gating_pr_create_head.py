@@ -5,6 +5,8 @@ and gh aborts with "you must first push the current branch to a remote, or use t
 Where every branch is fetched the plain command works, so the rail must stay quiet there.
 """
 import importlib.util
+import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -84,3 +86,53 @@ def test_the_session_hook_applies_it(clones):
                "tool_input": {"command": "gh pr create --fill"}}
     code, _, err = guard._evaluate({}, None, payload, "ada", "Ada")
     assert code == 2 and "--head fix/x" in err
+
+
+# ── where every call runs without a prompt, the branch is filled in instead ──
+
+def _judge(cwd, command, mode="bypassPermissions"):
+    code, out, err = guard._evaluate({}, None, {"tool_name": "Bash", "cwd": str(cwd), "permission_mode": mode,
+                                                "tool_input": {"command": command, "timeout": 5000}}, "ada", "Ada")
+    return code, json.loads(out)["hookSpecificOutput"] if out else {}, err
+
+
+@pytest.fixture
+def gh(tmp_path, monkeypatch):
+    """A `gh` that prints each of its arguments on a line; returns what a command makes it print."""
+    (tmp_path / "bin").mkdir()
+    fake = tmp_path / "bin" / "gh"
+    fake.write_text('#!/bin/sh\nfor a in "$@"; do echo "$a"; done\n')
+    fake.chmod(0o755)
+    env = {**os.environ, "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}"}
+
+    def run(cwd, command):
+        r = subprocess.run(["bash", "-c", command], cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+        assert r.returncode == 0, r.stderr
+        return r.stdout.splitlines()
+    return run
+
+
+def test_the_whole_command_runs_with_the_branch_filled_in(clones, gh):
+    code, out, err = _judge(clones[0], "git switch -q -c fix/new && gh pr create --title 'a b' --body x")
+    assert (code, err) == (0, "")
+    assert set(out) == {"hookEventName", "updatedInput"}, "no decision: every permission rule still judges it"
+    assert out["updatedInput"]["timeout"] == 5000
+    assert gh(clones[0], out["updatedInput"]["command"]) == [
+        "pr", "create", "--title", "a b", "--body", "x", "--head", "fix/new"]
+
+
+def test_other_gh_calls_in_it_are_left_alone(clones, gh):
+    _, out, _ = _judge(clones[0], "gh pr create --fill; gh pr list; gh pr create --fill -H mine")
+    assert gh(clones[0], out["updatedInput"]["command"]) == [
+        "pr", "create", "--fill", "--head", "fix/x", "pr", "list", "pr", "create", "--fill", "-H", "mine"]
+
+
+@pytest.mark.parametrize("command", ["timeout 60 gh pr create --fill", "gh -R o/r pr create --fill",
+                                     "env A=1 gh pr create --fill",
+                                     "bash -c 'gh pr create --fill'; gh pr create --fill"])
+def test_a_spelling_it_cannot_fill_in_is_still_refused(clones, command):
+    assert _judge(clones[0], command)[0] == 2
+
+
+def test_a_session_that_asks_before_it_runs_is_still_refused(clones):
+    assert _judge(clones[0], "gh pr create --fill", mode="default")[0] == 2

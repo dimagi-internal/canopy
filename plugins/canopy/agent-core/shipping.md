@@ -142,6 +142,14 @@ at most 240 s, so the prompt cache stays warm, prints the state table, and its e
 | 3 | not settled | run the same command again |
 | 4 | GitHub could not be read | see below |
 
+**Merge in one Bash call, wait in the next.** A wait that has to be refused takes the whole call with it, so
+merges in the same command are lost too. Several PRs: merge them all, then wait for them.
+
+```bash
+for n in 11 12 13; do gh pr merge $n --repo <owner>/<repo> --auto; done             # one call
+for n in 11 12 13; do canopy wait pr $n --repo <owner>/<repo> --merged; done        # the next, timeout: 270000
+```
+
 A failed job's log, also while the rest of its run is still going (`gh api` refuses a log's colour codes
 without the flag; the job id is the end of the link the wait prints):
 
