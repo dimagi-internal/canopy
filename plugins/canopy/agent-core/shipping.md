@@ -142,6 +142,13 @@ at most 240 s, so the prompt cache stays warm, prints the state table, and its e
 | 3 | not settled | run the same command again |
 | 4 | GitHub could not be read | see below |
 
+A failed job's log, also while the rest of its run is still going (`gh api` refuses a log's colour codes
+without the flag; the job id is the end of the link the wait prints):
+
+```bash
+gh api repos/<owner>/<repo>/actions/jobs/<job id>/logs --allow-escape-sequences | grep -aE "FAILED|Error|error" | tail -20
+```
+
 A PR with no checks at all is exit 3, never 0: go back to Step 0. If it stays at 3 far past the repo's
 usual time, look at the run itself instead of waiting on.
 
