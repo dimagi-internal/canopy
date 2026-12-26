@@ -502,7 +502,7 @@ def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCK
 
 @aws_group.command("credentials")
 @click.option("--role", required=True, help="The named role: labs-read, labs-readwrite or labs-config.")
-@click.option("--agent", default="", help="Which agent is asking. Default: this session's agent.")
+@click.option("--agent", "--slug", "agent", default="", help="Which agent is asking. Default: this session's agent.")
 def credentials_cmd(role: str, agent: str):
     """credential_process JSON for a named role (for the AWS CLI, not people).
 
@@ -609,7 +609,7 @@ def describe_request(card: dict) -> str:
 @click.option("--reason", required=True, help="Why the agent needs it now, in one specific line. The approver reads it.")
 @click.option("--minutes", default=60, show_default=True, type=click.IntRange(15, 480),
               help="How long the grant lasts once approved.")
-@click.option("--agent", default="", help="Which agent is asking. Default: this session's agent.")
+@click.option("--agent", "--slug", "agent", default="", help="Which agent is asking. Default: this session's agent.")
 @click.option("--delivery", default="auto", show_default=True, type=click.Choice(["auto", "sealed", "custodial"]),
               help="sealed: the approver's browser makes the keys and seals them to this machine (canopy-web never "
                    "holds them); custodial: canopy-web makes them; auto: sealed when the role has a sealed key.")
@@ -625,7 +625,7 @@ def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str)
 
 @aws_group.command("requests")
 @click.option("--role", default="", help="Only this role.")
-@click.option("--agent", default="", help="Which agent. Default: this session's agent.")
+@click.option("--agent", "--slug", "agent", default="", help="Which agent. Default: this session's agent.")
 @click.option("--json", "as_json", is_flag=True, help="Print the requests as JSON.")
 def requests_cmd(role: str, agent: str, as_json: bool):
     """This agent's AWS role requests and grants, newest first."""
