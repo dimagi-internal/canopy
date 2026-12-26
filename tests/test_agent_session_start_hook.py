@@ -4,6 +4,8 @@ Pins: inert outside agent sessions; borrowed credentials are staged for a person
 but never in a confined caller turn or a runner turn; `cred sync` runs unless the turn has its
 own env file; every failure is fail-open and says why.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -46,12 +48,54 @@ def _run(tmp_path, *, slug="eva", env_file=True, sync="unchanged", sync_rc=0, tu
     return r, ef, log
 
 
+def _beyond_the_rails(r):
+    """What the hook said besides the standing line about refused commands."""
+    return "".join(ln for ln in r.stdout.splitlines(True) if "Refused most often" not in ln)
+
+
+def _module(name, path):
+    loader = importlib.machinery.SourceFileLoader(name, str(path))
+    mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+    loader.exec_module(mod)
+    return mod
+
+
+def test_an_agent_session_is_told_the_commands_refused_most_and_what_works(tmp_path, monkeypatch):
+    """Sessions met the same few rails afresh each time, and lost the rest of the call with them.
+    Both halves are run through the rails: what it warns of is refused, what it offers is not."""
+    r, _, _ = _run(tmp_path, turn_id="t-1")
+    plugin = ROOT / "plugins/canopy"
+    monkeypatch.setenv("CANOPY_PLUGIN_DIR", str(plugin))
+    monkeypatch.setenv("CANOPY_AGENT", "eva")
+    hook = _module("agent_session_start_t", HOOK)
+    gate = _module("gating_guard_start_t", plugin / "agent-core/gating_guard.py")
+    waits = _module("sleep_cap_guard_start_t", plugin / "hooks/sleep_cap_guard.py")
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config/gating.json").write_text(
+        json.dumps({"slug": "eva", "channels": [], "deny": [], "approve": []}))
+
+    def refused(cmd):
+        gated = gate.run(str(tmp_path), {"tool_name": "Bash", "tool_input": {"command": cmd}})
+        return gated[0] == 2 or bool(waits.decide("Bash", {"command": cmd, "timeout": 900000}))
+
+    assert 0 < len(hook.OFTEN_REFUSED) <= 6
+    for no, yes in hook.OFTEN_REFUSED:
+        assert no in r.stdout and yes in r.stdout
+        assert refused(no), no
+        assert not refused(yes.replace("<name>", "chrome").replace("<n>", "12")), yes
+
+
+def test_a_callers_confined_turn_is_not_told_of_the_rails(tmp_path, monkeypatch):
+    monkeypatch.setenv("CANOPY_PROFILE", "caller")
+    assert _run(tmp_path)[0].stdout == ""
+
+
 def test_stages_borrowed_creds_then_syncs(tmp_path):
     r, _, log = _run(tmp_path)
     assert r.returncode == 0
     assert log.read_text().splitlines() == ["agent stage-delegated --slug eva",
                                             "cred sync --agent eva"]
-    assert r.stdout == ""                          # an unchanged vault says nothing
+    assert _beyond_the_rails(r) == ""              # an unchanged vault says nothing
 
 
 def test_inert_outside_an_agent_session(tmp_path):
@@ -96,4 +140,4 @@ def test_a_runner_turn_is_told_what_its_vaults_could_not_hand_it(tmp_path, monke
     r, _, _ = _run(tmp_path, turn_id="t-1")
     assert r.returncode == 0 and "signing.pem: its name" in r.stdout and "eva" in r.stdout
     monkeypatch.delenv("CANOPY_VAULT_GAPS")
-    assert _run(tmp_path, turn_id="t-1")[0].stdout == ""
+    assert _beyond_the_rails(_run(tmp_path, turn_id="t-1")[0]) == ""

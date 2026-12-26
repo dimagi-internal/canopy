@@ -8,7 +8,8 @@ Every agent's secrets live in the Canopy vault on canopy-web. For an agent sessi
 * stages the credentials the agent BORROWS (`canopy agent stage-delegated`),
 * sets up the agent's Google login on this computer the first time, and
 * keeps `~/.<slug>/.env` current: `canopy cred sync` re-writes it from the vault when the
-  values changed, checked at most every 5 minutes per agent.
+  values changed, checked at most every 5 minutes per agent, and
+* says which commands the rails refuse most often, each with the one that works.
 
 It never writes on a runner that keeps secrets off disk (`$CANOPY_AGENT_ENV_FILE` set: the
 turn's env is that per-turn file, and the hook leaves it alone).
@@ -25,6 +26,24 @@ import shutil
 import subprocess
 import sys
 import time
+
+
+#: The commands sessions are refused for again and again, each with the one that works: (what is
+#: refused, what to run). A refusal drops the WHOLE call, so knowing beforehand saves the harmless
+#: half too. Keep it to about five: every agent session reads it. What was refused in most sessions
+#: Canopy Brain read (its finding 634) is what is here; nothing counts refusals yet.
+#: tests/test_agent_session_start_hook.py runs both columns through the rails themselves.
+OFTEN_REFUSED = (
+    ("ps aux", "canopy stop <name> --list"),
+    ("env | grep FOO", "env | cut -d= -f1 | grep FOO"),
+    ("sleep 720", "canopy wait pr <n>"),
+    ("git worktree add /tmp/x", "git worktree add $(mktemp -d) origin/main --detach"),
+)
+
+
+def tell_often_refused() -> None:
+    print("canopy: a refused command drops the whole call. Refused most often, and what works: "
+          + "; ".join(f"`{no}` → `{yes}`" for no, yes in OFTEN_REFUSED) + ".")
 
 
 def stage_delegated(canopy: str, slug: str) -> None:
@@ -255,6 +274,8 @@ def main() -> int:
             os.environ["CANOPY_LOCAL_TURN"] = "1"
             if not confined:
                 google_login(canopy, slug)
+    if not confined:
+        tell_often_refused()
     if on_runner and not confined:
         tell_gaps(slug)
     if canopy and not confined and not on_runner:
