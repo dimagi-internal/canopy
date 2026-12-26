@@ -31,6 +31,11 @@ will see tools that belong to a sibling (`mcp__plugin_<agent>_…`) and skills t
 call works does not make it yours to make: check that it runs on your own credential or one lent to you.
 If it doesn't, ask that agent.
 
+**A sibling's tool that says it needs signing in is not a login to fix.** `mcp__plugin_<agent>_…` answering
+"needs authentication", or missing because its server does, means you have no access there, which is
+correct. Don't send the person to `/mcp` and don't ask for a token: `canopy agent ask --slug <agent>`.
+If the job was already running that way, switch it to the ask and tell the owner what changed.
+
 So an agent's plugin must never fall back to its own stored credential in another agent's session. It
 says there is no access, and whom to ask.
 
