@@ -45,8 +45,8 @@ own shell's command line and kills the call).
 **A picture of a page.** `canopy screenshot <address or local file> <out.png>` (`--phone`, `--expect TEXT`)
 uses the browser canopy already has. Never look for a browser on the machine or download one.
 
-**Other sessions run on your machine, as your user.** Stop only what you started: keep its PID
-(`cmd & echo $! > "$WD/pid"`) and kill that. A name (`pkill -x postgres`) or a PID you found with
+**Other sessions run on your machine, as your user.** Stop only what you started: `canopy stop <name>`
+finds this session's leftovers (`--list` only shows them), or kill a PID you kept. A name (`pkill -x postgres`) or a PID you found with
 `ps` may be another session's. Scratch files, databases and their start scripts go in
 `WD=$(mktemp -d)` on a port you checked is free, never a fixed `/tmp/<name>`. Tell a sub-agent you
 start the same.

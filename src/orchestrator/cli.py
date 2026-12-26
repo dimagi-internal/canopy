@@ -26,6 +26,7 @@ from orchestrator.huddle_cli import huddle_group
 from orchestrator.checkin_cli import checkin_group
 from orchestrator.thread_cli import thread_group
 from orchestrator.turn_cli import turn_group
+from orchestrator.stop_cli import stop_cmd
 from orchestrator.wait_cli import wait_group
 from orchestrator.people_cli import people_group
 from orchestrator.act_as_cli import act_as_group
@@ -152,6 +153,7 @@ main.add_command(aws_group)
 main.add_command(cred_group)
 main.add_command(private_runner_group)
 main.add_command(local_group)
+main.add_command(stop_cmd)
 main.add_command(vault_group)
 main.add_command(google_account_group)
 main.add_command(workspace_group)
