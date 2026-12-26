@@ -231,7 +231,10 @@ end). Evidence that does not hold refuses the whole output, nothing written, and
 (`evidence[2]`), its source and message, and why (a paraphrase, the wrong index, a message not read): fix that item,
 by copying the words from the message or citing the index the reason points to, and emit again. Fix what any other
 reason names (drop the source, split by workspace, shorten) and send once more. If it is refused again, drop that
-output. Never re-cite a source the reason excludes.
+output. Never re-cite a source the reason excludes. **Wording never costs a finding:** a refusal that only names words in
+`judgment.question` is not one of those tries. Rewrite the question for someone who does not know how canopy works
+(what happened to them, and the one thing to decide) until it is taken; after four tries send the finding with route
+`hold` and no `question`, say in `basis` that a person has to decide it, and report the words refused at the end.
 
 ## 4. Lenses: pick the one the run is for
 
