@@ -197,13 +197,34 @@ def read_merge(number: int, repo: str) -> Reading:
                  + (f"\n{why}" if why else ""))
 
 
+def _took_its_place(run_id: int, doc: dict, repo: str) -> str:
+    """For a cancelled run: the next run of its workflow and branch that was not cancelled too, or "".
+    A concurrency group keeps one waiting run, so queueing another cancels it."""
+    try:
+        runs = gh_json(["run", "list", "--workflow", str(doc["workflowDatabaseId"]), "--branch", doc["headBranch"],
+                        "--limit", "50", "--json", "databaseId,status,conclusion,headSha",
+                        *(["--repo", repo] if repo else [])])
+    except Unreadable:
+        return ""
+    newer = [r for r in runs if r["databaseId"] > run_id and r["conclusion"] != "cancelled"]
+    if not newer:
+        return ""
+    run = min(newer, key=lambda r: r["databaseId"])
+    return (f"a newer run may have taken its place: run {run['databaseId']} "
+            f"({run['conclusion'] or run['status']}, commit {run['headSha'][:9]}). If that commit contains yours: "
+            f"canopy wait run {run['databaseId']}" + (f" --repo {repo}" if repo else ""))
+
+
 def read_run(run_id: int, repo: str) -> Reading:
-    doc = gh_json(["run", "view", str(run_id), "--json", "status,conclusion,workflowName,jobs",
+    doc = gh_json(["run", "view", str(run_id), "--json",
+                   "status,conclusion,workflowName,workflowDatabaseId,headBranch,jobs",
                    *(["--repo", repo] if repo else [])])
     head = f"run {run_id} ({doc['workflowName']}): {doc['conclusion'] or doc['status']}"
     jobs = [f"{j['conclusion'] or j['status']}: {j['name']}" for j in doc.get("jobs") or []]
     if doc["status"] != "completed":
         return None, "\n".join([head, *jobs])
+    if doc["conclusion"] == "cancelled" and (instead := _took_its_place(run_id, doc, repo)):
+        jobs.append(instead)
     return (0 if doc["conclusion"] in ("success", "skipped", "neutral") else BAD), "\n".join([head, *jobs])
 
 
