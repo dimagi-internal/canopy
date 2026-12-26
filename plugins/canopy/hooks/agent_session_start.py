@@ -68,6 +68,14 @@ def sync_env(canopy: str, slug: str) -> None:
         print(f"canopy: {last.split('; ', 1)[-1]}")
 
 
+def tell_gaps(slug: str) -> None:
+    """Say what the agent's vaults hold that the runner could not hand this turn, and why
+    (`$CANOPY_VAULT_GAPS`: names and reasons, never a value). Silent when everything arrived."""
+    gaps = " ".join(os.environ.get("CANOPY_VAULT_GAPS", "").split())
+    if gaps:
+        print(f"canopy: not everything in {slug}'s vaults reached this turn — {gaps[:1500]}")
+
+
 def google_login(canopy: str, slug: str) -> None:
     """`canopy agent google-login --if-needed` inside a person's LOCAL turn: the agent's
     Google login (gog's OAuth client file, its token, the account mapping) put on this
@@ -247,6 +255,8 @@ def main() -> int:
             os.environ["CANOPY_LOCAL_TURN"] = "1"
             if not confined:
                 google_login(canopy, slug)
+    if on_runner and not confined:
+        tell_gaps(slug)
     if canopy and not confined and not on_runner:
         stage_delegated(canopy, slug)
     if canopy and not confined:

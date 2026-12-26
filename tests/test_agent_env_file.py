@@ -204,6 +204,25 @@ def test_exec_in_a_keyless_turn_uses_the_turns_own_values(keyless, turn_file):
         cred_cli.exec_env("eva", refs=["NOPE"])
 
 
+def test_exec_in_a_keyless_turn_passes_a_multi_line_value_to_the_command(keyless, turn_file, tmp_path):
+    """The whole of what a turn does: the runner's file in, the command's environment out."""
+    from click.testing import CliRunner
+    pem = "-----BEGIN KEY-----\nabc=\n-----END KEY-----\n"
+    turn_file.write_text("CANOPY_WEB_PAT=turn_pat\n" + cred_cli._env_line("SIGNING_KEY", pem) + "\n")
+    seen = tmp_path / "seen"
+    r = CliRunner().invoke(cred_cli.cred_group, [
+        "exec", "--agent", "eva", "--ref", "SIGNING_KEY", "--",
+        "bash", "-c", 'printf %s "$SIGNING_KEY" > "$0"', str(seen)])
+    assert r.exit_code == 0, r.output
+    assert seen.read_text() == pem and "BEGIN KEY" not in r.output
+
+
+def test_exec_in_a_keyless_turn_says_why_a_value_did_not_arrive(keyless, turn_file, monkeypatch):
+    monkeypatch.setenv("CANOPY_VAULT_GAPS", "signing.pem: its name cannot be an environment variable")
+    with pytest.raises(cred_cli.CredError, match="did not reach this turn: signing.pem"):
+        cred_cli.exec_env("eva", refs=["signing.pem"])
+
+
 def test_a_keyless_turn_never_sends_a_read_that_can_only_be_refused(keyless):
     with pytest.raises(keyless.DeviceProofRequired, match="already in its environment"):
         keyless.resolve("eva", token="pat")

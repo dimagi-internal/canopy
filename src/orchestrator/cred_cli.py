@@ -478,7 +478,11 @@ def _env_line(name: str, value: str) -> str:
     never `shlex.quote`'s ``'"'"'`` form. A value that no plain pair can hold for both
     (an apostrophe together with ``"``, ``$``, a backtick, ``\\`` or ``!``; a trailing
     backslash, which dotenv takes as escaping the quote) is written bare: parsers read it.
+    A value with line breaks becomes one comment line (`agent_env_file.multiline_line`).
     """
+    from orchestrator import agent_env_file
+    if agent_env_file.is_multiline(value):
+        return agent_env_file.multiline_line(name, value)
     if not value or (shlex.quote(value) == value and not value.startswith("=")):
         return f"{name}={value}"
     if "'" in value and value[0] in "{[":
@@ -540,18 +544,48 @@ def _one_line_json(val: str) -> str:
     return json.dumps(parsed, ensure_ascii=False)
 
 
-def env_values(values: dict, *, multiline: bool = False) -> tuple[dict, list]:
+#: Linux refuses to start a process with one `NAME=value` longer than this (MAX_ARG_STRLEN).
+_MAX_ENV_BYTES = 128 * 1024
+#: Entries canopy itself reads by name (a Google login, its OAuth clients, a canopy login):
+#: never meant for a turn's environment, so never reported as missing from it.
+_CANOPY_ITEM_RE = re.compile(r"(gog|canopy|google)-")
+
+
+def _why_not_env(name: str, val: str) -> str:
+    """Why ``name`` cannot be an environment variable holding ``val``; "" when it can."""
+    if not _ENV_NAME_RE.match(name):
+        return ("its name cannot be an environment variable: store it under a name of letters, "
+                "digits and underscores")
+    if "\0" in val:
+        return "it holds a NUL byte, which no environment variable can: store it base64-encoded"
+    if len(name.encode()) + len(val.encode("utf-8", "surrogatepass")) + 2 > _MAX_ENV_BYTES:
+        return "it is longer than an environment variable may be (128 KB): split it into smaller values"
+    return ""
+
+
+def not_handed(values: dict) -> list:
+    """``[{name, why}]`` for the values a turn cannot be handed, with what to do about each.
+    Names and reasons, never a value; canopy's own entries (`_CANOPY_ITEM_RE`) are not listed."""
+    out = []
+    for name in sorted(map(str, values)):
+        why = _why_not_env(name, "" if values[name] is None else str(values[name]))
+        if why and not _CANOPY_ITEM_RE.match(name):
+            out.append({"name": name, "why": why})
+    return out
+
+
+def env_values(values: dict) -> tuple[dict, list]:
     """({NAME: value} usable as environment variables, [names that are not]).
 
-    A value with line breaks (a PEM key) fits a process environment but not a one-line env
-    file, so it is left out unless the caller says ``multiline``."""
+    A value with line breaks (a PEM key) is usable: a process environment holds it as is and
+    `_env_line` writes it to an env file on one line."""
     usable, skipped = {}, []
     for name in sorted(values):
         val = values[name]
         val = "" if val is None else str(val)
         if _ENV_NAME_RE.match(str(name)) and "\n" in val:
             val = _one_line_json(val)
-        if not _ENV_NAME_RE.match(str(name)) or ("\n" in val and not multiline):
+        if _why_not_env(str(name), val):
             skipped.append(str(name))  # not an env var (gog-token: follow_google_token)
             continue
         usable[str(name)] = val
@@ -699,10 +733,8 @@ def runner_env_bundle(slug: str, *, agent_root: Path, base_url: str = "", token:
 # exec: the agent's env in ONE child process — no file, no session env
 # ──────────────────────────────────────────────────────────────────────────────
 
-def exec_env(slug: str, *, refs: Optional[list] = None,
-             multiline: bool = False) -> tuple[dict, str]:
-    """({NAME: value} for the child, which backend). ``multiline``: keep values with line
-    breaks (for a child's environment, never for an env file). The same rules as `cred check`
+def exec_env(slug: str, *, refs: Optional[list] = None) -> tuple[dict, str]:
+    """({NAME: value} for the child, which backend). The same rules as `cred check`
     decide — a runner turn only for its own agent — except that an already-resolved
     ~/.<slug>/.env is NOT a reason to allow: exec never touches that file."""
     verdict = decide(slug, local_env_counts=False)
@@ -713,20 +745,23 @@ def exec_env(slug: str, *, refs: Optional[list] = None,
     own = agent_env_file.turn_env_values(slug) if cred_resolve.keyless_turn() else None
     if own is not None:
         # The runner already resolved these for the turn, which cannot ask for them itself.
-        values, unusable, how = own, [], "this turn's own environment"
+        values, stuck, how = own, [], "this turn's own environment"
     else:
-        values, unusable = env_values(fetch_canopy_web_values(slug, refs=refs), multiline=multiline)
+        fetched = fetch_canopy_web_values(slug, refs=refs)
+        stuck = not_handed(fetched)
+        values, _ = env_values(fetched)
         how = "canopy-web"
     if refs:
-        multiline = [r for r in refs if r in unusable and _ENV_NAME_RE.match(r)]
-        if multiline:
-            raise CredError(
-                f"'{slug}' has {', '.join(multiline)} in {how}, but the value has line breaks and "
-                "is not JSON (a PEM key, say), so it does not fit an env file. Storing it again will "
-                "not help: run the command that needs it with `canopy cred exec`, which passes it.")
+        blocked = [s for s in stuck if s["name"] in refs]
+        if blocked:
+            raise CredError(f"'{slug}' has a value in {how} that it cannot be handed: "
+                            + "; ".join(f"{s['name']}: {s['why']}" for s in blocked))
         missing = [r for r in refs if r not in values]
         if missing:
-            raise CredError(f"'{slug}' has no {', '.join(missing)} in {how}{_SHUT_NOTE.get(slug, '')}")
+            gaps = os.environ.get(agent_env_file.GAPS_VAR, "").strip() if own is not None else ""
+            note = (f" — what its vaults hold that did not reach this turn: {gaps}" if gaps
+                    else _SHUT_NOTE.get(slug, ""))
+            raise CredError(f"'{slug}' has no {', '.join(missing)} in {how}{note}")
         values = {k: values[k] for k in refs}
     return values, how
 
@@ -1566,7 +1601,7 @@ def check_cmd(agent, refresh, as_json):
                    "Prints the path.")
 @click.option("--print-json", "print_json", is_flag=True,
               help="With --runner: resolve in memory and print {agent, source, values} — plus "
-                   "delegated when the resolve returned it — "
+                   "delegated when the resolve returned it, and not_handed (names and reasons) — "
                    "as JSON on stdout, for a runner's in-memory cache. Writes nothing.")
 @click.option("--runner", "runner_mode", is_flag=True,
               help="Resolve as a RUNNER (its token, CANOPY_TOKEN; the clone under "
@@ -1656,9 +1691,10 @@ def exec_cmd(agent, refs, cmd):
     `canopy cred exec [--agent X] [--ref NAME …] -- <cmd> [args…]`. Resolves from the
     Canopy vault (canopy-web) under the same rules as `cred check` — a runner turn only as
     its own agent — and writes nothing:
-    no ~/.X/.env, nothing into this session's environment. Exits with CMD's status."""
+    no ~/.X/.env, nothing into this session's environment. A value with line breaks
+    (a PEM key) arrives as stored, on every runner. Exits with CMD's status."""
     slug = _require_agent(agent)
-    values, how = exec_env(slug, refs=list(refs) or None, multiline=True)
+    values, how = exec_env(slug, refs=list(refs) or None)
     click.echo(f"[canopy cred] {slug}: {len(values)} var(s) from {how} → child only", err=True)
     try:
         rc = subprocess.call(list(cmd), env={**os.environ, **values})
