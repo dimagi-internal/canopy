@@ -18,3 +18,7 @@ def test_it_reads_the_due_list_and_closes_so_that_a_repeat_comes_back() -> None:
         assert tool in body, tool
     assert "Close with `done`, not `dismissed`" in body
     assert "No link, no close" in body
+    # A dispatched turn's canopy tools are read-only, as the asker: may_set_status reads false there and says nothing
+    # about the agent (canopy-web `apps/mcp/turn_scope.py`).
+    assert "canopy agent token --slug <you>" in body
+    assert "only when `may_set_status` is false for that\nlogin" in body
