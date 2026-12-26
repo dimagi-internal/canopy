@@ -100,6 +100,9 @@ without `--session`, during the migration away from them. They now enforce only 
 session's agent IS their agent and exit 0 otherwise — so a sibling's rails never fire in
 your session, whether or not that sibling has dropped its hook yet.
 
+An agent's own rail on Claude Code's session files (`~/.claude/projects`) never covers the running
+session's own `tool-results/` folder, except in a learning run (`own_results_only`).
+
 STDLIB ONLY by design: a PreToolUse hook runs under whatever python3 is on PATH, which may not
 have PyYAML. That is why the gating config is JSON, not YAML. For the same reason the baseline
 rails are DATA read from the plugin directory (`load_baseline`), not an import of canopy (it
@@ -656,6 +659,117 @@ def _load_config(repo_dir):
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 
 
+# ── the running session's own saved tool results ──────────────────────────────────────
+#
+# A tool answer too long for the conversation is saved by Claude Code under
+# `<project>/<session id>/tool-results/`, and the agent is told to read it there. An agent whose
+# own rail refuses `~/.claude/projects` (other people's sessions are in it) would then be refused
+# an answer it was just given. So such a rail passes when the ONLY thing it fired on is that
+# folder of the session this hook is running for, named plainly. The session comes from the
+# hook's input, never from the command or the environment; whatever cannot be told stays refused.
+# Only an agent's own `deny` rules pass this way: canopy's baseline (a saved brain_read page,
+# session text copied out on a shared runner) always sees the call as it was written.
+_SESSION_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+_OWN_RESULTS = "OWN_TOOL_RESULTS"
+# What could turn the folder's name into another path: `..`, a trimmed variable, a parent looked
+# up by name, or moving into it (what follows is then relative).
+_LEAVES_THE_FOLDER = re.compile(
+    r"(?<!\.)\.\.(?!\.)|\$\{\w+[^\w}]|\bdirname\b|[\w)\]]\.parents?\b|\$\w+:h|"
+    r"\b(?:cd|pushd|chdir)\b[^\n;&|]*" + _OWN_RESULTS)
+
+
+def own_results_folder(payload):
+    """The running session's tool-results folder, or "" when the hook's input does not say which
+    session this is, or the folder is not really there (a link in its place)."""
+    payload = payload or {}
+    sid, transcript = payload.get("session_id"), payload.get("transcript_path")
+    if not (isinstance(sid, str) and _SESSION_ID.match(sid) and isinstance(transcript, str)):
+        return ""
+    project, name = os.path.split(transcript)
+    if name != sid + ".jsonl" or os.path.normpath(transcript) != transcript \
+            or not os.path.dirname(project).endswith("/.claude/projects"):
+        return ""
+    folder = os.path.join(project, sid, "tool-results")
+    if not os.path.isdir(folder) or \
+            os.path.realpath(folder) != os.path.join(os.path.realpath(project), sid, "tool-results"):
+        return ""
+    return folder
+
+
+def may_be_learning_run(payload, env=None):
+    """Is this turn a Canopy Brain learning run, or one that cannot be told not to be? canopy-web
+    counts what such a run reads, so it reads nothing from disk. A session with no turn at all
+    (a person's own machine) is none."""
+    env = os.environ if env is None else env
+    turn_id = _turn_id_for(payload, env)
+    if not turn_id:
+        return on_shared_runner(env) or bool((env.get("CANOPY_TURN_ID") or "").strip())
+    envelope = read_caller_envelope(turn_id)
+    return envelope is None or "brain_run" not in envelope or bool(envelope["brain_run"])
+
+
+def _is_own_result(folder, name):
+    """`name` is a real file of `folder`; with no name, `folder` holds real files only (a search
+    of the whole folder could follow a link out of it)."""
+    try:
+        if name:
+            return os.path.isfile(os.path.join(folder, name)) \
+                and not os.path.islink(os.path.join(folder, name))
+        with os.scandir(folder) as entries:
+            return all(e.is_file(follow_symlinks=False) for e in entries)
+    except OSError:
+        return False
+
+
+def _without_own_results(tool_name, subject, folder):
+    """`subject` with each plain mention of the session's own results replaced by a neutral word,
+    or None when it has none, or anything in it could reach past the folder."""
+    if tool_name in ("Read", "NotebookRead", "Grep"):
+        head, name = os.path.split(subject)
+        if subject.rstrip("/") == folder:
+            name = ""
+        elif head != folder:
+            return None
+        if not name and tool_name != "Grep":
+            return None
+        return _OWN_RESULTS if _is_own_result(folder, name) else None
+    if tool_name != "Bash":
+        return None
+    spellings = [folder]
+    home = os.path.expanduser("~")
+    if folder.startswith(home + "/"):
+        spellings += [h + folder[len(home):] for h in ("~", "$HOME", "${HOME}")]
+    # One whole word (quoted or not): no glob, brace or second quoted piece may follow it.
+    mention = re.compile(
+        r"(?<![^\s(<])(?P<q>['\"]?)(?:" + "|".join(map(re.escape, spellings))
+        + r")(?:/(?P<name>\w[\w.-]*)?)?(?P=q)(?=$|[\s;|&),])")
+    names = {m.group("name") or "" for m in mention.finditer(subject)}
+    if not names or not all(_is_own_result(folder, n) for n in names):
+        return None
+    rest = mention.sub(_OWN_RESULTS, subject)
+    return None if _LEAVES_THE_FOLDER.search(rest) else rest
+
+
+def own_results_only(rule, tool_name, subject, payload):
+    """(passes, hint) for an agent's own `rule` that fired on `subject`: it passes when the rule is
+    about session files and fired only on this session's own saved results. `hint` says what works
+    when the call names that folder in a way that does not pass."""
+    pattern = rule.get("pattern") or ""
+    if "projects" not in pattern or "tool-results" in pattern:
+        return False, ""    # not about session files, or it already decided about saved results
+    folder = own_results_folder(payload)
+    if not folder or may_be_learning_run(payload):
+        return False, ""
+    rest = _without_own_results(tool_name, subject, folder)
+    if rest is not None and not matches(rule, tool_name, rest):
+        return True, ""
+    if folder not in subject:
+        return False, ""
+    return False, (f"\nThis session's own saved tool results are free to read: name a file in {folder}/ "
+                   "by its full path as a plain word (Read, Grep, or `jq . <path>`), with no glob, "
+                   "`..`, `cd` or variable, and no other session file in the same call.")
+
+
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     tool_name = payload.get("tool_name", "")
     shared = on_shared_runner()
@@ -673,7 +787,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             "Fix: run /canopy:update (or `uv tool install canopy` / check "
             "~/.claude/plugins/installed_plugins.json), then retry.\n")
 
-    for rule in (rails or []) + cfg.get("deny", []):
+    baseline = rails or []
+    for i, rule in enumerate(baseline + cfg.get("deny", [])):
         if rule.get("requires_path") and not (repo_dir and os.path.exists(
             os.path.join(repo_dir, rule["requires_path"])
         )):
@@ -681,8 +796,13 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if rule.get("shared_runner_only") and not shared:
             continue
         if matches(rule, tool_name, subject):
+            hint = ""
+            if i >= len(baseline):
+                passes, hint = own_results_only(rule, tool_name, subject, payload)
+                if passes:
+                    continue
             msg = rule.get("message") or ("BLOCKED by " + slug + " gating policy (deny rule).")
-            return 2, "", msg.rstrip() + "\n"
+            return 2, "", msg.rstrip() + hint + "\n"
 
     # The own-repo rail needs facts a regex cannot hold (who is asking, which repo is the
     # agent's own), so it is code, not a rule. After the rules: a forged-envelope attempt is
