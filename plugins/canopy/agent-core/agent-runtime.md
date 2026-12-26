@@ -99,6 +99,18 @@ OAuth-client json, a service-account key) are credentials in the vault like any 
 needs the file writes it from the value (`canopy cred exec --agent <slug> --ref NAME -- <cmd>`
 puts one value in a child's environment without writing a file).
 
+**A value with line breaks** (a PEM private key, a licence file) is stored as it is and read the same
+way on every runner: `canopy cred exec --ref NAME -- <cmd>`, where `<cmd>` finds it in `$NAME`. For a
+tool that wants a file: `canopy cred exec --ref NAME -- bash -c 'tool --key <(printf "%s\n" "$NAME")'`
+(storing trims the last line break, which some key readers need back). Don't parse
+`$CANOPY_AGENT_ENV_FILE` for it: there it sits on one encoded comment line, which
+`bin/_env.py` and shells skip (`src/orchestrator/agent_env_file.py`).
+
+**A stored value a turn cannot be handed** (a name that is no variable name, such as `signing.pem`; a
+NUL byte; over 128 KB; a vault this runner cannot open) is named at the start of the turn, in
+`$CANOPY_VAULT_GAPS`, in the runner's `env.<slug>` check, and by `canopy cred exec --ref`, each with what
+to do. Read that before asking a person to store it again.
+
 ## Session identity — resolve through `canopy cred`
 
 **Recommendation for every agent and every agent-identity MCP server:** don't resolve

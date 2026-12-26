@@ -12,6 +12,12 @@ A reader asking for a different slug never gets it — it gets that slug's legac
 before. A named file that does not exist (yet) also falls back to the legacy path, so a
 runner on older code, or a turn whose file was never written, behaves exactly as today.
 
+A value with line breaks (a PEM key) does not fit ``NAME=value``, and the file's other readers
+(shells, each agent's ``bin/_env.py``) go line by line. It is written as ONE comment line they
+skip, ``#canopy:multiline {"name": ..., "value": ...}`` (:func:`multiline_line`), which
+:func:`turn_env_values` and :func:`read_env_value` read back exactly. canopy-web's
+``runner/ec2/cloud_runner.py`` writes and reads the same line: change both together.
+
 Writers (``canopy cred env`` without ``--out``, ``cred sync``, the SessionStart hook) never
 write the turn file: the runner owns it.
 
@@ -19,13 +25,40 @@ stdlib only.
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 from typing import Mapping, Optional
 
 ENV_VAR = "CANOPY_AGENT_ENV_FILE"
+#: Starts the comment line that holds one value with line breaks.
+MULTILINE_MARK = "#canopy:multiline "
+#: What this turn's vaults hold but the runner could not hand it: names and reasons, never a value.
+GAPS_VAR = "CANOPY_VAULT_GAPS"
 #: The variables that name the turn's agent (strongest first), as cred_cli / gating_guard.
 AGENT_VARS = ("CANOPY_AGENT_SLUG", "CANOPY_AGENT")
+
+
+def is_multiline(value: str) -> bool:
+    """Would ``value`` span lines for any reader of the file (every break `str.splitlines` knows)?"""
+    return bool(value) and value.splitlines() != [value]
+
+
+def multiline_line(name: str, value: str) -> str:
+    """The one comment line that carries ``value``, line breaks and all."""
+    return MULTILINE_MARK + json.dumps({"name": name, "value": value})
+
+
+def read_multiline(line: str) -> Optional[tuple]:
+    """``(name, value)`` from a :func:`multiline_line`, or None for any other line."""
+    if not line.startswith(MULTILINE_MARK):
+        return None
+    try:
+        doc = json.loads(line[len(MULTILINE_MARK):])
+        name, value = doc["name"], doc["value"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return (name, value) if isinstance(name, str) and isinstance(value, str) else None
 
 
 def legacy_env_path(slug: str, home: Optional[Path] = None) -> Path:
@@ -65,6 +98,9 @@ def read_env_value(slug: str, key: str, home: Optional[Path] = None,
         return ""
     for line in text.splitlines():
         line = line.strip()
+        multi = read_multiline(line)
+        if multi is not None and multi[0] == key:
+            return multi[1]
         if line.startswith("export "):
             line = line[len("export "):].strip()
         if line.startswith(f"{key}="):
@@ -85,6 +121,10 @@ def turn_env_values(slug: str, environ: Optional[Mapping[str, str]] = None) -> O
         return None
     out = {}
     for line in text.splitlines():
+        multi = read_multiline(line.strip())
+        if multi is not None:
+            out[multi[0]] = multi[1]
+            continue
         line = line.strip().removeprefix("export ").strip()
         name, eq, value = line.partition("=")
         if not eq or not name or name.startswith("#"):

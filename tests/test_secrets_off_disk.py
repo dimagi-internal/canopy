@@ -331,7 +331,7 @@ def test_out_never_writes_the_extras(tmp_path, turn_root, monkeypatch):
 
 def test_a_pretty_printed_json_key_reaches_the_command_on_one_line():
     """A service-account key saved as the downloaded file (line breaks between fields) used
-    to be dropped; it now arrives as the same JSON on one line. A PEM stays out."""
+    to be dropped; it now arrives as the same JSON on one line. A PEM keeps its lines."""
     import json
     key = '{\n  "type": "service_account",\n  "private_key": "-----BEGIN-----\\nabc\\n-----END-----\\n"\n}'
     pem = "-----BEGIN KEY-----\nabc\n-----END KEY-----"
@@ -339,4 +339,54 @@ def test_a_pretty_printed_json_key_reaches_the_command_on_one_line():
     assert "\n" not in usable["SA_JSON"]
     assert json.loads(usable["SA_JSON"]) == json.loads(key)
     assert json.loads(usable["SA_JSON"])["private_key"].count("\n") == 3
-    assert usable["PLAIN"] == "x" and skipped == ["PEM"]
+    assert usable["PLAIN"] == "x" and usable["PEM"] == pem and skipped == []
+
+
+PEM = "-----BEGIN KEY-----\nabc=\nNAME=not-a-variable\n-----END KEY-----\n"
+
+
+def _live_resolve(monkeypatch, values):
+    from orchestrator import agent_prepare
+    transport, _ = _resolve_transport({"values": values})
+    real = agent_prepare.fetch_runner_credentials
+    monkeypatch.setattr(agent_prepare, "fetch_runner_credentials",
+                        lambda slug, **kw: real(slug, **{**kw, "transport": transport}))
+    monkeypatch.setenv("CANOPY_BASE_URL", "https://canopy.test")
+    monkeypatch.setenv("CANOPY_TOKEN", "runner-token")
+
+
+def test_the_runner_is_handed_a_multi_line_value_and_the_names_it_cannot_have(tmp_path, turn_root, monkeypatch):
+    _live_resolve(monkeypatch, {"SIGNING_KEY": PEM, "signing.pem": "s3cret-a", "NUL": "s3cret\0b",
+                                "HUGE": "h" * 200_000, "gog-token": "{}"})
+    r = CliRunner().invoke(cred_cli.cred_group, ["env", "--slug", "ace", "--runner", "--print-json",
+                                                 "--agent-root", str(tmp_path / "agents")])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.stdout.strip().splitlines()[-1])
+    assert out["values"] == {"SIGNING_KEY": PEM}
+    assert [n["name"] for n in out["not_handed"]] == ["HUGE", "NUL", "signing.pem"]   # not canopy's own gog-token
+    assert "s3cret" not in json.dumps(out["not_handed"])
+
+
+def test_an_env_file_carries_a_multi_line_value_past_every_line_reader(tmp_path, turn_root, monkeypatch):
+    import subprocess
+    from orchestrator import agent_env_file
+    _live_resolve(monkeypatch, {"SIGNING_KEY": PEM, "CANOPY_WEB_PAT": "w"})
+    out = turn_root / "t" / "env"
+    r = CliRunner().invoke(cred_cli.cred_group, ["env", "--slug", "ace", "--runner", "--out", str(out),
+                                                 "--agent-root", str(tmp_path / "agents")])
+    assert r.exit_code == 0, r.output
+    environ = {"CANOPY_AGENT_ENV_FILE": str(out), "CANOPY_AGENT": "ace"}
+    assert agent_env_file.turn_env_values("ace", environ) == {"SIGNING_KEY": PEM, "CANOPY_WEB_PAT": "w"}
+    assert agent_env_file.read_env_value("ace", "SIGNING_KEY", environ=environ) == PEM
+    # A shell and a `NAME=value` reader see only the other variable, and no stray one from the key.
+    sh = subprocess.run(["bash", "-c", '. "$0"; echo "$CANOPY_WEB_PAT|$NAME|$SIGNING_KEY"', str(out)],
+                        capture_output=True, text=True, env={"PATH": os.environ["PATH"]})
+    assert (sh.stdout, sh.stderr) == ("w||\n", "")
+    assert [ln for ln in out.read_text().splitlines() if not ln.startswith("#")] == ["CANOPY_WEB_PAT=w"]
+
+
+def test_readiness_names_a_value_no_turn_can_have(tmp_path, monkeypatch):
+    rep = ap.RunnerReport(slug="ace")
+    ap.RunnerPreparer._note_not_handed({"signing.pem": "s3cret", "OK": "x"}, rep)
+    assert "signing.pem" in rep.detail() and "store it under a name" in rep.detail()
+    assert "s3cret" not in rep.detail()

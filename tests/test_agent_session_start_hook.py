@@ -89,3 +89,11 @@ def test_registered_on_session_start():
     hooks = json.loads((ROOT / "plugins/canopy/hooks/hooks.json").read_text())["hooks"]["SessionStart"]
     entry = next(h for m in hooks for h in m["hooks"] if "agent_session_start.py" in h["command"])
     assert not entry.get("async"), "must finish before the first Bash command"
+
+
+def test_a_runner_turn_is_told_what_its_vaults_could_not_hand_it(tmp_path, monkeypatch):
+    monkeypatch.setenv("CANOPY_VAULT_GAPS", "signing.pem: its name cannot be an environment variable")
+    r, _, _ = _run(tmp_path, turn_id="t-1")
+    assert r.returncode == 0 and "signing.pem: its name" in r.stdout and "eva" in r.stdout
+    monkeypatch.delenv("CANOPY_VAULT_GAPS")
+    assert _run(tmp_path, turn_id="t-1")[0].stdout == ""

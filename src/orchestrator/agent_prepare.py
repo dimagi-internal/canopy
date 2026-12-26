@@ -926,11 +926,13 @@ class RunnerPreparer(Bootstrapper):
     def env_values(self, slug: str, repo: Path) -> tuple[dict, str]:
         """({NAME: value}, which backend) for the agent's env, resolved IN MEMORY from
         canopy-web's values. Raises RuntimeError with the reason (never a value)."""
-        from orchestrator.cred_cli import env_values
+        from orchestrator.cred_cli import env_values, not_handed
 
         c = self.creds(slug)
         if c.error:
             raise RuntimeError(c.error)
+        if stuck := not_handed(c.values):
+            c.extras["not_handed"] = stuck   # the runner names them to the turn and in its health
         usable, _ = env_values(c.values)
         return usable, "canopy-web"
 
@@ -947,6 +949,7 @@ class RunnerPreparer(Bootstrapper):
             rep.fail(f"env: {e}")
             return
         self._values[slug] = values
+        self._note_not_handed(self.creds(slug).values, rep)
         rep.env, rep.env_ok = f"OK ({len(values)} vars from {how}, not written)", True
 
     def _env_sync(self, slug: str, repo: Path, rep: RunnerReport) -> None:
@@ -975,7 +978,15 @@ class RunnerPreparer(Bootstrapper):
             rep.env, rep.env_ok = "FAIL", False
             rep.fail(f"env: could not write from canopy-web: {e}")
             return
+        self._note_not_handed(c.values, rep)
         rep.env, rep.env_ok = f"OK ({n} vars from canopy-web)", True
+
+    @staticmethod
+    def _note_not_handed(values: dict, rep: RunnerReport) -> None:
+        """Name, in the readiness report, each value no turn can be handed (never the value)."""
+        from orchestrator.cred_cli import not_handed
+
+        rep.notes += [f"env: turns do not get {s['name']}: {s['why']}" for s in not_handed(values)]
 
     def _env(self, slug: str, repo: Path, rep: RunnerReport) -> None:
         if self.no_secret_files:
