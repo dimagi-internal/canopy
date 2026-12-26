@@ -1,4 +1,4 @@
-"""An agent's rail on Claude Code's session files lets the running session read its OWN saved results.
+"""An agent's rail on Claude Code's session files lets the running session read its OWN saved results and notes.
 
 When a tool answers with more than fits, Claude Code saves the answer under
 `<project>/<session id>/tool-results/` and tells the agent to read it there. An agent whose rail
@@ -244,8 +244,8 @@ def test_a_session_it_cannot_identify_stays_refused(w, payload):
 
 
 def test_only_a_plain_transcript_path_under_claudes_projects_names_a_session(w, tmp_path):
-    folder = w.guard.own_results_folder
-    assert folder({"session_id": OWN, "transcript_path": str(w.project / f"{OWN}.jsonl")}) == str(w.folder)
+    folder = w.guard.own_folders
+    assert folder({"session_id": OWN, "transcript_path": str(w.project / f"{OWN}.jsonl")}) == [str(w.folder)]
     assert not folder({"session_id": OWN, "transcript_path": f"{w.project}/../-work/{OWN}.jsonl"})
     assert not folder({"session_id": OTHER, "transcript_path": str(w.project / f"{OWN}.jsonl")})
     elsewhere = tmp_path / "copied" / "-work"
@@ -288,3 +288,65 @@ def test_a_refusal_near_the_own_folder_says_what_works(w):
     assert str(w.folder) in err and "plain" in err
     _, err = w.bash(f"cat {w.project / OTHER}/tool-results/big.txt")
     assert "plain" not in err
+
+
+# ── its own notes: `<project>/memory/` ──
+
+@pytest.fixture
+def notes(w):
+    """The running project's memory folder with one note, and another project's beside it."""
+    for project in (w.project, w.project.parent / "-other"):
+        (project / "memory").mkdir(parents=True)
+        (project / "memory" / "note.md").write_text(f"a note of {project.name}")
+    return w.project / "memory"
+
+
+def test_the_running_session_reads_and_corrects_its_own_notes(w, notes):
+    note = notes / "note.md"
+    assert w.read(note) == (0, "")
+    assert w.call("Grep", {"pattern": "x", "path": str(notes)}) == (0, "")
+    for command in (f"cat {note}", f"ls {notes}/", f"grep -rn x {notes}", f"sed -i s/a/b/ {note}",
+                    "cat ~/.claude/projects/-work/memory/note.md", f"diff {note} {w.file}"):
+        assert w.bash(command) == (0, ""), command
+    w.turn(brain_run=None)
+    assert w.read(note) == (0, "")
+
+
+def test_notes_open_without_any_saved_result(w, notes):
+    w.file.unlink()
+    w.folder.rmdir()
+    assert w.read(notes / "note.md") == (0, "")
+
+
+def test_other_notes_and_session_files_stay_refused(w, notes):
+    note, theirs = notes / "note.md", w.project.parent / "-other" / "memory" / "note.md"
+    assert refused(w.read(theirs))
+    assert refused(w.read(f"{notes}/../{OTHER}.jsonl"))
+    for command in (f"cat {theirs}", f"cat {note} {theirs}", f"cat {note} {w.project / OTHER}.jsonl",
+                    f"cat {notes}/../{OTHER}.jsonl", f"cat {notes}/*", f"cd {notes} && cat ../{OTHER}.jsonl",
+                    f"ls $(dirname {notes})", "cat ~/.claude/projects/*/memory/note.md",
+                    f"diff {w.file} {notes}/../{OTHER}.jsonl"):
+        assert refused(w.bash(command)), command
+
+
+def test_a_linked_note_or_folder_stays_refused(w, notes):
+    link = notes / "link.md"
+    link.symlink_to(w.project / f"{OTHER}.jsonl")
+    assert refused(w.read(link))
+    assert refused(w.bash(f"grep -R x {notes}"))
+    link.unlink()
+    (notes / "note.md").unlink()
+    notes.rmdir()
+    notes.symlink_to(w.project.parent / "-other" / "memory")
+    assert refused(w.read(notes / "note.md"))
+
+
+def test_a_learning_run_does_not_read_notes(w, notes):
+    w.turn(brain_run={"run": 7})
+    assert refused(w.read(notes / "note.md"))
+    assert refused(w.bash(f"cat {notes}/note.md"))
+
+
+def test_a_rail_that_names_the_memory_folder_is_left_alone(w, notes):
+    w.rails([{"tool": "Read", "message": RAIL, "pattern": r"/\.claude/projects/.*(memory|jsonl)"}])
+    assert refused(w.read(notes / "note.md"))

@@ -101,7 +101,8 @@ session's agent IS their agent and exit 0 otherwise — so a sibling's rails nev
 your session, whether or not that sibling has dropped its hook yet.
 
 An agent's own rail on Claude Code's session files (`~/.claude/projects`) never covers the running
-session's own `tool-results/` folder, except in a learning run (`own_results_only`).
+session's own `tool-results/` folder or its project's `memory/` folder, except in a learning run
+(`own_files_only`).
 
 STDLIB ONLY by design: a PreToolUse hook runs under whatever python3 is on PATH, which may not
 have PyYAML. That is why the gating config is JSON, not YAML. For the same reason the baseline
@@ -659,7 +660,7 @@ def _load_config(repo_dir):
 READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 
 
-# ── the running session's own saved tool results ──────────────────────────────────────
+# ── the running session's own saved tool results and notes ──────────────────────────────────────
 #
 # A tool answer too long for the conversation is saved by Claude Code under
 # `<project>/<session id>/tool-results/`, and the agent is told to read it there. An agent whose
@@ -667,33 +668,36 @@ READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 # an answer it was just given. So such a rail passes when the ONLY thing it fired on is that
 # folder of the session this hook is running for, named plainly. The session comes from the
 # hook's input, never from the command or the environment; whatever cannot be told stays refused.
+# The same goes for `<project>/memory/`, the notes Claude Code tells the agent to keep: it loads
+# their index into every session of that project itself, so reading a note there adds no reach. The
+# memory folder of any OTHER project stays refused.
 # Only an agent's own `deny` rules pass this way: canopy's baseline (a saved brain_read page,
 # session text copied out on a shared runner) always sees the call as it was written.
 _SESSION_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
-_OWN_RESULTS = "OWN_TOOL_RESULTS"
+_OWN_FILES = "OWN_SESSION_FILES"
 # What could turn the folder's name into another path: `..`, a trimmed variable, a parent looked
 # up by name, or moving into it (what follows is then relative).
 _LEAVES_THE_FOLDER = re.compile(
     r"(?<!\.)\.\.(?!\.)|\$\{\w+[^\w}]|\bdirname\b|[\w)\]]\.parents?\b|\$\w+:h|"
-    r"\b(?:cd|pushd|chdir)\b[^\n;&|]*" + _OWN_RESULTS)
+    r"\b(?:cd|pushd|chdir)\b[^\n;&|]*" + _OWN_FILES)
 
 
-def own_results_folder(payload):
-    """The running session's tool-results folder, or "" when the hook's input does not say which
-    session this is, or the folder is not really there (a link in its place)."""
+def own_folders(payload):
+    """The running session's tool-results folder and its project's memory folder: those that are
+    really there (not a link in their place). None of them when the hook's input does not
+    say which session this is."""
     payload = payload or {}
     sid, transcript = payload.get("session_id"), payload.get("transcript_path")
     if not (isinstance(sid, str) and _SESSION_ID.match(sid) and isinstance(transcript, str)):
-        return ""
+        return []
     project, name = os.path.split(transcript)
     if name != sid + ".jsonl" or os.path.normpath(transcript) != transcript \
             or not os.path.dirname(project).endswith("/.claude/projects"):
-        return ""
-    folder = os.path.join(project, sid, "tool-results")
-    if not os.path.isdir(folder) or \
-            os.path.realpath(folder) != os.path.join(os.path.realpath(project), sid, "tool-results"):
-        return ""
-    return folder
+        return []
+    real = os.path.realpath(project)
+    return [os.path.join(project, *parts) for parts in ((sid, "tool-results"), ("memory",))
+            if os.path.isdir(os.path.join(project, *parts))
+            and os.path.realpath(os.path.join(project, *parts)) == os.path.join(real, *parts)]
 
 
 def may_be_learning_run(payload, env=None):
@@ -708,7 +712,7 @@ def may_be_learning_run(payload, env=None):
     return envelope is None or "brain_run" not in envelope or bool(envelope["brain_run"])
 
 
-def _is_own_result(folder, name):
+def _is_own_file(folder, name):
     """`name` is a real file of `folder`; with no name, `folder` holds real files only (a search
     of the whole folder could follow a link out of it)."""
     try:
@@ -721,8 +725,8 @@ def _is_own_result(folder, name):
         return False
 
 
-def _without_own_results(tool_name, subject, folder):
-    """`subject` with each plain mention of the session's own results replaced by a neutral word,
+def _without_own_files(tool_name, subject, folder):
+    """`subject` with each plain mention of its own `folder` replaced by a neutral word,
     or None when it has none, or anything in it could reach past the folder."""
     if tool_name in ("Read", "NotebookRead", "Grep"):
         head, name = os.path.split(subject)
@@ -732,7 +736,7 @@ def _without_own_results(tool_name, subject, folder):
             return None
         if not name and tool_name != "Grep":
             return None
-        return _OWN_RESULTS if _is_own_result(folder, name) else None
+        return _OWN_FILES if _is_own_file(folder, name) else None
     if tool_name != "Bash":
         return None
     spellings = [folder]
@@ -744,29 +748,34 @@ def _without_own_results(tool_name, subject, folder):
         r"(?<![^\s(<])(?P<q>['\"]?)(?:" + "|".join(map(re.escape, spellings))
         + r")(?:/(?P<name>\w[\w.-]*)?)?(?P=q)(?=$|[\s;|&),])")
     names = {m.group("name") or "" for m in mention.finditer(subject)}
-    if not names or not all(_is_own_result(folder, n) for n in names):
+    if not names or not all(_is_own_file(folder, n) for n in names):
         return None
-    rest = mention.sub(_OWN_RESULTS, subject)
+    rest = mention.sub(_OWN_FILES, subject)
     return None if _LEAVES_THE_FOLDER.search(rest) else rest
 
 
-def own_results_only(rule, tool_name, subject, payload):
+def own_files_only(rule, tool_name, subject, payload):
     """(passes, hint) for an agent's own `rule` that fired on `subject`: it passes when the rule is
-    about session files and fired only on this session's own saved results. `hint` says what works
-    when the call names that folder in a way that does not pass."""
+    about session files and fired only on this session's own saved results and notes. `hint` says
+    what works when the call names one of those folders in a way that does not pass."""
     pattern = rule.get("pattern") or ""
-    if "projects" not in pattern or "tool-results" in pattern:
-        return False, ""    # not about session files, or it already decided about saved results
-    folder = own_results_folder(payload)
-    if not folder or may_be_learning_run(payload):
+    if "projects" not in pattern:
+        return False, ""    # not about session files
+    # A rule that names a folder already decided about it.
+    folders = [f for f in own_folders(payload) if os.path.basename(f) not in pattern]
+    if not folders or may_be_learning_run(payload):
         return False, ""
-    rest = _without_own_results(tool_name, subject, folder)
-    if rest is not None and not matches(rule, tool_name, rest):
+    rest = subject
+    for folder in folders:
+        without = _without_own_files(tool_name, rest, folder)
+        rest = rest if without is None else without
+    if rest != subject and not matches(rule, tool_name, rest):
         return True, ""
-    if folder not in subject:
+    named = [f for f in folders if f in subject]
+    if not named:
         return False, ""
-    return False, (f"\nThis session's own saved tool results are free to read: name a file in {folder}/ "
-                   "by its full path as a plain word (Read, Grep, or `jq . <path>`), with no glob, "
+    return False, (f"\nThis session's own files in {named[0]}/ are free to read: name an existing file there "
+                   "by its full path as a plain word (Read, Grep, or `cat <path>`), with no glob, "
                    "`..`, `cd` or variable, and no other session file in the same call.")
 
 
@@ -798,7 +807,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if matches(rule, tool_name, subject):
             hint = ""
             if i >= len(baseline):
-                passes, hint = own_results_only(rule, tool_name, subject, payload)
+                passes, hint = own_files_only(rule, tool_name, subject, payload)
                 if passes:
                     continue
             msg = rule.get("message") or ("BLOCKED by " + slug + " gating policy (deny rule).")
