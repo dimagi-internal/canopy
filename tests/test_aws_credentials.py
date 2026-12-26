@@ -217,6 +217,23 @@ def test_requests_command_lists_pending_and_live_grants(monkeypatch):
     assert lines[1].startswith("#6 labs-readwrite approved") and "until 2026-11-23T03:00:00Z" in lines[1]
 
 
+@pytest.mark.parametrize("command", ["credentials", "request", "requests"])
+def test_every_agent_option_also_answers_to_slug(command):
+    """The `canopy agent` commands call it --slug, so an agent types that here too."""
+    (option,) = [p for p in aws_cli.aws_group.commands[command].params if p.name == "agent"]
+    assert {"--agent", "--slug"} <= set(option.opts)
+
+
+def test_requests_takes_the_agent_as_slug(monkeypatch):
+    from click.testing import CliRunner
+
+    seen = []
+    monkeypatch.setattr(aws_cli.canopy_web, "call", lambda m, p, *a, **k: seen.append((m, p)) or [CARD])
+    r = CliRunner().invoke(aws_cli.aws_group, ["requests", "--slug", "hal"])
+    assert r.exit_code == 0, r.output
+    assert seen[0][1].startswith("/api/agents/hal/aws-role-requests")
+
+
 @pytest.fixture
 def broker():
     """A box broker on a real Unix socket: `broker.reply` is its answer, `broker.asked` the requests."""
