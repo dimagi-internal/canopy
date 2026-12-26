@@ -189,9 +189,9 @@
       "tool": "Bash",
       "agent_only": true,
       "_agent_only_doc": "As above.",
-      "_pattern_doc": "Writes into ~/.canopy/caller (envelopes, by-task and presence records) or ~/.canopy/local (a local turn's state, which names its envelope). Only the runner and canopy's own hooks write them. Lifted from Trellis's own rail: a redirect, tee, cp/mv/ln/install/dd/touch/rsync/truncate aimed there, or a python/sed write in a command that names it. Known over-match: a command that READS a file there and also uses json.dump( is blocked; split it.",
+      "_pattern_doc": "Writes into ~/.canopy/caller (envelopes, by-task and presence records) or ~/.canopy/local (a local turn's state, which names its envelope). Only the runner and canopy's own hooks write them. Lifted from Trellis's own rail: a redirect, tee, cp/mv/ln/install/dd/touch/rsync/truncate aimed there, or a python/sed write in a command that names it. Known over-match: a command that READS a file there and also uses json.dump( is blocked, and the message says to split it.",
       "pattern": "(?s)(?:>>?|\\btee\\b(?:\\s+-[a-z]+)*|\\b(?:cp|mv|ln|install|dd|touch|rsync|truncate)\\b[^\\n|;&]*?)\\s*[\"']?\\S*\\.canopy/(?:caller|local)\\b|(?=.*\\.canopy/(?:caller|local)\\b)(?=.*(?:write_text|write_bytes|\\.write\\(|\\bopen\\s*\\([^)]*[\"'][wax]|sed\\s+-i|json\\.dump\\())",
-      "message": "BLOCKED: writing into ~/.canopy/caller/ or ~/.canopy/local/. Those hold canopy's caller envelopes (who asked) and local-turn state; only the runner writes them. Reading one is fine (`canopy caller tier`, or Read the file the hook printed)."
+      "message": "BLOCKED: writing into ~/.canopy/caller/ or ~/.canopy/local/. Those hold canopy's caller envelopes (who asked) and local-turn state; only the runner writes them. Reading one is fine (`canopy caller tier`, or Read the file the hook printed). Writing a different file and only naming the envelope? Write that file in a command of its own first, then run the command that names the envelope."
     },
     {
       "tool_pattern": "^(?:Edit|Write|NotebookEdit)$",

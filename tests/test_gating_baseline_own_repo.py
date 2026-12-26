@@ -974,6 +974,15 @@ def test_reading_the_envelope_is_free(world, cmd):
     assert hook(world, cmd)[0] == 0, cmd
 
 
+def test_a_blocked_read_beside_another_write_is_told_to_split(world):
+    """The rail cannot tell which file a script writes, so a command that writes one file and only names the
+    envelope is refused too: the message has to say how to get both done."""
+    envelope(world, EDITOR, relationship="owner")
+    code, err = hook(world, "python3 -c \"import json; json.dump({}, open('/tmp/close.json', 'w'))\"; "
+                            "bin/close --spec /tmp/close.json --caller ~/.canopy/caller/x.json")
+    assert code == 2 and "in a command of its own" in err
+
+
 def test_a_person_session_may_write_canopy_state(world):
     # No agent: not our rail (a person's own tooling, e.g. `canopy local open`'s helpers).
     assert hook(world, "cp x ~/.canopy/caller/y.json", cwd=world["plain"], turn="", agent=None)[0] == 0
