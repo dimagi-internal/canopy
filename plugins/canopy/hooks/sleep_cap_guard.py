@@ -570,7 +570,8 @@ _ONE_WAIT_S = 240
 _GRACE_S = 20
 
 _STOP = ('__canopy_stop() { echo "canopy: stopped waiting at __CAP__ s; nothing after this wait ran. '
-         'Not settled yet: run the wait again, and what follows it once it is." >&2; exit 3; }')
+         'Not settled yet: __NEXT__" >&2; exit 3; }')
+_AGAIN = "run the wait again, and what follows it once it is."
 _SLEEP = ('sleep() { local w="${1%%[!0-9]*}"; case "$1" in *m) w=$((w*60));; *h) w=$((w*3600));; esac; '
           'local l=$((__canopy_end-SECONDS)); [ "${w:-0}" -le "$l" ] || { [ "$w" -gt __ONE__ ] || __canopy_stop; '
           'echo "canopy: slept $((l>0?l:0)) s, not $1: a call waits at most __CAP__ s." >&2; '
@@ -607,7 +608,12 @@ def bounded(tool: str, tool_input: dict, permission_mode: str, env=None):
         if more or not re.fullmatch(r"sleep\s+[\d.]+[smh]?", stmts[first]) \
                 or not all(_only_looks(st) for st in stmts[first + 1:]):
             return None
-    prelude = "; ".join((f"__canopy_end=$((SECONDS+{int(cap)}))", _STOP.replace("__CAP__", str(int(cap))),
+    # `ready` holds only digits, flags and an owner/repo, so it is safe inside the echo's quotes.
+    ready = ready_command(cmd)
+    after = (f"what followed the wait is still to do.\ncanopy: next, run this instead of the loop, with timeout: 270000: "
+             f"{ready} (exit 3: not yet, run it again)." if ready else _AGAIN)
+    prelude = "; ".join((f"__canopy_end=$((SECONDS+{int(cap)}))",
+                         _STOP.replace("__CAP__", str(int(cap))).replace("__NEXT__", after),
                          _SLEEP.replace("__ONE__", str(_ONE_WAIT_S)).replace("__CAP__", str(int(cap))), _CANOPY.replace("__ONE__", str(_ONE_WAIT_S))))
     timeout_ms = max(_tool_timeout_s(tool_input, env), cap + _GRACE_S) * 1000
     return {**tool_input, "command": f"{prelude}\n{cmd}", "timeout": int(timeout_ms)}
