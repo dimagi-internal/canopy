@@ -51,7 +51,7 @@ It changes the file in place and puts it back, so use a worktree nobody else is 
 
 ## 3. What failures turn out to be
 
-`canopy ci caught <owner>/<repo>`.
+`canopy ci caught <owner>/<repo>`, and with `--tests` which tests failed, most noise first.
 
 ## 4. Which tests are not worth keeping
 

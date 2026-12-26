@@ -28,7 +28,9 @@ suite (`project_skill`). This file is only what our repos agree on.
 
 `canopy ci caught <owner>/<repo>` reads the merge queue's failures and says, per check, how often the pull
 request then changed (it caught something) and how often the same code merged anyway (noise), plus what
-was reverted. Look before adding a slow check, and when a queue feels stuck. Before deleting a test of
+was reverted. `--tests` names the tests, most noise first: fix from the top. A check that runs on every
+change and may fail without blocking goes red on main unseen (one of ours stayed red for two days):
+make it block, or move it to a nightly run that files an issue. Look before adding a slow check, and when a queue feels stuck. Before deleting a test of
 real code, plant a bug in that code: if nothing else fails, keep the test.
 
 ## How it runs
