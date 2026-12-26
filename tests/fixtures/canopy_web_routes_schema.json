@@ -5641,6 +5641,11 @@
     "operationId": "upload_workspace_app_bundle_blobs"
    }
   },
+  "/api/workspace-app-checks/{workspace}": {
+   "post": {
+    "operationId": "check_workspace_app_version"
+   }
+  },
   "/api/workspace-app-store/{workspace}/": {
    "get": {
     "operationId": "list_app_store"
