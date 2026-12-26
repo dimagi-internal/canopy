@@ -709,6 +709,9 @@ Before you start:
    is the owner's (`waiting_on_email` set, an open ask, a next action saying "waiting on <owner>" /
    "needs <owner>'s OK"). Each goes at the top of your summary, written for someone who has not seen
    the task: what it is, why they'd care, exactly what to do, and what happens if they do nothing.
+   Answer that last one before you write the ask: **if nothing breaks and nothing waits, it is not an
+   ask**, so drop the wait and leave it out. More than three left? Lead with the three that cost most
+   to leave, then one line with the count and the link to the rest.
    **A card is a claim, not a fact: re-check each one before you repeat it.** Run its `done_when`
    when it has one, read the PR, page or state it names, and look at `canopy agent tasks --slug
    <slug> --stale` (work ran after the card was last reported on, or it has waited for days). Already
@@ -754,13 +757,15 @@ plus anything still blocked from preflight. Mark fully-handled items done; leave
 human decision open.
 
 **Answer first; the audit lines go last.** When a person is reading (any chat turn or watched
-session), the first two or three lines answer: is it done, and does anything need them. The required
+session), the first two or three lines answer: is it done, and does anything need them. **In a long
+chat, or after a gap, open with one line on what the work is for** ("This was about making the nightly
+tests trustworthy"): they have been elsewhere since and may not remember which chat this is. The required
 checklist lines (skill self-check, `projects:`, `people:`, the duplicate-session and re-read checks,
 what the pre-send review caught) go after everything else as one short block, or are left to the
 filed close (`<slug>-close`) when that carries them. **This holds for unattended turns too** (the
 owner reads later, cold). When any open task waits on the owner (Step 2.9 item 1), the summary opens
-with a **Needs you:** line naming each. **Test:** could they stop after the first paragraph and know
-what happened and what is theirs?
+with a **Needs you:** line naming each, and what goes wrong if they leave it.
+**Test:** could they stop after the first paragraph and know what happened and what is theirs?
 
 **Write it in THEIR vocabulary, not your bookkeeping.** Board task ids (`T7`), run ids, session ids,
 internal slugs and ext_ids are your plumbing. Name the actual thing ("the connect-labs audit-scan
