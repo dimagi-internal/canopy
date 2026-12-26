@@ -50,6 +50,21 @@ def test_refused_in_a_single_branch_clone_with_the_corrected_flag(clones, cmd):
     assert "Nothing in this command ran" in message
 
 
+@pytest.mark.parametrize("make", ["git checkout -q -b fix/new", "git switch -c fix/new", "git -C . checkout -B fix/new"])
+def test_the_hint_names_the_branch_the_same_command_creates(clones, make):
+    narrow = clones[0]
+    _git(narrow, "checkout", "-q", "main")
+    message = guard.pr_create_refusal(f"{make} && git push -u origin fix/new && gh pr create --fill", str(narrow))
+    assert "--head fix/new" in message
+
+
+@pytest.mark.parametrize("cmd", ["gh pr create --fill", 'git checkout -b "$B" && gh pr create --fill'])
+def test_the_hint_never_names_the_default_branch(clones, cmd):
+    _git(clones[0], "checkout", "-q", "main")
+    message = guard.pr_create_refusal(cmd, str(clones[0]))
+    assert "--head <your pushed branch>" in message
+
+
 def test_the_directory_the_command_moves_to_is_the_one_checked(clones):
     narrow, full = clones
     assert guard.pr_create_refusal(f"cd {narrow} && gh pr create --fill", str(full))

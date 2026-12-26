@@ -2054,6 +2054,20 @@ def _fetches_every_branch(cwd):
     return not specs or any("*" in s for s in specs)
 
 
+def _branch_made(words):
+    """The branch a `git checkout -b` / `git switch -c` in `words` creates; "" for anything else."""
+    if os.path.basename(words[0]) != "git":
+        return ""
+    i, _ = _global_git_cwd(words, None)
+    if words[i:i + 1] not in (["checkout"], ["switch"]):
+        return ""
+    rest = words[i + 1:]
+    for flag, name in zip(rest, rest[1:]):
+        if flag in ("-b", "-B", "-c", "-C", "--create", "--force-create"):
+            return name if re.fullmatch(r"[\w./-]+", name) else "<your pushed branch>"
+    return ""
+
+
 def pr_create_refusal(subject, cwd):
     """The deny message for a `gh pr create` that is bound to abort for want of --head; "" otherwise.
 
@@ -2063,6 +2077,7 @@ def pr_create_refusal(subject, cwd):
     if not subject or "create" not in subject:
         return ""
     cwd = os.path.abspath(cwd) if cwd else None
+    made = ""  # a branch this command creates first: nothing has run yet, so the clone is not on it
     for words in _scan_commands(subject):
         w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
         if not w:
@@ -2070,13 +2085,17 @@ def pr_create_refusal(subject, cwd):
         if w[0] == "cd":
             cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
             continue
+        made = _branch_made(w) or made
         if os.path.basename(w[0]) != "gh" or _gh_parts(w)[1][:2] != ["pr", "create"]:
             continue
         if any(a in ("--help", "-h") or a.startswith(("-H", "--head")) for a in w):
             continue
         if not cwd or not os.path.isdir(cwd) or _fetches_every_branch(cwd):
             continue
-        branch = _git_run(["branch", "--show-current"], cwd) or "<your pushed branch>"
+        branch = made or _git_run(["branch", "--show-current"], cwd)
+        default = _git_run(["symbolic-ref", "--short", "refs/remotes/origin/HEAD"], cwd)
+        if not branch or f"origin/{branch}" == default:
+            branch = "<your pushed branch>"
         return ("BLOCKED: `gh pr create` without --head. This clone fetches one branch only (a "
                 "`--depth` clone does), so gh cannot see that yours was pushed and aborts. "
                 "Nothing in this command ran, including any commit or push before it: run all of it "
