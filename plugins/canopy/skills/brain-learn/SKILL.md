@@ -70,7 +70,8 @@ answer gives:
   `messages` (each `index`, `role`, `text`, and `author` or `tool` when set; `error` on a failed tool result;
   `clipped` with the full length when `text` is only the head of a longer row), `truncated`,
   `next_index`, `projects` (in a learning group's run, which of its projects the session is tied to), `triage` (its `{score, reason}`: why it was served when it was) and `directives`.
-- `next_after`, `next_index`, `done`, `revoked` and `budget` (what the run may still read and write; `stopped:
+- `next_after`, `next_index`, `done`, `revoked`, `unconfirmed` (sources sent to you earlier that you have not shown
+  arrived: step 5) and `budget` (what the run may still read and write; `stopped:
   "sources"` when its budget of sessions ended the reading).
 
 Then loop:
@@ -98,11 +99,16 @@ Then loop:
    its last part arrives. Passing the position back is how canopy-web knows the page reached you: a
    page whose `next_after` you never pass back (and never quote) does not count as read, and a later
    run reads it again. So never restart from `after: 0` to retry: that counts nothing.
+   **One `brain_read` at a time**: wait for each answer before the next call, and never send several together, `source`
+   or not. A call confirms one page, so of two sent at once the other stays unconfirmed.
    Left a long source part-read for others? Go back to it with `source` set to its id and `after` as usual, no
    `index`: it goes on from where it stopped and costs no budget. Citing it does not end your reading of it.
 5. **Stop when `done` is true** and no `next_index` is set. That is the only "finished reading", and it only comes
    on an answer that serves nothing: keep asking until it does. `done` with `budget.stopped` set means the run's
    budget ended it: emit what you have (§3) and end; the rest is read by a later run.
+   Before you end, clear `unconfirmed` (an older canopy-web does not send it). For each source in it: if its answer
+   reached you, call `brain_read` with the `next_after` (and `next_index` as `index`) that answer gave and `limit: 0`;
+   if it did not, name it as `source` and read it, which costs no budget. Never confirm an answer you did not get.
 6. **Stopping before `done`** (§6: the turn is running low): call `brain_read` once more with `after` (and
    `index`) from the last answer and `limit: 0`. It serves nothing and counts that last page as read; without it the
    page's sources you did not quote count as unread, and the run's health is `partial`.
