@@ -98,6 +98,8 @@ Then loop:
    its last part arrives. Passing the position back is how canopy-web knows the page reached you: a
    page whose `next_after` you never pass back (and never quote) does not count as read, and a later
    run reads it again. So never restart from `after: 0` to retry: that counts nothing.
+   Left a long source part-read for others? Go back to it with `source` set to its id and `after` as usual, no
+   `index`: it goes on from where it stopped and costs no budget. Citing it does not end your reading of it.
 5. **Stop when `done` is true** and no `next_index` is set. That is the only "finished reading", and it only comes
    on an answer that serves nothing: keep asking until it does. `done` with `budget.stopped` set means the run's
    budget ended it: emit what you have (§3) and end; the rest is read by a later run.
@@ -474,7 +476,8 @@ make what you would not want flagged.
   allows, then end. On a rate limit, don't retry in a loop.
 - **A refusal to read ends the reading.** If `brain_read` answers 403 (learning reads off where the run reads, the
   learner disabled, the run no longer open) or 404 (no learning run here), stop reading and don't retry. A 404 for a
-  `source` you named only means that session is not due: skip it and read on without `source`.
+  `source` you named only means that session is not due, or you have read it to its end: skip it and read on
+  without `source`.
 - **End with one short plain message**: how many sources you read, how many outputs you emitted by kind, any revoked
   sources you dropped, what you did under §5 with every outside URL in full, and anything you stopped short of
   (budget, rate limit, refusals). No source text in it.
