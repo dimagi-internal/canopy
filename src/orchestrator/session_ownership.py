@@ -27,6 +27,7 @@ import os
 import re
 import time
 from pathlib import Path
+from typing import Optional
 from urllib.parse import quote, urlencode
 
 import click
@@ -115,7 +116,39 @@ def child_state(row: dict) -> str:
     return "idle"
 
 
-def list_children(turn_id: str, *, ownership: str = "") -> list[dict]:
+def _read_everywhere(query: str, not_read: Optional[list]) -> list:
+    """The session list's rows, from every organisation the caller is in, each row once."""
+    from orchestrator import canopy_web
+
+    try:
+        orgs = canopy_web.organisation_pins()
+    except (canopy_web.CanopyError, RuntimeError, ValueError) as e:
+        # Which organisations there are is unknown: the home one still answers, and says so.
+        if not_read is not None:
+            not_read.append(("any other organisation", str(e)))
+        orgs = []
+    if len(orgs) < 2:
+        return _rows(canopy_web.call("GET", SESSIONS_PATH + "?" + query))
+    rows, failed = {}, []
+    pins = [ws for org in orgs for ws in org]
+    for ws in pins:
+        try:
+            for r in _rows(canopy_web.call("GET", f"/api/w/{ws}/canopy-sessions/?{query}")):
+                rows.setdefault(str(r.get("id")), r)
+        except (canopy_web.CanopyError, RuntimeError) as e:
+            if not_read is None:
+                raise
+            failed.append((ws, str(e)))
+            last = e
+    if len(failed) == len(pins):
+        raise last
+    if failed:
+        not_read.extend(failed)
+    return list(rows.values())
+
+
+def list_children(turn_id: str, *, ownership: str = "",
+                  not_read: Optional[list] = None) -> list[dict]:
     """The sessions started as children of `turn_id`, newest first as served.
 
     Filtered here as well as on the server: a canopy-web that ignores `parent_turn` would
@@ -130,13 +163,16 @@ def list_children(turn_id: str, *, ownership: str = "") -> list[dict]:
     child on a cloud box: asked that way, the parent would stop seeing it the instant it
     finished, and the Stop hook would never ask for the close agent-core/turn.md requires
     (`canopy sessions smoke` step f checks it). The parent's question is "what did I start
-    that nobody has closed", not "what would the open-sessions list show"."""
-    from orchestrator import canopy_web
+    that nobody has closed", not "what would the open-sessions list show".
 
+    Every ORGANISATION the caller is in is read: a turn may dispatch into another one, and a
+    flat list answers from the home organisation alone, so that child was "no child sessions".
+    A workspace that could not be read is put in ``not_read`` as ``(slug, why)``; without that
+    list, it raises."""
     q = {"parent_turn": turn_id, "state": "all"}
     if ownership:
         q["ownership"] = ownership
-    rows = _rows(canopy_web.call("GET", SESSIONS_PATH + "?" + urlencode(q)))
+    rows = _read_everywhere(urlencode(q), not_read)
     out = [r for r in rows if str(r.get("parent_turn_id") or "").lower() == turn_id.lower()]
     if ownership:
         out = [r for r in out if str(r.get("ownership") or "") == ownership]
@@ -244,7 +280,8 @@ def children_cmd(turn_id, current, ownership, as_json):
     from orchestrator import canopy_web
 
     try:
-        rows = list_children(turn_id, ownership=ownership or "")
+        not_read: list = []
+        rows = list_children(turn_id, ownership=ownership or "", not_read=not_read)
     except (canopy_web.CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
     closed = closed_here(turn_id)
@@ -252,10 +289,14 @@ def children_cmd(turn_id, current, ownership, as_json):
     todo = [k for k in kids if needs_action(k)]
     if as_json:
         click.echo(json.dumps({"turn_id": turn_id, "children": kids,
-                               "needs_action": [k["id"] for k in todo]}, indent=2, default=str))
+                               "needs_action": [k["id"] for k in todo],
+                               "not_read": [ws for ws, _ in not_read]}, indent=2, default=str))
         return
+    for ws, why in not_read:
+        click.echo(f"Not looked in: {ws} ({why[:200]}). A child there is not listed.")
     if not kids:
-        click.echo(f"Turn {turn_id}: no child sessions.")
+        click.echo(f"Turn {turn_id}: no child sessions"
+                   f"{' where it could look' if not_read else ''}.")
         return
     click.echo(f"Turn {turn_id}: {len(kids)} child session(s)")
     for k in kids:
