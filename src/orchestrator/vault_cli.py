@@ -380,7 +380,9 @@ def runner_seal_cmd(runner_id, base_url):
 @click.option("--runner", "runner_id", default="",
               help="Runner id (default: ~/.canopy/runner.json's).")
 @click.option("--base-url", default="", help="canopy-web (default: CANOPY_WEB_API_URL).")
-def google_mint_cmd(slug, runner_id, base_url):
+@click.option("--check", "only_check", is_flag=True,
+              help="Only say whether this box can read the OAuth client the sign-in needs: `{ok}` or `{error, detail}`.")
+def google_mint_cmd(slug, runner_id, base_url, only_check):
     """Finish an agent's Google sign-in on this box (canopy-web never sees the token).
 
     Reads, as JSON on stdin, the work canopy-web handed the runner (`code`, `redirect_uri`,
@@ -400,7 +402,8 @@ def google_mint_cmd(slug, runner_id, base_url):
         raise SystemExit(1)
     _, token = _runner_and_token(runner_id, base_url)
     try:
-        out = google_mint.run(slug, work, token=token, base_url=base_url or None)
+        out = (google_mint.check if only_check else google_mint.run)(
+            slug, work, token=token, base_url=base_url or None)
     except google_mint.MintError as e:
         click.echo(json.dumps(e.out(), sort_keys=True))
         raise SystemExit(1) from None
