@@ -286,6 +286,28 @@ def test_the_limit_stops_the_waiting_and_only_the_waiting(shell, monkeypatch):
     assert (settled.returncode, settled.stdout, settled.stderr) == (0, "ok\nafter\n", "")
 
 
+@pytest.mark.parametrize("cmd, ready", [
+    ("until gh pr view 9 -R o/r --json state | grep -q MERGED; do sleep 1; done; echo after", "canopy wait pr 9 --merged -R o/r"),
+    ("while true; do gh run view 123456 --json status; sleep 1; done", "canopy wait run 123456"),
+    ("while true; do curl -s x; sleep 1; done", ""),
+    ("while true; do gh pr view 3; gh pr view 4; sleep 1; done", ""),
+])
+def test_a_stopped_github_wait_names_the_canopy_wait_to_run_next(cmd, ready, monkeypatch, tmp_path):
+    monkeypatch.setattr(g, "_ONE_WAIT_S", 1)
+    for tool in ("gh", "curl"):
+        (tmp_path / tool).write_text("#!/bin/sh\nexit 0\n")
+        (tmp_path / tool).chmod(0o755)
+    call = _bounded(cmd, env={"CANOPY_SLEEP_CAP_SECONDS": "2"})
+    r = subprocess.run(["bash", "-c", 'eval "$0"', call["command"]], capture_output=True, text=True,
+                       env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    assert r.returncode == 3 and "after" not in r.stdout
+    if ready:
+        assert f"canopy: next, run this instead of the loop, with timeout: 270000: {ready} (exit 3: not yet, run it again)." in r.stderr
+        assert "run the wait again" not in r.stderr
+    else:
+        assert "run the wait again" in r.stderr and "canopy wait" not in r.stderr
+
+
 def test_the_hook_prints_the_changed_call_and_no_permission_decision():
     r = subprocess.run([sys.executable, str(_PATH)], capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"},
                        input=json.dumps({"tool_name": "Bash", "permission_mode": "bypassPermissions",
