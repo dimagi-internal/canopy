@@ -446,6 +446,10 @@ force a tier.
 
 ## 5. Then act, within the agent's rails
 
+**Sessions still due when you stop reading? Skip this section**: emit (§3), then end. The target's next run cannot start
+until this one ends, so an hour spent on a fix here is an hour nobody reads. The findings stay open for whoever works
+them. Act only in a run that read to `done` with no `budget.stopped`.
+
 The record of what was learned is the `brain_emit` output. A finding nobody acts on teaches nothing, so **do the next
 step of each finding you routed `act`**, most severe first, as far as the turn allows: check on main that it is not
 already fixed, then ship the fix as a pull request where it belongs, or, when it is more than a small change, file one
