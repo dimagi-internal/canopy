@@ -149,6 +149,19 @@ def test_merged_names_a_job_that_failed_in_the_queue_and_keeps_waiting(gh):
         assert code == 3 and "in the merge queue\n" in out
 
 
+def test_merged_settles_once_the_queue_calls_the_pr_unmergeable(gh):
+    """The queue keeps a PR it has given up on until someone takes it out; waiting on it never ends."""
+    def queued(state):
+        return pull(isInMergeQueue=True, mergeQueueEntry={"state": state, "headCommit": {"statusCheckRollup": {
+            "contexts": {"nodes": [{"name": "pytest", "conclusion": "FAILURE", "detailsUrl": "https://x/job/7"}]}}}})
+    gh["answers"] = [queued("UNMERGEABLE")]
+    code, out = wait("pr", "5", "--merged")
+    assert code == 1 and "FAILURE in the queue: pytest  https://x/job/7" in out
+    assert "take it out of the queue" in out and gh["now"] == wait_cli.INTERVAL
+    gh["answers"] = [queued("AWAITING_CHECKS")]
+    assert wait("pr", "5", "--merged", "--seconds", "0")[0] == 3
+
+
 def test_merged_stops_when_nothing_will_merge_it(gh):
     gh["answers"] = [pull()]
     code, out = wait("pr", "5", "--merged")

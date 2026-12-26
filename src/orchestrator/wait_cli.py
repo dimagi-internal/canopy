@@ -9,7 +9,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait run 1234567       until a workflow run has finished
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
-merge queue, a required check failed under auto-merge, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
+merge queue or is unmergeable in it, a required check failed under auto-merge, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
 A PR with no checks at all is 3, never 0: no checks is also what a dropped event looks like
 (agent-core/shipping.md Step 0).
 """
@@ -41,7 +41,7 @@ _HEAD_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){reposito
 
 #: The checks on the commit the merge queue is testing now: the PR merged with main.
 _QUEUE_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                       "{pullRequest(number:$number){mergeQueueEntry{headCommit{statusCheckRollup{contexts(first:100){"
+                       "{pullRequest(number:$number){id mergeQueueEntry{state headCommit{statusCheckRollup{contexts(first:100){"
                        "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}")
 
 #: (verdict or None while it is unsettled, the text to print)
@@ -176,13 +176,20 @@ def read_merge(number: int, repo: str) -> Reading:
     if pr["state"] != "OPEN":
         return (0 if pr["state"] == "MERGED" else BAD), f"PR #{number}: {pr['state']}"
     if pr["isInMergeQueue"]:
-        # Named, not settled: the queue may test the PR again before it drops it.
+        # A failed job is named, not settled: the queue may test the PR again before it drops it.
+        # UNMERGEABLE is settled: the queue has given up on it, yet keeps it, and refuses a push of the fix.
         head = f"PR #{number}: OPEN, in the merge queue"
         try:
-            entry = _pull_request(_QUEUE_CHECKS_QUERY, number, repo).get("mergeQueueEntry") or {}
+            queued = _pull_request(_QUEUE_CHECKS_QUERY, number, repo)
         except Unreadable:      # extra to the queue state, so not reading it is not news
-            entry = {}
+            queued = {}
+        entry = queued.get("mergeQueueEntry") or {}
         failed = _failed_in_queue(entry.get("headCommit"))
+        if entry.get("state") == "UNMERGEABLE":
+            return BAD, "\n".join([
+                f"{head}, which will not merge it (UNMERGEABLE)", *failed,
+                "to push a fix, first take it out of the queue: gh api graphql -f query='mutation{dequeuePullRequest("
+                f"input:{{id:\"{queued.get('id') or '<PR node id>'}\"}}){{clientMutationId}}}}'"])
         return None, "\n".join([head + ("; failed there so far:" if failed else ""), *failed])
     if pr["autoMergeRequest"]:
         failed, required = _failed_checks(number, repo)

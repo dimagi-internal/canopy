@@ -138,7 +138,7 @@ at most 240 s, so the prompt cache stays warm, prints the state table, and its e
 | exit | means | do |
 |---|---|---|
 | 0 | settled and good | go on |
-| 1 | settled and not good: a check failed, the PR closed, or it left the merge queue unmerged | read the table, fix |
+| 1 | settled and not good: a check failed, the PR closed, it left the merge queue unmerged, or the queue calls it unmergeable | read the table, fix |
 | 3 | not settled | run the same command again |
 | 4 | GitHub could not be read | see below |
 
