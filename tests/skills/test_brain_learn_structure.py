@@ -62,6 +62,13 @@ def test_states_the_read_loop_contract() -> None:
     assert "never rebuild from memory" in body
 
 
+def test_reads_one_page_at_a_time_and_clears_what_is_unconfirmed() -> None:
+    _meta, _front, body = _parts()
+    # canopy-web reading.unconfirmed: a call confirms one page, so reads sent together leave the others unconfirmed.
+    for word in ("**One `brain_read` at a time**", "`unconfirmed`", "Never confirm an answer you did not get"):
+        assert word in body, word
+
+
 def test_states_the_emit_contract() -> None:
     _meta, _front, body = _parts()
     for word in ("`kind`", "`title`", "`body`", "`sources`", "20,000 characters", "between 1 and 50",
