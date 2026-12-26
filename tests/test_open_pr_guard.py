@@ -96,3 +96,43 @@ def test_it_is_registered_on_stop_with_time_for_its_reads():
     hooks = json.loads((HOOKS / "hooks.json").read_text())["hooks"]["Stop"]
     entry = [h for group in hooks for h in group["hooks"] if "open_pr_guard.py" in h["command"]]
     assert len(entry) == 1 and entry[0]["timeout"] > g.GH_TIMEOUT * g.MAX_READ
+
+
+def _present(stop, present=True):
+    stop.presence.write_text(json.dumps({"turn_id": TURN, "present": present}))
+
+
+@pytest.mark.parametrize("message", [
+    "The update is ready: https://github.com/o/r/pull/7\n\nDo you want me to put it live?",
+    "The snow looks better now. Do you want me to put it live on the games site?",
+    "It passes. Should I merge PR 7, or do you want to try it first?",
+])
+def test_a_person_just_asked_about_it_is_not_told_a_second_time(stop, message):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=message) is None
+
+
+@pytest.mark.parametrize("message", [
+    "I opened https://github.com/o/r/pull/7.",
+    "I opened https://github.com/o/r/pull/7. Anything else you want to know?",
+    "Did it work? Yes. The pull request is open and I left it there.",
+    "",
+])
+def test_a_message_that_asks_nothing_about_it_still_holds_the_stop(stop, message):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=message)["decision"] == "block"
+
+
+def test_a_question_nobody_is_there_to_answer_still_holds_the_stop(stop):
+    stop.prs["7"] = {}
+    _present(stop, False)
+    assert stop(CREATED, last_assistant_message="Do you want me to merge it?")["decision"] == "block"
+
+
+def test_an_answered_question_does_not_cover_a_later_stop(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message="Shall I put it live?") is None
+    assert stop(CREATED, last_assistant_message="Done.")["decision"] == "block"

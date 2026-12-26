@@ -7,6 +7,10 @@ state read. This Stop hook reads the session's transcript for the PRs `gh pr cre
 GitHub about each, and blocks the stop once when one is open, not a draft and not in the merge
 queue. Auto-merge alone is not enough: it waits for checks that may fail after the turn is gone.
 
+A turn that ends by asking a person who is in the conversation whether to merge or publish it is
+not held (`asked`): they already have what the reminder asks for, and answering the reminder sent
+them the same thing twice. With nobody there, a question reaches nobody, so that is still held.
+
 Holds a stop at most once per PR: `stop_hook_active` lets the next stop through, and the PRs
 already named are remembered per session, so a later turn in the same session is not held for
 them again. Silent (exit 0) outside a canopy turn, and whenever the transcript or GitHub cannot
@@ -21,6 +25,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from managed_children_guard import current_turn  # noqa: E402
+from status_line_guard import last_assistant_text, presence  # noqa: E402
 
 GH_TIMEOUT = 5
 MAX_READ = 3
@@ -29,6 +34,9 @@ _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
 _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s*$", re.M)
 _QUERY = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
           "{pullRequest(number:$p){state isDraft isInMergeQueue}}}")
+
+#: A question about letting the change out: "Do you want me to put it live?", "Should I merge PR 7?".
+_ASKS_TO_SHIP = re.compile(r"\b(?:merg\w+|live|publish\w*|deploy\w*|releas\w+|ship|pull request|PR)\b[^.!?\n]*\?", re.I)
 
 REASON = (
     "canopy open_pr_guard: this session opened {what} still open and not in the merge queue:\n{rows}\n"
@@ -114,10 +122,16 @@ def name_of(pr) -> str:
     return "%s/%s#%s" % pr
 
 
+def asked(data: dict, sid: str) -> bool:
+    """The person is in the conversation and the closing message asks them whether to let it out."""
+    here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"])
+    return bool(here and here.get("present")) and bool(_ASKS_TO_SHIP.search(last_assistant_text(data)))
+
+
 def decide(data: dict):
     sid = str(data.get("session_id") or "")
     path = data.get("transcript_path")
-    if data.get("stop_hook_active") or not path or not current_turn(sid):
+    if data.get("stop_hook_active") or not path or not current_turn(sid) or asked(data, sid):
         return None
     with open(path, encoding="utf-8", errors="replace") as fh:
         prs = opened(fh)

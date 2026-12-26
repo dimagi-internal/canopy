@@ -669,8 +669,9 @@ READ_TOOLS = frozenset({"Read", "Grep", "Glob", "NotebookRead"})
 # folder of the session this hook is running for, named plainly. The session comes from the
 # hook's input, never from the command or the environment; whatever cannot be told stays refused.
 # The same goes for `<project>/memory/`, the notes Claude Code tells the agent to keep: it loads
-# their index into every session of that project itself, so reading a note there adds no reach. The
-# memory folder of any OTHER project stays refused.
+# their index into every session of that project itself, so reading a note there adds no reach. In a
+# linked git worktree Claude Code keeps those notes under the MAIN checkout's project (`_main_notes`).
+# The memory folder of any OTHER project stays refused.
 # Only an agent's own `deny` rules pass this way: canopy's baseline (a saved brain_read page,
 # session text copied out on a shared runner) always sees the call as it was written.
 _SESSION_ID = re.compile(r"^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
@@ -682,10 +683,43 @@ _LEAVES_THE_FOLDER = re.compile(
     r"\b(?:cd|pushd|chdir)\b[^\n;&|]*" + _OWN_FILES)
 
 
+def _project_name(path):
+    """The name Claude Code gives the project folder of a session started in `path`."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def _main_checkout(tree):
+    """The checkout `tree` is a linked worktree of, "" for any other folder. Git's link is read both
+    ways: the worktree names its entry in the main `.git`, and that entry names the worktree."""
+    try:
+        with open(os.path.join(tree, ".git"), encoding="utf-8") as fh:
+            entry = fh.read().strip().partition("gitdir: ")[2]
+        with open(os.path.join(entry, "gitdir"), encoding="utf-8") as fh:
+            back = fh.read().strip()
+    except (OSError, ValueError):
+        return ""
+    entries, _ = os.path.split(entry)
+    git_dir, kind = os.path.split(entries)
+    if kind != "worktrees" or os.path.basename(git_dir) != ".git" \
+            or os.path.realpath(back) != os.path.realpath(os.path.join(tree, ".git")):
+        return ""
+    return os.path.dirname(git_dir)
+
+
+def _main_notes(project, payload):
+    """The project folder holding this session's notes when it runs in a linked worktree, else ""."""
+    projects, name = os.path.split(project)
+    for tree in (os.environ.get("CLAUDE_PROJECT_DIR"), payload.get("cwd")):
+        if isinstance(tree, str) and os.path.isabs(tree) and _project_name(tree) == name:
+            main = _main_checkout(tree)
+            return os.path.join(projects, _project_name(main)) if main else ""
+    return ""
+
+
 def own_folders(payload):
-    """The running session's tool-results folder and its project's memory folder: those that are
-    really there (not a link in their place). None of them when the hook's input does not
-    say which session this is."""
+    """The running session's tool-results folder and its project's memory folder (in a linked
+    worktree also its main checkout's): those that are really there (not a link in their place).
+    None of them when the hook's input does not say which session this is."""
     payload = payload or {}
     sid, transcript = payload.get("session_id"), payload.get("transcript_path")
     if not (isinstance(sid, str) and _SESSION_ID.match(sid) and isinstance(transcript, str)):
@@ -694,10 +728,11 @@ def own_folders(payload):
     if name != sid + ".jsonl" or os.path.normpath(transcript) != transcript \
             or not os.path.dirname(project).endswith("/.claude/projects"):
         return []
-    real = os.path.realpath(project)
-    return [os.path.join(project, *parts) for parts in ((sid, "tool-results"), ("memory",))
-            if os.path.isdir(os.path.join(project, *parts))
-            and os.path.realpath(os.path.join(project, *parts)) == os.path.join(real, *parts)]
+    main = _main_notes(project, payload)
+    places = [(project, (sid, "tool-results")), (project, ("memory",))] + ([(main, ("memory",))] if main else [])
+    return [os.path.join(home, *parts) for home, parts in places
+            if os.path.isdir(os.path.join(home, *parts))
+            and os.path.realpath(os.path.join(home, *parts)) == os.path.join(os.path.realpath(home), *parts)]
 
 
 def may_be_learning_run(payload, env=None):
@@ -822,7 +857,12 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             return 2, "", refusal.rstrip() + "\n"
         refusal = pr_create_refusal(subject, cwd)
         if refusal:
-            return 2, "", refusal.rstrip() + "\n"
+            filled = with_head(tool_name, payload, subject)
+            if filled is None or any(matches(rule, tool_name, subject) for rule in cfg.get("approve", [])):
+                return 2, "", refusal.rstrip() + "\n"
+            # No permissionDecision: every permission rule still judges the command.
+            return 0, json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "updatedInput": filled}}), ""
 
     for rule in cfg.get("approve", []):
         if matches(rule, tool_name, subject):
@@ -2052,6 +2092,29 @@ def _fetches_every_branch(cwd):
     """Whether a pushed branch gets a remote-tracking ref in this clone (True when unknown)."""
     specs = _git_run(["config", "--get-all", "remote.origin.fetch"], cwd).split()
     return not specs or any("*" in s for s in specs)
+
+
+#: `gh pr create` with the current branch as --head, unless the call names one (or is on none).
+_GH_WITH_HEAD = (
+    'gh() { if [ "$1 $2" = "pr create" ]; then local a b; for a in "$@"; do case "$a" in '
+    '-H*|--head|--head=*|-h|--help) command gh "$@"; return;; esac; done; '
+    'b=$(git branch --show-current 2>/dev/null); [ -z "$b" ] || set -- "$@" --head "$b"; fi; command gh "$@"; }')
+
+
+def with_head(tool_name, payload, subject):
+    """The same Bash call with `gh pr create` filling in its branch as it runs, or None when that
+    cannot be done and the call is refused instead. Only in `bypassPermissions` mode (every runner
+    session): elsewhere the changed command could miss an allow rule and prompt somebody. Only where
+    this shell runs `gh` itself: a function is out of reach of `timeout`, `env` or `bash -c`."""
+    if tool_name != "Bash" or payload.get("permission_mode") != "bypassPermissions" \
+            or re.search(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\b|\bxargs\b", subject):
+        return None
+    for words in _scan_commands(subject):
+        w = [x for x in words if x != _OPAQUE_ARGS]
+        parts = _gh_parts(_drop_redirects(_strip_wrappers(w)))[1][:2] if w else []
+        if parts == ["pr", "create"] and w[:3] != ["gh", "pr", "create"]:
+            return None
+    return {**payload["tool_input"], "command": f"{_GH_WITH_HEAD}\n{subject}"}
 
 
 def pr_create_refusal(subject, cwd):
