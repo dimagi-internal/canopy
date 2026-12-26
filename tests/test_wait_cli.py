@@ -276,3 +276,76 @@ def test_through_actions_no_runs_is_never_good(gh):
     gh["answers"] = [REFUSED, {"headRefOid": "s"}, {"workflow_runs": []}, {"statuses": []}]
     code, out = wait("pr", "5", "--seconds", "0")
     assert code == 3 and "no checks reported" in out
+
+
+MINE, OLDER, NEWER = "a" * 40, "b" * 40, "c" * 40
+
+
+@pytest.fixture
+def deploys(gh, monkeypatch):
+    """GitHub with PR 7 merged as MINE. `runs` is one listing per read (the last repeats); `ships` is the commit
+    a run's log says it ships."""
+    state = {"runs": [[]], "ships": {}, "pr": {"state": "MERGED", "mergeCommit": {"oid": MINE},
+                                              "mergedAt": "2026-12-24T22:31:00Z", "baseRefName": "main"}}
+
+    def run(cmd, **kw):
+        path = cmd[-1]
+        if cmd[1] == "pr":
+            out = state["pr"]
+        elif cmd[1] == "run":
+            out = state["runs"].pop(0) if len(state["runs"]) > 1 else state["runs"][0]
+        elif "/compare/" in path:
+            out = {"status": "ahead" if f"{MINE}...{NEWER}" in path else "behind"}
+        elif path.endswith("/logs"):
+            sha = state["ships"].get(int(path.split("/")[-2]), "")
+            return subprocess.CompletedProcess(cmd, 0, f"x\nDeploying main tip {sha}.\n", "")
+        else:
+            id_ = int(path.split("/")[-2])
+            out = {"jobs": [{"id": id_, "status": "completed" if id_ in state["ships"] else "in_progress"}]}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(wait_cli.subprocess, "run", run)
+    return state
+
+
+def deploy_run(id_, status, conclusion="", sha=OLDER, updated="2026-12-24T22:50:00Z"):
+    return {"databaseId": id_, "status": status, "conclusion": conclusion, "headSha": sha, "updatedAt": updated}
+
+
+def test_a_deploy_wait_follows_the_change_through_a_replaced_run(deploys):
+    """The rollout under way started before the merge, and the run that carried the change was replaced."""
+    before = deploy_run(1, "in_progress")
+    deploys["ships"] = {1: OLDER}
+    deploys["runs"] = [[before, deploy_run(2, "pending", sha=NEWER)],
+                       [before, deploy_run(2, "completed", "cancelled", sha=NEWER), deploy_run(3, "pending", sha=NEWER)],
+                       [deploy_run(1, "completed", "success"), deploy_run(3, "completed", "success", sha=NEWER)]]
+    code, out = wait("deploy", "7", "-R", "o/r")
+    assert code == 0 and "run 3 deployed it" in out
+
+
+def test_a_deploy_requested_before_the_merge_counts_when_its_log_says_it_ships_it(deploys):
+    deploys["runs"], deploys["ships"] = [[deploy_run(1, "completed", "success")]], {1: NEWER}
+    assert wait("deploy", "7", "-R", "o/r")[0] == 0
+
+
+def test_a_deploy_that_started_without_the_change_never_counts(deploys):
+    deploys["runs"], deploys["ships"] = [[deploy_run(1, "completed", "success")]], {1: OLDER}
+    code, out = wait("deploy", "7", "-R", "o/r")
+    assert code == 1 and "start a deploy" in out and "run 1" not in out
+
+
+def test_a_waiting_deploy_that_has_not_picked_its_commit_is_not_settled(deploys):
+    deploys["runs"] = [[deploy_run(1, "queued")]]
+    code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert code == 3 and "may carry it" in out
+
+
+def test_a_failed_deploy_of_the_change_is_named(deploys):
+    deploys["runs"] = [[deploy_run(1, "completed", "failure", sha=NEWER)]]
+    code, out = wait("deploy", "7", "-R", "o/r")
+    assert code == 1 and "run 1: failure" in out
+
+
+def test_an_unmerged_pr_has_no_deploy_to_wait_for(deploys):
+    deploys["pr"] = {**deploys["pr"], "state": "OPEN", "mergeCommit": None, "mergedAt": None}
+    assert wait("deploy", "7", "-R", "o/r", "--seconds", "0")[0] == 3
