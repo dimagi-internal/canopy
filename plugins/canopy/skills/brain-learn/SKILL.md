@@ -483,6 +483,8 @@ make what you would not want flagged.
   or `brain_emit` reports a rate limit (a run has its own write budget), stop reading. Stopping before `done`, first
   pass the last position back with `limit: 0` (§2 step 6). Emit the qualified outputs you still hold, most severe first, as far as the limit
   allows, then end. On a rate limit, don't retry in a loop.
+  Ending with sessions still due loses nothing: canopy-web starts the target's next run at once, in a fresh
+  conversation. So read each session whole and never skim to get through more of them.
 - **A refusal to read ends the reading.** If `brain_read` answers 403 (learning reads off where the run reads, the
   learner disabled, the run no longer open) or 404 (no learning run here), stop reading and don't retry. A 404 for a
   `source` you named only means that session is not due, or you have read it to its end: skip it and read on
