@@ -185,6 +185,23 @@ def test_merged_settles_once_the_queue_calls_the_pr_unmergeable(gh):
     assert wait("pr", "5", "--merged", "--seconds", "0")[0] == 3
 
 
+def test_merged_settles_when_the_queue_tests_a_commit_from_before_the_last_push(gh):
+    """The queue went on testing the commit from before a fix, failed again, and no check ran on the fix."""
+    def queued(tested, last="2026-01-02T10:05:00Z"):
+        return pull(isInMergeQueue=True, id="PR_x", commits={"nodes": [{"commit": {"oid": "abcdef0123456", "committedDate": last}}]},
+                    mergeQueueEntry={"state": "AWAITING_CHECKS", "headCommit": tested and {"committedDate": tested}})
+    gh["answers"] = [queued("2026-01-02T10:00:00Z")]
+    code, out = wait("pr", "5", "--merged")
+    assert code == 1 and "testing an older commit: abcdef012" in out and gh["now"] == wait_cli.INTERVAL
+    steps = [out.index(s) for s in ('dequeuePullRequest(input:{id:"PR_x"}', "canopy wait pr 5", "gh pr merge 5 --auto")]
+    assert steps == sorted(steps)
+    # Built after the last push, or not built yet: the queue is doing its job.
+    for tested in ("2026-01-02T10:09:00Z", None):
+        gh["answers"] = [queued(tested)]
+        code, out = wait("pr", "5", "--merged", "--seconds", "0")
+        assert code == 3 and "older commit" not in out
+
+
 def test_merged_stops_when_nothing_will_merge_it(gh):
     gh["answers"] = [pull()]
     code, out = wait("pr", "5", "--merged")

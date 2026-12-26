@@ -43,7 +43,8 @@ _HEAD_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){reposito
 
 #: The checks on the commit the merge queue is testing now: the PR merged with main.
 _QUEUE_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                       "{pullRequest(number:$number){id mergeQueueEntry{state headCommit{statusCheckRollup{contexts(first:100){"
+                       "{pullRequest(number:$number){id commits(last:1){nodes{commit{oid committedDate}}} "
+                       "mergeQueueEntry{state headCommit{committedDate statusCheckRollup{contexts(first:100){"
                        "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}")
 
 #: (verdict or None while it is unsettled, the text to print)
@@ -136,6 +137,13 @@ def _failed_in_queue(commit: dict | None) -> list:
             for c in contexts.get("nodes") or [] if (c or {}).get("conclusion") in _FAILED]
 
 
+def _pushed_since(queued: dict) -> str:
+    """The PR's last commit, when it was made after the commit the queue is testing: that one cannot hold it."""
+    tested = ((queued.get("mergeQueueEntry") or {}).get("headCommit") or {}).get("committedDate") or ""
+    last = ((next(iter((queued.get("commits") or {}).get("nodes") or []), None) or {}).get("commit")) or {}
+    return (last.get("oid") or "")[:9] if tested and (last.get("committedDate") or "") > tested else ""
+
+
 def _pull_request(query: str, number: int, repo: str) -> dict:
     owner, _, name = repo.partition("/")
     doc = gh_json(["api", "graphql", "-f", f"query={query}", "-F", f"number={number}",
@@ -201,11 +209,18 @@ def read_merge(number: int, repo: str) -> Reading:
             queued = {}
         entry = queued.get("mergeQueueEntry") or {}
         failed = _failed_in_queue(entry.get("headCommit"))
+        dequeue = ("gh api graphql -f query='mutation{dequeuePullRequest("
+                   f"input:{{id:\"{queued.get('id') or '<PR node id>'}\"}}){{clientMutationId}}}}'")
         if entry.get("state") == "UNMERGEABLE":
+            return BAD, "\n".join([f"{head}, which will not merge it (UNMERGEABLE)", *failed,
+                                   f"to push a fix, first take it out of the queue: {dequeue}"])
+        newer = _pushed_since(queued)
+        if newer:
             return BAD, "\n".join([
-                f"{head}, which will not merge it (UNMERGEABLE)", *failed,
-                "to push a fix, first take it out of the queue: gh api graphql -f query='mutation{dequeuePullRequest("
-                f"input:{{id:\"{queued.get('id') or '<PR node id>'}\"}}){{clientMutationId}}}}'"])
+                f"{head}, which is testing an older commit: {newer} was pushed since and is not in that test", *failed,
+                f"1. take it out of the queue: {dequeue}",
+                f"2. see that checks start on {newer}: canopy wait pr {number} (none? push an empty commit)",
+                f"3. queue it again: gh pr merge {number} --auto"])
         return None, "\n".join([head + ("; failed there so far:" if failed else ""), *failed])
     if pr["autoMergeRequest"]:
         failed, required, waiting_for = _head_checks(number, repo)
