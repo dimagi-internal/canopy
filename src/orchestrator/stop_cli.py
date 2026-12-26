@@ -40,7 +40,7 @@ class Found:
 
 def _stat(pid: int) -> tuple[str, list[str]]:
     """(program name, the fields after it) of `/proc/<pid>/stat`; the name may hold spaces and brackets."""
-    text = (PROC / str(pid) / "stat").read_text(errors="replace")
+    text = (PROC / str(pid) / "stat").read_text(encoding="utf-8", errors="replace")
     return text[text.index("(") + 1:text.rindex(")")], text[text.rindex(")") + 2:].split()
 
 
@@ -59,7 +59,7 @@ def _above(pid: int) -> set[int]:
 def started_here(session_id: str, wanted: str) -> list[Found]:
     """This session's processes whose command line contains `wanted`, oldest first."""
     mark, spare = f"{SESSION_ENV}={session_id}".encode(), _above(os.getpid())
-    uptime = float((PROC / "uptime").read_text().split()[0])
+    uptime = float((PROC / "uptime").read_text(encoding="utf-8").split()[0])
     found = []
     for entry in PROC.iterdir():
         if not entry.name.isdigit() or int(entry.name) in spare:
