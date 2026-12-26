@@ -7,7 +7,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait pr 42             until every check has finished
     canopy wait pr 42 --merged    until the PR is merged, or nothing will merge it
     canopy wait run 1234567       until a workflow run has finished
-    canopy wait deploy 42         until a deploy that carries merged PR 42 has finished, whichever run that is
+    canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
 merge queue or is unmergeable in it, a required check failed under auto-merge, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
