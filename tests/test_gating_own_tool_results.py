@@ -197,6 +197,8 @@ def test_path_tricks_through_the_file_tools_stay_refused(w):
     assert refused(w.call("Grep", {"pattern": "x", "path": str(w.project)}))
     assert refused(w.call("Grep", {"pattern": "x", "path": f"{w.folder}/.."}))
     assert refused(w.call("Glob", {"pattern": "../../*", "path": str(w.folder)}))
+    assert refused(w.call("Glob", {"pattern": "*.txt", "path": str(w.folder)})), "a glob is never read"
+    assert refused(w.read(w.folder))
     assert refused(w.call("Glob", {"pattern": f"{w.project}/*/tool-results/*"}))
 
 
@@ -239,6 +241,16 @@ def test_the_session_is_the_hooks_never_the_commands(w):
 def test_a_session_it_cannot_identify_stays_refused(w, payload):
     assert refused(w.read(w.file, **payload))
     assert refused(w.bash(f"cat {w.file}", **payload))
+
+
+def test_only_a_plain_transcript_path_under_claudes_projects_names_a_session(w, tmp_path):
+    folder = w.guard.own_results_folder
+    assert folder({"session_id": OWN, "transcript_path": str(w.project / f"{OWN}.jsonl")}) == str(w.folder)
+    assert not folder({"session_id": OWN, "transcript_path": f"{w.project}/../-work/{OWN}.jsonl"})
+    assert not folder({"session_id": OTHER, "transcript_path": str(w.project / f"{OWN}.jsonl")})
+    elsewhere = tmp_path / "copied" / "-work"
+    (elsewhere / OWN / "tool-results").mkdir(parents=True)
+    assert not folder({"session_id": OWN, "transcript_path": str(elsewhere / f"{OWN}.jsonl")})
 
 
 @pytest.mark.parametrize("envelope", [
