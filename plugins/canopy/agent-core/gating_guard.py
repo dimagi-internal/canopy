@@ -855,6 +855,9 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         refusal = own_repo_refusal(subject, payload, slug, repo_dir)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
+        refusal = merge_before_checks_refusal(subject, cwd)
+        if refusal:
+            return 2, "", refusal.rstrip() + "\n"
         refusal = pr_create_refusal(subject, cwd)
         if refusal:
             filled = with_head(tool_name, payload, subject)
@@ -2115,6 +2118,64 @@ def with_head(tool_name, payload, subject):
         if parts == ["pr", "create"] and w[:3] != ["gh", "pr", "create"]:
             return None
     return {**payload["tool_input"], "command": f"{_GH_WITH_HEAD}\n{subject}"}
+
+
+def _gh_json(args, cwd):
+    """What gh printed as JSON, or None when it could not be read."""
+    import subprocess
+    try:
+        r = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=6,
+                           stdin=subprocess.DEVNULL)
+        return json.loads(r.stdout) if r.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def merge_before_checks_refusal(subject, cwd):
+    """The deny message for a `gh pr merge` that lands at once while the PR's test runs are going or failed; "" otherwise.
+
+    A private agent repo has no required checks, so nothing on GitHub holds the merge back. Quiet for `--auto`, for a
+    merge the command joins to `canopy wait pr`, and when GitHub or the PR cannot be read."""
+    if not subject or "merge" not in subject:
+        return ""
+    cwd = os.path.abspath(cwd) if cwd else None
+    waited = False
+    for words in _scan_commands(subject):
+        w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
+        if not w:
+            continue
+        if w[0] == "cd":
+            cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
+            continue
+        waited = waited or [os.path.basename(w[0]), *w[1:3]] == ["canopy", "wait", "pr"]
+        if waited or os.path.basename(w[0]) != "gh":
+            continue
+        repo, pos = _gh_parts(w)
+        if pos[:2] != ["pr", "merge"] or {"--auto", "--disable-auto", "--help", "-h"} & set(w):
+            continue
+        if not repo and not (cwd and os.path.isdir(cwd)):
+            continue
+        pr = _gh_json(["pr", "view", *pos[2:3], *(["--repo", repo] if repo else []),
+                       "--json", "number,headRefOid,url,state"], cwd) or {}
+        where = re.match(r"https://[^/]+/([^/]+/[^/]+)/pull/", pr.get("url") or "")
+        if not where or pr.get("state") != "OPEN":
+            continue
+        seen = _gh_json(["api", f"repos/{where[1]}/actions/runs?head_sha={pr['headRefOid']}&per_page=100"], cwd) or {}
+        newest = {}
+        for run in seen.get("workflow_runs") or []:      # newest first: a run again replaces the one before it
+            newest.setdefault((run.get("workflow_id"), run.get("event")), run)
+        going = sorted(r.get("name") or "?" for r in newest.values() if r.get("status") != "completed")
+        failed = sorted(r.get("name") or "?" for r in newest.values()
+                        if r.get("conclusion") in ("failure", "timed_out", "startup_failure"))
+        if going or failed:
+            what = " and ".join([*([f"still running: {', '.join(going)}"] if going else []),
+                                 *([f"failed: {', '.join(failed)}"] if failed else [])])
+            n = pr["number"]
+            return (f"BLOCKED: PR #{n}'s tests are not green ({what}), and this repo may let the merge through anyway. "
+                    "Nothing in this command ran. Wait and merge in one command: "
+                    f"`canopy wait pr {n} --repo {where[1]} && gh pr merge {n} --repo {where[1]} --squash` "
+                    "(exit 3 means not yet: run it again). A failed test is fixed first, never merged past.")
+    return ""
 
 
 def pr_create_refusal(subject, cwd):
