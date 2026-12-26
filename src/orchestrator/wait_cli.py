@@ -54,6 +54,18 @@ class Unreadable(Exception):
     """GitHub did not answer the question."""
 
 
+class SignInRefused(Unreadable):
+    """GitHub refused the token itself, so asking again with it cannot help."""
+
+    def __init__(self):
+        super().__init__("GitHub refused this session's sign-in (401 Bad credentials): its token has expired or "
+                         "was revoked. `gh auth status` says which token that is")
+
+
+#: GitHub's words for a token it does not accept at all (401).
+_BAD_TOKEN = "Bad credentials"
+
+
 def gh_json(args: list, timeout: float = 30):
     try:
         r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
@@ -61,9 +73,16 @@ def gh_json(args: list, timeout: float = 30):
         raise Unreadable(str(exc)) from exc
     # `gh pr checks` exits 1 (failed) and 8 (pending) with the JSON still on stdout.
     try:
-        return json.loads(r.stdout)
+        doc = json.loads(r.stdout)
     except ValueError:
-        raise Unreadable((r.stderr or r.stdout).strip()[:300] or f"gh exited {r.returncode}") from None
+        said = (r.stderr or r.stdout).strip()
+        if _BAD_TOKEN in said:
+            raise SignInRefused() from None
+        raise Unreadable(said[:300] or f"gh exited {r.returncode}") from None
+    # `gh api` prints GitHub's refusal on stdout as JSON, which would read as an answer with nothing in it.
+    if isinstance(doc, dict) and doc.get("message") == _BAD_TOKEN:
+        raise SignInRefused()
+    return doc
 
 
 #: What GitHub says when a token may not read check runs. A fine-grained PAT cannot be granted
@@ -255,7 +274,8 @@ def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = Fal
                sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
     """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
     read repeats it (a PR moving from auto-merge into the queue is briefly in neither).
-    The first read failing ends the wait; a later one is a blip, retried until the time is up."""
+    The first read failing ends the wait, and so does a refused sign-in; any other later failure is a
+    blip, retried until the time is up."""
     deadline = clock() + seconds
     text, last_bad = "", False
     while True:
@@ -263,8 +283,8 @@ def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = Fal
         try:
             verdict, text = read()
         except Unreadable as exc:
-            if not text:
-                return UNREADABLE, f"could not read GitHub: {exc}"
+            if not text or isinstance(exc, SignInRefused):
+                return UNREADABLE, "\n".join(filter(None, [text, f"could not read GitHub: {exc}"]))
             verdict, error = None, f"\n(the last read failed: {exc})"
         if verdict == 0 or (verdict == BAD and (last_bad or not confirm)):
             return verdict, text
