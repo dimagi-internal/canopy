@@ -153,7 +153,7 @@ def test_children_lists_and_flags_what_needs_finishing(monkeypatch):
     r = CliRunner().invoke(main, ["sessions", "children", "--turn", TURN, "--json-output"])
     assert r.exit_code == 0, r.output
     out = json.loads(r.output)
-    assert "parent_turn=" + TURN in calls[0][1]
+    assert "parent_turn=" + TURN in calls[-1][1]
     # A server that ignored the filter must not make another turn's session ours.
     assert [k["id"] for k in out["children"]] == [KID, KID2,
                                                  "5f0c1a2e-0000-4000-8000-000000000003"]
@@ -179,9 +179,52 @@ def test_children_keeps_a_finished_child_the_open_list_retired(monkeypatch):
                                   "--ownership", "managed", "--json-output"])
     assert r.exit_code == 0, r.output
     out = json.loads(r.output)
-    assert "state=all" in calls[0][1]
+    assert "state=all" in calls[-1][1]
     assert {k["id"]: k["state"] for k in out["children"]} == {KID: "idle", gone: "closed"}
     assert out["needs_action"] == [KID]
+
+
+def _two_organisations(monkeypatch, *, away=(200, None)):
+    """A login in two organisations: `home` (with `home-team` below it) and `away`, where the
+    child is. A flat list is refused, as canopy-web refuses it, and read from `home`."""
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "home")
+    calls = []
+
+    def transport(method, url, headers, data):
+        calls.append(url)
+        if url.endswith("/api/workspaces/"):
+            below = {"pinned_read_covers_descendants": True}
+            return 200, json.dumps([{"slug": "home", "root": "home", **below},
+                                    {"slug": "home-team", "parent": "home", "root": "home", **below},
+                                    {"slug": "away", "root": "away", **below}])
+        if "/api/w/away/canopy-sessions/" in url:
+            return away[0], json.dumps([_row(KID)] if away[1] is None else away[1])
+        if "/api/w/home/canopy-sessions/" in url:
+            return 200, json.dumps([])
+        return 422, json.dumps({"type": "https://x/workspace-required"})
+
+    monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", transport)
+    return calls
+
+
+def test_children_finds_one_started_in_another_organisation(monkeypatch):
+    """A turn dispatched a managed session into another organisation, and was then told it
+    had no child sessions: the list was read in the home organisation only."""
+    calls = _two_organisations(monkeypatch)
+    r = CliRunner().invoke(main, ["sessions", "children", "--turn", TURN, "--json-output"])
+    assert r.exit_code == 0, r.output
+    out = json.loads(r.output)
+    assert [k["id"] for k in out["children"]] == [KID] and out["needs_action"] == [KID]
+    assert out["not_read"] == []
+    # One read per organisation: the workspace below `home` is covered by `home`'s.
+    assert len([c for c in calls if "canopy-sessions" in c]) == 2
+
+
+def test_children_names_an_organisation_it_could_not_look_in(monkeypatch):
+    _two_organisations(monkeypatch, away=(403, {"detail": "no"}))
+    r = CliRunner().invoke(main, ["sessions", "children", "--turn", TURN])
+    assert r.exit_code == 0, r.output
+    assert "Not looked in: away" in r.output and "no child sessions where it could look" in r.output
 
 
 def test_children_defaults_to_this_turn_and_refuses_outside_one(monkeypatch):

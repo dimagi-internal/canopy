@@ -1036,6 +1036,13 @@ def _home_tree_info(home: str, *, base: str, token: str, transport: "Transport")
     key = (base, token, home)
     if key in _TREES:
         return _TREES[key]
+    rows = _my_workspaces(base=base, token=token, transport=transport)
+    info = _TREES[key] = _tree_info(home, rows)
+    return info
+
+
+def _my_workspaces(*, base: str, token: str, transport: "Transport") -> dict:
+    """The caller's workspaces by slug, from ``GET /api/workspaces/`` (never refused)."""
     status, text = transport("GET", base + WORKSPACES_PATH,
                              {**provenance_headers(), "Authorization": f"Bearer {token}"}, None)
     if not (200 <= status < 300):
@@ -1043,7 +1050,26 @@ def _home_tree_info(home: str, *, base: str, token: str, transport: "Transport")
     data = json.loads(text) if text.strip() else []
     if isinstance(data, dict):
         data = data.get("items") or data.get("result") or data.get("results") or []
-    rows = {str(r.get("slug")): r for r in data if isinstance(r, dict) and r.get("slug")}
+    return {str(r.get("slug")): r for r in data if isinstance(r, dict) and r.get("slug")}
+
+
+def organisation_pins() -> list:
+    """One list of workspaces to pin per ORGANISATION the caller is in, each list the fewest
+    whose pinned reads cover that organisation. For a read that must not stop at the home
+    organisation: :func:`call` answers a flat list from the home tree alone."""
+    base, transport = resolve_base_url(None), urllib_transport
+    rows = _my_workspaces(base=base, token=resolve_token(None), transport=transport)
+    out, seen = [], set()
+    for slug in sorted(rows):
+        if slug not in seen:
+            info = _tree_info(slug, rows)
+            seen.update(info["tree"])
+            out.append(info["pins"])
+    return out
+
+
+def _tree_info(home: str, rows: dict) -> dict:
+    """:func:`_home_tree_info` worked out from the caller's workspaces ``rows``."""
     if home not in rows:
         raise ReadWorkspaceRequiredError(
             f"CANOPY_WEB_WORKSPACE={home!r} is not one of your canopy-web workspaces "
@@ -1074,9 +1100,7 @@ def _home_tree_info(home: str, *, base: str, token: str, transport: "Transport")
     else:
         members = set(tree)
         pins = [s for s in tree if not (set(ancestors(s)) & members)]
-    info = {"tree": tree, "pins": pins if subtree else list(tree), "subtree": subtree}
-    _TREES[key] = info
-    return info
+    return {"tree": tree, "pins": pins if subtree else list(tree), "subtree": subtree}
 
 
 def home_tree(home: str, *, base: str, token: str, transport: "Transport") -> list:
