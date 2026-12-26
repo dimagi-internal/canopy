@@ -80,6 +80,24 @@ def test_unreadable_is_its_own_answer_and_a_blip_is_retried(gh):
     assert wait("pr", "5")[0] == 0
 
 
+@pytest.mark.parametrize("refused", [
+    {"message": "Bad credentials", "status": "401"},       # `gh api`: the body on stdout
+    "HTTP 401: Bad credentials (https://api.github.com/graphql)",   # other gh commands: stderr
+])
+@pytest.mark.parametrize("args", [("pr", "5"), ("pr", "5", "--merged"), ("run", "7")])
+def test_a_refused_sign_in_is_named_and_ends_the_wait(gh, refused, args):
+    gh["answers"] = [refused]
+    code, out = wait(*args)
+    assert code == 4 and "refused this session's sign-in" in out and "not found" not in out
+    # The token died during the wait: trying again until the time is up cannot help.
+    gh["now"] = 0.0
+    going = {"pr": pull(autoMergeRequest={"enabledAt": "x"}) if "--merged" in args else [check("b", "IN_PROGRESS", "pending")],
+             "run": {"status": "in_progress", "conclusion": "", "workflowName": "CI", "jobs": []}}[args[0]]
+    gh["answers"] = [going, *([pull()] if "--merged" in args else []), refused]
+    code, out = wait(*args)
+    assert code == 4 and "refused this session's sign-in" in out and gh["now"] == wait_cli.INTERVAL
+
+
 def test_merged_waits_through_the_queue(gh):
     gh["answers"] = [pull(autoMergeRequest={"enabledAt": "x"}), pull(), pull(isInMergeQueue=True),
                      pull(state="MERGED")]
