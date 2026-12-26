@@ -199,6 +199,35 @@ def test_a_box_with_no_copy_of_the_shared_vault_is_told_why_and_who_fixes_it(mon
                               f"gshubdesk's vaults — this device cannot open the Shared vault ({fix})")
 
 
+def test_a_check_says_whether_the_box_can_read_the_client_before_anyone_signs_in(monkeypatch):
+    """The person signed in and consented, and only then did the box find it had no client to finish with."""
+    monkeypatch.setattr(device_key, "proof_headers", lambda m, u: {})
+    monkeypatch.setattr(device_key, "load_ecdh", _ecdh)
+    monkeypatch.setattr(gm, "_post_form", lambda url, data: pytest.fail("a check sends Google nothing"))
+    asked = {"id": "m1", "client": "canopy-web", "client_id": _work()["client_id"], "agent_id": AGENT_ID}
+
+    def check(layer):
+        body = {"zk": True, "kv": 2, "agent_id": AGENT_ID, "values": {}, "wrap": None, "vaults": [layer]}
+        return gm.check("ace", asked, token="rt", base_url="https://c.example", ecdh=_ecdh(),
+                        transport=lambda m, u, h, d: (200, json.dumps(body)))
+
+    good = _layer({"gog-oauth-client-web": CLIENT_FILE})
+    assert check(good) == {"ok": True}
+    with pytest.raises(gm.MintError) as e:
+        check({**good, "name": "Shared", "wrap": None, "values": {}})
+    assert e.value.error == "no-client"
+    with pytest.raises(gm.MintError):
+        check(_layer({"gog-oauth-client-web": CLIENT_FILE.replace(asked["client_id"], "another-client")}))
+
+
+def test_the_command_checks_only_when_asked_to(monkeypatch):
+    monkeypatch.setattr(vault_cli, "_runner_and_token", lambda r, b: ("r1", "rt"))
+    monkeypatch.setattr(gm, "run", lambda *a, **kw: pytest.fail("a check exchanges nothing"))
+    monkeypatch.setattr(gm, "check", lambda slug, work, **kw: {"ok": True})
+    res = CliRunner().invoke(vault_cli.vault_group, ["google-mint", "--agent", "ace", "--check"], input="{}")
+    assert res.exit_code == 0 and json.loads(res.output) == {"ok": True}
+
+
 def test_the_command_prints_one_line_and_never_the_token(monkeypatch):
     monkeypatch.setattr(vault_cli, "_runner_and_token", lambda r, b: ("r1", "rt"))
     monkeypatch.setattr(gm, "run", lambda slug, work, **kw: gm.finish(

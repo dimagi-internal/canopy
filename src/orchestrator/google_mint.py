@@ -316,10 +316,10 @@ def finish(work: dict, *, client_raw: Optional[str], vk: Optional[bytes], vk_kv=
     return {"name": name, "kv": kv, "value_zk": value_zk, "account": email}
 
 
-def run(slug: str, work: dict, *, token: Optional[str] = None, base_url: Optional[str] = None,
-        transport=None, ecdh=None, post: Optional[Post] = None) -> dict:
-    """``finish``, reading the client file and the vault key with this box's own key from
-    the agent's resolve (``/credentials/resolve``, the read a box prepares the agent with)."""
+def _open_vault(slug: str, work: dict, *, token: Optional[str] = None, base_url: Optional[str] = None,
+                transport=None, ecdh=None):
+    """(client file, vault key, its version), read with this box's own key from the agent's resolve
+    (``/credentials/resolve``, the read a box prepares the agent with)."""
     from orchestrator import canopy_web, cred_resolve
 
     item = CLIENT_ITEMS.get(str(work.get("client") or "canopy-web"), CLIENT_ITEMS["canopy-web"])
@@ -351,6 +351,20 @@ def run(slug: str, work: dict, *, token: Optional[str] = None, base_url: Optiona
             vk_kv = kv
     except cred_resolve.ZkUnlockError as e:
         raise MintError("no-client", f"this box could not open {slug}'s vault: {str(e)[:400]}") from None
+    return client_raw, vk, vk_kv
+
+
+def check(slug: str, work: dict, **how) -> dict:
+    """Can this box read the client a sign-in will need? ``MintError("no-client")`` says why not. Asked
+    before the person is sent to Google, so a box that could not finish says so before they sign in."""
+    client_raw, _vk, _kv = _open_vault(slug, work, **how)
+    client_secret(client_raw, str(work.get("client_id") or ""))
+    return {"ok": True}
+
+
+def run(slug: str, work: dict, *, post: Optional[Post] = None, **how) -> dict:
+    """``finish``, with the client file and the vault key of ``_open_vault``."""
+    client_raw, vk, vk_kv = _open_vault(slug, work, **how)
     try:
         return finish(work, client_raw=client_raw, vk=vk, vk_kv=vk_kv, post=post)
     finally:
