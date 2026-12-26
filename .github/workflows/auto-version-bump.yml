@@ -29,6 +29,7 @@ jobs:
   bump:
     if: ${{ !contains(github.event.head_commit.message, '[skip bump]') }}
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # AUTO_BUMP_DEPLOY_KEY lives in this environment, which only `main` may
     # deploy to: the key bypasses main protection, so a workflow on any other
     # branch must not be able to read it.

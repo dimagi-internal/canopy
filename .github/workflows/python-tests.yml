@@ -30,6 +30,7 @@ concurrency:
 jobs:
   pytest:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     # The suite runs on 3.13 (the fleet's Python). The root .python-version covers `uv sync` at
     # the repo root, but packages/canopy_agent_factory is its own uv project and would fall back
     # to the runner's default python, so pin it for every step here.

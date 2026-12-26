@@ -26,9 +26,15 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request stops its older run. Queue and main runs always finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   compile:
     runs-on: ubuntu-24.04  # Ubuntu 26.04 has no Python 3.9, and macOS system Python 3.9 is what this guards
+    timeout-minutes: 20
     strategy:
       matrix:
         python-version: ['3.9', '3.11', '3.12', '3.13']
@@ -76,5 +82,6 @@ jobs:
     needs: compile
     if: always()
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - run: '[ "${{ needs.compile.result }}" = success ]'
