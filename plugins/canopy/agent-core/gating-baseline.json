@@ -245,6 +245,15 @@
       "_pattern_doc": "Session text on a shared runner stays where canopy-web serves it. When a brain_read answer is too big for the conversation, Claude Code saves it as tool-results/mcp-<server>-brain_read-<ts>.txt under ~/.claude/projects, and reading, copying or parsing that file walks around brain_read's paging and its read acknowledgement (a page counts as read only when its position is passed back), and leaves other people's words on disk. Session transcripts (~/.claude/projects/**/*.jsonl) copied to /tmp or a scratch path do the same. Applies only on a shared (cloud) runner: a person's own laptop holds their own sessions. This rail: the file tools on a saved brain_read result.",
       "pattern": "tool-results/[^/]*brain_read",
       "message": "BLOCKED: {slug} reading a saved brain_read answer from a file, or copying session text out, on a shared runner. A brain_read page is read in the conversation, never from a saved tool-results file and never from a copy: call brain_read again with `after` = the last `next_after` and `index` = its `next_index` (a smaller `limit` if the page was too big). Sessions are read through brain_read / canopy-web only; they are never copied into /tmp or a scratch path on a box other people's work runs on. Any other saved tool result: read it where it is (Read, grep, jq), without a copy or a redirect."
+    },
+    {
+      "tool": "Bash",
+      "agent_only": true,
+      "_agent_only_doc": "A person may run any browser they like.",
+      "command_position": true,
+      "_pattern_doc": "A browser binary run by hand to save a picture (`$B --headless --no-sandbox --screenshot=page.png ...`). canopy has had one command for it since canopy#1451, named in the turn procedure, and agents that had not read that line still hunted through ~/.cache/ms-playwright: one ran a LICENSE file as the browser, then an empty path, then got no picture. Prose was already tried, so this says it at the moment it happens. Matched on the flags, not the program's name, because the program is usually a variable: `--screenshot` beside a flag only a browser takes. A command whose word only searches or prints text passes, and so does a Playwright script (tests are that).",
+      "pattern": "(?!(?:\\S*/)?(?:grep|rg|git|gh|echo|printf|sed|awk|canopy|npx|npm|node|uv|uvx|pytest)\\b)(?=[^\\n]*\\s--screenshot(?:[=\\s]|$))(?=[^\\n]*\\s--(?:headless|no-sandbox|window-size|virtual-time-budget|hide-scrollbars|disable-gpu)\\b)",
+      "message": "BLOCKED: running a browser by hand for a picture of a page. One command does it, with the browser canopy already has:\n  canopy screenshot <address or local file> <out.png>     (--phone, --width N, --expect TEXT, --storage-state FILE)\nIt refuses to save a sign-in page, an error page or a blank one, and says which it was. For a page of canopy-web on your own branch: docs/architecture/testing.md § A picture of a page, in that repo."
     }
   ],
   "channels": {
