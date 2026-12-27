@@ -46,6 +46,10 @@ Call `who_is_asking` with the `turn_id` the Turn Context at the top of the conve
 - `open_findings` (and `open_findings_total`): the findings this learner already holds open for this target, each
   `{id, kind, key, title, seen, last_seen_at}`, most recently seen first. **Read them before you emit** (§3): a problem
   already among them is a repeat, not a new finding. A faded finding (unseen too long for its type) is left out.
+  That line, with the `why` people gave, is all a run gets of a finding: `get_output`, `list_outputs` and
+  `restate_output` refuse a run by design (it learns from its sessions, never from what other runs concluded), so don't
+  call them or report the refusal as a problem. When what you read shows an open finding is wrong, emit the corrected
+  finding with `same_as` its `id`: its words replace the old ones.
 - `dismissed_findings` (and `dismissed_findings_total`): findings people dismissed lately, each `{id, kind, key, title,
   dismissed_at}`. **Don't raise them again unless something changed**: a repeat of one folds in as a sighting and
   stays dismissed. (The prompt lists both lists too.)
