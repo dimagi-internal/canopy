@@ -35,8 +35,9 @@ def wait(*args):
     return r.exit_code, r.output
 
 
-def check(name, state, bucket):
-    return {"name": name, "state": state, "bucket": bucket}
+def check(name, state):
+    """A check run as GitHub lists it: one still going has no conclusion."""
+    return {"name": name, "conclusion": None if state == "IN_PROGRESS" else state}
 
 
 def pull(**over):
@@ -45,29 +46,29 @@ def pull(**over):
 
 
 def test_waits_for_the_last_check_then_says_good(gh):
-    gh["answers"] = [[check("a", "SUCCESS", "pass"), check("b", "IN_PROGRESS", "pending")],
-                     [check("a", "SUCCESS", "pass"), check("b", "SUCCESS", "pass")]]
+    gh["answers"] = [head_checks(check("a", "SUCCESS"), check("b", "IN_PROGRESS")),
+                     head_checks(check("a", "SUCCESS"), check("b", "SUCCESS"))]
     code, out = wait("pr", "5", "--repo", "o/r")
     assert code == 0 and "SUCCESS: 2" in out
-    assert gh["calls"][0][-2:] == ["--repo", "o/r"] and gh["now"] == wait_cli.INTERVAL
+    assert {"owner=o", "name=r"} <= set(gh["calls"][0]) and gh["now"] == wait_cli.INTERVAL
 
 
 def test_a_failure_while_others_run_is_not_settled_and_is_named_at_the_end(gh):
-    gh["answers"] = [[check("a", "FAILURE", "fail"), check("b", "IN_PROGRESS", "pending")],
-                     [check("a", "FAILURE", "fail"), check("b", "SUCCESS", "pass")]]
+    gh["answers"] = [head_checks(check("a", "FAILURE"), check("b", "IN_PROGRESS")),
+                     head_checks(check("a", "FAILURE"), check("b", "SUCCESS"))]
     code, out = wait("pr", "5")
     assert code == 1 and "FAILURE: 1  (a)" in out and gh["now"] > 0
 
 
 def test_still_running_stops_inside_the_limit_with_exit_3(gh):
-    gh["answers"] = [[check("b", "IN_PROGRESS", "pending")]]
+    gh["answers"] = [head_checks(check("b", "IN_PROGRESS"))]
     code, out = wait("pr", "5")
     assert code == 3 and "run this again" in out and gh["now"] <= wait_cli.DEFAULT_WAIT
     assert wait("pr", "5", "--seconds", "271")[0] == 2
 
 
 def test_no_checks_is_never_good(gh):
-    gh["answers"] = ["no checks reported on the 'x' branch"]
+    gh["answers"] = [head_checks()]
     code, out = wait("pr", "5", "--seconds", "0")
     assert code == 3 and "no checks reported" in out
 
@@ -76,7 +77,7 @@ def test_unreadable_is_its_own_answer_and_a_blip_is_retried(gh):
     gh["answers"] = ["HTTP 401: Bad credentials"]
     code, out = wait("pr", "5")
     assert code == 4 and "Bad credentials" in out and gh["now"] == 0
-    gh["answers"] = [[check("b", "IN_PROGRESS", "pending")], "HTTP 503", [check("b", "SUCCESS", "pass")]]
+    gh["answers"] = [head_checks(check("b", "IN_PROGRESS")), "HTTP 503", head_checks(check("b", "SUCCESS"))]
     assert wait("pr", "5")[0] == 0
 
 
@@ -91,7 +92,7 @@ def test_a_refused_sign_in_is_named_and_ends_the_wait(gh, refused, args):
     assert code == 4 and "refused this session's sign-in" in out and "not found" not in out
     # The token died during the wait: trying again until the time is up cannot help.
     gh["now"] = 0.0
-    going = {"pr": pull(autoMergeRequest={"enabledAt": "x"}) if "--merged" in args else [check("b", "IN_PROGRESS", "pending")],
+    going = {"pr": pull(autoMergeRequest={"enabledAt": "x"}) if "--merged" in args else head_checks(check("b", "IN_PROGRESS")),
              "run": {"status": "in_progress", "conclusion": "", "workflowName": "CI", "jobs": []}}[args[0]]
     gh["answers"] = [going, *([pull()] if "--merged" in args else []), refused]
     code, out = wait(*args)
@@ -277,10 +278,10 @@ def test_a_cancelled_run_names_the_newer_run_that_took_its_place(gh):
 
 def test_gh_style_repo_and_timeout_flags_mean_repo_and_seconds(gh):
     """`-R` (as gh spells it) and `--timeout` are what agents type first; both work."""
-    gh["answers"] = [[check("a", "SUCCESS", "pass")]]
+    gh["answers"] = [head_checks(check("a", "SUCCESS"))]
     code, out = wait("pr", "5", "-R", "o/r", "--timeout", "0")
     assert code == 0 and "SUCCESS: 1" in out
-    assert gh["calls"][0][-2:] == ["--repo", "o/r"] and gh["now"] == 0
+    assert {"owner=o", "name=r"} <= set(gh["calls"][0]) and gh["now"] == 0
 
 
 REFUSED = "GraphQL: Resource not accessible by personal access token (statusCheckRollup)"
@@ -384,3 +385,165 @@ def test_a_failed_deploy_of_the_change_is_named(deploys):
 def test_an_unmerged_pr_has_no_deploy_to_wait_for(deploys):
     deploys["pr"] = {**deploys["pr"], "state": "OPEN", "mergeCommit": None, "mergedAt": None}
     assert wait("deploy", "7", "-R", "o/r", "--seconds", "0")[0] == 3
+
+
+def commit(*nodes, required=(), suites=(), pushed="2026-01-02T10:00:00Z", **pr):
+    """An open PR whose base branch requires ``required`` and whose last commit has workflow runs ``suites``: (name, status)."""
+    rules = [{"parameters": {"requiredStatusChecks": [{"context": c} for c in required]}}, {"parameters": None}]
+    made = [{"createdAt": pushed, "status": status, "workflowRun": {"workflow": {"name": name}}} for name, status in suites]
+    # An app's own suite, with no workflow run, stays queued for ever on most commits.
+    made.append({"createdAt": pushed, "status": "QUEUED", "workflowRun": None})
+    return pull(**{"mergeable": "MERGEABLE", "baseRefName": "main", "createdAt": "2026-01-01T00:00:00Z",
+                   "baseRef": {"refUpdateRule": None, "rules": {"nodes": rules}},
+                   "commits": {"nodes": [{"commit": {"oid": "abcdef0123456", "checkSuites": {"nodes": made},
+                                                     "statusCheckRollup": {"contexts": {"nodes": list(nodes)}}}}]}, **pr})
+
+
+@pytest.fixture
+def minutes_after_push(monkeypatch):
+    def at(minutes):
+        monkeypatch.setattr(wait_cli, "_now", lambda: wait_cli.datetime(2026, 1, 2, 10, minutes, tzinfo=wait_cli.timezone.utc))
+    return at
+
+
+@pytest.mark.parametrize("args", [(), ("--merged",)])
+@pytest.mark.parametrize("auto", [None, {"enabledAt": "x"}])
+def test_a_conflicting_pr_is_settled_and_says_so(gh, args, auto):
+    """It can never merge, and GitHub starts no CI on it: waiting said "auto-merge on, run this again" for ever."""
+    gh["answers"] = [commit(check("scan", "SUCCESS"), mergeable="CONFLICTING", autoMergeRequest=auto)]
+    code, out = wait("pr", "5", *args)
+    assert code == 1 and "conflicts with main" in out and gh["now"] <= wait_cli.INTERVAL
+
+
+def test_not_known_to_be_free_of_conflicts_is_not_good_yet(gh):
+    gh["answers"] = [commit(check("scan", "SUCCESS"), mergeable="UNKNOWN"), commit(check("scan", "SUCCESS"))]
+    code, out = wait("pr", "5")
+    assert code == 0 and gh["now"] == wait_cli.INTERVAL
+
+
+def test_never_good_while_a_workflow_run_is_queued(gh):
+    """The quick checks finished before the main workflow's run had made any of its own."""
+    gh["answers"] = [commit(check("scan", "SUCCESS"), suites=[("CodeQL", "COMPLETED"), ("CI", "QUEUED")])]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 3 and "still running: CI (workflow run not finished)" in out and "CodeQL" not in out
+    gh["answers"] = [commit(check("scan", "SUCCESS"), suites=[("CodeQL", "COMPLETED"), ("CI", "COMPLETED")])]
+    assert wait("pr", "5", "--seconds", "0")[0] == 0
+
+
+@pytest.mark.parametrize("args, line", [((), "SUCCESS: 1"), (("--merged",), "a required check never started")])
+def test_a_required_check_that_never_appeared_is_named_then_settles(gh, minutes_after_push, args, line):
+    scanned = commit(check("scan", "SUCCESS"), required=["Backend tests", "scan"], suites=[("CodeQL", "COMPLETED")], **AUTO)
+    gh["answers"] = [scanned]
+    minutes_after_push(5)
+    code, out = wait("pr", "5", *args, "--seconds", "0")
+    assert code == 3 and "required checks not started yet: Backend tests\n" in out
+    minutes_after_push(6)
+    code, out = wait("pr", "5", *args)
+    assert code == 1 and "never started on abcdef012: Backend tests." in out and "--allow-empty" in out and line in out
+
+
+def test_a_required_check_a_running_workflow_has_yet_to_make_is_waited_for(gh, minutes_after_push):
+    minutes_after_push(50)
+    gh["answers"] = [commit(check("lint", "IN_PROGRESS"), required=["all green"], suites=[("CI", "IN_PROGRESS")])]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 3 and "not started yet: all green" in out
+
+
+def test_a_merged_pr_is_not_asked_for_checks_its_base_requires_now(gh, minutes_after_push):
+    minutes_after_push(50)
+    gh["answers"] = [commit(check("lint", "SUCCESS"), required=["new"], state="MERGED", mergeable="UNKNOWN")]
+    assert wait("pr", "5", "--seconds", "0")[0] == 0
+
+
+def test_same_named_checks_of_two_workflows_both_count(gh):
+    def lint(conclusion, workflow, at):
+        return {"name": "lint", "conclusion": conclusion, "startedAt": at,
+                "checkSuite": {"workflowRun": {"event": "pull_request", "workflow": {"name": workflow}}}}
+    gh["answers"] = [head_checks(lint("FAILURE", "A", "2026-01-01T00:00:00Z"), lint("SUCCESS", "B", "2026-01-01T00:01:00Z"))]
+    assert wait("pr", "5", "--seconds", "0")[0] == 1
+
+
+def test_checks_beyond_the_first_page_still_count(gh):
+    pr = head_checks(check("a", "SUCCESS"))
+    rollup = pr["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]
+    rollup["contexts"]["totalCount"], rollup["state"] = 101, "PENDING"
+    gh["answers"] = [pr]
+    assert wait("pr", "5", "--seconds", "0")[0] == 3
+    rollup["state"] = "FAILURE"
+    assert wait("pr", "5", "--seconds", "0")[0] == 1
+
+
+def test_a_graphql_refusal_of_the_checks_reads_actions_too(gh):
+    """`gh api graphql` prints the refusal beside a null rollup, which is not a PR with no checks."""
+    refused = {**commit(), "errors": [{"message": "Resource not accessible by personal access token"}]}
+    gh["answers"] = [refused, {"headRefOid": "s"},
+                     {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "success"}]}, {"statuses": []}]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 0 and "from Actions runs" in out
+
+
+@pytest.mark.parametrize("refused", [
+    {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit already exceeded for user ID 1."}]},   # GraphQL
+    {"message": "API rate limit exceeded for user ID 1.", "status": "403"},                                # REST
+    "gh: API rate limit exceeded for user ID 1. (HTTP 403)",
+])
+@pytest.mark.parametrize("args", [("pr", "5"), ("pr", "5", "--merged"), ("run", "7")])
+def test_a_used_up_limit_is_named_with_its_reset_time_and_ends_the_wait(gh, refused, args):
+    gh["answers"] = [refused, {"resources": {"core": {"limit": 5000, "remaining": 4000, "reset": 1},
+                                             "graphql": {"limit": 5000, "remaining": 0, "reset": 1767348840}}}]
+    code, out = wait(*args)
+    assert code == 4 and "`graphql` limit is used up" in out and "resets at 10:14 UTC" in out and gh["now"] == 0
+    gh["answers"] = [refused, "HTTP 502"]
+    assert "short-term limit" in wait(*args)[1]
+
+
+def test_a_long_wait_reads_less_often(gh):
+    gh["answers"] = [head_checks(check("b", "IN_PROGRESS"))]
+    assert wait("pr", "5")[0] == 3 and gh["now"] == wait_cli.DEFAULT_WAIT and len(gh["calls"]) == 11
+
+
+JOB = "https://github.com/o/r/actions/runs/1/job/"
+
+
+@pytest.fixture
+def logs(gh, monkeypatch):
+    """Job logs by id, as `gh api` prints them; any other id has none yet."""
+    by_job, answer = {}, wait_cli.subprocess.run
+
+    def run(cmd, **kw):
+        if not cmd[-1].endswith("/logs"):
+            return answer(cmd, **kw)
+        assert "--allow-escape-sequences" in cmd
+        log = by_job.get(cmd[-1].split("/")[-2])
+        return subprocess.CompletedProcess(cmd, 0 if log else 1, log or "", "HTTP 404")
+    monkeypatch.setattr(wait_cli.subprocess, "run", run)
+    return by_job
+
+
+def log(*lines):
+    return "".join(f"2026-01-02T10:00:00.1234567Z {line}\n" for line in lines)
+
+
+def test_a_bad_verdict_prints_the_failing_tests_of_its_failed_jobs(gh, logs):
+    logs["11"] = log("collected 2 items", "\x1b[31mFAILED\x1b[0m tests/test_a.py::test_x - assert 1 == 2",
+                     "##[error]Process completed with exit code 1.")
+    failed = {**check("pytest", "FAILURE"), "detailsUrl": JOB + "11"}
+    fine = {**check("lint", "SUCCESS"), "detailsUrl": JOB + "12"}
+    gh["answers"] = [head_checks(failed, fine)]
+    code, out = wait("pr", "5")
+    assert code == 1 and "job 11 says:\n  FAILED tests/test_a.py::test_x - assert 1 == 2\n" in out and "job 12" not in out
+    gh["answers"] = [{"status": "completed", "conclusion": "failure", "workflowName": "CI", "jobs": [
+        {"name": "pytest", "status": "completed", "conclusion": "failure", "url": JOB + "11"}]}]
+    assert "FAILED tests/test_a.py::test_x" in wait("run", "9")[1]
+    # A log GitHub will not hand over never changes the verdict.
+    logs.clear()
+    code, out = wait("run", "9")
+    assert code == 1 and "no log to read" in out
+
+
+def test_failure_lines_without_a_test_name():
+    exited = "##[error]Process completed with exit code 1."
+    assert wait_cli.failure_lines(log("setup", "##[error]a.py is too long", exited)) == ["##[error]a.py is too long"]
+    assert wait_cli.failure_lines(log("setup", "", "boom", exited, "Post job cleanup")) == ["setup", "boom"]
+    many = wait_cli.failure_lines(log(*(f"FAILED t.py::t{i}" for i in range(20))))
+    assert len(many) == wait_cli.MAX_LINES + 1 and many[-1] == "... and 8 more"
