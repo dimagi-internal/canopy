@@ -5,7 +5,7 @@ The coaching agent is the session's agent (``$CANOPY_AGENT`` / ``$CANOPY_AGENT_S
 dispatched turn's agent, the cwd's agent repo); every command refuses when there is none. It reads
 canopy-web as that agent's own login (``canopy_web.resolve_token``, strict), never the operator's.
 
-    canopy coach [--caller PATH] whoami | coachees [--me] | list --person P [--since D] [--limit N]
+    canopy coach [--caller PATH] whoami | status [--person P] | coachees [--me] | list --person P [--since D] [--limit N]
                  | read SESSION --person P
                  | channel list --channel C [--since D] [--limit N] | channel read SESSION --channel C
                  | mine list [--since D] [--limit N] | mine read SESSION
@@ -31,7 +31,7 @@ import click
 
 from orchestrator import coach_sessions as sessions
 from orchestrator.coach_friction import friction_group
-from orchestrator.coach_ledger import caller_option, ledger_group
+from orchestrator.coach_ledger import caller_option, config, entry, ledger_group, load, prepare, today
 
 LIST_KEYS = ("id", "title", "created_at", "last_activity_at", "updated_at", "source", "repo", "agent")
 CHANNEL_KEYS = ("id", "title", "opening", "created_at", "last_activity_at", "origin", "agent_slug")
@@ -74,11 +74,85 @@ def coachees_cmd(me):
     sessions.coach()
     kind, email = sessions.asker(sessions.envelope())
     people = sessions.coachees()
+    if people and config()["dry_run"]:
+        click.echo("canopy coach: this agent holds every note as a dry run, so nobody listed is being coached. "
+                   "`canopy coach status` says what stops it.", err=True)
     if me or kind != "privileged":
         on = any((p.get("email") or "").lower() == email for p in people) if email else False
         click.echo(json.dumps({"email": email, "coaching": on}))
     else:
         _emit([{k: p.get(k) for k in ("email", "display_name", "granted_at")} for p in people])
+    return 0
+
+
+def _weekly_schedule() -> str:
+    """'' when the coaching pass is scheduled and on, else what is missing."""
+    rows = sessions._call("GET", f"/api/agents/{sessions.coach()}/schedules/") or {}
+    rows = rows.get("items") or [] if isinstance(rows, dict) else rows
+    mine = [r for r in rows if str(r.get("prompt") or "").strip().startswith("/canopy:coach")]
+    if not mine:
+        return "no schedule runs the coaching pass (one whose prompt is /canopy:coach)"
+    if not any(r.get("enabled") for r in mine):
+        return "the schedule that runs the coaching pass is switched off"
+    if all(r.get("paused_until") for r in mine if r.get("enabled")):
+        return "the schedule that runs the coaching pass is paused"
+    return ""
+
+
+def _grant(person: str, people: list) -> str:
+    if any((p.get("email") or "").lower() == person.lower() for p in people):
+        return ""
+    return (f"{person} has no coaching permission this agent may use now. Only they can turn it on: "
+            "canopy-web Settings, Who can review your sessions")
+
+
+def _pause(person: str) -> str:
+    if not prepare():
+        return "the coaching record's backup on canopy-web could not be read, and nobody is coached until it can be"
+    until = entry(load(), person).get("paused_until")
+    return f"{person} asked for quiet until {until}" if until and until >= today().isoformat() else ""
+
+
+@coach_group.command("status")
+@caller_option
+@click.option("--person", default="", metavar="EMAIL|me", help="Also: can THIS person be coached now?")
+def status_cmd(person):
+    """Can this agent coach now, and if not, the FIRST thing stopping it (JSON). Changes nothing about who is coached.
+
+    `on_request` is a review somebody asks for, `weekly` the scheduled pass. Say `stopped_by` as it is: the
+    checks are in the order they stop a pass, so there is no other reason in front of it."""
+    slug = sessions.coach()
+    kind, email = sessions.asker(sessions.envelope())
+    person = email if person == "me" else person
+    if person:
+        sessions.may_read(person)
+    cfg = config()
+    people = sessions.coachees()
+    settings = ""
+    if cfg["dry_run"]:
+        settings = {
+            "default": "there are no live settings: the agent's repo has no config/coach.json with dry_run false, and "
+                       "canopy's default holds every note as a dry run",
+            "env": "CANOPY_COACH_DRY_RUN holds every note as a dry run here",
+        }.get(cfg["dry_run_why"], "dry_run is on in the agent's config/coach.json, which holds every note")
+    checks = [("settings", settings)]
+    if person:
+        checks.append(("permission", _grant(person, people)))
+        if not checks[-1][1]:
+            checks.append(("pause", _pause(person)))
+    elif kind == "privileged":
+        checks.append(("permission", "" if people else "nobody has given this agent coaching permission"))
+    on_request = next((why for _, why in checks if why), "")
+    # The schedule comes after the settings: a scheduled pass with no live settings sends nothing either.
+    schedule = _weekly_schedule()
+    weekly = settings or schedule or on_request
+    doc = {"coach": slug, "person": person or None,
+           "on_request": {"can_run": not on_request, "stopped_by": on_request or None},
+           "weekly": {"can_run": not weekly, "stopped_by": weekly or None},
+           "checks": {**{name: why or "ok" for name, why in checks}, "schedule": schedule or "ok"}}
+    if kind == "privileged" and not person:
+        doc["people_with_permission"] = len(people)
+    _emit(doc)
     return 0
 
 

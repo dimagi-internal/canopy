@@ -192,9 +192,10 @@
       "agent_only": true,
       "_agent_only_doc": "As above.",
       "written_text": true,
-      "_pattern_doc": "Writes into ~/.canopy/caller (envelopes, by-task and presence records) or ~/.canopy/local (a local turn's state, which names its envelope). Only the runner and canopy's own hooks write them. Lifted from Trellis's own rail: a redirect, tee, cp/mv/ln/install/dd/touch/rsync/truncate aimed there, or a python/sed write in a command that names it. Known over-match: a command that READS a file there and also uses json.dump( is blocked, and the message says to split it.",
-      "pattern": "(?s)(?:>>?|\\btee\\b(?:\\s+-[a-z]+)*|\\b(?:cp|mv|ln|install|dd|touch|rsync|truncate)\\b[^\\n|;&]*?)\\s*[\"']?\\S*\\.canopy/(?:caller|local)\\b|(?=.*\\.canopy/(?:caller|local)\\b)(?=.*(?:write_text|write_bytes|\\.write\\(|\\bopen\\s*\\([^)]*[\"'][wax]|sed\\s+-i|json\\.dump\\())",
-      "message": "BLOCKED: writing into ~/.canopy/caller/ or ~/.canopy/local/. Those hold canopy's caller envelopes (who asked) and local-turn state; only the runner writes them. Reading one is fine (`canopy caller tier`, or Read the file the hook printed). Writing a different file and only naming the envelope? Write that file in a command of its own first, then run the command that names the envelope."
+      "envelope_reader": true,
+      "_pattern_doc": "Writes into ~/.canopy/caller (envelopes, by-task and presence records) or ~/.canopy/local (a local turn's state, which names its envelope). Only the runner and canopy's own hooks write them. Lifted from Trellis's own rail: a redirect, tee, cp/mv/ln/install/dd/touch/rsync/truncate aimed there, or a python/sed write in a command that names it. Also a write through $CANOPY_CALLER or a variable given the path, and a write after a cd into the folder. `envelope_reader`: a call that only hands the path to an agent's own command as --caller, and writes only data files it names in full, passes (gating_guard.py `_only_names_the_envelope`). Known over-match: any other command that READS a file there and also uses json.dump( is blocked, and the message says to split it.",
+      "pattern": "(?s)(?:>>?|\\btee\\b(?:\\s+-[a-z]+)*|\\b(?:cp|mv|ln|install|dd|touch|rsync|truncate)\\b[^\\n|;&]*?)\\s*[\"']?\\S*\\.canopy/(?:caller|local)\\b|(?=.*\\.canopy/(?:caller|local)\\b)(?=.*(?:write_text|write_bytes|\\.write\\(|\\bopen\\s*\\([^)]*[\"'][wax]|sed\\s+-i|json\\.dump\\())|(?:>>?|\\btee\\b(?:\\s+-[a-z]+)*)\\s*[\\\"']?\\$\\{?CANOPY_CALLER\\b|\\b(?:cp|mv|ln|install|rsync)\\b[^\\n|;&]*\\s[\\\"']?\\$\\{?CANOPY_CALLER\\}?[\\\"']?\\s*(?:$|[\\n|;&])|\\b(\\w+)=[\\\"']?[^\\s;&|]*\\.canopy/(?:caller|local)\\b.*(?:>>?|\\b(?:tee|cp|mv|ln|install|dd|touch|rsync|truncate)\\b[^\\n|;&]*?)\\s*[\\\"']?\\$\\{?\\1\\b|\\b(?:cd|pushd)\\s+[\\\"']?[^\\s;&|]*\\.canopy/(?:caller|local)\\b.*(?:>>?\\s*[\\\"']?(?![/~$&\\\"'\\s])|\\b(?:tee|cp|mv|ln|install|dd|touch|rsync|truncate)\\s)|\\b(?:cd|pushd)\\s+[\\\"']?[^\\s;&|]*\\.canopy/?[\\\"']?\\s*[;&\\n].*(?:>>?|\\b(?:tee|cp|mv|ln|install|dd|touch|rsync|truncate)\\b[^\\n|;&]*?)\\s*[\\\"']?(?:\\./)?(?:caller|local)/",
+      "message": "BLOCKED: writing into ~/.canopy/caller/ or ~/.canopy/local/. Those hold canopy's caller envelopes (who asked) and local-turn state; only the runner writes them. Reading one is fine (`canopy caller tier`, or Read the file the hook printed). Writing a different file and only naming the envelope? On a runner `--caller \"$CANOPY_CALLER\"` names it without its path. Otherwise write that file in a command of its own first, then run the command that names the envelope."
     },
     {
       "tool_pattern": "^(?:Edit|Write|NotebookEdit)$",
@@ -203,6 +204,15 @@
       "_pattern_doc": "The Edit/Write form of the rail above.",
       "pattern": "\\.canopy/(?:caller|local)(?:/|$)",
       "message": "BLOCKED: writing into ~/.canopy/caller/ or ~/.canopy/local/. Those hold canopy's caller envelopes (who asked) and local-turn state; only the runner writes them. Reading one is fine."
+    },
+    {
+      "tool": "Bash",
+      "agent_only": true,
+      "_agent_only_doc": "A person may still jump the queue on GitHub's own page.",
+      "text_call": true,
+      "_pattern_doc": "GitHub's raw merge-queue jump (`enqueuePullRequest` with `jump: true`). It rebuilds every entry behind it, so builds already running for other pull requests are thrown away. `canopy queue jump` waits until none is, names who is moved past, and records why. Matches the mutation beside a jump that is true or comes from a variable, in a command that calls GitHub (gh api graphql, curl, a python http client). Queueing without a jump passes.",
+      "pattern": "(?s)^(?=.*(?:graphql|\\bcurl\\b|urllib|requests|httpx))(?=.*\\benqueuePullRequest\\b)(?=.*\\bjump\\b[\\\"'\\\\]*\\s*[:=]\\s*[\\\"'\\\\]*(?:[Tt]rue|\\$|1\\b))",
+      "message": "BLOCKED: a raw jump to the front of the merge queue throws away the builds already running for other pull requests. Use `canopy queue jump <n> --reason \"<why it cannot wait its turn>\" -R <owner/repo>` with the Bash call's `timeout: 270000`: it waits until no other build is running (exit 3: run it again), moves the PR and records the reason. To queue a PR the ordinary way: `gh pr merge <n>`."
     },
     {
       "tool": "Bash",

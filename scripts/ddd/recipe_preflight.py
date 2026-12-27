@@ -361,6 +361,7 @@ def preflight(
 
     from playwright.sync_api import sync_playwright
 
+    from scripts.walkthrough._lib import browser_launch
     from scripts.walkthrough._lib.targets import resolve_target
 
     # The recorder's own comparison, imported rather than reimplemented — two
@@ -373,7 +374,7 @@ def preflight(
     hooks_run: list[int] = []
 
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = browser_launch.launch(p.chromium, tag="ddd-preflight")
         # Sign the spec's personas in first, in their own throwaway contexts —
         # same helper the recorder uses, so preflight authenticates the way the
         # render will.

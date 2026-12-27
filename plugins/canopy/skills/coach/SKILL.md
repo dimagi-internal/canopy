@@ -63,6 +63,8 @@ the turn's result which set you used (`canopy default` or `config/coach/`).
 - **Config** is your repo's `config/coach.json`, else canopy's defaults, in which `dry_run` is ON:
   a new coach renders and sends nothing until its owner turns that off. `canopy coach ledger config`
   prints the effective values and where they came from.
+- **Asked why someone is not being coached** (or whether they are): run `canopy coach status --person <email|me>`
+  and give its `stopped_by`. Never work the reason out yourself.
 - **A dry run** (`--dry-run`, `dry_run` in `config/coach.json`, or `CANOPY_COACH_DRY_RUN=1`) renders
   what would be sent and sends and records nothing (`canopy:review-dry-run`).
 - **One person per turn.** Never reason about two people's sessions together.

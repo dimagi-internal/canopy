@@ -14,11 +14,11 @@ owner or an admin (`asker` is `privileged`), or a scheduled run. Anyone else: sa
 view and stop. Names are fine here, because the owner already reads these logs; **never carry a
 quote of a session out of a turn result into anywhere else.**
 
-1. **Is it running at all?** `canopy coach ledger config` (`dry_run`), `list_schedules <your slug>`
-   (is the schedule whose prompt is `/canopy:coach` `enabled`, and its `last_status`),
-   `canopy coach coachees` (who has a grant, since when), and `list_coaches` for the workspace (are
-   you on its coach list). Put these first: a dry run, a disabled schedule or a coach missing from the
-   list means no note has gone out, and the digest must say so before anything else.
+1. **Is it running at all?** `canopy coach status` says whether you can coach now, on request and
+   weekly, and the first thing stopping it. Then `canopy coach coachees` (who has a grant, since when),
+   the schedule's `last_status` (`list_schedules <your slug>`), and `list_coaches` for the workspace
+   (are you on its coach list). Put these first: when coaching is stopped, or you are missing from the
+   list, no note has gone out, and the digest must say so before anything else.
 2. **Per enrolled person**, `canopy coach ledger show --person <email>`: each note's date, type,
    habits, `<session>:<index>` references, thread id and reply (`useful` | `wrong` | `already_knew` |
    `pause` | `none`), and any pause. `canopy coach ledger summary` for the counts by habit and reply

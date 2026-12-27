@@ -73,6 +73,9 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  prints blanked out, so a doc that mentions what the rail names can be written.
                  The command lines themselves stay live. In any other call, and for a python
                  program, nothing is blanked. Bash only.
+  envelope_reader  for the caller-envelope rail only: it does not apply to a call that names the caller
+                 folder solely as the `--caller` of an agent's own `bin/<agent>-<name>`, and writes only
+                 data files named in full (`_only_names_the_envelope`). Bash only.
   text_call      stronger: the rail does not apply at all to such a call. Only for a rail about what
                  a command SETS or RUNS, which text written or searched for cannot do. Bash only.
   agent_only     skip this `always` rail in a session that belongs to no agent. For rails that
@@ -763,6 +766,113 @@ def _text_call(subject):
     return subject
 
 
+#: A caller envelope or local-turn file, by path.
+_ENVELOPE_FOLDER = re.compile(r"\.canopy/(?:caller|local)\b")
+#: An agent's own command (`bin/<agent>-<name>`) told which envelope to READ, its other arguments plain
+#: text. Never a system program: `/usr/bin/perl -e … --caller <file>` could write the file.
+_ENVELOPE_READER = re.compile(
+    r"(?!\S*(?:venv|\.local/|\.cargo/|node_modules|conda))(?!/(?:usr|bin|sbin|opt|snap|nix)/)"
+    r"(?:[\w./~-]+/)?bin/[a-z]+(?:-[a-z]+)+(?:\s+(?:[\w./~=:,@%+-]+|'[^']*'|\"[^\"$`\\]*\"))*(?:\s+2>&1)?")
+_CALLER_ARGUMENT = re.compile(r"--caller[=\s]+(['\"]?)[\w./~-]*\.canopy/caller/[\w-]+\.json\1(?=\s|$)")
+#: A file that is only data, by a whole path written out: no variable, no glob, no `..`.
+_DATA_FILE = re.compile(r"(?!.*\.\.)(?!.*\.canopy)[/~][\w./-]*\.(?:json|md|txt|ya?ml|html)")
+_READING = frozenset({"cat", "cd", "echo", "grep", "head", "ls", "mkdir", "printf", "pwd", "python", "python3", "tail",
+                      "tee", "true", "wc"})
+_PY_MOVES = frozenset({"rename", "unlink", "touch", "symlink_to", "hardlink_to", "link_to", "rmdir", "mkdir", "chmod",
+                       "lchmod", "copy", "copy_into", "move", "move_into"})
+
+
+def _python_writes_only_data(source):
+    """Is every file this python program writes named in it by a whole `_DATA_FILE` path?"""
+    import ast
+    if not _python_only_edits_text(source):
+        return False
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    stored = [n.id for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)]
+    stored += [n.arg for n in nodes if isinstance(n, ast.arg)]
+    given = {a.targets[0].id: a.value for a in tree.body if isinstance(a, ast.Assign) and len(a.targets) == 1
+             and isinstance(a.targets[0], ast.Name) and stored.count(a.targets[0].id) == 1}
+
+    def data_file(node):
+        if isinstance(node, ast.Name):
+            node = given.get(node.id)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" \
+                and len(node.args) == 1 and "Path" not in stored:
+            node = node.args[0]
+        return isinstance(node, ast.Constant) and isinstance(node.value, str) and bool(_DATA_FILE.fullmatch(node.value))
+
+    checked = set()
+    for n in nodes:
+        if not isinstance(n, ast.Call):
+            continue
+        plain = isinstance(n.func, ast.Name)
+        name = n.func.id if plain else n.func.attr if isinstance(n.func, ast.Attribute) else ""
+        if name == "open":
+            if any(isinstance(a, ast.Starred) for a in n.args) or any(k.arg not in ("mode", "encoding", "newline")
+                                                                      for k in n.keywords):
+                return False
+            modes = n.args[1 if plain else 0:][:1] + [k.value for k in n.keywords if k.arg == "mode"]
+            reads = all(isinstance(m, ast.Constant) and isinstance(m.value, str) and not set(m.value) & set("wax+")
+                        for m in modes)
+            target = n.func.value if not plain else n.args[0] if n.args else None
+            if not reads and not data_file(target):
+                return False
+        elif name in ("write_text", "write_bytes"):
+            if plain or not data_file(n.func.value):
+                return False
+        elif name == "replace" and len(n.args) < 2:        # a path's, which moves the file; a string's takes two
+            return False
+        elif name != "replace":
+            continue
+        checked.add(id(n.func))
+    # Only called where it can be read, never handed on under another name.
+    return not any(
+        (isinstance(n, ast.Name) and n.id == "open" and id(n) not in checked)
+        or (isinstance(n, ast.Attribute) and (n.attr in _PY_MOVES or (
+            n.attr in ("open", "write_text", "write_bytes", "replace") and id(n) not in checked)))
+        for n in nodes)
+
+
+def _only_names_the_envelope(subject):
+    """Does this call name the caller folder ONLY as the `--caller` of an agent's own command, and write
+    nothing but data files it names in full? Then it is the same as writing the file in one call and running
+    the command in the next, which is allowed. A closed list: anything not known here is not such a call."""
+    bodies = []
+    statements = _statements(subject, bodies)
+    named = 0
+    for k, statement in enumerate(statements):
+        if _ENVELOPE_FOLDER.search(statement):
+            if len(_ENVELOPE_FOLDER.findall(statement)) != 1 or not _CALLER_ARGUMENT.search(statement) \
+                    or not _ENVELOPE_READER.fullmatch(statement):
+                return False
+            named += 1
+            continue
+        parsed = _text_words(statement)
+        if parsed is None:
+            return False
+        words, written, inputs = parsed
+        name, args = words[0], words[1:]
+        mine = [b for b in bodies if b[0] == k]
+        if name not in _READING or any(not quoted and re.search(r"[`$]", subject[start:end])
+                                       for _, start, end, quoted in mine):
+            return False
+        if name in ("python", "python3"):
+            if args in ([], ["-"]) and inputs == ["<<"] and len(mine) == 1 and mine[0][3]:
+                source = subject[mine[0][1]:mine[0][2]]
+            elif len(args) == 2 and args[0] == "-c" and not inputs and "$" not in statement:
+                source = args[1]
+            else:
+                return False
+            if not _python_writes_only_data(source):
+                return False
+        elif name == "tee":
+            written = written + [a for a in args if a not in ("-a", "--append")]
+        if not all(path == "/dev/null" or _DATA_FILE.fullmatch(path) for path in written):
+            return False
+    return named > 0 and named == len(_ENVELOPE_FOLDER.findall(subject))
+
+
 def bash_tool_is_zsh(env=None):
     """Does Claude Code's Bash tool run zsh in this session? Mirrors its own choice: the first of
     $CLAUDE_CODE_SHELL, $SHELL that names bash or zsh and is executable; else zsh unless $SHELL is
@@ -816,6 +926,12 @@ def matches(rule, tool_name, subject):
             if text is not None and rule.get("text_call"):
                 return False
             subject = subject if text is None else text
+        if rule.get("envelope_reader") and tool_name == "Bash":
+            try:
+                if _only_names_the_envelope(subject):
+                    return False
+            except Exception:  # noqa: BLE001 — a call this cannot read is judged as it is written
+                pass
         if rule.get("inert_text") and tool_name == "Bash":
             try:
                 subject = _blank_inert(subject)

@@ -21,6 +21,12 @@ Two modes, one file:
   not on what an email says (a body classifier was the first design, and dropped: ACE tells
   reviewers to log in legitimately, and wording walks around a pattern).
 
+**A turn whose job is to test logins** says so first, with `canopy turn login-check`. There a failed
+login is the answer, not the end: only the tool (or Bash command) that failed is refused from then on, so
+nothing retries a dead login, and the turn goes on to the next item and reports them all. It counts only
+when the person asking may hear about logins: canopy's envelope names them owner or admin, or the turn is
+canopy's own (`login_check`). In every other turn the declaration changes nothing.
+
 What counts as a credential failure is deliberately narrow (CREDENTIAL_FAILURE): the agent's
 OWN login is missing, expired or refused — no credentials, an OAuth grant gone, a 401, a
 bad API key, a key file that is not there. A 403 / "permission denied" is NOT one (that is
@@ -374,6 +380,51 @@ def read_lock(turn_id: str, *, root=None, now=time.time):
     return rec
 
 
+def _login_check_path(turn_id: str) -> str:
+    return os.path.join(LOCK_ROOT, f"{turn_id}.login-check.json")   # turn_cli.py login_check_path
+
+
+def login_check(turn_id: str, *, now=time.time):
+    """The declaration that this turn tests logins, or None. Only canopy's envelope can make it count."""
+    try:
+        with open(_login_check_path(turn_id), encoding="utf-8") as fh:
+            rec = json.load(fh)
+        with open(os.path.join(CALLER_ROOT, f"{turn_id}.json"), encoding="utf-8") as fh:
+            env = json.load(fh)
+        fresh = now() - float(rec.get("at") or 0) <= LOCK_MAX_AGE
+    except (OSError, ValueError, TypeError, AttributeError):
+        return None
+    ours = (isinstance(env, dict) and env.get("turn_id") == turn_id and env.get("verified") is True
+            and env.get("relationship") in ("owner", "admin", "system"))
+    return rec if fresh and ours else None
+
+
+def _what_failed(tool: str, command: str) -> str:
+    """What to refuse from now on: the tool, or the program and subcommand of a Bash call."""
+    if tool != "Bash":
+        return tool
+    words = _credentialed_command(command).split()
+    return " ".join([os.path.basename(words[0]), *[w for w in words[1:2] if not w.startswith("-")]]) if words else tool
+
+
+def _failed_before(rec: dict, tool: str, command: str) -> str:
+    """The failure this call would repeat, or ""."""
+    failed = rec.get("failed") if isinstance(rec.get("failed"), dict) else {}
+    tried = ([_what_failed("Bash", seg) for seg in _segments(command) if _credentialed_segment(seg)]
+             if tool == "Bash" else [tool])
+    return next((str(failed[t]) for t in tried if t in failed), "")
+
+
+def _record_failed_login(turn_id: str, rec: dict, what: str, reason: str) -> None:
+    path = _login_check_path(turn_id)
+    rec["failed"] = {**(rec.get("failed") if isinstance(rec.get("failed"), dict) else {}), what: reason}
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(rec, fh)
+    os.replace(tmp, path)
+
+
 def _matched_line(error: str) -> str:
     """The line the failure was judged on, else the start of the output.
 
@@ -443,6 +494,14 @@ def after_tool(data: dict) -> dict | None:
     tool = str(data.get("tool_name") or "")
     command = str((data.get("tool_input") or {}).get("command") or "") if tool == "Bash" else ""
     reason = summary(tool, error, command)
+    check = login_check(turn_id)
+    if check is not None:
+        what = _what_failed(tool, command)
+        _record_failed_login(turn_id, check, what, reason)
+        return {"hookSpecificOutput": {
+            "hookEventName": data.get("hook_event_name") or "PostToolUse",
+            "additionalContext": f"canopy credential_guard: {reason} This turn tests logins, so it goes on: put this "
+                                 f"error in your report and test the next item. Do not try `{what}` again."}}
     filed = run_abort(turn_id, tool, reason)
     write_lock(turn_id, tool, reason)
     if filed:
@@ -461,6 +520,14 @@ def before_tool(data: dict) -> dict | None:
     turn_id = current_turn(str(data.get("session_id") or ""))
     lock = read_lock(turn_id) if turn_id else None
     if not lock:
+        check = login_check(turn_id) if turn_id else None
+        again = _failed_before(check, str(data.get("tool_name") or ""),
+                               str((data.get("tool_input") or {}).get("command") or "")) if check else ""
+        if again:
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": f"canopy credential_guard: this login already failed in this turn: {again} "
+                                            "Trying it again cannot help. Report it and test the next item."}}
         return None
     if data.get("tool_name") == "Bash" and is_abort(
             str((data.get("tool_input") or {}).get("command") or "")):
