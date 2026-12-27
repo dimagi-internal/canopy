@@ -1012,6 +1012,11 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   PR when it is meant to merge) before you ask, report `blocked`, or end the turn. "Don't open a PR"
   or "don't merge yet" does not cover this push: a branch nobody merges changes nothing. Where the push
   itself is refused, or the asker may not have you push, say in the report that the work is on this machine only.
+  Then put a git bundle of it in `~/.<your slug>/held/<a name>/`, from a command that names that folder: before a cloud machine
+  is replaced, canopy saves what its sessions hold there and in their clones, and the session gets it back under
+  `.canopy-scratch/held/`. That is a net, not a place to keep things: what cannot be saved is lost after 72 hours.
+- **`blocked` stands until it is answered.** Your session stays open until somebody writes in it, and a closing
+  summary does not count as finished. If the question settles itself, report `decided` with what settled it, then `final`.
 - **Caps:** at most 8 open managed children per turn and a lineage depth of 3 (canopy-web refuses
   past them with `spawn_cap`). Hitting one means fan-out has gone wrong: finish what you started.
   More than 8 parallel runs go in batches of at most 8 (the next batch from a later turn); never
