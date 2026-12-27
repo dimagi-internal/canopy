@@ -18,6 +18,10 @@ import click
 
 from orchestrator import canopy_web
 
+#: The longest value canopy-web takes in a request (its `credential_changes.MAX_VALUE_LEN`). It also
+#: refuses a shorter one that is too long once sealed to every reader, which only it can work out.
+MAX_VALUE_LEN = 8192
+
 
 def _pairs(items: tuple[str, ...], flag: str, stdin=None) -> dict[str, str]:
     """`KEY=VALUE` pairs; `KEY=-` reads the value from stdin (once), so a secret need not sit in
@@ -55,6 +59,11 @@ def request_change(agent: str, *, values: dict[str, str], config: dict[str, str]
         raise click.UsageError(f"named as both --set and --config: {', '.join(clash)}")
     if not (values or config or delete):
         raise click.UsageError("name at least one --set, --config or --delete")
+    long = [f"{name} ({len(value)})" for name, value in sorted({**values, **config}.items())
+            if len(value) > MAX_VALUE_LEN]
+    if long:
+        raise click.ClickException(f"too long to store: {', '.join(long)}. A vault value is at most {MAX_VALUE_LEN} "
+                                   "characters; nothing was requested. Store one secret per name, not a bundle.")
     body = {"values": {**values, **config}, "delete": list(delete), "show": sorted(config), "reason": reason}
     try:
         return call("POST", f"/api/agents/{agent}/credential-requests", body)

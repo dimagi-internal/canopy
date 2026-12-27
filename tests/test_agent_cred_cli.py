@@ -52,6 +52,18 @@ def test_refused_before_calling(kw, err):
         acc.request_change(agent, call=_no_call, **args)
 
 
+def test_a_value_too_long_to_store_is_refused_before_calling_and_never_shown():
+    """canopy-web's MAX_VALUE_LEN, `>` as there: 8192 characters fit."""
+    longest = {"BUNDLE": "x" * acc.MAX_VALUE_LEN}
+    acc.request_change("ace", values=longest, config={}, delete=[], reason="why", call=lambda *a: CARD)
+    with pytest.raises(click.ClickException) as e:
+        acc.request_change("ace", values={"OK": "x"}, config={"BUNDLE": longest["BUNDLE"] + "x"}, delete=[],
+                           reason="why", call=_no_call)
+    said = e.value.message
+    assert "BUNDLE (8193)" in said and "8192 characters" in said and "one secret per name" in said
+    assert "OK" not in said and "xxxx" not in said
+
+
 def test_pairs_read_one_value_from_stdin():
     assert acc._pairs(("A=1", "B=-"), "--set", stdin=io.StringIO("from-stdin\n")) == {"A": "1", "B": "from-stdin"}
     with pytest.raises(click.UsageError):

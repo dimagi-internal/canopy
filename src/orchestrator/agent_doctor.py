@@ -1140,6 +1140,31 @@ def check_state_readable(repo: Path, identity: EmailIdentity | None, *, gog_ok: 
     return CheckResult(name, True, f"read {read}" if read else "no state files yet")
 
 
+_SAVES_TO_DRIVE = re.compile(r"\bcanopy (?:gdoc|gsheet|gslides)\b|\bDrive folder\b")
+
+
+def check_drive_folder(repo: Path, identity: EmailIdentity | None, facts: AgentFacts) -> CheckResult:
+    """An agent whose own skills save documents to Google Drive has an account and a folder to
+    save them in. Advice, not a problem: it goes by the skills' words, and a skill may bring
+    its own way into Drive."""
+    from orchestrator.agent_env_file import read_env_value
+    from orchestrator.agent_gdoc import GDRIVE_ROOT_ENV
+    name = "Drive folder"
+    skills = sorted(p.parent.name for p in (Path(repo) / "skills").glob("*/SKILL.md")
+                    if _SAVES_TO_DRIVE.search(p.read_text(encoding="utf-8", errors="replace")))
+    if identity is None or not skills:
+        return CheckResult(name, True, "none of its skills saves to Google Drive")
+    named = ", ".join(skills[:5]) + (f" and {len(skills) - 5} more" if len(skills) > 5 else "")
+    if not uses_google(identity, facts):
+        return CheckResult(name, True, f"skills that name Google Drive ({named}), and it has no Google account: "
+                                       "have them save to its canopy-web page instead", warn=True)
+    if (read_env_value(identity.slug, GDRIVE_ROOT_ENV) or GDRIVE_ROOT_ENV in (facts.secrets or ())
+            or resolve_identity(repo).get("gdrive_root_folder")):
+        return CheckResult(name, True, f"set ({GDRIVE_ROOT_ENV})")
+    return CheckResult(name, True, f"skills that name Google Drive ({named}), and no folder is set: store its folder's "
+                                   f"id as {GDRIVE_ROOT_ENV} in its vault (its page > Settings > Credentials)", warn=True)
+
+
 def facts_for(slug: str, *, client_factory=AgentClient) -> AgentFacts:
     """What canopy says the agent is made of, asked as the agent."""
     try:
@@ -1229,6 +1254,7 @@ def run_agent_doctor(
         check_secrets_backend(identity, probe=secrets_probe, written=secrets.ok),
         check_rails_fire(repo),
         *_gog_checks(identity, facts, gog_dir=gog_dir, runner=runner),
+        check_drive_folder(repo, identity, facts),
         *([on_github] if on_github else []),
         check_setup(identity, client_factory=client_factory, facts=facts),
         upgrades,
