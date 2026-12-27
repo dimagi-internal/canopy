@@ -143,8 +143,21 @@ at most 240 s, so the prompt cache stays warm, prints the state table, and its e
 |---|---|---|
 | 0 | settled and good | go on |
 | 1 | settled and not good: a check failed, it conflicts with its base branch or is behind one that must be up to date, a required check never started, no check started within 5 minutes of the push, the PR closed, it left the merge queue unmerged, or the queue calls it unmergeable or is testing a commit from before your last push (it prints the steps) | read the table, fix |
-| 3 | not settled | run the same command again |
+| 3 | not settled | run the same command again, or end the turn with `--wake` (below) |
 | 4 | GitHub could not be read | see below. A used-up limit is named with its reset time: stop reading until then |
+
+**A merge queue or a deploy that takes long: end your turn, don't hold it open.**
+
+```bash
+canopy wait pr <n> --repo <owner>/<repo> --merged --wake   # canopy starts this conversation again when it is over
+canopy wait deploy <n> --repo <owner>/<repo> --wake        # the same for the deploy; before the merge too
+```
+
+canopy starts this conversation's next turn once, with a message that says what happened and the link: merged,
+closed, conflict, a failed check, out of the queue, deployed, deploy failed, or `--hours` (6) are over. When it says
+canopy waits, finish the rest, say in your reply what is left, and end the turn. When it is refused (a private repo, a
+turn that may not set up a schedule) it says so: wait as above. It is the conversation that is started, so a helper
+agent leaves this to the main session. The MCP tool is `watch_pull_request`; `stop_watching_pull_request` takes it back.
 
 **Merge in one Bash call, wait in the next.** A wait that has to be refused takes the whole call with it, so
 merges in the same command are lost too. Several PRs: merge them all, then wait for them.

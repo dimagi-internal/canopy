@@ -572,3 +572,76 @@ def test_merged_names_a_branch_behind_its_base_unless_a_queue_updates_it(gh):
     gh["answers"] = [pull(**behind, isMergeQueueEnabled=True), head_checks(check("a", "SUCCESS"))]
     code, out = wait("pr", "5", "--merged", "--seconds", "0")
     assert code == 3 and "behind" not in out
+
+
+# --- `--wake`: end the turn, and canopy starts this conversation again when the PR is settled -------------------
+
+@pytest.fixture
+def web(monkeypatch):
+    """canopy-web's answer to a wait being set, and what it was asked."""
+    from orchestrator import canopy_web
+    said = {"asked": [], "answer": {"watching": True, "outcome": "", "expires_at": "2026-01-02T03:04:05Z",
+                                    "link": "https://github.com/o/r/pull/5", "note": "End your turn."}}
+
+    def call(method, path, body=None, **kw):
+        said["asked"].append((method, path, body))
+        if isinstance(said["answer"], Exception):
+            raise said["answer"]
+        return said["answer"]
+
+    monkeypatch.setattr(canopy_web, "call", call)
+    monkeypatch.setenv("CANOPY_AGENT", "helper")
+    return said
+
+
+def test_wake_sets_the_wait_and_says_to_end_the_turn(gh, web):
+    gh["answers"] = [pull(isInMergeQueue=True)]
+    code, out = wait("pr", "5", "--merged", "--wake", "--repo", "o/r", "--hours", "3")
+    assert web["asked"] == [("POST", "/api/canopy-sessions/pull-request-watches",
+                             {"repo": "o/r", "number": 5, "until": "merged", "hours": 3})]
+    assert code == 3 and "End your turn." in out and "https://github.com/o/r/pull/5" in out
+    assert "run this again" not in out and gh["now"] <= wait_cli.INTERVAL
+
+
+def test_wake_on_a_deploy_names_its_workflow_and_finds_the_repo(gh, web, monkeypatch):
+    monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "run 7: queued"))
+    gh["answers"] = [{"nameWithOwner": "o/r"}]
+    code, _ = wait("deploy", "5", "--wake", "--workflow", "ship.yml")
+    assert code == 3 and web["asked"][0][2] == {"repo": "o/r", "number": 5, "until": "deployed",
+                                                "workflow": "ship.yml", "hours": 6}
+
+
+@pytest.mark.parametrize("state,want", [({"state": "MERGED"}, 0), ({}, 1)])   # {}: open, and nothing will merge it
+def test_wake_sets_nothing_when_there_is_nothing_to_wait_for(gh, web, state, want):
+    gh["answers"] = [pull(**state)]
+    assert wait("pr", "5", "--merged", "--wake", "--repo", "o/r")[0] == want and not web["asked"]
+
+
+def test_wake_refused_says_why_and_to_wait_here(gh, web):
+    from orchestrator.canopy_web import CanopyError
+    gh["answers"] = [pull(isInMergeQueue=True)]
+    web["answer"] = CanopyError('POST /x -> 422: {"detail": "not a public repository"}')
+    code, out = wait("pr", "5", "--merged", "--wake", "--repo", "o/r")
+    assert code == 3 and "not a public repository" in out and "Do not end the turn" in out and "without --wake" in out
+
+
+def test_wake_settled_meanwhile_is_not_called_waiting(gh, web):
+    gh["answers"] = [pull(isInMergeQueue=True)]
+    web["answer"] = {"watching": False, "outcome": "merged", "link": "https://github.com/o/r/pull/5", "note": "Go on."}
+    code, out = wait("pr", "5", "--merged", "--wake", "--repo", "o/r")
+    assert code == 3 and "merged" in out and "Go on." in out and "run this again" in out
+
+
+def test_wake_is_for_a_merge_or_a_deploy_not_for_checks(gh, web):
+    code, out = wait("pr", "5", "--wake", "--repo", "o/r")
+    assert code == 2 and "add --merged" in out and not web["asked"]
+
+
+def test_a_merge_not_settled_yet_names_wake_to_an_agent_only(gh, web, monkeypatch):
+    gh["answers"] = [pull(isInMergeQueue=True)]
+    assert "canopy wait pr 5 --merged --wake --repo o/r" in wait("pr", "5", "--merged", "--repo", "o/r")[1]
+    gh["answers"] = [head_checks(check("b", "IN_PROGRESS"))]
+    assert "--wake" not in wait("pr", "5", "--repo", "o/r")[1]           # checks take minutes: wait here
+    monkeypatch.setattr("orchestrator.agent_dispatch.in_agent_context", lambda *a: False)
+    gh["answers"] = [pull(isInMergeQueue=True)]
+    assert "--wake" not in wait("pr", "5", "--merged", "--repo", "o/r")[1]

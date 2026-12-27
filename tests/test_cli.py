@@ -147,7 +147,7 @@ class TestUnknownCommandSaysWhatExists:
 
     def test_an_unknown_option_lists_the_commands_own(self):
         out = self.said("wait", "pr", "5", "--zzzz")
-        assert "No such option" in out and "takes: --merged, --repo, --seconds" in out
+        assert "No such option" in out and "takes: --merged, --wake, --hours, --repo, --seconds" in out
 
 
 class TestUnknownCommandSkillHint:

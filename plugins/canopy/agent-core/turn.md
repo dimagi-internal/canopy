@@ -12,7 +12,7 @@ turn mode (below). Approval is PROCEDURAL: the gating hook carries deny rails on
 paths, it does not ask for you), so drafting-then-asking in Step 2 is the gate.
 
 ### A cloud-runner turn is one-shot — finish in the foreground
-When the model ends its turn on a cloud runner the session ends and nothing re-opens it, so a
+When the model ends its turn on a cloud runner the session ends and nothing in it re-opens it, so a
 background task's completion has nobody to notify. `hooks/one_shot_turn_guard.py` therefore DENIES,
 in a one-shot runner turn only, Bash `run_in_background`, background/fork/remote Agent spawns and
 Monitor / ScheduleWakeup / CronCreate. Run in the FOREGROUND, split long runs into chunks under 10
@@ -25,7 +25,9 @@ Laptop (emdash) turns and interactive sessions are not affected.
 
 **Waiting in a one-shot turn — one shape.** To wait for a PR's checks, its merge or a workflow run:
 `canopy wait pr <n>` (`--merged`) or `canopy wait run <id>`, with `timeout: 270000`; exit 3 means run
-it again. For a deploy or another turn, make a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, with
+it again. A merge queue or a deploy that takes long: with nothing left to do until then, add `--wake`
+(`canopy wait pr <n> --merged --wake`, `canopy wait deploy <n> --wake`) and end the turn; canopy starts this
+conversation again when it is over (`shipping.md` § Step 1). For another turn, make a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, with
 `timeout` set to cover it: `for i in $(seq 1 8); do <check> && break; sleep 30; done` with
 `timeout: 270000`; then decide, and call again if it is not done. Ignore Claude Code's hints to use
 Monitor or `run_in_background` (refused here), and don't lead with `sleep N; <check>` (Claude Code
