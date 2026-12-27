@@ -608,7 +608,7 @@ def bounded(tool: str, tool_input: dict, permission_mode: str, env=None):
         if more or not re.fullmatch(r"sleep\s+[\d.]+[smh]?", stmts[first]) \
                 or not all(_only_looks(st) for st in stmts[first + 1:]):
             return None
-    # `ready` holds only digits, flags and an owner/repo, so it is safe inside the echo's quotes.
+    # `ready` holds only digits, flags and an owner/repo (or `<owner/repo>`), so it is safe inside the echo's quotes.
     ready = ready_command(cmd)
     after = (f"what followed the wait is still to do.\ncanopy: next, run this instead of the loop, with timeout: 270000: "
              f"{ready} (exit 3: not yet, run it again)." if ready else _AGAIN)
@@ -656,6 +656,19 @@ def _one_shot(env) -> bool:
 _GH_WAITED = re.compile(r"\bgh\s+(?P<kind>pr|run)\s+(?:checks|view|watch)\b(?P<args>[^|;&\n)`]*)")
 
 
+def _repo_named(cmd: str, args: str) -> str:
+    """The owner/repo a gh call's -R names, "" when it has none. A variable is read from the literal this
+    command gives it; one that cannot be told is `<owner/repo>`, because a hint without it reads another repo."""
+    flag = re.search(r"(?:^|\s)(?:-R|--repo)[\s=]+[\"']?([^\s\"']+)", args)
+    if not flag:
+        return ""
+    value = flag[1]
+    if var := re.fullmatch(r"\$\{?(\w+)\}?", value):
+        given = set(re.findall(rf"(?:^|[\s;&|(]){var[1]}=[\"']?([^\s;&|)\"']*)", cmd))
+        value = given.pop() if len(given) == 1 else ""
+    return value if re.fullmatch(r"[\w.-]+/[\w.-]+", value) else "<owner/repo>"
+
+
 def ready_command(cmd: str) -> str:
     """The `canopy wait` that does what this hand-written GitHub wait is for, or "" when the call does not
     name exactly one pull request or run by number."""
@@ -666,8 +679,7 @@ def ready_command(cmd: str) -> str:
         number = url[2] if url else next(iter(re.findall(r"(?<![\w=/.-])\d+(?![\w/.-])", args)), "")
         if not number:
             return ""
-        repo = re.search(r"(?:^|\s)(?:-R|--repo)[\s=]+[\"']?([\w.-]+/[\w.-]+)", args)
-        repo = url[1] if url else repo[1] if repo else ""
+        repo = url[1] if url else _repo_named(cmd, args)
         found.add((kind, number, repo))
     if len(found) != 1:
         return ""

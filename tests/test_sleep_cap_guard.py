@@ -289,6 +289,8 @@ def test_the_limit_stops_the_waiting_and_only_the_waiting(shell, monkeypatch):
 @pytest.mark.parametrize("cmd, ready", [
     ("until gh pr view 9 -R o/r --json state | grep -q MERGED; do sleep 1; done; echo after", "canopy wait pr 9 --merged -R o/r"),
     ("while true; do gh run view 123456 --json status; sleep 1; done", "canopy wait run 123456"),
+    ("R=o/r; while true; do gh pr checks 12 -R $R; sleep 1; done", "canopy wait pr 12 -R o/r"),
+    ("while true; do gh pr checks 12 -R $R; sleep 1; done", "canopy wait pr 12 -R <owner/repo>"),
     ("while true; do curl -s x; sleep 1; done", ""),
     ("while true; do gh pr view 3; gh pr view 4; sleep 1; done", ""),
 ])
@@ -336,6 +338,12 @@ def test_a_canopy_wait_is_told_the_seconds_left_and_other_verbs_are_untouched(sh
     ("while true; do gh pr view 12 -R o/r --json state; sleep 30; done", "canopy wait pr 12 -R o/r"),
     ("while true; do gh pr checks https://github.com/o/r/pull/77; sleep 30; done", "canopy wait pr 77 -R o/r"),
     ("sleep 400; gh run view 123456 --repo o/r", "canopy wait run 123456 -R o/r"),
+    ("R=o/r; while true; do gh pr checks 12 -R $R; sleep 30; done", "canopy wait pr 12 -R o/r"),
+    ("export R='o/r'\nwhile true; do gh pr checks 12 --repo=\"${R}\"; sleep 30; done", "canopy wait pr 12 -R o/r"),
+    # A repository that cannot be told is shown missing, never dropped: the command would look in the wrong one.
+    ("while true; do gh pr checks 12 -R $R; sleep 30; done", "canopy wait pr 12 -R <owner/repo>"),
+    ("R=$(cat repo); while true; do gh pr checks 12 -R $R; sleep 30; done", "canopy wait pr 12 -R <owner/repo>"),
+    ("R=o/r; R=o/s; while true; do gh pr checks 12 -R $R; sleep 30; done", "canopy wait pr 12 -R <owner/repo>"),
 ])
 def test_the_refusal_opens_with_the_command_to_run(cmd, ready, env):
     reason = g.decide("Bash", _bash(cmd), env=env)
