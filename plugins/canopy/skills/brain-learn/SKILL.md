@@ -460,10 +460,11 @@ already fixed, then ship the fix as a pull request where it belongs, or, when it
 task on the board of the agent that owns that repo. When the problem is in code or tooling, the fix starts with a
 regression test that fails because of it, and the pull request makes it pass. Whoever marks the finding done
 (`set_output_status`, `done`) gives the pull request in `refs`, that test beside it as
-`test:<owner>/<repo>:<path>[::<test id>]`, and the finding's `outcome_signal` if it has none yet. Then emit the same output once more with `link` set in
-its judgment (a full `https://` address, never a path): that adds the link and counts no sighting. Send the same
-title and body, not a shorter one. One that turns out to be fixed already gets that PR as its
-link. Never act on `owner`, `hold` or
+`test:<owner>/<repo>:<path>[::<test id>]`, and the finding's `outcome_signal` if it has none yet. Then put the link on
+the finding with `brain_link_fix`: its id and the full `https://` address, never a path. That changes nothing else and
+counts no sighting. If you no longer have the id (a long conversation is compacted), it is in `open_findings`: call
+`who_is_asking` again. `get_output` and `list_outputs` answer people, not a run. One that turns out to be fixed already
+gets that PR as its link. Never act on `owner`, `hold` or
 `digest`. Other kinds may call for more too (a project update, a draft). Act only when all of these hold:
 
 - **The finding is emitted first** and qualified (§3). The action follows from it and cites it by title; it never
