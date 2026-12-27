@@ -18,6 +18,9 @@ project view, in the Views section of the project's page. Everything goes throug
 `canopy-web` MCP server's `*_dynamic_view*` tools. Design:
 canopy-web `docs/architecture/dynamic-views.md`.
 
+A whole **workspace app** (its own records, roles and pages) is a different thing: `get_workspace_app_guide` is its
+contract, and `canopy app check | preview | publish <folder>` builds one from a repo.
+
 **This skill is the judgment; `get_dynamic_view_guide` is the contract.** The guide returns
 the props, the component kit, the full data catalog and a working example — read it every
 time rather than writing from memory, because the catalog grows and a source it does not
