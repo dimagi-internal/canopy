@@ -218,7 +218,9 @@ starts no turn. **When it is another agent of the person you are working for, ha
 their yes:** `canopy agent request-work --slug <agent> --title "<one line>" --covers "<what their yes
 covers>" --prompt-file <brief>`. They read the whole brief and approve it with their passkey, and the
 agent gets it as their own approved request and reports back to your conversation. Give them the
-link it prints. Name every step they want done in `--covers` (build, merge, deploy): the agent asks
+link it prints. If they have let you start work for that agent at once (their Settings > Agents) and are typing
+to you in canopy now, it starts straight away and says so: tell them it has started, and that the link shows
+what you sent and stops it. canopy decides which; never say they agreed when it waits. Name every step they want done in `--covers` (build, merge, deploy): the agent asks
 again for anything outside it. Not `canopy act-as` for this: work sent that way arrives without
 their yes and stops to ask for it. For any other agent, tell the person you cannot reach it.
 

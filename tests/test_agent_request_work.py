@@ -55,6 +55,18 @@ def test_reading_one_back_names_the_turn_doing_it(http):
     assert "u9" in r.output and "Approve at" not in r.output
 
 
+def test_one_started_at_once_says_so_and_where_to_stop_it(http):
+    http[1]["POST"] = (201, {**OUT, "status": "done", "turn_id": "u9", "outcome": "Started from Jo's conversation."})
+    r = _run(*ARGS)
+    assert r.exit_code == 0 and "u9" in r.output and "stop it, at https://x.test/approvals/41" in r.output
+    assert "Nothing has started" not in r.output
+
+
+def test_one_that_waits_says_why(http):
+    http[1]["POST"] = (201, {**OUT, "waits_because": "it mentions deleting"})
+    assert "It waits because it mentions deleting." in _run(*ARGS).output
+
+
 @pytest.mark.parametrize("args,says", [
     (ARGS[:4] + ARGS[6:], "--covers is required"),
     (ARGS[:6], "--prompt or --prompt-file is required"),
