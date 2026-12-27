@@ -41,7 +41,8 @@ _ASKS_TO_SHIP = re.compile(r"\b(?:merg\w+|live|publish\w*|deploy\w*|releas\w+|sh
 REASON = (
     "canopy open_pr_guard: this session opened {what} still open and not in the merge queue:\n{rows}\n"
     "Nobody reviews it for you. For each, either\n"
-    "  - merge or queue it (`gh pr merge`), then `canopy wait pr <n> --repo <owner>/<repo> --merged`;\n"
+    "  - merge or queue it (`gh pr merge`), then `canopy wait pr <n> --repo <owner>/<repo> --merged`,\n"
+    "    or, with nothing left to do until then, `canopy wait pr <n> --repo <owner>/<repo> --merged --wake` and end the turn;\n"
     "  - close it if it is not wanted;\n"
     "  - or leave it open on purpose (you were told not to merge, or it needs a person's yes): say so, "
     "and who acts next, in your closing message and on the board task.\n"

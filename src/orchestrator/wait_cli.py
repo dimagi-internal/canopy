@@ -8,6 +8,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait pr 42 --merged    until the PR is merged, or nothing will merge it
     canopy wait run 1234567       until a workflow run has finished
     canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
+    canopy wait pr 42 --merged --wake   end your turn instead: canopy starts this conversation again when it is over
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
 merge queue or is unmergeable in it, it conflicts with its base branch or must be brought up to date with it, a required check failed under
@@ -29,6 +30,7 @@ import click
 
 DEFAULT_WAIT = 240
 MAX_WAIT = 270
+DEPLOY = "deploy-labs.yml"
 INTERVAL = 15
 #: After this long, read half as often: every session on the account shares one hourly GitHub allowance.
 SLOW_AFTER = 60
@@ -567,12 +569,53 @@ def _why(text: str) -> str:
     return "\n".join(out)
 
 
-def _finish(code: int, text: str) -> None:
+#: Set by one agent's turn for its own conversation (canopy-web `apps/canopy_sessions/pr_watches.py`).
+_WAKE_PATH = "/api/canopy-sessions/pull-request-watches"
+
+
+def _wake_hint(command: str, repo: str) -> str:
+    """For an agent whose merge or deploy is not over: the same wait without holding its turn open."""
+    from orchestrator import agent_dispatch
+
+    if not agent_dispatch.in_agent_context():
+        return ""
+    return ("a merge queue or a deploy can take an hour. With nothing else to do, don't hold the turn open: "
+            f"`canopy wait {command} --wake{f' --repo {repo}' if repo else ''}`, then end your turn, and canopy starts "
+            "this conversation again when it is over")
+
+
+def _wake(read: Callable[[], Reading], *, number: int, repo: str, **asked) -> None:
+    """Ask canopy to start this conversation again when the PR is settled. Read here first: what is settled
+    already, or will never settle (nothing will merge it), is answered now, as without --wake."""
+    from orchestrator import canopy_web
+
+    code, text = wait_until(read, INTERVAL, confirm=True)
+    if code != NOT_YET:
+        _finish(code, text)
+    click.echo(text)
+    try:
+        repo = repo or gh_json(["repo", "view", "--json", "nameWithOwner"])["nameWithOwner"]
+        said = canopy_web.call("POST", _WAKE_PATH, {"repo": repo, "number": number, **asked})
+    except (RuntimeError, OSError, Unreadable) as exc:      # refused, no login, canopy-web or GitHub not reached
+        click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. "
+                   "Run the same command without --wake, and again while it exits 3")
+        raise SystemExit(NOT_YET) from None
+    click.echo(f"{said['link']}: " + (f"canopy waits for it until {said['expires_at']}" if said["watching"]
+                                      else said["outcome"]))
+    click.echo(said["note"])
+    if not said["watching"]:
+        click.echo("run this again, without --wake, to read it")
+    raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
+
+
+def _finish(code: int, text: str, hint: str = "") -> None:
     click.echo(text)
     if code == BAD and (why := _why(text)):
         click.echo(why)
     click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: "not settled yet: run this again",
                 UNREADABLE: "GitHub could not be read"}[code])
+    if code == NOT_YET and hint:
+        click.echo(hint)
     raise SystemExit(code)
 
 
@@ -580,6 +623,10 @@ def _finish(code: int, text: str) -> None:
 _seconds = click.option("--seconds", "--timeout", "seconds", type=click.IntRange(0, MAX_WAIT), default=DEFAULT_WAIT,
                         show_default=True, help="Longest this call waits. 0 reads once.")
 _repo = click.option("--repo", "-R", default="", metavar="OWNER/REPO", help="Default: the current directory's repo.")
+_wake_flag = click.option("--wake", is_flag=True, help="Don't wait: end your turn, and canopy starts this conversation "
+                          "again when it is over (an agent's turn, a public repo).")
+_hours = click.option("--hours", type=click.IntRange(1, 24), default=6, show_default=True,
+                      help="With --wake: start the conversation again after this long at the latest.")
 
 
 @click.group("wait")
@@ -594,12 +641,19 @@ def wait_group():
 @wait_group.command("pr")
 @click.argument("number", type=int)
 @click.option("--merged", is_flag=True, help="Wait for the merge instead of the checks.")
+@_wake_flag
+@_hours
 @_repo
 @_seconds
-def wait_pr(number: int, merged: bool, repo: str, seconds: int):
+def wait_pr(number: int, merged: bool, wake: bool, hours: int, repo: str, seconds: int):
     """Wait until PR NUMBER's checks have finished, or it is merged."""
+    if wake and not merged:
+        raise click.UsageError("--wake waits for the merge, not for the checks alone: add --merged")
+    if wake:
+        _wake(lambda: read_merge(number, repo), number=number, repo=repo, until="merged", hours=hours)
     read = read_merge if merged else read_checks
-    _finish(*wait_until(lambda: read(number, repo), seconds, confirm=merged and seconds >= INTERVAL))
+    _finish(*wait_until(lambda: read(number, repo), seconds, confirm=merged and seconds >= INTERVAL),
+            _wake_hint(f"pr {number} --merged", repo) if merged else "")
 
 
 @wait_group.command("run")
@@ -613,13 +667,19 @@ def wait_run(run_id: int, repo: str, seconds: int):
 
 @wait_group.command("deploy")
 @click.argument("number", type=int)
-@click.option("--workflow", default="deploy-labs.yml", show_default=True, help="The deploy workflow's file name.")
+@click.option("--workflow", default=DEPLOY, show_default=True, help="The deploy workflow's file name.")
+@_wake_flag
+@_hours
 @_repo
 @_seconds
-def wait_deploy(number: int, workflow: str, repo: str, seconds: int):
+def wait_deploy(number: int, workflow: str, wake: bool, hours: int, repo: str, seconds: int):
     """Wait until a deploy that carries merged PR NUMBER has finished.
 
     Follows the change, not a run: a waiting deploy that a newer one replaces does not end the wait.
     """
+    if wake:
+        _wake(lambda: read_deploy(number, repo, workflow), number=number, repo=repo, until="deployed",
+              workflow=workflow, hours=hours)
     # Confirmed, because a deploy just requested takes a moment to be listed.
-    _finish(*wait_until(lambda: read_deploy(number, repo, workflow), seconds, confirm=seconds >= INTERVAL))
+    _finish(*wait_until(lambda: read_deploy(number, repo, workflow), seconds, confirm=seconds >= INTERVAL),
+            _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo))

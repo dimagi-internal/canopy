@@ -1557,6 +1557,16 @@
     "operationId": "purge_session_noise"
    }
   },
+  "/api/canopy-sessions/pull-request-watches": {
+   "post": {
+    "operationId": "watch_pull_request"
+   }
+  },
+  "/api/canopy-sessions/pull-request-watches/stop": {
+   "post": {
+    "operationId": "stop_watching_pull_request"
+   }
+  },
   "/api/canopy-sessions/reaper/run": {
    "post": {
     "operationId": "run_session_reaper"

@@ -50,7 +50,9 @@ import sys
 ONE_SHOT_POLL = (
     "`canopy wait pr <n>` (its checks; `--merged` for its merge) or `canopy wait run <id>`, with the "
     "Bash call's `timeout: 270000`: it waits at most 240 s, prints the states, and exits 0 good, "
-    "1 not good, 3 not yet (run it again). For anything else, "
+    "1 not good, 3 not yet (run it again). A merge or a deploy that will take long: `canopy wait pr <n> "
+    "--merged --wake` (or `canopy wait deploy <n> --wake`), then end the turn; canopy starts this "
+    "conversation again when it is over. For anything else, "
     "a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, "
     "with the call's `timeout` set to cover the loop: "
     "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with timeout: 270000 — then "

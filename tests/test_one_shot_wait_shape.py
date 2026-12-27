@@ -126,3 +126,14 @@ def test_shipping_carries_the_public_repo_hygiene_rule():
     assert "## Public repos — what never goes in commits, PR titles or PR bodies" in shipping
     for needle in ("customer, partner, funder or person names", "No PII, and no secrets", "edit history"):
         assert needle in shipping
+
+
+def test_every_layer_names_the_wait_that_ends_the_turn():
+    """A merge queue or a deploy can take an hour. Nobody has to hold a turn open for it."""
+    open_pr = _load("open_pr_guard")
+    turn = (ROOT / "plugins/canopy/agent-core/turn.md").read_text()
+    shipping = (ROOT / "plugins/canopy/agent-core/shipping.md").read_text()
+    step1 = shipping[shipping.index("## Step 1 "):shipping.index("## Step 2")]
+    for text in (one_shot.ONE_SHOT_POLL, open_pr.REASON, turn, step1):
+        assert "--merged --wake" in text, text[:200]
+    assert "canopy wait deploy <n> --repo <owner>/<repo> --wake" in step1
