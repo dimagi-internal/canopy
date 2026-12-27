@@ -163,9 +163,13 @@ def definition_diff(slug, revision, against):
               help="The revision the draft builds on; canopy-web refuses a base that is not live.")
 @click.option("--branch", default="draft", show_default=True,
               help="The branch the draft is on. Drafts on other branches stay.")
-def definition_edit(slug, sets, deletes, message, base, branch):
+@click.option("--replaces", type=click.IntRange(min=1), default=None, metavar="N",
+              help="The open draft on the branch that this one replaces. Read it first (`diff --revision N`) "
+                   "and send its changes with yours: they are not kept.")
+def definition_edit(slug, sets, deletes, message, base, branch, replaces):
     """Create the DRAFT on a branch, or replace the one there. An admin publishes it: a person,
-    or another agent that administers it."""
+    or another agent that administers it. canopy-web refuses to replace a draft this turn did not save
+    unless --replaces names it."""
     if not sets and not deletes:
         raise click.ClickException("nothing to change: pass --set PATH FILE or --delete PATH")
     changes, check = [], []
@@ -191,6 +195,8 @@ def definition_edit(slug, sets, deletes, message, base, branch):
     body = {"base": _resolve_number(slug, base), "changes": changes, "message": message}
     if branch != "draft":
         body["branch"] = branch  # an older canopy-web knows one draft and no `branch`
+    if replaces:
+        body["replaces"] = replaces
     click.echo(json.dumps(_call("POST", f"{_base(slug)}/drafts", body), indent=1))
 
 

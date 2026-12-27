@@ -885,6 +885,21 @@ def reply_hint(turn_id) -> str:
             f"context; works once a runner has started the turn)")
 
 
+def also_open_lines(turn: dict | None) -> list[str]:
+    """What `dispatch` prints of the agent's other open work on the same pull request, issue or
+    task (canopy-web's `also_open`; nothing from one that predates it)."""
+    rows = [r for r in (turn or {}).get("also_open") or [] if isinstance(r, dict)]
+    if not rows:
+        return []
+    out = ["This agent already has open work on the same thing:"]
+    for r in rows:
+        where = r.get("canopy_session_id") or r.get("turn_id")
+        out.append(f"  {', '.join(r.get('about') or [])}: turn {r.get('turn_id')} ({r.get('status')}, "
+                   f"since {str(r.get('created_at') or '')[:16]})  reply there: canopy agent reply {where}")
+    out.append("  Send your brief there and cancel this turn (the cancel_turn tool), or tell each of the other.")
+    return out
+
+
 _AGENT_NOT_FOUND = re.compile(r"\b404\b.*\bagent '[^']*' not found|\bagent '[^']*' not found.*\b404\b",
                               re.IGNORECASE | re.DOTALL)
 

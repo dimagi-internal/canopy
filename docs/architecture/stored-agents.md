@@ -88,6 +88,7 @@ A stored dir is recognised by its origin: under `<canopy base>/git/` (base = `$C
 - `canopy agent definition show|files|cat <path>|diff` read it; `edit --set <path> <file> --delete <path> -m <msg>`
   (text or binary; an executable file stays one)
   (`--branch B`) creates or replaces the draft on that branch, on the live base; drafts on other branches stay.
+  A draft this turn did not save is replaced only when `--replaces N` names it.
   `publish <n|branch>` and `rollback <n>` are an admin's:
   a person, or ANOTHER agent that administers the target, signed in as itself (its PAT, OAuth or turn
   login); `discard <n|branch>`. A stored agent edits ITSELF only by proposing a draft (canopy-web files an

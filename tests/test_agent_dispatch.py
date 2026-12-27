@@ -212,6 +212,24 @@ def test_cli_dispatch_names_the_task_by_its_key(monkeypatch):
     assert json.loads(CliRunner().invoke(main, [*args, "--json-output"]).output)["task_key"] == "DIM-142"
 
 
+def test_cli_dispatch_says_what_the_agent_already_has_open_on_the_same_thing(monkeypatch):
+    """Two dispatches of one pull request never heard of each other."""
+    other = {"turn_id": "11111111-2222-3333-4444-555555555555", "status": "running", "about": ["canopy#12"],
+             "created_at": "2026-12-27T08:00:00Z", "canopy_session_id": "99999999-2222-3333-4444-555555555555"}
+
+    def transport(method, url, headers, data):
+        status, body = _fake_transport([])(method, url, headers, data)
+        if "/harness/turns/" in url and method == "POST":
+            body = json.dumps({**json.loads(body), "also_open": [other]})
+        return status, body
+    _patch(monkeypatch, transport)
+    args = ["agent", "dispatch", "--managed", "--slug", "hal", "--title", "x", "--prompt", "Fix canopy#12"]
+    r = CliRunner().invoke(main, args)
+    assert r.exit_code == 0, r.output
+    assert "canopy#12: turn 11111111" in r.output and f"canopy agent reply {other['canopy_session_id']}" in r.output
+    assert json.loads(CliRunner().invoke(main, [*args, "--json-output"]).output)["also_open"] == [other]
+
+
 def test_cli_dispatch_sends_the_agent_to_the_card_canopy_web_numbered(monkeypatch):
     calls = []
 

@@ -2397,6 +2397,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         github_links_in,
         local_agent_slug,
         no_approval_note,
+        also_open_lines,
         reply_hint,
         resolve_runner,
         summarize_turn,
@@ -2529,7 +2530,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     if as_json:
         _emit({"task_ext_id": task_ext_id, "task_key": task_key or None, "idempotency_key": key, "turn": summary,
                "runner": runner_out, "mode": mode_out, "on_behalf_of": behalf_out,
-               "ownership": owner_out})
+               "ownership": owner_out, "also_open": turn.get("also_open") or []})
         _note_local_use(slug, canopy_web)  # stderr: stdout stays pure JSON
         return
 
@@ -2571,6 +2572,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     click.echo(f"Turn:   {summary['id']}  →  {summary['headline']}")
     if summary.get("canopy_session_url"):
         click.echo(f"Session: {summary['canopy_session_url']}")
+    for line in also_open_lines(turn):
+        click.echo(line)
     click.echo("")
     click.echo("This is a LAUNCH, not a result — the agent may not have read the brief yet.")
     click.echo(f"  verify:  canopy agent turns --slug {slug}  (shows each turn's session link)")
