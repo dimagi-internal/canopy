@@ -320,3 +320,19 @@ def test_a_login_never_asked_for_says_why_beside_the_pat_advice(box, monkeypatch
     with pytest.raises(cw.AgentIdentityError) as exc:
         cw.resolve_token(None)
     assert expect in str(exc.value) and "Set CANOPY_WEB_PAT" in str(exc.value)
+
+
+def test_the_reason_the_runner_passed_on_is_said_instead_of_blaming_the_machine(box, monkeypatch, tmp_path):
+    """An isolated turn holds no runner key of its own, so the CLI cannot ask again; the runner
+    already asked, and canopy-web's words are in the turn's env."""
+    monkeypatch.setenv("CANOPY_AGENT", "hal")
+    monkeypatch.setenv("CANOPY_LOGIN_PROBLEM", "hal has no canopy login of its own")
+    monkeypatch.setattr(cw, "TOKEN_FILE", tmp_path / "no-workbench-token")
+    monkeypatch.setattr(cw, "_slug_env_pat", lambda slug: "")
+    monkeypatch.setattr(cw, "_agent_env_pat", lambda: "")
+    monkeypatch.setattr(device_key, "runner_id_from_config", lambda path=None: "")
+    monkeypatch.setattr(device_key, "read_status", lambda: {})
+    with pytest.raises(cw.AgentIdentityError) as exc:
+        cw.resolve_token(None)
+    assert "hal has no canopy login of its own" in str(exc.value)
+    assert "not set up as a canopy runner" not in str(exc.value)
