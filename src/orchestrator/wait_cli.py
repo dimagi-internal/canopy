@@ -10,9 +10,11 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
-merge queue or is unmergeable in it, a required check failed under auto-merge, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
+merge queue or is unmergeable in it, it conflicts with its base branch, a required check failed under
+auto-merge or never started, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
 A PR with no checks at all is 3, never 0: no checks is also what a dropped event looks like
-(agent-core/shipping.md Step 0).
+(agent-core/shipping.md Step 0). Good also needs every workflow run on the head commit finished and
+every check the base branch requires present. A bad verdict ends with the failed jobs' own error lines.
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import json
 import re
 import subprocess
 import time
+from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
 import click
@@ -27,21 +30,31 @@ import click
 DEFAULT_WAIT = 240
 MAX_WAIT = 270
 INTERVAL = 15
+#: After this long, read half as often: every session on the account shares one hourly GitHub allowance.
+SLOW_AFTER = 60
+#: How long after a push a required check may still be about to start.
+START_GRACE = timedelta(minutes=5)
 BAD, NOT_YET, UNREADABLE = 1, 3, 4
-#: What `gh pr checks` says when the PR has none; it exits 1 with no JSON.
-_NO_CHECKS = "no checks reported"
 _FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 #: A commit status that has not reported yet. A check run still going has no conclusion at all.
 _RUNNING = {"PENDING", "EXPECTED"}
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                "{pullRequest(number:$number){state isDraft isInMergeQueue autoMergeRequest{enabledAt} "
+                "{pullRequest(number:$number){state isDraft mergeable baseRefName isInMergeQueue autoMergeRequest{enabledAt} "
                 "timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{"
                 "...on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){"
                 "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}}}")
-_HEAD_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                      "{pullRequest(number:$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{"
-                      "...on CheckRun{name conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number)}"
-                      "...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}")
+#: Everything on the PR's last commit, in one request (`gh pr checks` makes four). A check suite with a
+#: workflow run says a run is going before any of its checks exist. `rules` and `refUpdateRule` are the
+#: two places a required check is set (a ruleset, classic branch protection).
+_HEAD_CHECKS_QUERY = (
+    "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+    "{pullRequest(number:$number){state mergeable createdAt baseRefName baseRef{refUpdateRule{requiredStatusCheckContexts} "
+    "rules(first:100){nodes{parameters{...on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}} "
+    "commits(last:1){nodes{commit{oid checkSuites(first:100){nodes{createdAt status workflowRun{workflow{name}}}} "
+    "statusCheckRollup{state contexts(first:100){totalCount nodes{"
+    "...on CheckRun{name conclusion startedAt detailsUrl isRequired(pullRequestNumber:$number) "
+    "checkSuite{workflowRun{event workflow{name}}}}"
+    "...on StatusContext{context state targetUrl isRequired(pullRequestNumber:$number)}}}}}}}}}}")
 
 #: The checks on the commit the merge queue is testing now: the PR merged with main.
 _QUEUE_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
@@ -65,8 +78,32 @@ class SignInRefused(Unreadable):
                          "was revoked. `gh auth status` says which token that is")
 
 
+class RateLimited(Unreadable):
+    """The account's allowance is used up, so asking again before it resets only gets refused."""
+
+    def __init__(self, said: str):
+        super().__init__(f"{_which_limit()}. Every session on this GitHub account shares it, so stop reading until then. "
+                         f"GitHub said: {said[:200]}")
+
+
+def _which_limit() -> str:
+    """The used-up allowance and when it resets. Asking costs nothing against any limit."""
+    try:
+        r = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
+        resources = json.loads(r.stdout)["resources"]
+        name, spent = max(((n, d) for n, d in resources.items() if not d["remaining"]), key=lambda nd: nd[1]["reset"])
+        at = datetime.fromtimestamp(spent["reset"], timezone.utc)
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return "GitHub is refusing requests for now (its short-term limit on too many at once): wait a few minutes"
+    return f"GitHub's hourly `{name}` limit is used up ({spent['limit']} requests): it resets at {at:%H:%M} UTC"
+
+
 #: GitHub's words for a token it does not accept at all (401).
 _BAD_TOKEN = "Bad credentials"
+
+
+def _is_rate_limit(said: str) -> bool:
+    return "rate limit" in said.lower()
 
 
 def gh_json(args: list, timeout: float = 30):
@@ -74,27 +111,32 @@ def gh_json(args: list, timeout: float = 30):
         r = subprocess.run(["gh", *args], capture_output=True, text=True, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Unreadable(str(exc)) from exc
-    # `gh pr checks` exits 1 (failed) and 8 (pending) with the JSON still on stdout.
     try:
         doc = json.loads(r.stdout)
     except ValueError:
         said = (r.stderr or r.stdout).strip()
         if _BAD_TOKEN in said:
             raise SignInRefused() from None
+        if _is_rate_limit(said):
+            raise RateLimited(said) from None
         raise Unreadable(said[:300] or f"gh exited {r.returncode}") from None
     # `gh api` prints GitHub's refusal on stdout as JSON, which would read as an answer with nothing in it.
     if isinstance(doc, dict) and doc.get("message") == _BAD_TOKEN:
         raise SignInRefused()
+    if isinstance(doc, dict):
+        refusals = [str(doc.get("message") or ""), *(str(e.get("message") or "") for e in doc.get("errors") or [])]
+        if limited := next(filter(_is_rate_limit, refusals), ""):
+            raise RateLimited(limited)
     return doc
 
 
 #: What GitHub says when a token may not read check runs. A fine-grained PAT cannot be granted
-#: Checks at all, so for an agent lent one, `gh pr checks` (statusCheckRollup) is always refused.
+#: Checks at all, so for an agent lent one, statusCheckRollup is always refused.
 _TOKEN_REFUSED = "Resource not accessible by personal access token"
 
 
 def _rows_from_actions(number: int, repo: str) -> list:
-    """The PR head's workflow runs and commit statuses, as `gh pr checks` rows. Both are readable
+    """The PR head's workflow runs and commit statuses, as rows. Both are readable
     with a fine-grained token. Check runs posted by other GitHub Apps are not in either."""
     sha = gh_json(["pr", "view", str(number), "--json", "headRefOid",
                    *(["--repo", repo] if repo else [])])["headRefOid"]
@@ -116,29 +158,118 @@ def _rows_from_actions(number: int, repo: str) -> list:
     return rows
 
 
+def _bucket(state: str) -> str:
+    return ("pass" if state == "SUCCESS" else "skipping" if state in ("SKIPPED", "NEUTRAL") else
+            "fail" if state in _FAILED else "pending")
+
+
+def _conflict(number: int, pr: dict) -> str:
+    """The one line for a PR that conflicts with its base, or "". GitHub starts no CI on one and never merges it."""
+    if pr.get("state") in ("MERGED", "CLOSED") or pr.get("mergeable") != "CONFLICTING":
+        return ""
+    return (f"PR #{number}: conflicts with {pr.get('baseRefName') or 'its base branch'}, so it cannot merge and GitHub "
+            "starts no CI on it. Merge the base branch in, resolve, push")
+
+
+class Head:
+    """What GitHub knows about the PR's last commit: its checks (the newest run of each), the workflow runs
+    that have not finished, and the checks the base branch requires that have not appeared."""
+
+    def __init__(self, pr: dict):
+        commit = ((next(iter((pr.get("commits") or {}).get("nodes") or []), None) or {}).get("commit")) or {}
+        self.sha = (commit.get("oid") or "")[:9]
+        # A check run again as a new run leaves the old one listed: only the newest of each counts. Two
+        # workflows, or one workflow's push and pull_request runs, may each have a check of the same name.
+        rollup = commit.get("statusCheckRollup") or {}
+        contexts = rollup.get("contexts") or {}
+        newest: dict = {}
+        for c in filter(None, contexts.get("nodes") or []):
+            c["name"] = c.get("name") or c.get("context")
+            run = (c.get("checkSuite") or {}).get("workflowRun") or {}
+            c["workflow"] = (run.get("workflow") or {}).get("name")
+            key = (c["name"], c["workflow"], run.get("event"))
+            if key not in newest or (c.get("startedAt") or "") >= (newest[key].get("startedAt") or ""):
+                newest[key] = c
+        self.checks = list(newest.values())
+        for c in self.checks:
+            c["state"] = c.get("conclusion") or c.get("state") or "PENDING"
+        # More checks than one page: GitHub's own sum of them all still says whether any is unfinished or failed.
+        if (contexts.get("totalCount") or 0) > len(contexts.get("nodes") or []) and rollup.get("state") != "SUCCESS":
+            self.checks.append({"name": "one of the checks beyond the first 100", "state": rollup.get("state") or "PENDING"})
+        self.failed = [c for c in self.checks if c["state"] in _FAILED]
+        suites = (commit.get("checkSuites") or {}).get("nodes") or []
+        pending = [c for c in self.checks if _bucket(c["state"]) == "pending"]
+        # A suite with no workflow run belongs to an app that may never report, so only runs count.
+        unfinished = {((s["workflowRun"].get("workflow") or {}).get("name") or "a workflow")
+                      for s in suites if s.get("workflowRun") and s.get("status") != "COMPLETED"}
+        self.running = [c["name"] for c in pending] + [
+            f"{name} (workflow run not finished)" for name in unfinished - {c.get("workflow") for c in pending}]
+        base = pr.get("baseRef") or {}
+        required = set((base.get("refUpdateRule") or {}).get("requiredStatusCheckContexts") or [])
+        for rule in (base.get("rules") or {}).get("nodes") or []:
+            for check in ((rule or {}).get("parameters") or {}).get("requiredStatusChecks") or []:
+                required.add(check["context"])
+        self.missing = sorted(required - {c["name"] for c in self.checks}) if pr.get("state", "OPEN") == "OPEN" else []
+        # GitHub opens a commit's check suites when it is pushed; the commit's own date is when it was made.
+        pushed = max(min((s.get("createdAt") or "" for s in suites), default=""), pr.get("createdAt") or "") if suites else ""
+        self.never_started = bool(self.missing and not self.running and pushed
+                                  and _now() - datetime.fromisoformat(pushed.replace("Z", "+00:00")) > START_GRACE)
+
+    def missing_line(self) -> str:
+        names = ", ".join(self.missing)
+        if self.never_started:
+            return (f"  required checks never started on {self.sha}: {names}. Start them: "
+                    "git commit --allow-empty -m 'Start CI', then push")
+        return f"  required checks not started yet: {names}" if self.missing else ""
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _failed_line(c: dict) -> str:
+    return (f"  {c['state']}{' (required)' if c.get('isRequired') else ''}: "
+            f"{c['name']}  {c.get('detailsUrl') or c.get('targetUrl') or ''}").rstrip()
+
+
 def read_checks(number: int, repo: str) -> Reading:
-    args = ["pr", "checks", str(number), "--json", "name,state,bucket"]
-    via = ""
+    via, extra, verdict = "", [], 0
     try:
-        rows = gh_json(args + (["--repo", repo] if repo else []))
+        pr = _pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True)
+        if not pr:
+            raise Unreadable(f"PR #{number} not found")
+        if conflict := _conflict(number, pr):
+            return BAD, conflict
+        head = Head(pr)
+        rows = [{"name": c["name"], "state": c["state"], "bucket": _bucket(c["state"])} for c in head.checks]
+        extra = [_failed_line(c) for c in head.failed]
+        if head.running:
+            verdict = None
+            extra.append(f"  still running: {', '.join(sorted(head.running))}")
+        elif head.failed:
+            verdict = BAD
+        elif head.missing:
+            verdict = BAD if head.never_started else None
+        elif pr.get("mergeable") == "UNKNOWN" and pr.get("state") == "OPEN":
+            verdict = None      # main just moved: asking makes GitHub work it out, so the next read knows
+            extra.append("  GitHub is still working out whether it conflicts with its base branch")
+        extra += filter(None, [head.missing_line()])
     except Unreadable as exc:
-        if _TOKEN_REFUSED in str(exc):
-            rows = _rows_from_actions(number, repo)
-            via = " (from Actions runs + commit statuses: this token may not read check runs)"
-        elif _NO_CHECKS in str(exc):
-            rows = []
-        else:
+        if _TOKEN_REFUSED not in str(exc):
             raise
+        rows = _rows_from_actions(number, repo)
+        via = " (from Actions runs + commit statuses: this token may not read check runs)"
+        buckets = {row["bucket"] for row in rows}
+        verdict = None if "pending" in buckets else BAD if buckets & {"fail", "cancel"} else 0
     if not rows:
-        return None, f"PR #{number}: no checks reported (none here, or a dropped event: shipping.md Step 0)"
+        return verdict or None, "\n".join([f"PR #{number}: no checks reported (none here, or a dropped event: "
+                                          "shipping.md Step 0)", *extra])
     by_state: dict = {}
     for row in rows:
         by_state.setdefault(row["state"], []).append(row["name"])
     table = [f"{state}: {len(names)}" + ("" if state in ("SUCCESS", "SKIPPED") else f"  ({', '.join(sorted(names))})")
              for state, names in sorted(by_state.items())]
-    buckets = {row["bucket"] for row in rows}
-    verdict = None if "pending" in buckets else BAD if buckets & {"fail", "cancel"} else 0
-    return verdict, "\n".join([f"PR #{number} checks{via}", *table])
+    return verdict, "\n".join([f"PR #{number} checks{via}", *table, *extra])
 
 
 def _ejection(pr: dict) -> str:
@@ -165,11 +296,16 @@ def _pushed_since(queued: dict) -> str:
     return (last.get("oid") or "")[:9] if tested and (last.get("committedDate") or "") > tested else ""
 
 
-def _pull_request(query: str, number: int, repo: str) -> dict:
+def _pull_request(query: str, number: int, repo: str, *, checks: bool = False) -> dict:
+    """The PR as ``query`` asks for it. ``checks``: a token refused the checks is an error, not a PR with none."""
     owner, _, name = repo.partition("/")
     doc = gh_json(["api", "graphql", "-f", f"query={query}", "-F", f"number={number}",
                    "-F", f"owner={owner or '{owner}'}", "-F", f"name={name or '{repo}'}"])
-    return ((doc.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    pr = ((doc.get("data") or {}).get("repository") or {}).get("pullRequest") or {}
+    said = "; ".join(str(e.get("message") or "") for e in doc.get("errors") or [])
+    if said and (not pr or (checks and _TOKEN_REFUSED in said)):
+        raise Unreadable(said[:300])
+    return pr
 
 
 def _waiting_for(number: int, running: list, finished: int) -> str:
@@ -182,36 +318,30 @@ def _waiting_for(number: int, running: list, finished: int) -> str:
     return "  no check has started on its last commit. If it stays like this, push an empty commit to start CI"
 
 
-def _head_checks(number: int, repo: str) -> tuple[list, bool, str]:
-    """The head commit's failed checks as lines, whether a required one is among them, and what the
-    PR is waiting for. Extra to the merge state, so checks that cannot be read are no failure. A token
-    refused the rollup gets the names from Actions, which does not say which are required."""
+def _head_checks(number: int, repo: str) -> tuple[list, str, str]:
+    """The head commit's failed checks as lines, why it will not merge as it is (a required check failed
+    or never started; "" when it may), and what the PR is waiting for. Extra to the merge state, so checks that cannot be
+    read are no failure. A token refused the rollup gets the names from Actions, which does not say which are required."""
     try:
-        commits = (_pull_request(_HEAD_CHECKS_QUERY, number, repo).get("commits") or {}).get("nodes") or []
+        head = Head(_pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True))
     except Unreadable as exc:
         if _TOKEN_REFUSED not in str(exc):
-            return [], False, ""
+            return [], "", ""
         try:
             rows = _rows_from_actions(number, repo)
         except Unreadable:
-            return [], False, ""
+            return [], "", ""
         running = [r["name"] for r in rows if r["bucket"] == "pending"]
-        return ([f"  {r['state']}: {r['name']}" for r in rows if r["bucket"] in ("fail", "cancel")], False,
+        return ([f"  {r['state']}: {r['name']}" for r in rows if r["bucket"] in ("fail", "cancel")], "",
                 _waiting_for(number, running, len(rows) - len(running)))
-    # A check run again as a new run leaves the old one listed: only the newest of each name counts.
-    newest: dict = {}
-    for commit in commits:
-        rollup = ((commit or {}).get("commit") or {}).get("statusCheckRollup") or {}
-        for c in filter(None, (rollup.get("contexts") or {}).get("nodes") or []):
-            name = c.get("name") or c.get("context")
-            if name not in newest or (c.get("startedAt") or "") >= (newest[name].get("startedAt") or ""):
-                newest[name] = c
-    failed = {n: c for n, c in newest.items() if (c.get("conclusion") or c.get("state")) in _FAILED}
-    lines = [f"  {c.get('conclusion') or c.get('state')}{' (required)' if c.get('isRequired') else ''}: "
-             f"{name}  {c.get('detailsUrl') or c.get('targetUrl') or ''}".rstrip() for name, c in failed.items()]
-    running = [n for n, c in newest.items() if (c.get("conclusion") or c.get("state") or "PENDING") in _RUNNING]
-    return (lines, any(c.get("isRequired") for c in failed.values()),
-            _waiting_for(number, running, len(newest) - len(running)))
+    stuck = ("a required check failed: it will not merge until that passes" if any(c.get("isRequired") for c in head.failed)
+             else "a required check never started: it will not merge until that runs" if head.never_started else "")
+    waiting_for = _waiting_for(number, head.running, len(head.checks) - len(head.running))
+    if missing := head.missing_line():
+        waiting_for = f"{waiting_for}\n{missing}" if head.running else missing
+    elif stuck:
+        waiting_for = ""
+    return [_failed_line(c) for c in head.failed], stuck, waiting_for
 
 
 def read_merge(number: int, repo: str) -> Reading:
@@ -243,14 +373,16 @@ def read_merge(number: int, repo: str) -> Reading:
                 f"2. see that checks start on {newer}: canopy wait pr {number} (none? push an empty commit)",
                 f"3. queue it again: gh pr merge {number} --auto"])
         return None, "\n".join([head + ("; failed there so far:" if failed else ""), *failed])
+    if conflict := _conflict(number, pr):
+        return BAD, "\n".join(filter(None, [conflict, _ejection(pr), f"  then queue it again if auto-merge is off: gh pr merge {number} --auto"]))
     if pr["autoMergeRequest"]:
-        failed, required, waiting_for = _head_checks(number, repo)
+        failed, stuck, waiting_for = _head_checks(number, repo)
         head = f"PR #{number}: OPEN, auto-merge on"
-        if required:
-            head += ", but a required check failed: it will not merge until that passes"
+        if stuck:
+            head += f", but {stuck}"
         elif failed:
             head += "; failed so far:"
-        return (BAD if required else None), "\n".join([head, *failed, *([waiting_for] if waiting_for and not required else [])])
+        return (BAD if stuck else None), "\n".join(filter(None, [head, *failed, waiting_for]))
     why = _ejection(pr)
     return BAD, (f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
                  + (f"\n{why}" if why else ""))
@@ -279,7 +411,9 @@ def read_run(run_id: int, repo: str) -> Reading:
                    "status,conclusion,workflowName,workflowDatabaseId,headBranch,jobs",
                    *(["--repo", repo] if repo else [])])
     head = f"run {run_id} ({doc['workflowName']}): {doc['conclusion'] or doc['status']}"
-    jobs = [f"{j['conclusion'] or j['status']}: {j['name']}" for j in doc.get("jobs") or []]
+    jobs = [f"{j['conclusion'] or j['status']}: {j['name']}"
+            + (f"  {j['url']}" if j.get("url") and (j["conclusion"] or "").upper() in _FAILED else "")
+            for j in doc.get("jobs") or []]
     if doc["status"] != "completed":
         return None, "\n".join([head, *jobs])
     if doc["conclusion"] == "cancelled" and (instead := _took_its_place(run_id, doc, repo)):
@@ -352,28 +486,72 @@ def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = Fal
                sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
     """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
     read repeats it (a PR moving from auto-merge into the queue is briefly in neither).
-    The first read failing ends the wait, and so does a refused sign-in; any other later failure is a
+    The first read failing ends the wait, and so does a refused sign-in or a used-up allowance; any other later failure is a
     blip, retried until the time is up."""
-    deadline = clock() + seconds
+    start = clock()
+    deadline = start + seconds
     text, last_bad = "", False
     while True:
         error = ""
         try:
             verdict, text = read()
         except Unreadable as exc:
-            if not text or isinstance(exc, SignInRefused):
+            if not text or isinstance(exc, (SignInRefused, RateLimited)):
                 return UNREADABLE, "\n".join(filter(None, [text, f"could not read GitHub: {exc}"]))
             verdict, error = None, f"\n(the last read failed: {exc})"
         if verdict == 0 or (verdict == BAD and (last_bad or not confirm)):
             return verdict, text
         last_bad = verdict == BAD
-        if clock() + INTERVAL > deadline:
+        left = deadline - clock()
+        if left < INTERVAL:
             return (UNREADABLE if error else NOT_YET), text + error
-        sleep(INTERVAL)
+        sleep(INTERVAL if last_bad or clock() - start < SLOW_AFTER else min(2 * INTERVAL, left))
+
+
+#: A failed job as a wait prints it: its state, then its link.
+_JOB_LINK = re.compile(r"^\s*(?:FAILURE|TIMED_OUT|failure|timed_out)\b.*https://github\.com/([^/\s]+/[^/\s]+)/actions/runs/\d+/job/(\d+)",
+                       re.M)
+_LOG_STAMP = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ?")
+_COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+#: The line a test runner or compiler prints per failure: pytest, vitest/jest, playwright, TypeScript.
+_FAILURE = re.compile(r"^(?:FAILED|ERROR) \S+|^\s*(?:FAIL|✗|×)\s+\S|^\s+\d+\) \[|error TS\d+:")
+_EXITED = "##[error]Process completed with exit code"
+MAX_JOBS, MAX_LINES = 3, 12
+
+
+def failure_lines(log: str) -> list:
+    """The lines of a failed job's log that say what failed: each failing test, else GitHub's error lines,
+    else the last lines before the step gave up."""
+    lines = [_COLOUR.sub("", _LOG_STAMP.sub("", line)).rstrip() for line in log.splitlines()]
+    found = ([ln for ln in lines if _FAILURE.search(ln)]
+             or [ln for ln in lines if ln.startswith("##[error]") and not ln.startswith(_EXITED)])
+    if not found:
+        end = next((i for i, ln in enumerate(lines) if ln.startswith(_EXITED)), len(lines))
+        found = [ln for ln in lines[:end] if ln][-6:]
+    found = list(dict.fromkeys(ln.strip()[:300] for ln in found))
+    return found[:MAX_LINES] + ([f"... and {len(found) - MAX_LINES} more"] if len(found) > MAX_LINES else [])
+
+
+def _why(text: str) -> str:
+    """What the failed jobs linked in ``text`` say went wrong. A job's own log is there once that job has
+    ended, even while the rest of its run goes on, which `gh run view --log-failed` is not."""
+    out = []
+    for repo, job in list(dict.fromkeys(_JOB_LINK.findall(text)))[:MAX_JOBS]:
+        path = f"repos/{repo}/actions/jobs/{job}/logs"
+        try:
+            r = subprocess.run(["gh", "api", "--allow-escape-sequences", path], capture_output=True, text=True,
+                               errors="replace", timeout=60)
+            lines = failure_lines(r.stdout or "") if r.returncode == 0 else []
+        except (OSError, subprocess.TimeoutExpired):
+            lines = []
+        out += [f"job {job} says:", *(f"  {ln}" for ln in lines or [f"(no log to read: gh api --allow-escape-sequences {path})"])]
+    return "\n".join(out)
 
 
 def _finish(code: int, text: str) -> None:
     click.echo(text)
+    if code == BAD and (why := _why(text)):
+        click.echo(why)
     click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: "not settled yet: run this again",
                 UNREADABLE: "GitHub could not be read"}[code])
     raise SystemExit(code)

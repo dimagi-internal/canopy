@@ -140,9 +140,9 @@ at most 240 s, so the prompt cache stays warm, prints the state table, and its e
 | exit | means | do |
 |---|---|---|
 | 0 | settled and good | go on |
-| 1 | settled and not good: a check failed, the PR closed, it left the merge queue unmerged, or the queue calls it unmergeable or is testing a commit from before your last push (it prints the steps) | read the table, fix |
+| 1 | settled and not good: a check failed, it conflicts with its base branch, a required check never started, the PR closed, it left the merge queue unmerged, or the queue calls it unmergeable or is testing a commit from before your last push (it prints the steps) | read the table, fix |
 | 3 | not settled | run the same command again |
-| 4 | GitHub could not be read | see below |
+| 4 | GitHub could not be read | see below. A used-up limit is named with its reset time: stop reading until then |
 
 **Merge in one Bash call, wait in the next.** A wait that has to be refused takes the whole call with it, so
 merges in the same command are lost too. Several PRs: merge them all, then wait for them.
@@ -152,8 +152,8 @@ for n in 11 12 13; do gh pr merge $n --repo <owner>/<repo> --auto; done         
 for n in 11 12 13; do canopy wait pr $n --repo <owner>/<repo> --merged; done        # the next, timeout: 270000
 ```
 
-A failed job's log, also while the rest of its run is still going (`gh api` refuses a log's colour codes
-without the flag; the job id is the end of the link the wait prints):
+Exit 1 ends with each failed job's own error lines. For more of that log, also while the rest of its run is
+still going (`gh api` refuses a log's colour codes without the flag; the wait prints the job id):
 
 ```bash
 gh api repos/<owner>/<repo>/actions/jobs/<job id>/logs --allow-escape-sequences | grep -aE "FAILED|Error|error" | tail -20
@@ -167,7 +167,8 @@ With other work to do meanwhile, a laptop or interactive session may run the sam
 (`plugins/canopy/hooks/one_shot_turn_guard.py`): the session ends with the turn, so the notification
 never arrives.
 
-**Don't write the polling loop by hand.** Claude Code refuses a leading `sleep 30; <check>`,
+**Don't write the polling loop by hand.** Checking every few seconds makes nobody's queue faster and uses up the
+hourly GitHub allowance every session on the account shares. Claude Code refuses a leading `sleep 30; <check>`,
 `plugins/canopy/hooks/sleep_cap_guard.py` stops a foreground wait at 270 s, and `gh pr checks
 --watch` misleads: with `--fail-fast` it returns while checks still run, its exit 0 does not mean every
 check passed, and a `tail` after it drops the failing rows. **If you cannot point at a state table, you
@@ -404,8 +405,9 @@ Four facts:
    the instant the gates go green — no second turn:
    ```bash
    gh pr merge <n> --squash --auto
-   gh pr view <n> --json autoMergeRequest --jq '.autoMergeRequest != null'   # confirm ARMED
+   canopy wait pr <n> --merged --seconds 0   # "auto-merge on" or "in the merge queue"
    ```
+   Don't read `autoMergeRequest` for this: it goes back to null once the PR enters a merge queue.
 
 4. **A partial recovery re-drops it.** Actions can come back long enough to run one set of checks,
    then go down again, dropping a later force-push. Re-check the provider feed after every push
@@ -645,7 +647,9 @@ Where a queue exists:
 gh pr merge <n>                                # no strategy flag, no --delete-branch
 ```
 
-**The definitive check is `isInMergeQueue`, and it is GraphQL-only.** `gh pr view --json` does not
+**Is it queued? `canopy wait pr <n> --merged --seconds 0` says so.** Auto-merge reads as OFF while a PR is in the
+queue, so a null `autoMergeRequest` does not mean the queue threw it out. The field behind it is
+`isInMergeQueue`, and it is GraphQL-only. `gh pr view --json` does not
 expose it (it errors with `Unknown JSON field: "isInMergeQueue"`), and `mergeStateStatus` is **not**
 a queue indicator — a queued PR reads `CLEAN`, exactly like an un-queued mergeable one:
 
