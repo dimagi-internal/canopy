@@ -192,8 +192,10 @@ def _resolve(slug: str, *, base_url, transport, now: float, session_only: bool =
         return _missed(slug, "no canopy turn is recorded for this session",
                        code="no-turn" if runner_id else "admin-local")
     if not runner_id:
-        # nothing holds the turn here
-        return _missed(slug, "this machine is not set up as a canopy runner", code="admin-local")
+        # nothing holds the turn here, or the turn runs apart from its runner's key: then the
+        # runner asked for it and says what canopy-web answered (`cloud_runner._login_problem_env`)
+        return _missed(slug, os.environ.get("CANOPY_LOGIN_PROBLEM", "").strip()
+                       or "this machine is not set up as a canopy runner", code="admin-local")
     base = canopy_web.resolve_base_url(base_url)
     key = f"{turn_id}.session" if session_only else turn_id
     cached = _read_cache(key, slug, base, now)
