@@ -709,7 +709,8 @@ def test_audit_mutate(command, repo, files, base, limit, seed, wider, as_json):
     A test that goes through a page or an API never names the module. Before you call a bug a gap, let
     `--wider "uv run pytest -x -q -n 4 tests"` look again at the ones COMMAND missed.
 
-    Files are changed in place and put back, so don't edit or run them meanwhile.
+    Files are changed in place and put back, also when a time limit stops the run, so don't edit or run
+    them meanwhile. If the run was killed outright, the next one puts the file back first.
     """
     import json as json_mod
     import shlex
@@ -717,6 +718,8 @@ def test_audit_mutate(command, repo, files, base, limit, seed, wider, as_json):
     from orchestrator.test_audit import mutate
 
     root = Path(repo)
+    if undone := mutate.put_back(root):
+        click.echo(f"An earlier run was killed and left a planted bug in {undone}; it is put back.", err=True)
     targets = {f: None for f in files} or mutate.changed_lines(root, base)
     found = [(f, m) for f, lines in targets.items() if (root / f).is_file()
              for m in mutate.mutants((root / f).read_text(encoding="utf-8"), lines)]

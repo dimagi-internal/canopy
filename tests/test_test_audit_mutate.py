@@ -1,7 +1,9 @@
 """`canopy test-audit mutate`: the bugs it plants, and what it says about a suite that misses them."""
 import json
+import signal
 import subprocess
 import sys
+import time
 
 import pytest
 from click.testing import CliRunner
@@ -116,3 +118,47 @@ def test_the_tests_that_name_a_module(tmp_path):
     assert mutate.tests_of(tmp_path, "shop/orders.py") == ["tests/test_a.py", "tests/test_b.py"]
     with pytest.raises(RuntimeError, match="no test file names shop/other.py"):
         mutate.run(tmp_path, [("shop/other.py", None)], ["{tests}"])
+
+
+HANGS_ON_A_BUG = "import pathlib, time\nif pathlib.Path('code.py').read_text() != pathlib.Path('good.txt').read_text(): time.sleep(60)\n"
+
+
+def stop_while_a_bug_is_planted(tmp_path, how):
+    """Run the command for real, stop it with `how` once a bug is in the file; the file's path."""
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    code = tmp_path / "code.py"
+    code.write_text(CODE)
+    (tmp_path / "good.txt").write_text(CODE)
+    (tmp_path / "check.py").write_text(HANGS_ON_A_BUG)
+    running = subprocess.Popen([sys.executable, "-c", "from orchestrator.cli import main; main()", "test-audit", "mutate",
+                                "--repo", str(tmp_path), "--file", "code.py", "--", sys.executable, "check.py"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    deadline = time.monotonic() + 15
+    while code.read_text() in (CODE, "") and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert code.read_text() != CODE, "no bug was planted"
+    running.send_signal(how)
+    running.wait(timeout=20)
+    return code
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGTERM to catch")
+def test_a_time_limit_leaves_no_bug_behind(tmp_path):
+    assert stop_while_a_bug_is_planted(tmp_path, signal.SIGTERM).read_text() == CODE
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="no SIGKILL")
+def test_after_a_kill_the_next_run_puts_the_file_back(tmp_path):
+    code = stop_while_a_bug_is_planted(tmp_path, signal.SIGKILL)
+    assert mutate.put_back(tmp_path) == str(code.resolve())
+    assert code.read_text() == CODE
+    assert mutate.put_back(tmp_path) == ""
+
+
+def test_a_file_edited_since_the_kill_is_left_alone(tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    code = tmp_path / "code.py"
+    code.write_text("mine\n")
+    mutate._note(tmp_path).write_text(json.dumps({"path": str(code), "original": "old\n", "planted": "bug\n"}))
+    assert mutate.put_back(tmp_path) == ""
+    assert code.read_text() == "mine\n"
