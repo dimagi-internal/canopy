@@ -134,17 +134,22 @@ def gh_json(args: list, timeout: float = 30):
 
 
 #: What GitHub says when a token may not read check runs. A fine-grained PAT cannot be granted
-#: Checks at all, so for an agent lent one, statusCheckRollup is always refused.
-_TOKEN_REFUSED = "Resource not accessible by personal access token"
+#: Checks at all, so for an agent lent one, statusCheckRollup is always refused. GitHub ends the sentence
+#: "personal access token" for a PAT and "integration" for a GitHub App.
+_TOKEN_REFUSED = "Resource not accessible by "
 
 
 def _rows_from_actions(number: int, repo: str) -> list:
-    """The PR head's workflow runs and commit statuses, as rows. Both are readable
-    with a fine-grained token. Check runs posted by other GitHub Apps are not in either."""
+    """The PR head's workflow runs and commit statuses, as rows. A fine-grained token can be given both;
+    one that was not given Actions is Unreadable, never a PR with no runs. Check runs posted by other
+    GitHub Apps are not in either."""
     sha = gh_json(["pr", "view", str(number), "--json", "headRefOid",
                    *(["--repo", repo] if repo else [])])["headRefOid"]
     where = repo or "{owner}/{repo}"   # gh fills the placeholders from the checkout
-    runs = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"]).get("workflow_runs") or []
+    listed = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"])
+    if "workflow_runs" not in listed:       # `gh api` prints a refusal as JSON on stdout
+        raise Unreadable(f"its workflow runs: {str(listed.get('message') or 'no answer')[:300]}")
+    runs = listed["workflow_runs"] or []
     statuses = gh_json(["api", f"repos/{where}/commits/{sha}/status"]).get("statuses") or []
     rows = []
     for run in runs:

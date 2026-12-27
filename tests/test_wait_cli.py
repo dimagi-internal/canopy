@@ -482,6 +482,25 @@ def test_a_graphql_refusal_of_the_checks_reads_actions_too(gh):
     assert code == 0 and "from Actions runs" in out
 
 
+def test_a_github_app_refused_the_checks_reads_actions_too(gh):
+    """GitHub words an App's refusal differently, and leaves null in the lists for what it may not read."""
+    refused = {**commit(), "errors": [{"message": "Resource not accessible by integration"}]}
+    refused["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["checkSuites"] = {"nodes": [None]}
+    gh["answers"] = [refused, {"headRefOid": "s"},
+                     {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "success"}]}, {"statuses": []}]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 0 and "from Actions runs" in out
+
+
+@pytest.mark.parametrize("who", ["personal access token", "integration"])
+def test_a_token_that_may_not_read_actions_either_says_so_and_not_that_there_is_no_ci(gh, who):
+    """`gh api` prints a refusal as JSON on stdout: read as an answer it was a PR with no checks."""
+    said = f"Resource not accessible by {who}"
+    gh["answers"] = [f"GraphQL: {said}", {"headRefOid": "s"}, {"message": said, "status": "403"}]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code != 0 and said in out and "no checks reported" not in out
+
+
 @pytest.mark.parametrize("refused", [
     {"errors": [{"type": "RATE_LIMITED", "message": "API rate limit already exceeded for user ID 1."}]},   # GraphQL
     {"message": "API rate limit exceeded for user ID 1.", "status": "403"},                                # REST
