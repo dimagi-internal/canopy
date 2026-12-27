@@ -116,6 +116,13 @@ def test_on_a_shared_runner_the_file_tools_are_blocked_on_a_saved_answer(shared,
     assert "next_index" in err
 
 
+def test_the_refusal_names_the_call_that_reads_a_session_in_small_pages(shared):
+    cmd = "cp ~/.claude/projects/p/0b1c.jsonl /tmp/s.jsonl"
+    for call in (("Bash", {"command": cmd}), ("Read", {"file_path": SAVED})):
+        code, _, err = shared(*call)
+        assert code == 2 and "`list_messages`" in err
+
+
 def test_on_a_shared_runner_another_saved_result_reads_free(shared):
     code, _, _ = shared("Read", {"file_path": OTHER})
     assert code == 0
