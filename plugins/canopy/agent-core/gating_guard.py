@@ -2365,15 +2365,37 @@ def _gh_json(args, cwd):
         return None
 
 
-def merge_before_checks_refusal(subject, cwd):
-    """The deny message for a `gh pr merge` that lands at once while the PR's test runs are going or failed; "" otherwise.
+def _has_workflows(repo, cwd):
+    """Whether the repo (default: the one `cwd` is a clone of) has a workflow switched on. False when it cannot be read."""
+    seen = _gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/actions/workflows?per_page=100"], cwd) or {}
+    return any(w.get("state") == "active" for w in seen.get("workflows") or [])
 
-    A private agent repo has no required checks, so nothing on GitHub holds the merge back. Quiet for `--auto`, for a
+
+def _changed_within(stamp, seconds):
+    """Whether GitHub's timestamp is at most `seconds` old. False when it cannot be read."""
+    from datetime import datetime, timezone
+    try:
+        return (datetime.now(timezone.utc) - datetime.fromisoformat(stamp.replace("Z", "+00:00"))).total_seconds() < seconds
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
+#: How long after a PR's last change GitHub may still be about to start its first run.
+_RUN_START_SECONDS = 120
+
+
+def merge_before_checks_refusal(subject, cwd):
+    """The deny message for a `gh pr merge` that lands at once while the PR's test runs are going, failed or not yet
+    started; "" otherwise.
+
+    A private agent repo has no required checks, so nothing on GitHub holds the merge back. A PR opened seconds ago has
+    no run to show yet, and one the same command opens does not exist when this looks, so in a repo with workflows both
+    count as not yet started. Quiet for `--auto`, for a
     merge the command joins to `canopy wait pr`, and when GitHub or the PR cannot be read."""
     if not subject or "merge" not in subject:
         return ""
     cwd = os.path.abspath(cwd) if cwd else None
-    waited = False
+    waited, opened, opened_in = False, False, ""
     for words in _scan_commands(subject):
         w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
         if not w:
@@ -2385,25 +2407,37 @@ def merge_before_checks_refusal(subject, cwd):
         if waited or os.path.basename(w[0]) != "gh":
             continue
         repo, pos = _gh_parts(w)
+        if pos[:2] == ["pr", "create"] and not {"--help", "-h"} & set(w):
+            opened, opened_in = True, repo
         if pos[:2] != ["pr", "merge"] or {"--auto", "--disable-auto", "--help", "-h"} & set(w):
             continue
+        repo = repo or (opened_in if opened else "")
         if not repo and not (cwd and os.path.isdir(cwd)):
             continue
+        if opened and _has_workflows(repo, cwd):
+            to = f" --repo {repo}" if repo else ""
+            return ("BLOCKED: this command opens a pull request and merges it before its tests can have run, and this repo "
+                    "may let the merge through anyway. Nothing in this command ran. Open it first; then, with its number: "
+                    f"`canopy wait pr <n>{to} && gh pr merge <n>{to} --squash` (exit 3 means not yet: run it again).")
         pr = _gh_json(["pr", "view", *pos[2:3], *(["--repo", repo] if repo else []),
-                       "--json", "number,headRefOid,url,state"], cwd) or {}
+                       "--json", "number,headRefOid,url,state,updatedAt"], cwd) or {}
         where = re.match(r"https://[^/]+/([^/]+/[^/]+)/pull/", pr.get("url") or "")
         if not where or pr.get("state") != "OPEN":
             continue
         seen = _gh_json(["api", f"repos/{where[1]}/actions/runs?head_sha={pr['headRefOid']}&per_page=100"], cwd) or {}
+        starting = seen.get("workflow_runs") == [] and _changed_within(pr.get("updatedAt"), _RUN_START_SECONDS) \
+            and _has_workflows(where[1], cwd)
         newest = {}
         for run in seen.get("workflow_runs") or []:      # newest first: a run again replaces the one before it
             newest.setdefault((run.get("workflow_id"), run.get("event")), run)
         going = sorted(r.get("name") or "?" for r in newest.values() if r.get("status") != "completed")
         failed = sorted(r.get("name") or "?" for r in newest.values()
                         if r.get("conclusion") in ("failure", "timed_out", "startup_failure"))
-        if going or failed:
+        if going or failed or starting:
             what = " and ".join([*([f"still running: {', '.join(going)}"] if going else []),
-                                 *([f"failed: {', '.join(failed)}"] if failed else [])])
+                                 *([f"failed: {', '.join(failed)}"] if failed else []),
+                                 *(["no test run has started yet; if none does, a plain merge goes through "
+                                    f"{_RUN_START_SECONDS // 60} minutes after the PR's last change"] if starting else [])])
             n = pr["number"]
             return (f"BLOCKED: PR #{n}'s tests are not green ({what}), and this repo may let the merge through anyway. "
                     "Nothing in this command ran. Wait and merge in one command: "
