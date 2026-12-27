@@ -1,4 +1,4 @@
-"""`canopy queue jump|tidy`: the one way to move a pull request to the front of a merge queue.
+"""`canopy queue merge|jump|tidy`: several pull requests merged one after another, and the merge queue's front.
 
 GitHub's own jump (`enqueuePullRequest` with `jump: true`) rebuilds everything behind it, so the builds
 already running for other pull requests are thrown away and start over. The fleet baseline refuses that raw
@@ -12,6 +12,11 @@ call in an agent's session (`agent-core/gating-baseline.json`) and names this in
         the queue runs still going whose queue build is gone. They hold test machines for a commit
         nothing will merge. --apply cancels those, and no other run. `jump` does this too when it jumped.
 
+    canopy queue merge 11 12 13 [-R o/r]
+        for a repo with no merge queue. One PR at a time, in the order given: bring it up to date with its base
+        branch, wait for its checks, squash-merge it, go on. Exit 3: not finished; run it again, it reads from
+        GitHub what is left. With a merge queue it queues them instead.
+
 There is no option to jump over a running build. Only a PR already in the queue can jump: putting one
 there is a merge (`gh pr merge <n>`), with its own rules about who may.
 """
@@ -22,7 +27,7 @@ import subprocess
 import click
 
 from orchestrator import wait_cli
-from orchestrator.wait_cli import BAD, NOT_YET, UNREADABLE, Unreadable, gh_json
+from orchestrator.wait_cli import _MERGE_QUERY, BAD, NOT_YET, UNREADABLE, Unreadable, gh_json
 
 #: Queue states in which a build is running, or has finished and is about to merge.
 BUILDING = {"AWAITING_CHECKS", "MERGEABLE", "LOCKED"}
@@ -129,7 +134,7 @@ _repo = click.option("--repo", "-R", default="", metavar="OWNER/REPO", help="Def
 
 @click.group("queue")
 def queue_group():
-    """The merge queue: move one PR to the front without throwing away a running build."""
+    """Merge several PRs one after another; move one to the front of a merge queue; tidy the queue's runs."""
 
 
 @queue_group.command("jump")
@@ -195,3 +200,120 @@ def tidy_cmd(repo: str, apply: bool):
         click.echo(f"GitHub could not be read: {exc}")
         raise SystemExit(UNREADABLE) from exc
     click.echo("\n".join(lines) or "no queue run is left over")
+
+
+MERGED, QUEUED, STOPPED, WAITING = "merged", "queued", "stopped", "waiting"
+#: GitHub's own word that nothing stands in the way. UNSTABLE and BLOCKED are not that.
+_MAY_MERGE = {"CLEAN", "HAS_HOOKS"}
+
+
+def _read(number: int, repo: str) -> dict:
+    pr = wait_cli._pull_request(_MERGE_QUERY, number, repo)
+    if not pr:
+        raise Unreadable(f"PR #{number} not found")
+    return pr
+
+
+def _into_queue(number: int, repo: str, pr: dict) -> tuple[str, str]:
+    """The base branch has a merge queue, which does all of this itself: put the PR in, once."""
+    if pr["isInMergeQueue"] or pr["autoMergeRequest"]:
+        verdict, text = wait_cli.read_merge(number, repo)
+        return {0: MERGED, BAD: STOPPED}.get(verdict, QUEUED), text
+    verdict, text = wait_cli.read_checks(number, repo)
+    if verdict == BAD:
+        return STOPPED, text
+    dropped = next(iter((pr.get("timelineItems") or {}).get("nodes") or []), None)
+    if dropped and dropped["createdAt"] > pr["commits"]["nodes"][-1]["commit"]["committedDate"]:
+        return STOPPED, f"{wait_cli._ejection(pr)}\nnothing was pushed since. Read why, then: gh pr merge {number} --auto"
+    said = _gh("pr", "merge", str(number), "--auto", "--match-head-commit", pr["headRefOid"],
+               *(["--repo", repo] if repo else []))
+    return (STOPPED, f"GitHub did not queue it: {said}") if said else (QUEUED, "")
+
+
+def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
+    """Take one PR as far towards its merge as it goes now: (where it stands, why).
+
+    ``tried`` is what this call has seen or asked for, by commit. The head is read before its checks and the merge is
+    bound to it, so a push in between is refused by GitHub, never merged unchecked."""
+    pr = _read(number, repo)
+    head, base = pr["headRefOid"], pr["baseRefName"]
+    if pr["state"] != "OPEN":
+        return (MERGED, "") if pr["state"] == "MERGED" else (STOPPED, "it was closed without a merge")
+    if pr["isDraft"]:
+        return STOPPED, "it is a draft"
+    if pr["isMergeQueueEnabled"]:
+        return _into_queue(number, repo, pr)
+    verdict, text = wait_cli.read_checks(number, repo)      # a conflict too
+    if verdict == BAD:
+        return STOPPED, text
+    where = repo or "{owner}/{repo}"
+    compared = gh_json(["api", f"repos/{where}/compare/{base}...{head}?per_page=1"])
+    if "behind_by" not in compared:
+        raise Unreadable(f"#{number} against {base}: {compared.get('message') or 'no answer'}")
+    if compared["behind_by"]:
+        if ("update", head) not in tried:
+            tried.add(("update", head))
+            if said := _gh("api", "-X", "PUT", f"repos/{where}/pulls/{number}/update-branch", "-f", f"expected_head_sha={head}"):
+                return STOPPED, f"GitHub did not bring it up to date with {base}: {said}"
+        return WAITING, f"being brought up to date with {base}, then its checks run again"
+    if verdict is None:
+        return WAITING, text
+    state = pr["mergeStateStatus"]
+    if state not in _MAY_MERGE:
+        # Read once more before believing it: GitHub works this out a moment after the last check ends.
+        if state == "UNKNOWN" or ("state", head) not in tried:
+            tried.add(("state", head))
+            return WAITING, f"its checks passed; GitHub calls it {state}"
+        return STOPPED, f"its checks passed, but GitHub calls it {state}: a review or another rule of {base} is not met"
+    said = _gh("pr", "merge", str(number), "--squash", "--match-head-commit", head, *(["--repo", repo] if repo else []))
+    if _read(number, repo)["state"] == "MERGED":        # an error can still have merged it
+        return MERGED, ""
+    return (STOPPED, f"GitHub did not merge it: {said}") if said else (WAITING, "merge asked for")
+
+
+@queue_group.command("merge")
+@click.argument("numbers", type=int, nargs=-1, required=True)
+@_repo
+@wait_cli._seconds
+def merge_cmd(numbers: tuple, repo: str, seconds: int):
+    """Merge PRs NUMBERS one after another, each up to date with its base branch and with its checks passed.
+
+    For a repo with no merge queue; with one, they are queued instead. A PR that cannot merge (a failed or missing
+    check, a draft, a conflict, a rule of the branch) is left alone and named, and the rest go on. It squash-merges with
+    your own GitHub sign-in and never past a rule.
+
+    Exit 0 all merged, 1 finished but not all of them merged, 3 not finished (run it again) or in a merge queue,
+    4 GitHub could not be read. Give the Bash call a timeout of 270000.
+    """
+    numbers = tuple(dict.fromkeys(numbers))
+    done: dict = {}
+    tried: set = set()
+
+    def read():
+        for number in numbers:
+            if number not in done:
+                status, why = advance(number, repo, tried)
+                if status == WAITING:
+                    return None, f"waiting for #{number}: {why}"
+                done[number] = status, why
+        return 0, ""
+
+    code, text = wait_cli.wait_until(read, seconds)
+    for number, (status, why) in done.items():
+        if status == STOPPED:
+            click.echo("\n".join(filter(None, [f"#{number} is not merged: {why}", wait_cli._why(why)])))
+    if text:
+        click.echo(text)
+    named = {status: ", ".join(f"#{n}" for n in numbers if done.get(n, ("",))[0] == status) for status in (MERGED, QUEUED)}
+    if named[MERGED]:
+        click.echo(f"merged: {named[MERGED]}")
+    if named[QUEUED]:
+        click.echo(f"this branch has a merge queue, which merges them by itself. Queued, not merged yet: {named[QUEUED]}. Wait: "
+                   f"canopy wait pr <n>{f' --repo {repo}' if repo else ''} --merged")
+    if later := [f"#{n}" for n in numbers if n not in done][1:]:
+        click.echo(f"not looked at yet: {', '.join(later)}")
+    if code == NOT_YET:
+        click.echo("not finished: run this again")
+    elif code == 0:
+        code = BAD if any(s == STOPPED for s, _ in done.values()) else NOT_YET if named[QUEUED] else 0
+    raise SystemExit(code)
