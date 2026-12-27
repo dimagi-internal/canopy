@@ -712,7 +712,9 @@ merge already in flight.
 **Dropped from the queue?** The queue tests your PR merged with main, so the failure is not on the
 PR's own checks. `canopy wait pr <n> --merged` names the job that failed there, with its link, also
 while the PR is still queued. Read
-that job before you re-queue, and never call it a GitHub hiccup without having read it.
+that job before you re-queue, and never call it a GitHub hiccup without having read it. Pushed a fix? Queue it with the
+commit named, or the queue may test the version from before the push:
+`gh pr merge <n> --repo <owner>/<repo> --auto --match-head-commit "$(git rev-parse HEAD)"`.
 
 **A long queue is waited for, not jumped.** Moving a PR to the front throws away the builds already
 running for others. When one really cannot wait (main is red until it lands), `canopy queue jump <n>
