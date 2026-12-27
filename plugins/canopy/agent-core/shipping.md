@@ -588,6 +588,17 @@ So, before claiming a UI works:
 The seam between a fixture-fed component test and a hand-checked endpoint is exactly where this
 hides, and only loading the real page closes it.
 
+## Try it live once before you call it done
+
+**Merged and deployed is not "it works".** Before you say a change is done, fixed or safe to close, use the
+changed behaviour once where it runs for real, in its most common case: the case the person meets, not the
+edge the fix was about. Look at the effect, not only the answer: a request that is accepted can still
+change nothing. This holds for every change somebody can notice, page or not, in every repo.
+
+If you cannot try it (it needs somebody else's account, or it would send something), the FIRST line of the
+report says "not yet tried live" and names what is untested. That is a fine report; "safe to close" with
+the gap further down is not.
+
 ## Optimise what you MEASURED, not what you assumed
 
 A confident diagnosis of a slow page is cheap to disprove. Batching a loop that looked like the
@@ -608,10 +619,13 @@ every time:
    `gh pr view <n> --json state`. Never inferred from having armed auto-merge.
 2. **`mergedAt`** when MERGED; **why it is still open** when OPEN (checks running / DIRTY /
    check-failed / queued).
-3. **The next planned action** — update run, restart needed, issue closed, or "nothing further."
+3. **Tried live**: what you tried where it runs, and what you saw; or "not yet tried live: <what>" as the
+   first line (§ Try it live once).
+4. **The next planned action** — update run, restart needed, issue closed, or "nothing further."
 
 ```
 Ship: PR #<n> state=MERGED mergedAt=<timestamp>
+Live: <what I did, and what it did> | not yet tried live: <what>
 Next: /ace:update run in-session; no MCP change, so no restart needed.
 ```
 
