@@ -75,6 +75,15 @@ def test_edit_creates_a_draft_on_live(web, tmp_path):
         {"path": "CLAUDE.md", "content": "new body\n"}, {"path": "docs/old.md", "content": None}]}
 
 
+def test_edit_names_the_draft_it_replaces(web, tmp_path):
+    f = tmp_path / "c.md"
+    f.write_text("new body\n")
+    res = cli("agent", "definition", "edit", "--slug", "helper", "--set", "CLAUDE.md", str(f),
+              "-m", "tighten", "--replaces", "4")
+    assert res.exit_code == 0, res.output
+    assert [c for c in web.calls if c[0] == "POST"][0][2]["replaces"] == 4
+
+
 def test_edit_sends_a_binary_and_the_executable_bit(web, tmp_path):
     png, script = tmp_path / "a.png", tmp_path / "run.sh"
     png.write_bytes(b"\x89PNG\x00\xff")
