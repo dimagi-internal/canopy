@@ -207,9 +207,13 @@ answers only: to hand over work, dispatch. If it is refused, tell the person you
 **"Agent not found" (404) is not a reason to email.** Your login cannot see that agent: a wrong
 slug, or it lives in a workspace or organisation you are not in, and ask and dispatch stop at the
 organisation's edge. Its mailbox is no way round: there you are an outside sender, and that mail
-starts no turn. Tell the person you are working for (in the chat when they are present; recorded
-in the close when not): they can dispatch it themselves, approve `canopy act-as` so you dispatch on
-their access, or give your login a role where the agent lives.
+starts no turn. **When it is another agent of the person you are working for, hand it over with
+their yes:** `canopy agent request-work --slug <agent> --title "<one line>" --covers "<what their yes
+covers>" --prompt-file <brief>`. They read the whole brief and approve it with their passkey, and the
+agent gets it as their own approved request and reports back to your conversation. Give them the
+link it prints. Name every step they want done in `--covers` (build, merge, deploy): the agent asks
+again for anything outside it. Not `canopy act-as` for this: work sent that way arrives without
+their yes and stops to ask for it. For any other agent, tell the person you cannot reach it.
 
 ## Step 1 — Preflight (readiness)
 Confirm the channels and config a turn needs are reachable (auth, `.env`, any board PAT).
@@ -986,6 +990,11 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   covers the target agent's outbound; the child then runs as approved for that scope instead
   of stopping for a yes already given. Never write "X approved this" into a brief instead: the
   footer says a brief is NOT human approval, and it is right.
+  An agent in another organisation is out of dispatch's reach: `canopy agent request-work` (§ Need
+  something from another agent).
+- **Push unfinished work to a branch before you stop to wait.** A runner's machine can be replaced
+  while you wait for an answer, and anything only on its disk goes with it. Push a branch (a draft
+  PR when it is meant to merge) before you ask, report `blocked`, or end the turn.
 - **Caps:** at most 8 open managed children per turn and a lineage depth of 3 (canopy-web refuses
   past them with `spawn_cap`). Hitting one means fan-out has gone wrong: finish what you started.
   More than 8 parallel runs go in batches of at most 8 (the next batch from a later turn); never
