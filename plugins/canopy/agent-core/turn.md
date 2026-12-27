@@ -996,7 +996,9 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   something from another agent).
 - **Push unfinished work to a branch before you stop to wait.** A runner's machine can be replaced
   while you wait for an answer, and anything only on its disk goes with it. Push a branch (a draft
-  PR when it is meant to merge) before you ask, report `blocked`, or end the turn.
+  PR when it is meant to merge) before you ask, report `blocked`, or end the turn. "Don't open a PR"
+  or "don't merge yet" does not cover this push: a branch nobody merges changes nothing. Where the push
+  itself is refused, or the asker may not have you push, say in the report that the work is on this machine only.
 - **Caps:** at most 8 open managed children per turn and a lineage depth of 3 (canopy-web refuses
   past them with `spawn_cap`). Hitting one means fan-out has gone wrong: finish what you started.
   More than 8 parallel runs go in batches of at most 8 (the next batch from a later turn); never
