@@ -219,9 +219,12 @@ Then call `brain_emit` once per output:
   a merge wait". Make it able to fail. Two to four weeks is usual; 90 days is the most.
 
 **Mark the predictions due** (`predictions_due`) before you end, with `brain_mark_prediction`: `output`, `held`, and
-`why`, what showed it. Check each where it can be checked: the code on main, or what this run's sessions show. The
-absence of a failure counts only if the sessions had the chance to show it. Leave one you cannot check. Never mark one
-held to be kind to it: the scorecard is how people know whether this learner's confidence means anything.
+`why`, what showed it, and `because`, the closest of the tool's reasons. For one that did not hold, tell apart a fix
+that was too weak, a cause that was wrong, a fix that was never live, and a claim that tests something else; look at when
+the fix went live before you call it weak. For one that held, `not_met` when the situation never came up. Check
+each where it can be checked: the code on main, or what this run's sessions show. The absence of a failure counts only if
+the sessions had the chance to show it. Leave one you cannot check. Never mark one held to be kind to it: the scorecard is
+how people know whether this learner's confidence means anything.
 
 **When to emit.** When reading is done. In a long run, emit qualified outputs earlier rather than
 risk losing them to the budget, and don't emit one again (the same output twice counts once, but a
