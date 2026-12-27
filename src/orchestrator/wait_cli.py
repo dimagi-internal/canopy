@@ -41,7 +41,8 @@ _FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACT
 #: A commit status that has not reported yet. A check run still going has no conclusion at all.
 _RUNNING = {"PENDING", "EXPECTED"}
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                "{pullRequest(number:$number){state isDraft mergeable mergeStateStatus isMergeQueueEnabled baseRefName isInMergeQueue autoMergeRequest{enabledAt} "
+                "{pullRequest(number:$number){state isDraft mergeable mergeStateStatus isMergeQueueEnabled baseRefName headRefOid isInMergeQueue "
+                "autoMergeRequest{enabledAt} commits(last:1){nodes{commit{committedDate}}} "
                 "timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{"
                 "...on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){"
                 "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}}}")
@@ -406,6 +407,7 @@ def read_merge(number: int, repo: str) -> Reading:
         return (BAD if stuck else None), "\n".join(filter(None, [head, *failed, waiting_for]))
     why = _ejection(pr)
     return BAD, (f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
+                 + ("" if pr.get("isMergeQueueEnabled") else f". Once it is ready: canopy queue merge {number}")
                  + (f"\n{why}" if why else ""))
 
 

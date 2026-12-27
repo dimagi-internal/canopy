@@ -167,6 +167,9 @@ for n in 11 12 13; do gh pr merge $n --repo <owner>/<repo> --auto; done         
 for n in 11 12 13; do canopy wait pr $n --repo <owner>/<repo> --merged; done        # the next, timeout: 270000
 ```
 
+**Several PRs in a repo with no merge queue:** `canopy queue merge 11 12 13 --repo <owner>/<repo>` (same `timeout`, exit 3:
+run it again) brings each up to date with its base, waits for its checks, squash-merges it and goes on, then names what it left and why.
+
 Exit 1 ends with each failed job's own error lines. For more of that log, also while the rest of its run is
 still going (`gh api` refuses a log's colour codes without the flag; the wait prints the job id):
 

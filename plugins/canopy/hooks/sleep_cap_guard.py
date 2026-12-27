@@ -402,7 +402,7 @@ def _simple(words) -> float:
     args = words[1:]
     if cmd in ("sleep", "gsleep"):
         return _sleep_operands(args)
-    if cmd == "canopy" and (args[:1] == ["wait"] or args[:2] == ["queue", "jump"]):
+    if cmd == "canopy" and (args[:1] == ["wait"] or args[:2] in (["queue", "jump"], ["queue", "merge"])):
         return _canopy_wait_seconds(args)
     if cmd in ("timeout", "gtimeout"):
         rest = list(args)
@@ -584,7 +584,7 @@ _SLEEP = ('sleep() { local w="${1%%[!0-9]*}"; case "$1" in *m) w=$((w*60));; *h)
           'local l=$((__canopy_end-SECONDS)); [ "${w:-0}" -le "$l" ] || { [ "$w" -gt __ONE__ ] || __canopy_stop; '
           'echo "canopy: slept $((l>0?l:0)) s, not $1: a call waits at most __CAP__ s." >&2; '
           '[ "$l" -le 0 ] || command sleep "$l"; return; }; command sleep "$@"; }')
-_CANOPY = ('canopy() { [ "$1" = wait ] || [ "$1 $2" = "queue jump" ] || { command canopy "$@"; return; }; '
+_CANOPY = ('canopy() { [ "$1" = wait ] || [ "$1 $2" = "queue jump" ] || [ "$1 $2" = "queue merge" ] || { command canopy "$@"; return; }; '
            'local l=$((__canopy_end-SECONDS)); [ "$l" -ge 0 ] || l=0; '
            'if [ "$l" -ge __ONE__ ]; then command canopy "$@"; else command canopy "$@" --seconds "$l"; fi; }')
 
