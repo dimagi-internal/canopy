@@ -52,7 +52,8 @@ canopy CLI (`canopy agent --help`: `add`, `set`, `tasks`, `actions`, `applied`, 
   `canopy agent tasks --slug <slug> --stale` lists them; re-check each before you repeat it.
 - **Confidence** — `high` / `low`, for suggested tasks (how sure you are).
 - **Due** — `YYYY-MM-DD`; past-due un-done tasks are flagged on the board.
-- **Links** — every stable artifact: the thread, the doc, PRs, the project folder. Working state
+- **Links** — every stable artifact: the thread (its link, or `Mail thread <id>` in the notes, which is
+  how `project-audit` sees an answer the card has missed), the doc, PRs, the project folder. Working state
   (maps, dossiers, notes) hangs off the task via links — NOT committed into target repos.
 - **Ask** — what a task asks a person, if anything: `review` ("should I do this?") or
   `question` ("I need an answer"), with the ask text. Open until someone acts on it; the

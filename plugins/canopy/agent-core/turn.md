@@ -867,7 +867,9 @@ into your summary verbatim. **An ABSENT line is the failure; `projects: clean` i
 reports active work the board cannot see and finished work the board still shows as live (checks are
 listed in the docstring of `src/orchestrator/project_audit.py`). Confirm each "shipped task still
 open" hit has nothing left (a dispatched card is shipped by a different session than the one that
-filed it), then close it with `agent set --status done`. `Projects/` folders with no active project
+filed it), then close it with `agent set --status done`. A "card with newer mail" names a thread
+holding a message the card does not account for: read it, and update or close the card in the same
+turn, above all when you answered that thread yourself. `Projects/` folders with no active project
 are dormant, not defects. **Fix what is cheap in-turn** — file a task into its project (`agent set
 --project`), register the project for a folder you are actively working in again (same name,
 `--drive-folder-url` of the existing folder), record the turn (`agent turn --task --session-id`;
