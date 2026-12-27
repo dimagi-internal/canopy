@@ -50,8 +50,9 @@ re-derive each repo's row, do not carry a table of them):
 gh run list --commit "$(gh pr view <n> --json headRefOid -q .headRefOid)"   # no rows => nothing to wait for, merge now
 ```
 
-An agent's lent token is refused `gh pr checks` ("Resource not accessible by personal access token");
-it can read workflow runs, so ask this way.
+An agent's lent token is refused `gh pr checks` ("Resource not accessible by personal access token"), so ask
+this way. If this is refused too, the token was not given Actions on that repo: that is not "no rows". Use the
+login your repo's own shipping notes name for it, or say the checks could not be read.
 
 ⚠️ **No rows has TWO meanings and this command cannot tell them apart.** It is also
 what you get when a provider outage DROPPED the `pull_request` event on a repo that does have
@@ -195,7 +196,7 @@ check passed, and a `tail` after it drops the failing rows. **If you cannot poin
 have not verified CI; you have verified that a command exited.**
 
 **"Resource not accessible by personal access token" (exit 4) is not "no checks".** Your token
-cannot read check status. Read the runs instead, and merge only when every one succeeded:
+cannot read check status (a GitHub App's says "by integration"). Read the runs instead, and merge only when every one succeeded:
 `gh run list --commit "$(gh pr view <n> --json headRefOid -q .headRefOid)" --json name,status,conclusion`.
 
 **The same trap catches any gate you run through a pipe, not just `gh`.** A backgrounded
