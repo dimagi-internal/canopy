@@ -121,3 +121,38 @@ def test_the_hook_is_registered_for_every_tool_it_judges():
     judged = {t for t, _ in BACKGROUND_SHAPES}
     assert judged <= matched
     assert all(re.fullmatch(r"[A-Za-z]+", t) for t in matched)
+
+
+def _run_as(monkeypatch, capsys, tool, tool_input, **who):
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(
+        {"tool_name": tool, "tool_input": tool_input, "cwd": "/opt/agents/ada", **who})))
+    code = g.main()
+    return code, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tool,tool_input", [
+    ("ScheduleWakeup", {"delaySeconds": 1200, "prompt": "Continue: measure after the deploy"}),
+    ("CronCreate", {"cron": "*/5 * * * *", "prompt": "check"}),
+])
+def test_a_helper_agent_cannot_set_a_wakeup_that_would_reach_the_main_session(
+        monkeypatch, capsys, interactive, tool, tool_input):
+    code, err = _run_as(monkeypatch, capsys, tool, tool_input,
+                        agent_id="a95d41", agent_type="fork")
+    assert code == 2
+    assert "main session" in err and "run_in_background: true" in err and "canopy wait" in err
+
+
+def test_the_main_session_may_still_set_a_wakeup_and_a_helper_may_cancel_one(
+        monkeypatch, capsys, interactive):
+    wake = {"delaySeconds": 1200, "prompt": "x"}
+    # `--agent <name>` sets agent_type on the main session; only agent_id means a helper.
+    assert _run_as(monkeypatch, capsys, "ScheduleWakeup", wake, agent_type="ada") == (0, "")
+    assert _run_as(monkeypatch, capsys, "ScheduleWakeup", {"stop": True}, agent_id="a1") == (0, "")
+    assert _run_as(monkeypatch, capsys, "Bash", {"command": "sleep 600", "run_in_background": True},
+                   agent_id="a1") == (0, "")
+
+
+def test_a_helper_in_a_one_shot_turn_is_not_told_to_use_the_background(
+        monkeypatch, capsys, runner_turn):
+    code, err = _run_as(monkeypatch, capsys, "ScheduleWakeup", {"prompt": "x"}, agent_id="a1")
+    assert code == 2 and "one-shot runner turn" in err and "run_in_background: true" not in err

@@ -34,7 +34,8 @@ One canopy cannot stop that way (a `sleep` loop piped, in `( )` or `bash -c`; a 
 
 **Wakeups (where ScheduleWakeup is allowed).** When the job a wakeup was set for completes in the
 meantime, cancel the wakeup (`ScheduleWakeup` with `stop: true`). If a wakeup fires for work that is
-already done, end the turn in one line; don't re-check or re-report it.
+already done, end the turn in one line; don't re-check or re-report it. A helper agent can't set one
+(refused): it would fire in the main session. A helper waits with a background Bash command instead.
 
 **Shell quoting.** On a macOS runner the Bash tool may run zsh, where an unmatched glob aborts the
 whole command (`no matches found`). Quote globs you pass to a program and URLs containing `?`:

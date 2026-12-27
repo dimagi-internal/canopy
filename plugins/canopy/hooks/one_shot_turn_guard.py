@@ -34,6 +34,11 @@ Denied in a one-shot turn:
         isolation (all of which run detached and report back by notification)
   Monitor, ScheduleWakeup, CronCreate — waits that resume a session later
 
+Denied to a HELPER agent (the hook input carries `agent_id`) in every session:
+  ScheduleWakeup, CronCreate — the wakeup fires in the MAIN session, not in the helper that
+  set it. It arrives there looking like a person's message, so the main session starts the
+  helper's work beside it. A helper's own background command does wake the helper.
+
 Stdlib only (system python3, like every canopy hook).
 """
 import json
@@ -68,6 +73,15 @@ FOREGROUND_AGENTS = (" Sub-agents still work here, and still in parallel: use on
 #: Tools whose whole job is to resume the session later. Never useful in a one-shot turn.
 _WAIT_TOOLS = {"Monitor", "ScheduleWakeup", "CronCreate"}
 _SUBAGENT_TOOLS = {"Agent", "Task"}
+#: Tools that schedule a prompt for the main session, whichever agent calls them.
+_SCHEDULE_TOOLS = {"ScheduleWakeup", "CronCreate"}
+
+HELPER_WAKEUP = (
+    "canopy: blocked {tool} from a helper agent. The wakeup would fire in the main session, not "
+    "here, and look like a message from a person. To wait for something yourself, run the wait as "
+    "a Bash command with run_in_background: true (`canopy wait pr <n> --merged`, `canopy wait run "
+    "<id>`, or a `sleep`): its completion wakes you. Or finish now and say in your report what is "
+    "left to check and when, so the main session can come back to it.")
 
 
 def one_shot_turn(env=None) -> bool:
@@ -101,14 +115,28 @@ def decide(tool: str, tool_input: dict):
     return None
 
 
+def helper_wakeup(data: dict) -> bool:
+    """True when a helper agent asks for a wakeup. Cancelling one (`stop`) is fine. `agent_type`
+    is no sign of a helper: `claude --agent <name>` sets it on the main session too."""
+    ti = data.get("tool_input")
+    stop = isinstance(ti, dict) and _truthy(ti.get("stop"))
+    return bool(data.get("agent_id")) and data.get("tool_name") in _SCHEDULE_TOOLS and not stop
+
+
 def main() -> int:
-    if not one_shot_turn():
-        return 0                            # interactive / laptop session: not ours to judge
     try:
         data = json.load(sys.stdin)
     except ValueError:
         return 0
+    if not isinstance(data, dict):
+        return 0
     tool = data.get("tool_name", "")
+    if not one_shot_turn():
+        # An interactive or laptop session stays open, so only a helper's wakeup is wrong there.
+        if helper_wakeup(data):
+            print(HELPER_WAKEUP.format(tool=tool), file=sys.stderr)
+            return 2
+        return 0
     what = decide(tool, data.get("tool_input") or {})
     if what:
         print(f"canopy: blocked {what}. This is a one-shot runner turn: when you end your "
