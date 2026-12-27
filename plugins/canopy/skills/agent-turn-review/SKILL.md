@@ -44,6 +44,8 @@ adds agent-specifics (send path, paired reviewers); the general discipline lives
    sending or cut the claim. "I've noted that in the skill" with no such edit made is true only as
    an intention, and ships unnoticed. (This is §13's "evidence before assertion" applied to the
    deliverable's own claims, not just the review's.)
+   **"This no longer happens" is checked against the case that started the work:** would that exact
+   case now come out right? If not, or if a helper's report names a limit, say what is not covered.
 5b. **A "nothing outstanding" claim requires ZERO running background tasks — checked, not
    assumed.** "Done", "nothing left running", "all finished", "no work outstanding" is a
    done-claim about the SESSION rather than about a file, and §5a's evidence rule applies to it

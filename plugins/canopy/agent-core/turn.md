@@ -794,6 +794,8 @@ cost** (rough effort / risk). Rank them, the one that unblocks the most first; n
 can say "1 yes, 2 no". Don't end on a question you could have answered yourself: an open question is
 worth their attention only when the branches lead to different work and you cannot pick from
 evidence. **Blockers get the same treatment:** name the exact command or action that clears each.
+**A step for a person carries its full link or the whole command, one you know works today**; a command that is
+only proposed is described in words, never shown as one to type.
 
 ### The status line
 **End an UNATTENDED turn with an explicit status line, the last thing you say.** Never end
