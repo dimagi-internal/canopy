@@ -246,6 +246,43 @@ def test_mail_canopy_hosts_needs_no_gmail_whatever_the_google_account_is_for(tmp
     assert verdict(results) == "ready", [r for r in results if not r.ok]
 
 
+def _drive_check(tmp_path, monkeypatch, *, skill, facts, env=""):
+    from orchestrator.agent_doctor import check_drive_folder
+    monkeypatch.setenv("HOME", str(tmp_path / "home"))
+    monkeypatch.setenv("GDRIVE_ROOT_FOLDER", "ANOTHER-AGENTS")
+    (tmp_path / "home" / ".hal").mkdir(parents=True)
+    (tmp_path / "home" / ".hal" / ".env").write_text(env)
+    repo = _agent_repo(tmp_path)
+    (repo / "skills" / "bets").mkdir(parents=True)
+    (repo / "skills" / "bets" / "SKILL.md").write_text(skill)
+    return check_drive_folder(repo, check_identity(repo, facts)[1], facts)
+
+
+GOOGLE = {"mail_kind": "google", "mail_address": "hal@dimagi-ai.com", "google_account": "hal@dimagi-ai.com"}
+SAVES = "One page per bet, in Hal's Drive folder."
+
+
+@pytest.mark.parametrize("skill, facts, env, level, says", [
+    (SAVES, {}, "", "advice", "no Google account"),
+    ("Run `canopy gdoc publish --project P`.", GOOGLE, "", "advice", "GDRIVE_ROOT_FOLDER"),
+    (SAVES, GOOGLE, "GDRIVE_ROOT_FOLDER=F1\n", "ok", "set"),
+    (SAVES, {**GOOGLE, "secrets": ("GDRIVE_ROOT_FOLDER",)}, "", "ok", "set"),
+    ("Post it to the board.", {}, "", "ok", "none of its skills"),
+])
+def test_skills_that_save_to_drive_need_somewhere_to_save(tmp_path, monkeypatch, skill, facts, env, level, says):
+    r = _drive_check(tmp_path, monkeypatch, skill=skill, facts=_facts(**facts), env=env)
+    assert (r.level, says in r.detail) == (level, True), r
+    assert level == "ok" or "bets" in r.detail
+
+
+def test_the_doctor_runs_the_drive_folder_check(tmp_path):
+    repo = _agent_repo(tmp_path, email="")
+    (repo / "skills" / "bets").mkdir(parents=True)
+    (repo / "skills" / "bets" / "SKILL.md").write_text(SAVES)
+    results, ok = _doctor(tmp_path, repo, _facts())
+    assert ok and [r.level for r in results if r.name == "Drive folder"] == ["advice"]
+
+
 def test_a_scope_the_agent_never_said_it_uses_is_advice_and_one_it_did_is_a_problem():
     from orchestrator.agent_doctor import check_auth_services
     runner = _accounts_runner([{"email": "hal@dimagi-ai.com", "client": "hal", "services": ["gmail"]}])
