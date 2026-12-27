@@ -441,6 +441,96 @@ def agent_sites_remove(slug, site):
         raise click.ClickException(str(e))
 
 
+@agent.group("schedule")
+def agent_schedule():
+    """An agent's schedules: turns canopy-web starts by itself, on a cron or once. LIVE STATE on
+    canopy-web, which decides who may change them."""
+
+
+@agent_schedule.command("list")
+@click.option("--slug", required=True)
+@click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
+def agent_schedule_list(slug, as_json):
+    """The agent's schedules, each with its id, when it runs next and what it runs."""
+    try:
+        rows = _client(slug).list_schedules()
+    except (CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+    if as_json:
+        _emit(rows)
+        return
+    if not rows:
+        click.echo(f"no schedules for {slug}")
+    for s in rows:
+        when = f"once {s['run_once_at']}" if s.get("run_once_at") else f"{s.get('cron')} ({s.get('timezone')})"
+        state = (f"paused until {s['paused_until']}" if s.get("paused_until") else "" if s.get("enabled") else "off")
+        following = f"next {s['next_runs'][0]}" if s.get("next_runs") else ""
+        what = s.get("job") or (str(s.get("prompt") or "").strip().splitlines() or [""])[0][:110]
+        click.echo("  ".join(filter(None, [str(s["id"]), s["name"], when, state, following])))
+        click.echo(f"    {what}")
+
+
+@agent_schedule.command("add")
+@click.option("--slug", required=True)
+@click.option("--name", required=True, help="Unique among the agent's schedules.")
+@click.option("--prompt", default="", help="What the turn is asked to do.")
+@click.option("--prompt-file", type=click.Path(exists=True, dir_okay=False), default=None,
+              help="Read the prompt from a file.")
+@click.option("--cron", default=None, help='Recurring: five fields, e.g. "0 9 * * 1-5".')
+@click.option("--once", "run_once_at", default=None, metavar="WHEN",
+              help="One time, e.g. to continue this work later: 2026-01-31T09:00, read in --timezone.")
+@click.option("--timezone", default="UTC", show_default=True, help="e.g. America/New_York")
+def agent_schedule_add(slug, name, prompt, prompt_file, cron, run_once_at, timezone):
+    """Add a schedule: --cron for a recurring one, --once for a single later turn."""
+    if prompt_file:
+        prompt = Path(prompt_file).read_text(encoding="utf-8")
+    if not prompt.strip():
+        raise click.UsageError("nothing to run: pass --prompt or --prompt-file")
+    if bool(cron) == bool(run_once_at):
+        raise click.UsageError("pass exactly one of --cron (recurring) or --once (one time)")
+    when = {"cron": cron} if cron else {"run_once_at": run_once_at}
+    try:
+        _emit(_client(slug).create_schedule({"name": name, "prompt": prompt, "timezone": timezone, **when}))
+    except (CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+
+
+@agent_schedule.command("pause")
+@click.argument("schedule_id", type=int)
+@click.option("--slug", required=True)
+@click.option("--until", default=None, metavar="WHEN",
+              help="A recurring schedule resumes by itself then. Omitted: off until `resume`.")
+def agent_schedule_pause(schedule_id, slug, until):
+    """Stop a schedule from starting turns, for good or until a date."""
+    try:
+        _emit(_client(slug).update_schedule(schedule_id, {"paused_until": until} if until else {"enabled": False}))
+    except (CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+
+
+@agent_schedule.command("resume")
+@click.argument("schedule_id", type=int)
+@click.option("--slug", required=True)
+def agent_schedule_resume(schedule_id, slug):
+    """Turn a paused schedule back on."""
+    try:
+        _emit(_client(slug).update_schedule(schedule_id, {"enabled": True, "paused_until": None}))
+    except (CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+
+
+@agent_schedule.command("remove")
+@click.argument("schedule_id", type=int)
+@click.option("--slug", required=True)
+def agent_schedule_remove(schedule_id, slug):
+    """Delete a schedule."""
+    try:
+        _client(slug).delete_schedule(schedule_id)
+    except (CanopyError, RuntimeError) as e:
+        raise click.ClickException(str(e))
+    click.echo(f"removed schedule {schedule_id}")
+
+
 @agent.command("tasks-create")
 @click.option("--slug", required=True)
 @click.option("--json", "json_file", required=True, type=click.Path(exists=True),

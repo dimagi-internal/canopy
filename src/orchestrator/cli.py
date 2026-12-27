@@ -65,8 +65,48 @@ def _skill_hint(name: str) -> str | None:
     )
 
 
+def _takes(ctx: click.Context, path: str, cmd: click.Command) -> str:
+    """One line saying what a command takes, as its --help would: enough to type it right the next time."""
+    if isinstance(cmd, click.Group):
+        return f"`{path}` has: {', '.join(sorted(n for n, c in cmd.commands.items() if not c.hidden))}"
+    args = [p.make_metavar(ctx) for p in cmd.params if isinstance(p, click.Argument)]
+    options = [max(p.opts, key=len) + (" (required)" if p.required else "")
+               for p in cmd.params if isinstance(p, click.Option) and not p.hidden]
+    return f"`{' '.join([path, *args])}` takes: {', '.join(options) or 'no options'}"
+
+
+def _named(group: click.Group, path: str, name: str):
+    """Every (path, command) called ``name`` anywhere under ``group``."""
+    for n, cmd in group.commands.items():
+        if cmd.hidden:
+            continue
+        if n == name:
+            yield f"{path} {n}", cmd
+        if isinstance(cmd, click.Group):
+            yield from _named(cmd, f"{path} {n}", name)
+
+
+def _what_exists(err: click.UsageError) -> str:
+    """After an unknown command or option: the closest real command with what it takes, or what there is."""
+    ctx = err.ctx
+    if ctx is None:
+        return ""
+    if isinstance(err, click.NoSuchOption):
+        return _takes(ctx, ctx.command_path, ctx.command)
+    close = [(f"{ctx.command_path} {n}", ctx.command.commands[n]) for n in (err.possibilities or [])[:1]]
+    root = ctx.find_root()
+    found = close + list(_named(root.command, root.command_path, err.command_name))[:3]
+    return "\n".join(_takes(ctx, path, cmd) for path, cmd in found or [(ctx.command_path, ctx.command)])
+
+
 class SkillHintGroup(click.Group):
-    """Click group whose unknown-command error checks the installed skill catalog."""
+    """Click group whose unknown-command error checks the installed skill catalog, then says what exists."""
+
+    def invoke(self, ctx):
+        try:
+            return super().invoke(ctx)
+        except (click.NoSuchOption, click.exceptions.NoSuchCommand) as err:
+            raise click.UsageError("\n".join(filter(None, [err.format_message(), _what_exists(err)])), ctx=err.ctx) from err
 
     def resolve_command(self, ctx, args):
         try:
