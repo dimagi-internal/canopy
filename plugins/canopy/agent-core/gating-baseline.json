@@ -254,6 +254,14 @@
       "_pattern_doc": "A browser binary run by hand to save a picture (`$B --headless --no-sandbox --screenshot=page.png ...`). canopy has had one command for it since canopy#1451, named in the turn procedure, and agents that had not read that line still hunted through ~/.cache/ms-playwright: one ran a LICENSE file as the browser, then an empty path, then got no picture. Prose was already tried, so this says it at the moment it happens. Matched on the flags, not the program's name, because the program is usually a variable: `--screenshot` beside a flag only a browser takes. A command whose word only searches or prints text passes, and so does a Playwright script (tests are that).",
       "pattern": "(?!(?:\\S*/)?(?:grep|rg|git|gh|echo|printf|sed|awk|canopy|npx|npm|node|uv|uvx|pytest)\\b)(?=[^\\n]*\\s--screenshot(?:[=\\s]|$))(?=[^\\n]*\\s--(?:headless|no-sandbox|window-size|virtual-time-budget|hide-scrollbars|disable-gpu)\\b)",
       "message": "BLOCKED: running a browser by hand for a picture of a page. One command does it, with the browser canopy already has:\n  canopy screenshot <address or local file> <out.png>     (--phone, --width N, --expect TEXT, --storage-state FILE)\nIt refuses to save a sign-in page, an error page or a blank one, and says which it was. For a page of canopy-web on your own branch: docs/architecture/testing.md § A picture of a page, in that repo."
+    },
+    {
+      "tool": "Bash",
+      "inert_text": true,
+      "_pattern_doc": "A pull request's wait piped into something, then a merge joined with `&&`. The pipe answers for the wait (tail always says 0), so the merge runs while checks are going or failed. `drop` takes out a pipe that only trims the text; any other is refused. A piped wait with no merge behind it passes.",
+      "pattern": "\\bcanopy\\s+wait\\s+(?:pr|run|deploy)\\b(?:[^|;&\\n]|>&|&>)*(?:\\|(?!\\|)&?(?:[^|;&\\n]|>&|&>)*)+&&\\s*[^;\\n]*?\\bgh\\s+pr\\s+merge\\b",
+      "drop": "(?:[ \\t]*\\|(?!\\|)&?[ \\t]*(?:tail|head|cat)\\b(?:[ \\t]+-?\\w+)*)+(?=[ \\t]*(?:&&|\\|))",
+      "message": "BLOCKED: `canopy wait` piped into another command, then a merge: `&&` sees the pipe's answer, not the wait's, so the merge runs even when a check failed or is still running. Nothing in this command ran. The wait's output is short, so leave the pipe out:\n  canopy wait pr <n> --repo <owner/repo> && gh pr merge <n> --repo <owner/repo> --squash\nWhere the repo has required checks, `gh pr merge <n> --auto` waits for them by itself."
     }
   ],
   "channels": {

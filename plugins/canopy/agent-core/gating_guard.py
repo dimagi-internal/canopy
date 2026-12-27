@@ -845,6 +845,11 @@ def _run_corrected(cfg, repo_dir, payload, slug, name, agent, command):
         "hookEventName": "PreToolUse", "updatedInput": said.get("updatedInput") or fixed["tool_input"]}}), ""
 
 
+def _with_input(tool_input):
+    """The call runs with `tool_input`. No permissionDecision: every permission rule still judges the command."""
+    return 0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": tool_input}}), ""
+
+
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     tool_name = payload.get("tool_name", "")
     shared = on_shared_runner()
@@ -893,14 +898,21 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         refusal = merge_before_checks_refusal(subject, cwd)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
+        refusal = closes_a_pr_refusal(subject, cwd)
+        if refusal:
+            return 2, "", refusal.rstrip() + "\n"
         refusal = pr_create_refusal(subject, cwd)
         if refusal:
             filled = with_head(tool_name, payload, subject)
             if filled is None or any(matches(rule, tool_name, subject) for rule in cfg.get("approve", [])):
                 return 2, "", refusal.rstrip() + "\n"
-            # No permissionDecision: every permission rule still judges the command.
-            return 0, json.dumps({"hookSpecificOutput": {
-                "hookEventName": "PreToolUse", "updatedInput": filled}}), ""
+            return _with_input(filled)
+        # A directory made or named as the command runs: the clone is looked at then.
+        if any(where is None for _, where in _headless_pr_creates(subject, cwd)) \
+                and not any(matches(rule, tool_name, subject) for rule in cfg.get("approve", [])):
+            filled = with_head(tool_name, payload, subject)
+            if filled:
+                return _with_input(filled)
 
     for rule in cfg.get("approve", []):
         if matches(rule, tool_name, subject):
@@ -2132,10 +2144,12 @@ def _fetches_every_branch(cwd):
     return not specs or any("*" in s for s in specs)
 
 
-#: `gh pr create` with the current branch as --head, unless the call names one (or is on none).
+#: `gh pr create` with the current branch as --head, unless the call names one (or is on none) or this
+#: clone fetches every branch, where gh finds the pushed one itself.
 _GH_WITH_HEAD = (
     'gh() { if [ "$1 $2" = "pr create" ]; then local a b; for a in "$@"; do case "$a" in '
     '-H*|--head|--head=*|-h|--help) command gh "$@"; return;; esac; done; '
+    'case "$(git config --get-all remote.origin.fetch)" in ""|*"*"*) command gh "$@"; return;; esac; '
     'b=$(git branch --show-current 2>/dev/null); [ -z "$b" ] || set -- "$@" --head "$b"; fi; command gh "$@"; }')
 
 
@@ -2213,33 +2227,68 @@ def merge_before_checks_refusal(subject, cwd):
     return ""
 
 
+def _gh_pr_calls(subject, cwd, *verbs):
+    """Each `gh pr <verb>` in the command: (its words, the directory it runs in, or None when its words do not say)."""
+    cwd = os.path.abspath(cwd) if cwd else None
+    for words in _scan_commands(subject or ""):
+        w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
+        if not w:
+            continue
+        if w[0] == "cd":
+            cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
+        elif os.path.basename(w[0]) == "gh" and _gh_parts(w)[1][:2] in [["pr", v] for v in verbs] \
+                and not {"--help", "-h"} & set(w):
+            yield w, cwd if cwd and os.path.isdir(cwd) else None
+
+
+def _headless_pr_creates(subject, cwd):
+    return [(w, where) for w, where in _gh_pr_calls(subject, cwd, "create")
+            if not any(a.startswith(("-H", "--head")) for a in w)]
+
+
 def pr_create_refusal(subject, cwd):
     """The deny message for a `gh pr create` that is bound to abort for want of --head; "" otherwise.
 
     gh finds the pushed branch by its remote-tracking ref, which a `git clone --depth N` never
     makes: it fetches one branch only. Everywhere else the plain command works and is let through,
     as is a command whose directory cannot be told from its words."""
-    if not subject or "create" not in subject:
-        return ""
-    cwd = os.path.abspath(cwd) if cwd else None
-    for words in _scan_commands(subject):
-        w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
-        if not w:
+    for _, where in _headless_pr_creates(subject, cwd):
+        if where is None or _fetches_every_branch(where):
             continue
-        if w[0] == "cd":
-            cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
-            continue
-        if os.path.basename(w[0]) != "gh" or _gh_parts(w)[1][:2] != ["pr", "create"]:
-            continue
-        if any(a in ("--help", "-h") or a.startswith(("-H", "--head")) for a in w):
-            continue
-        if not cwd or not os.path.isdir(cwd) or _fetches_every_branch(cwd):
-            continue
-        branch = _git_run(["branch", "--show-current"], cwd) or "<your pushed branch>"
+        branch = _git_run(["branch", "--show-current"], where) or "<your pushed branch>"
         return ("BLOCKED: `gh pr create` without --head. This clone fetches one branch only (a "
                 "`--depth` clone does), so gh cannot see that yours was pushed and aborts. "
                 "Nothing in this command ran, including any commit or push before it: run all of it "
                 f"again with `--head {branch}` added.")
+    return ""
+
+
+#: What GitHub reads in a PR's description as "close this when it merges": an issue, or another PR.
+_CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
+                     r"(?:https://github\.com/([\w.-]+/[\w.-]+)/(?:pull|issues)/|([\w.-]+/[\w.-]+)?#)(\d+)\b", re.I)
+
+
+def closes_a_pr_refusal(subject, cwd):
+    """The deny message for a PR description whose "Fix: o/r#9" names another OPEN PR: merging it closes that one and
+    drops it from the merge queue. "" otherwise, and when GitHub cannot be read."""
+    for w, where in _gh_pr_calls(subject, cwd, "create", "edit"):
+        text, (repo, pos) = subject, _gh_parts(w)
+        for i, a in enumerate(w):
+            path = w[i + 1] if a in ("--body-file", "-F") and i + 1 < len(w) else a[12:] if a.startswith("--body-file=") else ""
+            try:
+                with open(os.path.join(where or "/", os.path.expanduser(path)), encoding="utf-8") as f:
+                    text += "\n" + f.read(200_000)
+            except (OSError, ValueError):
+                pass
+        here = repo_key(repo) if repo else ""
+        for url_repo, named, number in list(dict.fromkeys(_CLOSES.findall(text)))[:5]:
+            target = (url_repo or named or here or _origin_key(where)).lower()
+            if not target or (pos[2:3] == [number] and target == (here or target)):
+                continue
+            if (_gh_json(["api", f"repos/{target}/pulls/{number}"], where) or {}).get("state") == "open":
+                return (f"BLOCKED: this description would close {target}#{number}, an open pull request: GitHub reads "
+                        "close, fix or resolve before a number as \"close that when this merges\". Nothing in this "
+                        f"command ran. To point at it, write `the fix is in {target}#{number}`.")
     return ""
 
 

@@ -100,7 +100,8 @@ rejected merge: a `merge_queue` rule means no strategy flag (see below). Repos w
 
 **No required checks (most private agent repos): nothing holds a merge back, and `--auto` merges at
 once,** with the tests still running. Join the wait to the merge with `&&`, never `;`, so a check that
-failed, is still running (exit 3: run it again) or cannot be read stops it:
+failed, is still running (exit 3: run it again) or cannot be read stops it. Never pipe that wait
+(`| tail`): the merge then sees the pipe's answer.
 `canopy wait pr <n> --repo <owner>/<repo> && gh pr merge <n> --repo <owner>/<repo> --squash`.
 A `gh pr merge` without `--auto` is refused in an agent's session while the PR's runs are going or failed.
 
