@@ -1566,6 +1566,10 @@ def agent_applied(slug, action_id, note):
         raise click.ClickException(str(e))
 
 
+#: The next step `agent dispatch` files a card with when the sender names none.
+DISPATCH_NEXT_ACTION = "Work this dispatch"
+
+
 def _no_such_task(ref):
     return click.ClickException(
         f"no task {ref!r} on this board — pass its key (CON-351) or ext_id (T7) "
@@ -1687,6 +1691,10 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
             fields["links"] = _appended_links(client, task_id, append_link)
         if append_notes is not None:
             fields["notes"] = _appended_notes(client, task_id, append_notes)
+        if fields.get("status") == "done" and fields.get("next_action") is None:
+            # The dispatch's own placeholder is over once the card is done; a step somebody wrote stays.
+            if client.get_task(task_id).get("next_action") == DISPATCH_NEXT_ACTION:
+                fields["next_action"] = ""
         answer = client.patch_task(task_id, **fields)
         _emit(answer)
         if answer.get("stopped_waiting_on"):
@@ -2417,7 +2425,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     title = check_task_field("title", title)
     if no_task:  # no board card to name the session: the title rides the brief's first line
         prompt = titled_prompt(title, prompt)
-    next_action = check_task_field("next_action", next_action or "Work this dispatch")
+    next_action = check_task_field("next_action", next_action or DISPATCH_NEXT_ACTION)
     task_links = parse_task_links(links)
     task_links += github_links_in(prompt, task_links)
     if queue_if_not_ready and not runner_ref.strip():

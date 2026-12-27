@@ -30,6 +30,9 @@ class RecordingClient:
     def list_tasks(self):
         return [{"ext_id": "T27", "status": "in_progress"}]
 
+    def get_task(self, task_id):
+        return self.list_tasks()[0]
+
     def patch_task(self, task_id, **fields):
         # Like the real client: an omitted option arrives as None and is not sent.
         fields = {k: v for k, v in fields.items() if v is not None}
