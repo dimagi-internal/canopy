@@ -170,7 +170,9 @@ With other work to do meanwhile, a laptop or interactive session may run the sam
 never arrives.
 
 **Don't write the polling loop by hand.** Checking every few seconds makes nobody's queue faster and uses up the
-hourly GitHub allowance every session on the account shares. Claude Code refuses a leading `sleep 30; <check>`,
+hourly GitHub allowance every session on the account shares. Advice to make a slow command faster is about your own
+work, not about waiting for somebody else's queue: one 240 s wait is the cheap way. The seventh look at one PR or
+run within 10 minutes is refused and names the `canopy wait` to use. Claude Code refuses a leading `sleep 30; <check>`,
 `plugins/canopy/hooks/sleep_cap_guard.py` stops a foreground wait at 270 s, and `gh pr checks
 --watch` misleads: with `--fail-fast` it returns while checks still run, its exit 0 does not mean every
 check passed, and a `tail` after it drops the failing rows. **If you cannot point at a state table, you
@@ -680,6 +682,11 @@ merge already in flight.
 PR's own checks. `canopy wait pr <n> --merged` names the job that failed there, with its link, also
 while the PR is still queued. Read
 that job before you re-queue, and never call it a GitHub hiccup without having read it.
+
+**A long queue is waited for, not jumped.** Moving a PR to the front throws away the builds already
+running for others. When one really cannot wait (main is red until it lands), `canopy queue jump <n>
+--reason "<why>"` waits until no other build is running, then moves it and records why; the raw jump is
+refused. `canopy queue tidy --apply` cancels queue runs whose build is gone, which hold test machines for nothing.
 
 **Never report "shipped" on a merge-queue repo without `state=MERGED`.**
 

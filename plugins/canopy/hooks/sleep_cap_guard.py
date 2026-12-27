@@ -62,6 +62,11 @@ the loop. Two things there are refused that are allowed elsewhere:
 Claude Code's own advice ("use Monitor / run_in_background", and its refusal of a leading
 `sleep N; check`) does not fit a one-shot turn; the loop shape passes both it and these guards.
 
+Many short looks are a wait too (`repeated_check`): the same pull request or run read
+`REPEAT_LIMIT` times in `REPEAT_WINDOW_S`, each in a call of its own, uses up the hourly GitHub allowance
+every session on the account shares. The next such call is refused and pointed at `canopy wait`. Counted
+from the session transcript, only for a call that does nothing but look, and from the last `canopy wait` on.
+
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
 Stdlib only (system python3, like every canopy hook).
@@ -72,6 +77,7 @@ import os
 import re
 import shlex
 import sys
+from datetime import datetime, timedelta, timezone
 
 DEFAULT_CAP_S = 270
 #: Claude Code's Bash default when the call names no `timeout` (ms).
@@ -394,7 +400,7 @@ def _simple(words) -> float:
     args = words[1:]
     if cmd in ("sleep", "gsleep"):
         return _sleep_operands(args)
-    if cmd == "canopy" and args[:1] == ["wait"]:
+    if cmd == "canopy" and (args[:1] == ["wait"] or args[:2] == ["queue", "jump"]):
         return _canopy_wait_seconds(args)
     if cmd in ("timeout", "gtimeout"):
         rest = list(args)
@@ -576,7 +582,7 @@ _SLEEP = ('sleep() { local w="${1%%[!0-9]*}"; case "$1" in *m) w=$((w*60));; *h)
           'local l=$((__canopy_end-SECONDS)); [ "${w:-0}" -le "$l" ] || { [ "$w" -gt __ONE__ ] || __canopy_stop; '
           'echo "canopy: slept $((l>0?l:0)) s, not $1: a call waits at most __CAP__ s." >&2; '
           '[ "$l" -le 0 ] || command sleep "$l"; return; }; command sleep "$@"; }')
-_CANOPY = ('canopy() { [ "$1" = wait ] || { command canopy "$@"; return; }; '
+_CANOPY = ('canopy() { [ "$1" = wait ] || [ "$1 $2" = "queue jump" ] || { command canopy "$@"; return; }; '
            'local l=$((__canopy_end-SECONDS)); [ "$l" -ge 0 ] || l=0; '
            'if [ "$l" -ge __ONE__ ]; then command canopy "$@"; else command canopy "$@" --seconds "$l"; fi; }')
 
@@ -688,6 +694,97 @@ def ready_command(cmd: str) -> str:
     return f"canopy wait {kind} {number}{merged}{f' -R {repo}' if repo else ''}"
 
 
+# ---------------------------------------------------------------------------------------
+# The same short check, over and over
+# ---------------------------------------------------------------------------------------
+
+#: This many looks at one pull request or run inside the window are allowed; the next one is refused.
+#: `canopy wait` makes about 9 reads in one 240 s call; a person's or agent's own looks are far fewer.
+REPEAT_LIMIT = 6
+REPEAT_WINDOW_S = 600
+_TRANSCRIPT_TAIL = 2 * 1024 * 1024
+_STATE_WORDS = re.compile(r"\b(?:state|status|conclusion|mergedAt|merged|mergeStateStatus|mergeable|statusCheckRollup"
+                          r"|isInMergeQueue|mergeQueueEntry|mergeQueue|autoMergeRequest)\b")
+_NUMBER = r"[\"']?#?(?P<n>\d+)\b"
+_CHECKS = (
+    ("pr", re.compile(r"\bgh\s+pr\s+checks\s+(?:-\S+\s+)*" + _NUMBER), False),
+    ("pr", re.compile(r"\bgh\s+pr\s+view\s+(?:-\S+\s+)*" + _NUMBER), True),
+    ("run", re.compile(r"\bgh\s+run\s+(?:view|watch)\s+(?:-\S+\s+)*" + _NUMBER + r"(?![^|;&\n]*--log)"), False),
+    ("pr", re.compile(r"\bgh\s+api\s[^|;&\n]*\brepos/[^\s\"']+/pulls/(?P<n>\d+)(?=[\s\"']|$)"), False),
+    ("run", re.compile(r"\bgh\s+api\s[^|;&\n]*\brepos/[^\s\"']+/actions/runs/(?P<n>\d+)(?:/jobs)?(?=[\s\"'?]|$)"), False),
+    ("pr", re.compile(r"\bgh\s+api\s+graphql\b.*?\b(?:pullRequest\s*\(\s*number\s*:\s*|number=)(?P<n>\d+)", re.S), True),
+)
+#: What a call may also hold and still only look: reading, printing, shaping text, small shell glue.
+_LOOKS_ONLY = re.compile(r"(?:gh\s+(?:pr\s+(?:view|checks|list|status)|run\s+(?:view|list|watch)|api)|sleep|echo|printf|date|jq|grep|egrep"
+                         r"|head|tail|cat|tr|cut|sort|uniq|wc|sed\s+-n|awk|true|cd|python3?\s+-c)(?=\s|$)")
+_GH_WRITES = re.compile(r"\bgh\s+api\b.*(?:-X|--method)[\s=]*[\"']?(?!GET)|\bmutation\b", re.S)
+
+
+def status_checks(cmd: str) -> set:
+    """The pull requests and runs whose state this command reads, or empty when it does anything else too."""
+    if "gh" not in cmd or _GH_WRITES.search(cmd):
+        return set()
+    found = {(kind, m["n"]) for kind, pattern, only_state in _CHECKS for m in pattern.finditer(cmd)
+             if not only_state or _STATE_WORDS.search(cmd)}
+    if not found:
+        return set()
+    return found if all(_LOOKS_ONLY.match(st) for st in top_statements(cmd)) else set()
+
+
+def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
+    """The Bash commands this session ran after `since`, oldest first, from the end of its transcript."""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, fh.tell() - _TRANSCRIPT_TAIL))
+        rows = fh.read().decode("utf-8", "replace").splitlines()
+    out = []
+    for row in rows:
+        if '"tool_use"' not in row or '"Bash"' not in row:
+            continue
+        try:
+            rec = json.loads(row)
+            at = datetime.fromisoformat(rec["timestamp"].replace("Z", "+00:00"))
+            if at < since:
+                continue
+            for part in rec["message"]["content"]:
+                if part.get("type") == "tool_use" and part.get("name") == "Bash" and part.get("id") != skip_id:
+                    out.append(str(part["input"].get("command") or ""))
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue  # the first row, cut by the seek, or not a tool call
+    return out
+
+
+def repeated_check(data: dict, now=None):
+    """None, or the refusal for one more short look at a pull request or run this session keeps looking at."""
+    tool_input = data.get("tool_input") or {}
+    cmd = tool_input.get("command") or ""
+    path = data.get("transcript_path") or ""
+    if data.get("tool_name") != "Bash" or not path or cap_seconds() is None:
+        return None
+    looked = status_checks(cmd)
+    if not looked:
+        return None
+    now = now or datetime.now(timezone.utc)
+    earlier = _recent_commands(path, now - timedelta(seconds=REPEAT_WINDOW_S), str(data.get("tool_use_id") or ""))
+    counts = dict.fromkeys(looked, 0)
+    for past in earlier:
+        if re.search(r"\bcanopy\s+wait\b", past):
+            counts = dict.fromkeys(looked, 0)
+            continue
+        for target in status_checks(past) & looked:
+            counts[target] += 1
+    (kind, number), seen = max(counts.items(), key=lambda kv: kv[1])
+    if seen < REPEAT_LIMIT:
+        return None
+    ready = ready_command(cmd) or f"canopy wait {kind} {number}"
+    what = "pull request #" if kind == "pr" else "run "
+    return (f"canopy: this session has read the state of {what}{number} {seen} times in the last "
+            f"{REPEAT_WINDOW_S // 60} minutes. Run this instead, with `timeout: 270000`: `{ready}`"
+            f"{' (add `--merged` to wait for the merge)' if kind == 'pr' and '--merged' not in ready else ''}. "
+            "It waits up to 240 s in one call and says when it is settled (exit 3: not yet, run it again). Checking "
+            "more often makes nobody's queue faster, and every session on this GitHub account shares one hourly limit.")
+
+
 def decide(tool: str, tool_input: dict, env=None):
     """None to allow, else the refusal text (naming the rest of the call it also stopped)."""
     reason = _decide(tool, tool_input, env)
@@ -757,6 +854,11 @@ def main() -> int:
         changed = bounded(tool, tool_input, data.get("permission_mode", "")) if reason else None
     except Exception:
         return 0  # fail open
+    if not reason:
+        try:
+            reason = repeated_check(data)
+        except Exception:
+            return 0  # fail open
     if changed:
         # No permissionDecision: every permission rule still judges the command.
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": changed}}))

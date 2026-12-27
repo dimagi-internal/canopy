@@ -41,3 +41,15 @@ def test_a_failed_install_surfaces_the_original_error(monkeypatch):
     with pytest.raises(RuntimeError, match="Executable doesn't exist"):
         bl.launch(bt)
     assert len(bt.calls) == 1
+
+
+def test_every_script_launches_through_the_helper():
+    """One that launches Playwright's browser itself dies after an update that changed the browser build."""
+    import re
+    from pathlib import Path
+
+    scripts = Path(__file__).resolve().parents[2] / "scripts"
+    # first_use/walk.py is async, and installs through the same helper.
+    own = [str(p.relative_to(scripts)) for p in scripts.rglob("*.py")
+           if re.search(r"\.chromium\.launch\(", p.read_text(encoding="utf-8"))]
+    assert own == ["first_use/walk.py"]

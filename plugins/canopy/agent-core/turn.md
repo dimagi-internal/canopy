@@ -229,6 +229,10 @@ why. **Never tell a counterpart about logins, credentials or runner setup.** A 4
 denied" on one file or record is NOT this: that is access to one resource, and asking the person for
 it is fine.
 
+**Asked by your owner or an admin to TEST logins?** Run `canopy turn login-check` first. A login that fails
+is then refused from there on and the turn goes on, so every item gets its result in one report. Never run
+it to get past a failure in other work.
+
 **Expired AWS SSO: fix it yourself.** Run `canopy aws login --profile <p> --reason "<what you need
 AWS for>"` in the background (or with a 10-minute timeout); it pushes a tap-to-approve alert to the
 runner owner and finishes when they approve. Raw `aws sso login` is deny-railed. Every agent AWS role

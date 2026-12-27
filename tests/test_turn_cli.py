@@ -65,3 +65,19 @@ def test_the_hook_and_the_cli_share_the_lock_directory():
     spec.loader.exec_module(g)
     assert Path(g.LOCK_ROOT) == Path.home() / ".canopy" / "turn-abort"
     assert Path.home() / ".canopy" / "turn-abort" == turn_cli.LOCK_DIR
+
+
+@pytest.mark.parametrize("relationship, verified, allowed", [
+    ("owner", True, True), ("admin", True, True), ("system", True, True),
+    ("member", True, False), ("owner", False, False), (None, True, False)])
+def test_login_check_is_for_a_turn_the_owner_or_canopy_asked_for(locks, monkeypatch, tmp_path, relationship, verified, allowed):
+    from orchestrator import provenance
+
+    root = tmp_path / "envelopes"
+    root.mkdir()
+    (root / f"{TURN}.json").write_text(json.dumps({"turn_id": TURN, "relationship": relationship, "verified": verified}))
+    monkeypatch.setattr(provenance, "caller_root", lambda: root)
+    monkeypatch.setenv("CANOPY_TURN_ID", TURN)
+    res = CliRunner().invoke(main, ["turn", "login-check"])
+    assert (res.exit_code == 0) is allowed, res.output
+    assert turn_cli.login_check_path(TURN).exists() is allowed

@@ -607,3 +607,48 @@ def test_the_abort_reason_without_a_command_is_unchanged_in_shape():
     reason = g.summary(DRIVE, ACE_ERROR)
     assert reason.startswith(f"{DRIVE} failed on the agent's credentials: Error: Method")
     assert "(command:" not in reason
+
+
+# ── a turn whose job is to test logins ─────────────────────────────────────────────────
+
+SALESFORCE = "mcp__plugin_canopy_canopy-web__salesforce_query"
+
+
+def _tests_logins(roots, relationship="owner", verified=True, turn=TURN):
+    caller, locks = roots
+    _in_turn(caller, turn)
+    (caller / f"{turn}.json").write_text(json.dumps(
+        {"turn_id": turn, "relationship": relationship, "verified": verified}))
+    locks.mkdir(exist_ok=True)
+    (locks / f"{turn}.login-check.json").write_text(json.dumps({"turn_id": turn, "at": g.time.time(), "failed": {}}))
+
+
+def test_a_login_check_goes_on_and_never_retries_the_dead_login(roots, monkeypatch, capsys, aborts):
+    _tests_logins(roots)
+    said = _run(monkeypatch, capsys, _post(SALESFORCE, "Error: Not authenticated"))
+    assert aborts == [] and "test the next item" in said["hookSpecificOutput"]["additionalContext"]
+    denied = _run(monkeypatch, capsys, {"tool_name": SALESFORCE}, "--pre")["hookSpecificOutput"]
+    assert denied["permissionDecision"] == "deny" and "Not authenticated" in denied["permissionDecisionReason"]
+    for other in ("mcp__plugin_canopy_canopy-web__list_tasks", DRIVE, "Write"):
+        assert _run(monkeypatch, capsys, {"tool_name": other}, "--pre") is None
+
+
+def test_a_failed_command_is_refused_by_name_and_others_run(roots, monkeypatch, capsys, aborts):
+    _tests_logins(roots)
+    _run(monkeypatch, capsys, _post("Bash", "error: invalid_grant", tool_input={"command": "cd /x && gog gmail search y"}))
+    bash = {"tool_name": "Bash"}
+    assert _run(monkeypatch, capsys, {**bash, "tool_input": {"command": "gog gmail send z"}}, "--pre")
+    assert _run(monkeypatch, capsys, {**bash, "tool_input": {"command": "canopy agent whoami"}}, "--pre") is None
+    assert aborts == []
+
+
+@pytest.mark.parametrize("relationship, verified", [("member", True), ("contact", True), ("owner", False)])
+def test_a_declaration_changes_nothing_when_somebody_else_asked(roots, monkeypatch, capsys, aborts, relationship, verified):
+    _tests_logins(roots, relationship, verified)
+    assert _run(monkeypatch, capsys, _post())["continue"] is False and len(aborts) == 1
+
+
+def test_without_the_declaration_the_owners_turn_still_ends(roots, monkeypatch, capsys, aborts):
+    _tests_logins(roots)
+    (roots[1] / f"{TURN}.login-check.json").unlink()
+    assert _run(monkeypatch, capsys, _post())["continue"] is False and len(aborts) == 1

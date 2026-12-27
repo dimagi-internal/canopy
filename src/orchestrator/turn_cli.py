@@ -19,6 +19,9 @@ on working.
 The canopy plugin's `credential_guard` hook runs this by itself when a tool fails on
 credentials; an agent runs it when it recognises a failure the hook missed. Exit 0 = the turn
 is failed on canopy-web; 3 = only locked locally (say so in the one line you end on).
+
+`canopy turn login-check` is for a turn asked to TEST logins: run first, it makes `credential_guard` refuse
+only the login that failed, so the rest are still tested and reported.
 """
 from __future__ import annotations
 
@@ -39,6 +42,11 @@ NOT_FILED = 3
 
 def lock_path(turn_id: str) -> Path:
     return LOCK_DIR / f"{turn_id}.json"
+
+
+def login_check_path(turn_id: str) -> Path:
+    """The declaration that a turn tests logins (credential_guard.py `login_check`)."""
+    return LOCK_DIR / f"{turn_id}.login-check.json"
 
 
 def write_lock(turn_id: str, *, reason: str, tool: str = "", filed: bool) -> None:
@@ -107,3 +115,32 @@ def abort_cmd(reason, tool, turn_id):
     click.echo(json.dumps(out, indent=2))
     if not filed:
         sys.exit(NOT_FILED)
+
+
+@turn_group.command("login-check")
+def login_check_cmd():
+    """This turn was asked to TEST logins: one that fails is reported, and the turn goes on to the next.
+
+    Only when the agent's owner or an admin asked, or canopy itself did. Without it the first failed login ends
+    the turn. The login that failed is not tried again either way.
+    """
+    from orchestrator import provenance
+
+    turn_id = current_turn_id()
+    if not turn_id:
+        raise click.ClickException("no canopy turn here, so nothing would end it: just test the logins.")
+    try:
+        env = json.loads((Path(provenance.caller_root()) / f"{turn_id}.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        env = {}
+    if env.get("verified") is not True or env.get("relationship") not in ("owner", "admin", "system"):
+        raise click.ClickException("only for a turn the agent's owner or an admin asked for: nobody else is told about "
+                                   "logins (turn.md, Step 1).")
+    path = login_check_path(turn_id)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not path.exists():
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump({"turn_id": turn_id, "at": time.time(), "failed": {}}, fh)
+    click.echo("This turn tests logins: a login that fails is refused from then on, and the turn goes on. "
+               "Report every item, with the exact error of each that failed.")

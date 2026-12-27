@@ -295,7 +295,7 @@ def test_every_subcommand_takes_caller_and_refuses_one_outside_the_root(caller_d
         else:
             yield path, cmd
     found = list(leaves(coach_cli.coach_group))
-    assert len(found) == 25
+    assert len(found) == 26
     for path, cmd in found:
         assert "--caller" in {o for p in cmd.params for o in p.opts}, path
     with pytest.raises(SystemExit, match="not under"):
@@ -361,5 +361,5 @@ def test_with_no_scope_the_agents_own_login_is_no_one_to_read_for(monkeypatch):
 def test_the_coach_group_is_registered_on_the_canopy_cli():
     from orchestrator.cli import main
     assert main.commands["coach"] is coach_cli.coach_group
-    assert set(coach_cli.coach_group.commands) == {"whoami", "coachees", "list", "read", "channel", "mine",
+    assert set(coach_cli.coach_group.commands) == {"whoami", "status", "coachees", "list", "read", "channel", "mine",
                                                     "ledger", "friction"}
