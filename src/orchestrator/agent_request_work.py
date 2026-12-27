@@ -5,6 +5,9 @@ stops at a 404 there and no `--approved` can carry the person's yes. This asks t
 instead (canopy-web `POST /api/me/work-requests/`): they read the whole brief and what their yes
 covers, approve with their passkey, and canopy-web starts that agent's turn as their own
 verified request. The work reports back to the conversation that asked.
+
+A person may let one pair of their agents skip the passkey while they are talking to the first; canopy-web
+then starts the work in the same call, and decides alone whether it may.
 """
 from __future__ import annotations
 
@@ -56,6 +59,10 @@ def request_work(slug, title, covers, prompt, prompt_file, request_id, as_json):
     Nothing starts until the person approves, with their passkey, at the link this
     prints. Give them the link in your reply and end the turn: this conversation is
     told when they decline, and the work reports back here when it is done.
+
+    It starts at once instead when they have let you do that for this agent
+    (their Settings > Agents) and are typing to you in canopy now. This prints
+    which of the two happened, and why it waits.
     """
     from orchestrator import canopy_web  # noqa: PLC0415 — lazy, like the group's other commands
 
@@ -82,5 +89,8 @@ def request_work(slug, title, covers, prompt, prompt_file, request_id, as_json):
         click.echo("Nothing has started. SHOW THIS LINK TO THE PERSON — they read the brief and approve with "
                    "their passkey:")
         click.echo(f"\n  Approve at: {got.get('approve_url')}\n")
+        if got.get("waits_because"):
+            click.echo(f"It waits because {got['waits_because']}.")
     elif got.get("turn_id"):
         click.echo(f"turn {got['turn_id']} is doing it, and reports back to this conversation.")
+        click.echo(f"The person can read what was sent, or stop it, at {got.get('approve_url')}")
