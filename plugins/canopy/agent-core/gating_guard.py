@@ -68,6 +68,13 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  newline there does not look like the start of a command (`_blank_inert`). Text
                  a shell will run (`bash -c '…'`, `… | bash`, `bash <<EOF`, `$(…)`) stays live.
                  Quoted words stay readable, unlike `unquoted`. Bash only.
+  written_text   for a whole-string rail about a path or a command: in a call that only reads and
+                 writes text (`_text_call`), match with the heredoc text it writes to a file or
+                 prints blanked out, so a doc that mentions what the rail names can be written.
+                 The command lines themselves stay live. In any other call, and for a python
+                 program, nothing is blanked. Bash only.
+  text_call      stronger: the rail does not apply at all to such a call. Only for a rail about what
+                 a command SETS or RUNS, which text written or searched for cannot do. Bash only.
   agent_only     skip this `always` rail in a session that belongs to no agent. For rails that
                  translate an AGENT's own rails (e.g. PowerShell HTTP writes -> the agent's curl
                  rails): a human's session has no such rails, so the translation only blocks.
@@ -142,11 +149,12 @@ def _quoted_end(text, i):
     return min(n, j + 1)
 
 
-def _statements(subject):
+def _statements(subject, bodies=None):
     """The subject split into individual shell statements (raw text, quotes kept).
 
     A heredoc body is data (a file being written, a PR body), so it is no statement of its
-    own; the exception is a body fed to a shell (`bash <<EOF`), whose lines are statements."""
+    own; the exception is a body fed to a shell (`bash <<EOF`), whose lines are statements.
+    `bodies`, a list, is given each body: (index of its statement, start, end, delimiter quoted)."""
     out, cur, pending = [], [], []
     i, n = 0, len(subject)
 
@@ -171,19 +179,22 @@ def _statements(subject):
             if m:
                 head = "".join(cur).split()
                 fed_to_shell = bool(head) and os.path.basename(head[0]) in _SHELL_NAMES
-                pending.append((m.group(3), fed_to_shell))
+                pending.append((m.group(3), fed_to_shell, len(out), bool(m.group(2))))
                 cur.append(m.group(0)); i = m.end(); continue
         if c == "\n":
             flush(); i += 1
-            for delim, fed_to_shell in pending:
-                body = []
+            for delim, fed_to_shell, index, quoted in pending:
+                body, start, end = [], i, n
                 while i < n:
                     j = subject.find("\n", i)
                     j = n if j < 0 else j
-                    line, i = subject[i:j], j + 1
+                    line, at, i = subject[i:j], i, j + 1
                     if line.strip() == delim:
+                        end = at
                         break
                     body.append(line)
+                if bodies is not None:
+                    bodies.append((index, start, end, quoted))
                 if fed_to_shell:
                     out.extend(_statements("\n".join(body)))
             pending = []
@@ -574,6 +585,184 @@ def _unquoted(subject):
     return _QUOTED.sub("Q", subject)
 
 
+# ── a call that only reads and writes text ─────────────────────────────────────────────
+#
+# A rail that reads the whole command also reads the text a command writes: a doc in a heredoc, a python
+# program that edits a source file, a grep pattern. `_text_call` recognises a call in which nothing can run
+# that text. It is a closed list: a command, option or piece of shell syntax not known here means the rail
+# reads the call as it always did.
+
+_TEXT_COMMANDS = frozenset({"[", "cat", "cd", "chmod", "cut", "diff", "echo", "egrep", "fgrep", "git", "grep", "head",
+                            "ls", "mkdir", "printf", "pwd", "python", "python3", "rg", "sed", "tail", "tee", "test",
+                            "tr", "true", "wc"})
+_TEXT_GIT = frozenset({"add", "diff", "grep", "log", "show", "status"})
+#: Options of those that run a program (`rg --pre`, `git grep -O`, `git diff --ext-diff`) or write a file.
+_RUNS_A_PROGRAM = re.compile(r"--(?:pre|hostname|op|ou|ext|textc)|-[A-Za-z]*O")
+_SED_PRINT = re.compile(r"\d+(?:,(?:\d+|\$))?p")
+_ESCAPED_OR_QUOTED = re.compile(r"\\.|" + _QUOTED.pattern, re.S)
+#: Files read as a shell's or a turn's environment (writing one sets variables for commands that run later),
+#: and git's own settings, which can name a program for git to run.
+_ENVIRONMENT_FILE = re.compile(r"(?:^|/)\.[\w.-]*(?:env|rc|profile|login|logout|aliases)$|\.env$|/etc/|/proc/|session-env"
+                               r"|(?:^|/)\.git(?:/|$|config$)|/git/config$")
+
+_PY_MODULES = {
+    "difflib": {"ndiff", "unified_diff"},
+    "json": {"dump", "dumps", "load", "loads"},
+    "pathlib": {"Path", "PosixPath", "PurePath"},
+    "re": {"compile", "escape", "findall", "finditer", "fullmatch", "match", "search", "split", "sub", "subn",
+           "A", "ASCII", "DOTALL", "I", "IGNORECASE", "M", "MULTILINE", "S", "VERBOSE", "X"},
+    "sys": {"exit", "stderr", "stdout"},
+    "textwrap": {"dedent", "fill", "indent", "shorten", "wrap"},
+}
+_PY_NAMES = frozenset({
+    "all", "any", "bool", "bytes", "chr", "dict", "enumerate", "filter", "float", "int", "isinstance", "iter", "len",
+    "list", "map", "max", "min", "next", "open", "ord", "print", "range", "repr", "reversed", "round", "set", "slice",
+    "sorted", "str", "sum", "tuple", "zip", "AssertionError", "Exception", "FileNotFoundError", "KeyError", "OSError",
+    "RuntimeError", "SystemExit", "ValueError"})
+#: Attributes that lead from an ordinary object to a module or a frame (`Path.parser` is `posixpath`).
+_PY_WAY_OUT = re.compile(r"_|(?:ag|co|cr|f|gi|tb)_|(?:builtins|environ|modules|os|parser|popen|sys|system)$")
+
+
+def _python_only_edits_text(source):
+    """Is this python program unable to start a process or change an environment? It may use only the names
+    in `_PY_MODULES` and `_PY_NAMES` and its own, and name no `_ENVIRONMENT_FILE`."""
+    import ast    # only for the rare call that gets this far
+    try:
+        tree = ast.parse(source)
+        nodes = list(ast.walk(tree))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return False
+    modules, own, on_module = {}, set(), set()
+    # Imports first, and nowhere else: a program must not import a file it has just written.
+    first = [isinstance(n, (ast.Import, ast.ImportFrom)) for n in tree.body]
+    if first != sorted(first, reverse=True) or sum(first) != sum(
+            isinstance(n, (ast.Import, ast.ImportFrom)) for n in nodes):
+        return False
+    for n in nodes:
+        if isinstance(n, ast.Import):
+            for a in n.names:
+                if a.name not in _PY_MODULES:
+                    return False
+                modules[a.asname or a.name] = a.name
+        elif isinstance(n, ast.ImportFrom):
+            allowed = _PY_MODULES.get(n.module or "", ()) if not n.level else ()
+            if any(a.name not in allowed for a in n.names):
+                return False
+            own.update(a.asname or a.name for a in n.names)
+        elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store):
+            own.add(n.id)
+        elif isinstance(n, ast.arg):
+            own.add(n.arg)
+        elif isinstance(n, ast.FunctionDef):
+            own.add(n.name)
+        elif isinstance(n, ast.ExceptHandler) and n.name:
+            own.add(n.name)
+        elif isinstance(n, ast.Constant) and isinstance(n.value, str) and _ENVIRONMENT_FILE.search(n.value):
+            return False
+    if own & set(modules):
+        return False
+    for n in nodes:
+        if isinstance(n, ast.Attribute):
+            if isinstance(n.value, ast.Name) and n.value.id in modules:
+                on_module.add(id(n.value))
+                if n.attr not in _PY_MODULES[modules[n.value.id]]:
+                    return False
+            elif _PY_WAY_OUT.match(n.attr):
+                return False
+    return all(n.id in own or n.id in _PY_NAMES or id(n) in on_module
+               for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
+
+
+def _text_words(statement):
+    """(words, files written, ways its input is redirected) of one plain command, or None when it holds
+    anything else: a substitution, a subshell, a comment, a brace, a command not in `_TEXT_COMMANDS`."""
+    import shlex
+    statement = statement.replace("\\\n", "")
+    masked = _ESCAPED_OR_QUOTED.sub(
+        lambda m: "`" if m.group(0)[0] == '"' and re.search(r"`|\$\(", m.group(0)) else "\x01", statement)
+    if (re.search(r"[`(){}'\"]|\$\x01|(?:^|\s)#", re.sub(r"\$\{\w+\}", "$V", masked))
+            or re.search(r"\s\d+\s+[<>&]", masked)
+            or re.search(r"(?<!<)<<(?!<)(?!-?[ \t]*(?:\x01|[\w.-]+)(?:[\s<>&]|$))", masked)):
+        return None
+    lexer = shlex.shlex(statement, posix=True, punctuation_chars="<>&")
+    lexer.whitespace_split, lexer.commenters = True, ""
+    try:
+        tokens = list(lexer)
+    except ValueError:
+        return None
+    if sum(set(t) <= set("<>&") for t in tokens) != len(re.findall(r"[<>&]+", masked)):
+        return None                                    # a quoted `>` reads like a redirect: not told apart
+    words, written, inputs, i = [], [], [], 0
+    while i < len(tokens):
+        if not set(tokens[i]) <= set("<>&"):
+            words.append(tokens[i])
+            i += 1
+            continue
+        op, operand = tokens[i], tokens[i + 1:i + 2]
+        if words and words[-1].isdigit():
+            words.pop()                                # the 2 of `2>file`
+        if not operand:
+            return None
+        if "<" in op:
+            inputs.append(op)
+        elif not (op.endswith("&") and re.fullmatch(r"\d|-", operand[0])):
+            written.append(operand[0])
+        i += 2
+    if not words or words[0] not in _TEXT_COMMANDS:
+        return None
+    return words, written, inputs
+
+
+def _text_call(subject):
+    """`subject` with the heredoc text it writes blanked out, when nothing in the call can run any text it
+    holds or writes: every command is a plain one of `_TEXT_COMMANDS`, a python program in it only edits
+    text, and no file it writes is an `_ENVIRONMENT_FILE`. None for every other call."""
+    bodies = []
+    statements = _statements(subject, bodies)
+    if not statements:
+        return None
+    text, wrote = [], False
+    for k, statement in enumerate(statements):
+        parsed = _text_words(statement)
+        if parsed is None:
+            return None
+        words, written, inputs = parsed
+        name, args = words[0], words[1:]
+        mine = [b for b in bodies if b[0] == k]
+        if any(not quoted and re.search(r"[`$]", subject[start:end]) for _, start, end, quoted in mine):
+            return None
+        if any(_RUNS_A_PROGRAM.match(a) for a in args) and name in ("git", "rg"):
+            return None
+        if name in ("python", "python3"):
+            # Its program is one quoted heredoc, and nothing this call wrote before it can be imported.
+            if (args not in ([], ["-"]) or wrote or inputs != ["<<"] or len(mine) != 1 or not mine[0][3]
+                    or not _python_only_edits_text(subject[mine[0][1]:mine[0][2]])):
+                return None
+            wrote = True
+        elif name == "git":
+            while args[:1] == ["-C"] or args[:1] == ["--no-pager"]:
+                args = args[2 if args[0] == "-C" else 1:]
+            if not args or args[0] not in _TEXT_GIT:
+                return None
+        elif name == "sed":
+            if args[:1] != ["-n"] or not _SED_PRINT.fullmatch("".join(args[1:2])) or any(
+                    a.startswith("-") for a in args[2:]):
+                return None
+        elif name == "cd" and any(".canopy" in a for a in args):
+            return None                                # the names written after it are relative to it
+        elif name == "tee":
+            written = written + args
+        if name in ("cat", "tee"):
+            text += [(start, end) for _, start, end, _ in mine]
+        for path in written:
+            if _ENVIRONMENT_FILE.search(path) or re.search(r"[$*?\[]", path.rsplit("/", 1)[-1]):
+                return None
+        wrote = wrote or bool(written)
+    for start, end in text:
+        subject = subject[:start] + re.sub(r"[^\n]", " ", subject[start:end]) + subject[end:]
+    return subject
+
+
 def bash_tool_is_zsh(env=None):
     """Does Claude Code's Bash tool run zsh in this session? Mirrors its own choice: the first of
     $CLAUDE_CODE_SHELL, $SHELL that names bash or zsh and is executable; else zsh unless $SHELL is
@@ -619,6 +808,14 @@ def matches(rule, tool_name, subject):
         if rule.get("per_statement"):
             return any(re.search(pat, _unquoted(s) if unquote else s) is not None
                        for s in _statements(subject))
+        if (rule.get("text_call") or rule.get("written_text")) and tool_name == "Bash":
+            try:
+                text = _text_call(subject)
+            except Exception:  # noqa: BLE001 — a call this cannot read is judged as it is written
+                text = None
+            if text is not None and rule.get("text_call"):
+                return False
+            subject = subject if text is None else text
         if rule.get("inert_text") and tool_name == "Bash":
             try:
                 subject = _blank_inert(subject)
@@ -881,6 +1078,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             if corrected:
                 return corrected
             msg = rule.get("message") or ("BLOCKED by " + slug + " gating policy (deny rule).")
+            if tool_name in SHELL_TOOLS and len(_statements(subject)) > 1:
+                hint += "\nNone of the commands in this call ran."
             return 2, "", msg.rstrip() + hint + "\n"
 
     # The own-repo rail needs facts a regex cannot hold (who is asking, which repo is the
