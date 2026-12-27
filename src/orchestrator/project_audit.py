@@ -9,7 +9,7 @@ six-PR, multi-deliverable piece of work living as a loose task with no turn reco
 checked it. This is the check — read-only, and it never fails (an audit that can crash the
 close-out is an audit that gets skipped).
 
-Six checks, all pure functions over (tasks, projects, turns, Drive folders, GitHub states)
+Seven checks, all pure functions over (tasks, projects, turns, Drive folders, GitHub states, mail)
 so each is unit testable without a network:
 
   a. LOOSE  — an open task with no project that looks like project work. A task "looks like
@@ -38,14 +38,22 @@ so each is unit testable without a network:
               parked, step 3 of 5). All 9 of hal's (f) hits once were that, and
               every turn re-spent the same judgment to leave them open. A ref whose close
               time is unknown keeps the old rule — over-report, never hide.
+  g. ANSWERED — an open task naming a mail thread (its links, source_url, next action or
+              notes) where someone else wrote AFTER the card was last reported on. A turn
+              that answers the mail can leave the card alone, and the card then goes on
+              asking for an answer its owner has already given on that very thread. Any
+              report on the card (a note, a new next action, closing it) clears it.
 
 Tasks taken off the agent's queue — a `[MANUAL — …]` or `Parked:` next action, or snoozed
 until a time still ahead — are skipped by (a), (e) and (f) (task-tracker.md vocabulary).
+(g) skips only `[MANUAL`: new mail is exactly what a parked card is waiting to hear.
 """
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 OPEN_STATUSES = ("suggested", "backlog", "todo", "in_progress")
 MANUAL_MARKER = "[MANUAL"
@@ -57,6 +65,13 @@ _FOLDER_ID_RE = re.compile(r"(?:/folders/|[?&]id=)([A-Za-z0-9_-]{10,})")
 _GITHUB_REF_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/(?:issues|pull)/(\d+)")
 GITHUB_REFS_MAX = 100  # one GraphQL call; a board with more open refs than this is checked partially
 DONE_GITHUB_STATES = ("CLOSED", "MERGED")
+# A mail thread, by a Gmail link or by an id the text calls a thread. A bare id is not enough:
+# sessions are UUIDs too, and commits and single messages are also hex.
+_UUID = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+_MAIL_REF_RE = re.compile(
+    rf"mail\.google\.com/mail/\S*?[#/]([0-9a-f]{{16}})\b"
+    rf"|\bthread(?:[ _-]?id)?[\s:=`'\"(]{{1,4}}({_UUID}|[0-9a-f]{{16}})\b", re.IGNORECASE)
+MAIL_READ_BUDGET_S = 45  # one read per thread: stop there, and say how many were not read
 _NOT_FETCHED = object()  # audit(github_states=...) default — distinct from None ("unreachable")
 
 
@@ -360,6 +375,106 @@ def check_shipped_tasks(tasks, github_states) -> list[dict]:
     return out
 
 
+def mail_thread_refs(task: dict) -> list[str]:
+    """The mail thread ids the task names, in its links, source_url, next action and notes."""
+    texts = [str((link or {}).get("url") or "") for link in task.get("links") or []]
+    texts += [str(task.get(k) or "") for k in ("source_url", "next_action", "notes")]
+    refs: list[str] = []
+    for text in texts:
+        for gmail, named in _MAIL_REF_RE.findall(text):
+            ref = (gmail or named).lower()
+            if ref not in refs:
+                refs.append(ref)
+    return refs
+
+
+def open_task_mail_refs(tasks) -> list[str]:
+    """Every thread check (g) needs read, once each, those of cards waiting on a person first."""
+    live = [t for t in tasks or [] if _is_open(t) and not _is_manual(t)]
+    refs: list[str] = []
+    for t in sorted(live, key=lambda t: not t.get("waiting_on_email")):
+        refs.extend(r for r in mail_thread_refs(t) if r not in refs)
+    return refs
+
+
+def own_checkout(slug: str, cwd: Path | None = None) -> str | None:
+    """The directory we stand in, when it is this agent's own repo. A runner gives each turn
+    a checkout under no name `find_agent_repo` knows, so by slug alone it is not found."""
+    from orchestrator.agent_web import resolve_identity
+    here = Path(cwd or Path.cwd())
+    try:
+        return str(here) if resolve_identity(here)["slug"] == slug else None
+    except Exception:  # noqa: BLE001 — not an agent repo
+        return None
+
+
+def fetch_mail_activity(refs, repo, slug, clock=time.monotonic) -> "tuple[dict | None, str]":
+    """{thread id: {"at": iso, "from": address} of the last message a person other than the
+    agent wrote, or None when there is none}, read from whichever mailbox holds the thread.
+
+    A thread that cannot be read is absent and counted in the note. (None, why) when none
+    could be: like Drive and GitHub, mail must never fail the audit."""
+    from email.utils import parsedate_to_datetime
+
+    from orchestrator import agent_email as ae
+
+    if not refs:
+        return {}, ""
+    out: dict = {}
+    why = ""
+    gmail_ident = None
+    deadline = clock() + MAIL_READ_BUDGET_S
+    for ref in refs:
+        if clock() > deadline:
+            why = why or f"stopped after {MAIL_READ_BUDGET_S}s"
+            break
+        try:
+            if "-" in ref:
+                ident = ae._identity_from_opts(repo, slug, None, None, gog=False)
+                own = [ident.email] + sorted(ident.addresses - {ident.email.lower()})
+                route = ae._ses_thread_route(ref, own)
+                if route is None:
+                    raise ae.AgentEmailError(ae._no_thread_route_message(ref, own))
+                heard = [(_parse_ts(m.get("created_at")), m.get("from_addr") or "")
+                         for m in ae.ses_read_thread(route, ref).get("messages") or []
+                         if m.get("direction") != "out"
+                         and not ae._is_self(m.get("from_addr") or "", ident)]
+            else:
+                ident = gmail_ident = gmail_ident or ae._identity_from_opts(repo, slug, None, None)
+                heard = [(_parse_ts(parsedate_to_datetime(m["date"]).isoformat()), m["from"])
+                         for m in ae.read_thread(ident, ref)["messages"]
+                         if m.get("date") and not m.get("is_automated")
+                         and not ae._is_self(m["from"], ident)]
+        except Exception as e:  # noqa: BLE001 — another mailbox's thread, no login, no gog
+            why = why or str(e)[:160]
+            continue
+        heard = [h for h in heard if h[0]]
+        last = max(heard, key=lambda h: h[0]) if heard else None
+        out[ref] = {"at": last[0].isoformat(), "from": last[1]} if last else None
+    if not out:
+        return None, f"mail unreadable: {why}"
+    missed = len(refs) - len(out)
+    return out, f"{missed} of {len(refs)} threads not read: {why}" if missed else ""
+
+
+def check_answered_tasks(tasks, mail_activity) -> list[dict]:
+    """(g) open tasks naming a thread where someone wrote after the task was last reported on."""
+    out = []
+    for t in tasks or []:
+        if not _is_open(t) or _is_manual(t):
+            continue
+        reported = _last_report(t) or _parse_ts(t.get("created_at"))
+        news = [(_parse_ts(mail_activity[r]["at"]), r) for r in mail_thread_refs(t)
+                if mail_activity.get(r)]
+        news = [n for n in news if n[0] and reported and n[0] > reported]
+        if not news:
+            continue
+        at, ref = max(news)
+        out.append({"ext_id": str(t.get("ext_id") or t.get("id")), "title": t.get("title") or "",
+                    "thread": ref, "from": mail_activity[ref]["from"], "at": at.isoformat()})
+    return out
+
+
 def list_project_folders(repo, slug, runner=None) -> "tuple[list[dict] | None, str]":
     """The FOLDERS under `<agent root>/Projects/`, read-only.
 
@@ -398,16 +513,21 @@ def list_project_folders(repo, slug, runner=None) -> "tuple[list[dict] | None, s
 
 def audit(*, slug: str, tasks, projects, turns, folders, drive_note: str = "",
           now: datetime | None = None, recent_days: int = DEFAULT_RECENT_DAYS,
-          github_states: "dict | None" = _NOT_FETCHED, github_note: str = "") -> dict:
-    """Run all six checks. `folders=None` means Drive was not readable: (c) and (d) are
+          github_states: "dict | None" = _NOT_FETCHED, github_note: str = "",
+          mail_activity: "dict | None" = _NOT_FETCHED, mail_note: str = "") -> dict:
+    """Run all seven checks. `folders=None` means Drive was not readable: (c) and (d) are
     skipped and `drive_note` says why; (a)/(b) then run without folder matching.
     `github_states=None` means GitHub was not readable: (f) is skipped and `github_note`
-    says why. Pass `{}` when no open task references GitHub."""
+    says why. Pass `{}` when no open task references GitHub. `mail_activity` and `mail_note`
+    work the same way for (g)."""
     now = now or datetime.now(timezone.utc)
     drive_ok = folders is not None
     if github_states is _NOT_FETCHED:  # caller did not ask for (f): nothing to report
         github_states = {}
     github_ok = github_states is not None
+    if mail_activity is _NOT_FETCHED:
+        mail_activity = {}
+    mail_ok = mail_activity is not None
     result = {
         "slug": slug,
         "open_tasks": sum(1 for t in tasks or [] if _is_open(t)),
@@ -421,6 +541,8 @@ def audit(*, slug: str, tasks, projects, turns, folders, drive_note: str = "",
         "unrecorded_tasks": check_unrecorded_tasks(tasks, turns, now=now, days=recent_days),
         "github": {"ok": github_ok, "note": github_note},
         "shipped_tasks": check_shipped_tasks(tasks, github_states) if github_ok else None,
+        "mail": {"ok": mail_ok, "note": mail_note},
+        "answered_tasks": check_answered_tasks(tasks, mail_activity) if mail_ok else None,
     }
     result["closeout"] = closeout_line(result)
     return result
@@ -432,6 +554,7 @@ _LABELS = (
     ("name_drift", "name drift", "name drifts"),
     ("unrecorded_tasks", "unrecorded task", "unrecorded tasks"),
     ("shipped_tasks", "shipped task still open", "shipped tasks still open"),
+    ("answered_tasks", "card with newer mail", "cards with newer mail"),
 )
 
 
@@ -447,6 +570,8 @@ def closeout_line(result: dict) -> str:
         unchecked.append("Drive unchecked")
     if not result.get("github", {"ok": True}).get("ok"):
         unchecked.append("GitHub unchecked")
+    if not result.get("mail", {"ok": True}).get("ok"):
+        unchecked.append("mail unchecked")
     if not parts and not unchecked:
         return "projects: clean"
     if not parts:
@@ -524,6 +649,19 @@ def render(result: dict) -> str:
                 lambda it: [f"{it['ext_id']} {it['title'][:80]}  [{', '.join(it['refs'])}]",
                             f"  → canopy agent set --slug {s} --task-id {it['ext_id']} "
                             f"--status done --review \"…\""])
+    mail_note = (result.get("mail") or {}).get("note")
+    if result.get("answered_tasks") is None and mail_note:
+        lines.append(f"\n(g) Open tasks with newer mail on their thread: skipped ({mail_note})")
+    else:
+        section("(g) Open tasks whose mail thread has a message newer than the card — it may hold "
+                "the answer the card waits for (read it, then update or close the card)",
+                result.get("answered_tasks") or [],
+                lambda it: [f"{it['ext_id']} {it['title'][:80]}  [{it['from']} wrote {it['at'][:16]}, "
+                            f"thread {it['thread']}]",
+                            f"  → canopy agent set --slug {s} --task-id {it['ext_id']} "
+                            f"--append-notes \"…\"   (or --status done|declined --review \"…\")"])
+        if mail_note:
+            lines.append(f"\n(g) {mail_note}")
     lines.append("")
     lines.append(result["closeout"])
     return "\n".join(lines)

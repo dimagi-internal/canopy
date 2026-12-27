@@ -358,3 +358,131 @@ def test_shipped_check_reads_the_last_report_not_any_touch():
     reported = task("T8", link_urls=urls, updated="2026-10-20T10:00:00Z") | {"reported_at": "2026-10-20T09:00:00Z"}
     never = task("T9", link_urls=urls, updated="2026-10-20T10:00:00Z") | {"reported_at": None}
     assert [h["ext_id"] for h in pa.check_shipped_tasks([moved, reported, never], refs)] == ["T7", "T9"]
+
+
+# (g) ------------------------------------------------------------------------------------
+
+UUID = "11111111-2222-4333-8444-555555555555"
+GMAIL = "18c0ffee18c0ffee"
+
+
+def mail_card(ext="T1", notes=f"Mail thread {UUID}. Costs are in the sheet.", reported="2026-10-01T10:00:00Z", **kw):
+    return {**task(ext, notes=notes, **kw), "reported_at": reported,
+            "created_at": "2026-09-30T10:00:00Z"}
+
+
+def heard(at, who="pat@example.com"):
+    return {"at": at, "from": who}
+
+
+def test_mail_threads_are_read_from_every_way_a_card_names_one():
+    def refs(**kw):
+        return pa.mail_thread_refs({**task("T1"), **kw})
+    assert refs(notes=f"Mail thread {UUID}.") == [UUID]
+    assert refs(next_action=f"wait for a yes (thread {GMAIL})") == [GMAIL]
+    assert refs(notes=f"gog --thread-id {GMAIL}\n\nThread:  {GMAIL}") == [GMAIL]
+    assert refs(source_url=f"https://mail.google.com/mail/u/0/#inbox/{GMAIL}") == [GMAIL]
+    assert refs(links=[{"url": f"https://mail.google.com/mail/u/0/#all/{GMAIL}"}]) == [GMAIL]
+    # An id that is not said to be a thread is something else: a session, a commit, a message.
+    assert refs(notes=f"session {UUID}, commit {GMAIL}, message {GMAIL}") == []
+
+
+def test_open_card_is_flagged_when_its_thread_was_answered_after_its_last_report():
+    [hit] = pa.check_answered_tasks([mail_card()], {UUID: heard("2026-10-02T09:00:00Z")})
+    assert (hit["ext_id"], hit["thread"], hit["from"]) == ("T1", UUID, "pat@example.com")
+
+
+def test_answered_check_leaves_a_card_reported_on_since_the_mail():
+    assert pa.check_answered_tasks([mail_card(reported="2026-10-02T10:00:00Z")],
+                                   {UUID: heard("2026-10-02T09:00:00Z")}) == []
+    # Nobody else has written, or the thread could not be read: nothing is known.
+    assert pa.check_answered_tasks([mail_card()], {UUID: None}) == []
+    assert pa.check_answered_tasks([mail_card()], {}) == []
+
+
+def test_answered_check_uses_the_filing_date_of_a_card_never_reported_on():
+    card = mail_card(reported=None)
+    assert pa.check_answered_tasks([card], {UUID: heard("2026-09-30T09:00:00Z")}) == []
+    assert pa.check_answered_tasks([card], {UUID: heard("2026-09-30T11:00:00Z")})
+
+
+def test_an_answer_is_news_on_a_parked_card_but_not_on_a_closed_or_manual_one():
+    news = {UUID: heard("2026-10-02T09:00:00Z")}
+    assert pa.check_answered_tasks([mail_card(next_action="Parked: until Pat answers")], news)
+    assert pa.check_answered_tasks([mail_card(status="declined"),
+                                    mail_card(next_action="[MANUAL — Pat has it]")], news) == []
+
+
+def test_threads_of_cards_waiting_on_a_person_are_read_first_and_once():
+    waiting = {**mail_card("T2", notes=f"thread {GMAIL}"), "waiting_on_email": "pat@example.com"}
+    assert pa.open_task_mail_refs([mail_card("T1"), mail_card("T3"), waiting]) == [GMAIL, UUID]
+
+
+def _mail_identity(monkeypatch):
+    from orchestrator import agent_email as ae
+    ident = ae.EmailIdentity(slug="hal", account="hal@example.org", client="canopy",
+                             addresses=frozenset({"hal@hosted.example"}))
+    monkeypatch.setattr(ae, "_identity_from_opts", lambda *a, **k: ident)
+    return ae
+
+
+def test_fetch_takes_the_last_message_someone_else_wrote_from_either_mailbox(monkeypatch):
+    ae = _mail_identity(monkeypatch)
+    monkeypatch.setattr(ae, "_ses_thread_route", lambda tid, own: {"workspace": "w"})
+    monkeypatch.setattr(ae, "ses_read_thread", lambda route, tid: {"messages": [
+        {"direction": "in", "from_addr": "pat@example.com", "created_at": "2026-10-02T09:00:00Z"},
+        {"direction": "out", "from_addr": "hal@hosted.example", "created_at": "2026-10-02T09:05:00Z"}]})
+    monkeypatch.setattr(ae, "read_thread", lambda ident, tid: {"messages": [
+        {"from": "Sam <sam@example.com>", "date": "Fri, 02 Oct 2026 12:00:00 +0200", "is_automated": False},
+        {"from": "Hal <hal@example.org>", "date": "Fri, 02 Oct 2026 13:00:00 +0200", "is_automated": False},
+        {"from": "noreply@example.com", "date": "Fri, 02 Oct 2026 14:00:00 +0200", "is_automated": True}]})
+    activity, note = pa.fetch_mail_activity([UUID, GMAIL], None, "hal")
+    assert note == ""
+    assert activity[UUID]["from"] == "pat@example.com"
+    assert pa._parse_ts(activity[GMAIL]["at"]) == datetime(2026, 10, 2, 10, tzinfo=timezone.utc)
+
+
+def test_fetch_mail_activity_never_fails(monkeypatch):
+    ae = _mail_identity(monkeypatch)
+    assert pa.fetch_mail_activity([], None, "hal") == ({}, "")
+
+    def boom(ident, tid):
+        if tid == GMAIL:
+            raise ae.AgentEmailError("another mailbox's thread")
+        return {"messages": []}
+    monkeypatch.setattr(ae, "read_thread", boom)
+    # One unreadable thread leaves the others checked; none readable is "unchecked".
+    activity, note = pa.fetch_mail_activity([GMAIL, "18c0ffee18c0fff0"], None, "hal")
+    assert activity == {"18c0ffee18c0fff0": None} and "1 of 2" in note
+    activity, note = pa.fetch_mail_activity([GMAIL], None, "hal")
+    assert activity is None and "another mailbox" in note
+    monkeypatch.setattr(ae, "_identity_from_opts",
+                        lambda *a, **k: (_ for _ in ()).throw(RuntimeError("no repo")))
+    assert pa.fetch_mail_activity([GMAIL], None, "hal")[0] is None
+
+
+def test_audit_reports_answered_cards_and_mail_unchecked_in_closeout():
+    base = dict(slug="hal", tasks=[mail_card()], projects=[], turns=[], folders=[], now=NOW)
+    result = pa.audit(**base, mail_activity={UUID: heard("2026-10-02T09:00:00Z")})
+    assert result["closeout"] == "projects: 1 card with newer mail"
+    assert f"thread {UUID}" in pa.render(result)
+    result = pa.audit(**base, mail_activity=None, mail_note="no mailbox")
+    assert result["closeout"] == "projects: clean (mail unchecked)"
+    assert "no mailbox" in pa.render(result)
+
+
+def test_cli_reads_the_threads_open_cards_name(fake_http, monkeypatch):
+    monkeypatch.setattr(pa, "list_project_folders", lambda repo, slug: (FOLDERS, ""))
+    seen = []
+    monkeypatch.setattr(pa, "fetch_mail_activity",
+                        lambda refs, repo, slug: seen.append((refs, slug)) or ({}, ""))
+    r = CliRunner().invoke(main, ["agent", "project-audit", "--slug", "ace"])
+    assert r.exit_code == 0 and seen == [([], "ace")]
+
+
+def test_repo_of_slug_is_the_checkout_we_stand_in_only_when_it_is_that_agents(tmp_path):
+    (tmp_path / ".claude-plugin").mkdir()
+    (tmp_path / ".claude-plugin" / "plugin.json").write_text('{"name": "hal"}')
+    assert pa.own_checkout("hal", tmp_path) == str(tmp_path)
+    assert pa.own_checkout("eva", tmp_path) is None
+    assert pa.own_checkout("hal", tmp_path / "nowhere") is None
