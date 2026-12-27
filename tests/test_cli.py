@@ -124,6 +124,32 @@ class TestCliHelp:
 # ---------------------------------------------------------------------------
 
 
+class TestUnknownCommandSaysWhatExists:
+    """A wrong guess is answered with the right command and what it takes, so no --help call follows."""
+
+    @staticmethod
+    def said(*args):
+        with mock.patch("orchestrator.skill_catalog.build_catalog", return_value=[]):
+            result = CliRunner().invoke(main, list(args), prog_name="canopy")
+        assert result.exit_code == 2
+        return result.output
+
+    def test_a_near_miss_names_the_closest_command_and_its_options(self):
+        out = self.said("agent", "turn-stat")
+        assert "`canopy agent turn-status TURN_ID` takes: --json-output" in out
+
+    def test_a_command_of_another_group_is_found(self):
+        assert "`canopy agent dispatch` takes: --slug (required)" in self.said("dispatch")
+        assert "`canopy wait` has: deploy, pr, run" in self.said("agent", "wait")
+
+    def test_nothing_close_lists_what_the_group_has(self):
+        assert "`canopy wait` has: deploy, pr, run" in self.said("wait", "zzzz")
+
+    def test_an_unknown_option_lists_the_commands_own(self):
+        out = self.said("wait", "pr", "5", "--zzzz")
+        assert "No such option" in out and "takes: --merged, --repo, --seconds" in out
+
+
 class TestUnknownCommandSkillHint:
     def test_unknown_command_that_is_a_skill_gets_a_hint(self):
         runner = CliRunner()

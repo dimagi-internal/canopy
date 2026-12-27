@@ -42,6 +42,12 @@ whole command (`no matches found`). Quote globs you pass to a program and URLs c
 `pkill -x <name>` or `pkill -f '[R]idgeRally'`, never a bare `pkill -f <pattern>` (it matches your
 own shell's command line and kills the call).
 
+**Continue later.** `canopy agent schedule add --slug <slug> --name "<what>" --once <YYYY-MM-DDTHH:MM> --timezone <zone>
+--prompt "<what is left, with links>"` starts one more turn then (`--cron` for a recurring one; `list`, `pause`, `resume`, `remove`).
+
+**Running a repo's tests.** Use the command its CLAUDE.md names. If it names none, or there is no pytest on this
+machine: `uv run --with pytest --with pyyaml python -m pytest -q <path>`, from the repo root.
+
 **A picture of a page.** `canopy screenshot <address or local file> <out.png>` (`--phone`, `--expect TEXT`)
 uses the browser canopy already has. Never look for a browser on the machine or download one.
 

@@ -262,6 +262,21 @@ class AgentClient:
         """Remove one host site from this agent."""
         return self._call("DELETE", f"/api/agents/{self.slug}/host-sites/{site}")
 
+    def list_schedules(self) -> "list[dict]":
+        """The agent's schedules, recurring and one-off."""
+        return _rows(self._call("GET", f"/api/agents/{self.slug}/schedules/"))
+
+    def create_schedule(self, fields: dict) -> dict:
+        """`name`, `prompt`, `timezone` and exactly one of `cron` or `run_once_at`."""
+        return self._call("POST", f"/api/agents/{self.slug}/schedules/", fields)
+
+    def update_schedule(self, schedule_id: int, fields: dict) -> dict:
+        """Only the fields sent change."""
+        return self._call("PATCH", f"/api/agents/{self.slug}/schedules/{int(schedule_id)}", fields)
+
+    def delete_schedule(self, schedule_id: int) -> dict:
+        return self._call("DELETE", f"/api/agents/{self.slug}/schedules/{int(schedule_id)}")
+
     def create_tasks(self, tasks: list[dict]) -> "list[dict]":
         """Create tasks — the body is a BARE list. Returns the tasks as created.
 
