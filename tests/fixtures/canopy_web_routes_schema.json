@@ -1063,6 +1063,19 @@
     "operationId": "add_my_device_zk_wraps"
    }
   },
+  "/api/app-email-server": {
+   "get": {
+    "operationId": "get_app_email_server"
+   },
+   "patch": {
+    "operationId": "update_app_email_server"
+   }
+  },
+  "/api/app-email-server/probe": {
+   "post": {
+    "operationId": "probe_app_email_server"
+   }
+  },
   "/api/app-jobs/record": {
    "get": {
     "operationId": "get_app_job_record"
@@ -1314,6 +1327,11 @@
   "/api/brain/run/emit": {
    "post": {
     "operationId": "brain_emit"
+   }
+  },
+  "/api/brain/run/link": {
+   "post": {
+    "operationId": "brain_link_fix"
    }
   },
   "/api/brain/run/prediction": {
@@ -4767,6 +4785,14 @@
     "operationId": "list_fleet_projects"
    }
   },
+  "/api/public-apps/-/email-stop/{token}": {
+   "get": {
+    "operationId": "show_app_email_stop"
+   },
+   "post": {
+    "operationId": "act_app_email_stop"
+   }
+  },
   "/api/public-apps/{workspace}/{key}": {
    "get": {
     "operationId": "get_public_app"
@@ -4800,6 +4826,11 @@
   "/api/public-apps/{workspace}/{key}/link/{token}/actions/{action}": {
    "post": {
     "operationId": "act_link_page"
+   }
+  },
+  "/api/public-apps/{workspace}/{key}/opened": {
+   "post": {
+    "operationId": "report_public_app_page"
    }
   },
   "/api/public-apps/{workspace}/{key}/query": {
@@ -5646,12 +5677,20 @@
     "operationId": "check_workspace_app_version"
    }
   },
+  "/api/workspace-app-email/{workspace}": {
+   "patch": {
+    "operationId": "update_workspace_apps_email"
+   }
+  },
   "/api/workspace-app-store/{workspace}/": {
    "get": {
     "operationId": "list_app_store"
    }
   },
   "/api/workspace-app-store/{workspace}/detail": {
+   "delete": {
+    "operationId": "remove_app_store_entry"
+   },
    "get": {
     "operationId": "get_app_store_detail"
    }
@@ -5688,6 +5727,11 @@
   "/api/workspace-apps/{workspace}/{key}/actions/{action}/bulk": {
    "post": {
     "operationId": "bulk_act_workspace_app"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/actions/{action}/create-many": {
+   "post": {
+    "operationId": "create_many_workspace_app"
    }
   },
   "/api/workspace-apps/{workspace}/{key}/ai/complete": {
@@ -5729,6 +5773,32 @@
   "/api/workspace-apps/{workspace}/{key}/draft/publish": {
    "post": {
     "operationId": "publish_workspace_app_draft"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/email": {
+   "get": {
+    "operationId": "get_workspace_app_email"
+   },
+   "patch": {
+    "operationId": "update_workspace_app_email"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/email/messages/{action}/{effect}": {
+   "patch": {
+    "operationId": "update_workspace_app_message"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/email/outbox": {
+   "get": {
+    "operationId": "list_workspace_app_emails"
+   },
+   "post": {
+    "operationId": "act_on_workspace_app_emails"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/email/test": {
+   "post": {
+    "operationId": "test_workspace_app_email"
    }
   },
   "/api/workspace-apps/{workspace}/{key}/files": {
@@ -5780,6 +5850,26 @@
   "/api/workspace-apps/{workspace}/{key}/maintainers/{grant_id}": {
    "delete": {
     "operationId": "remove_workspace_app_maintainer"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/opened": {
+   "post": {
+    "operationId": "report_workspace_app_page"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/page-health": {
+   "get": {
+    "operationId": "get_workspace_app_page_health"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/practice": {
+   "post": {
+    "operationId": "start_workspace_app_practice"
+   }
+  },
+  "/api/workspace-apps/{workspace}/{key}/practice/{practice_id}": {
+   "delete": {
+    "operationId": "end_workspace_app_practice"
    }
   },
   "/api/workspace-apps/{workspace}/{key}/query": {
