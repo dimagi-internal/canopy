@@ -247,6 +247,49 @@ def _table_cells(row: str) -> list[str]:
     return [c.strip() for c in row.strip().strip("|").split("|")]
 
 
+_FENCE = re.compile(r"^(\s*)```[^`]*$")
+_LIST_MARKER = {"ul": re.compile(r"^\s*[-*+]\s+"), "ol": re.compile(r"^\s*\d+\.\s+")}
+#: A line that starts a block of its own, so it never continues a list item's text.
+_BLOCK = re.compile(r"^\s*([-*+]|\d+\.)\s+|^\s*(#{1,6}\s|>)|^(-{3,}|\*{3,}|_{3,})\s*$")
+
+
+def _code_block(lines: list[str], i: int) -> tuple[str, int]:
+    """The fenced block opening at `lines[i]` as HTML, its own indent taken off, and the index after it."""
+    indent = len(_FENCE.match(lines[i]).group(1))
+    i += 1
+    code: list[str] = []
+    while i < len(lines) and not re.match(r"^\s*```", lines[i]):
+        lead = len(lines[i]) - len(lines[i].lstrip())
+        code.append(lines[i][min(indent, lead):])
+        i += 1
+    return "<pre><code>" + html.escape("\n".join(code)) + "</code></pre>", i + 1
+
+
+def _list_item(lines: list[str], i: int, marker: re.Pattern) -> tuple[str, int]:
+    """The item at `lines[i]` as HTML, with the code blocks indented under it, and the index of what follows.
+    A blank line ends the list unless its next item, or a code block of this one, comes after it."""
+    parts, text = [], [marker.sub("", lines[i])]
+    i += 1
+    while i < len(lines):
+        fence = _FENCE.match(lines[i])
+        if fence and fence.group(1):
+            code, i = _code_block(lines, i)
+            parts += [_inline(" ".join(text)), code]
+            text = []
+        elif not lines[i].strip():
+            j = next((k for k in range(i, len(lines)) if lines[k].strip()), len(lines))
+            after = _FENCE.match(lines[j]) if j < len(lines) else None
+            if j == len(lines) or not (marker.match(lines[j]) or (after and after.group(1))):
+                break
+            i = j
+        elif fence or _BLOCK.match(lines[i]):
+            break
+        else:
+            text.append(lines[i].strip())
+            i += 1
+    return "".join([*parts, _inline(" ".join(text))]), i
+
+
 def md_to_html(md: str) -> str:
     out: list[str] = []
     i = 0
@@ -258,18 +301,12 @@ def md_to_html(md: str) -> str:
             buf.clear()
 
     para: list[str] = []
-    _blk = r"^\s*([-*+]|\d+\.)\s+|^\s*(#{1,6}\s|>)|^(-{3,}|\*{3,}|_{3,})\s*$"
     while i < len(lines):
         ln = lines[i]
-        if re.match(r"^```", ln):
+        if _FENCE.match(ln):
             flush_p(para)
-            i += 1
-            code: list[str] = []
-            while i < len(lines) and not re.match(r"^```", lines[i]):
-                code.append(lines[i])
-                i += 1
-            out.append("<pre><code>" + html.escape("\n".join(code)) + "</code></pre>")
-            i += 1
+            code, i = _code_block(lines, i)
+            out.append(code)
             continue
         if not ln.strip():
             flush_p(para)
@@ -324,29 +361,15 @@ def md_to_html(md: str) -> str:
                     qbuf = []
             out.append("</blockquote>")
             continue
-        if re.match(r"^\s*[-*+]\s+", ln):
+        marker = next((m for m in _LIST_MARKER.values() if m.match(ln)), None)
+        if marker:
             flush_p(para)
+            tag = "ul" if marker is _LIST_MARKER["ul"] else "ol"
             items: list[str] = []
-            while i < len(lines) and re.match(r"^\s*[-*+]\s+", lines[i]):
-                cur = re.sub(r"^\s*[-*+]\s+", "", lines[i])
-                i += 1
-                while i < len(lines) and lines[i].strip() and not re.match(_blk, lines[i]):
-                    cur += " " + lines[i].strip()
-                    i += 1
-                items.append(cur)
-            out.append("<ul>" + "".join(f"<li>{_inline(x)}</li>" for x in items) + "</ul>")
-            continue
-        if re.match(r"^\s*\d+\.\s+", ln):
-            flush_p(para)
-            items = []
-            while i < len(lines) and re.match(r"^\s*\d+\.\s+", lines[i]):
-                cur = re.sub(r"^\s*\d+\.\s+", "", lines[i])
-                i += 1
-                while i < len(lines) and lines[i].strip() and not re.match(_blk, lines[i]):
-                    cur += " " + lines[i].strip()
-                    i += 1
-                items.append(cur)
-            out.append("<ol>" + "".join(f"<li>{_inline(x)}</li>" for x in items) + "</ol>")
+            while i < len(lines) and marker.match(lines[i]):
+                item, i = _list_item(lines, i, marker)
+                items.append(item)
+            out.append(f"<{tag}>" + "".join(f"<li>{x}</li>" for x in items) + f"</{tag}>")
             continue
         para.append(ln)
         i += 1
@@ -495,6 +518,11 @@ def _link_targets(md: str) -> list[str]:
     return _MD_LINK.findall(_INLINE_CODE.sub("", _strip_code_fences(md)))
 
 
+def _line_at(text: str, match: re.Match) -> str:
+    """The line a line-start pattern matched on (it may begin on blank lines above), cut to a readable length."""
+    return text[match.start():].lstrip().split("\n", 1)[0][:80]
+
+
 def replace_degradations(source_md: str, exported_md: str) -> list[str]:
     """Compare a doc's exported markdown to the source it was published from.
 
@@ -504,15 +532,17 @@ def replace_degradations(source_md: str, exported_md: str) -> list[str]:
     exp = exported_md
     findings: list[str] = []
 
-    if _ESCAPED_ORDERED.search(exp):
+    if raw := _ESCAPED_ORDERED.search(exp):
         findings.append(
             "numbered lists were flattened to plain text (export contains escaped `1\\.` "
-            "markers) — the Doc has no ordered list, just paragraphs that look like one"
+            "markers): these are paragraphs that look like a list. "
+            f"First: {_line_at(exp, raw)!r}"
         )
-    if _ESCAPED_BULLET.search(exp) or _GLYPH_BULLET.search(exp):
+    if raw := _ESCAPED_BULLET.search(exp) or _GLYPH_BULLET.search(exp):
         findings.append(
             "bullet lists were flattened to plain text (export contains escaped `\\-` "
-            "markers or literal `•` glyphs) — the Doc has no bullet list"
+            "markers or literal `•` glyphs), though other lists in the Doc may be fine. "
+            f"First: {_line_at(exp, raw)!r}"
         )
 
     # Census fallback: the source had lists and the export has no list items at all.
