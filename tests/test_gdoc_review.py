@@ -150,3 +150,43 @@ def test_render_check_catches_leaked_bold_and_pipes():
 def test_render_check_ignores_escapes_the_source_already_had():
     src = "literal \\*\\* stars\n"
     assert replace_degradations(src, "literal \\*\\* stars\n") == []
+
+
+# ---- a code block inside a list --------------------------------------------------------
+
+def test_a_list_goes_on_after_a_code_block_in_one_of_its_items():
+    for gap in ("", "\n"):
+        md = f"- one\n- two:\n{gap}  ```bash\n  a b\n\n    - c\n  ```\n{gap}- three\n- four\n"
+        assert md_to_html(md) == ("<html><body><ul><li>one</li><li>two:<pre><code>a b\n\n  - c</code></pre></li>"
+                                  "<li>three</li><li>four</li></ul></body></html>"), repr(gap)
+
+
+def test_a_numbered_list_keeps_counting_after_a_code_block_and_across_blank_lines():
+    md = "1. one\n\n   ```\n   a\n   ```\n   then this\n\n2. two\n\n3. three\n\nAfter.\n"
+    assert md_to_html(md) == ("<html><body><ol><li>one<pre><code>a</code></pre>then this</li><li>two</li><li>three</li></ol>\n"
+                              "<p>After.</p></body></html>")
+
+
+def test_a_code_block_that_is_not_in_the_list_ends_it():
+    assert md_to_html("- one\n\n```\n- x\n```\n- two\n") == (
+        "<html><body><ul><li>one</li></ul>\n<pre><code>- x</code></pre>\n<ul><li>two</li></ul></body></html>")
+
+
+# ---- list markers shown as text: publish and check say the same ------------------------
+
+def test_check_warns_about_list_markers_shown_as_text_and_quotes_the_first():
+    r = gdoc_review.review_html(_html("<ul><li>real</li></ul><p><span>- raw&nbsp;one</span></p>"
+                                      "<p><span>intro<br>• glyph</span></p><p>1. typed</p>"))
+    assert [w for w in r["warns"] if "3 line(s)" in w and "'- raw one'" in w]
+
+
+def test_check_leaves_code_email_blocks_and_real_lists_alone():
+    r = gdoc_review.review_html(_html(
+        "<ul><li><span>- in a list</span></li></ul><table><tr><td><p>- in a draft email</p></td></tr></table>"
+        '<p><span style="font-family:&quot;Courier New&quot;">- yaml: 1</span></p><p>-5 degrees</p>'))
+    assert r["warns"] == [] and r["passed"]
+
+
+def test_publish_quotes_the_line_that_was_mangled():
+    said = replace_degradations("- a\n- raw one\n1. n\n", "* a\n\n\\- raw one\n\n1\\. n\n")
+    assert len(said) == 2 and any("'\\\\- raw one'" in s for s in said) and any("'1\\\\. n'" in s for s in said)

@@ -14,6 +14,7 @@ flags the defects that have actually shipped to people:
 - **Wrong font / size**, e.g. email-block labels that inherited a heading's 18pt.
 - **Leaked markdown / HTML entities** in the visible text, including the paired single-
   asterisk span a markdown export cannot show.
+- **List markers shown as text** (`- item` in a paragraph): a warning that quotes the first.
 - **Dropped links and email blocks**, against counts the caller derives from its source.
 
 Each of these has shipped on a real deliverable; the check lives here so every agent gets it.
@@ -73,6 +74,17 @@ def mark(home: Path, kind: str, doc_id: str) -> None:
 def _visible_text(raw: str) -> str:
     body = re.sub(r"<style[^>]*>.*?</style>", "", raw, flags=re.S)
     return html.unescape(re.sub(r"<[^>]+>", "", body))
+
+
+def _markers_as_text(raw: str) -> list[str]:
+    """Paragraph lines that start with a list marker. A real item is an `<li>`; code and email blocks (tables)
+    hold such lines on purpose."""
+    body = re.sub(r"<(style|table|li)\b.*?</\1>", "", raw, flags=re.S)
+    lines = [_visible_text(line).replace("\xa0", " ").strip()
+             for p in re.findall(r"<p\b[^>]*>.*?</p>", body, flags=re.S)
+             if not re.search(r"courier|consolas|mono", " ".join(re.findall(r"<[^>]+>", p)), re.I)
+             for line in re.split(r"<br\s*/?>", p)]
+    return [line for line in lines if re.match(r"(?:[-*+•]|\d+\.)\s+\S", line)]
 
 
 def review_html(raw: str, *, font: str | None = None, body_size: str | None = None,
@@ -136,6 +148,12 @@ def review_html(raw: str, *, font: str | None = None, body_size: str | None = No
         shown = ", ".join(repr(s[:40]) for s in md_ital[:3])
         fails.append(f"MARKDOWN LEAK: {len(md_ital)} *italic* span(s) shipping as literal "
                      f"asterisks: {shown}.")
+
+    shown = _markers_as_text(raw)
+    if shown:
+        warns.append(f"LISTS: {len(shown)} line(s) show a list marker as plain text, not a real list. First: "
+                     f"{shown[0][:80]!r}. `canopy gdoc publish` reports the same thing; fix it unless it was typed "
+                     "that way on purpose.")
 
     links = len(re.findall(r'href="https?://', raw))
     notes["links"] = links
