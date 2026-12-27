@@ -136,3 +136,18 @@ def test_a_spelling_it_cannot_fill_in_is_still_refused(clones, command):
 
 def test_a_session_that_asks_before_it_runs_is_still_refused(clones):
     assert _judge(clones[0], "gh pr create --fill", mode="default")[0] == 2
+
+
+# ── the directory cannot be told from the command: the clone is looked at as it runs ──
+
+@pytest.mark.parametrize("move", ['cd "$WT"', "cd made-by-this-command"])
+def test_a_directory_only_known_as_it_runs_gets_the_branch_only_when_the_clone_needs_it(clones, gh, tmp_path, move):
+    for clone, extra in zip(clones, (["--head", "fix/x"], [])):
+        code, out, err = _judge(tmp_path, f"ln -sfn {clone} made-by-this-command; WT={clone}; {move} && gh pr create --fill")
+        assert (code, err) == (0, "")
+        assert gh(tmp_path, out["updatedInput"]["command"]) == ["pr", "create", "--fill", *extra]
+
+
+def test_a_directory_not_known_is_never_a_refusal(tmp_path):
+    for command, mode in (('cd "$WT" && gh pr create --fill', "default"), ('cd "$WT" && timeout 9 gh pr create', "bypassPermissions")):
+        assert _judge(tmp_path, command, mode) == (0, {}, "")
