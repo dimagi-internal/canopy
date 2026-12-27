@@ -57,10 +57,11 @@ def test_one_failure_then_a_success_is_not_listed(github, capsys):
 
 
 def test_a_streak_longer_than_the_page_says_so_and_still_finds_the_last_success(github, capsys):
-    github({"docs": [run("failure", d / 10) for d in range(cf.PAGE + 5)] + [run("success", 20)]})
+    passed = run("success", 20)                  # made once: its time is read from the clock
+    github({"docs": [run("failure", d / 10) for d in range(cf.PAGE + 5)] + [passed]})
     [row] = result(capsys)[1]["failing"]
     assert (row["failures"], row["at_least"]) == (cf.PAGE, True)
-    assert row["last_success"] == run("success", 20)["created_at"]
+    assert row["last_success"] == passed["created_at"]
 
 
 def test_cancelled_runs_neither_extend_nor_end_a_streak(github, capsys):
