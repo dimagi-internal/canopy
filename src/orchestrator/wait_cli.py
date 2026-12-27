@@ -10,10 +10,10 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
-merge queue or is unmergeable in it, it conflicts with its base branch, a required check failed under
+merge queue or is unmergeable in it, it conflicts with its base branch or must be brought up to date with it, a required check failed under
 auto-merge or never started, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
-A PR with no checks at all is 3, never 0: no checks is also what a dropped event looks like
-(agent-core/shipping.md Step 0). Good also needs every workflow run on the head commit finished and
+A PR with no checks at all is never 0: no checks is also what a dropped event looks like
+(agent-core/shipping.md Step 0). It is 3 for the first minutes after a push, then 1. Good also needs every workflow run on the head commit finished and
 every check the base branch requires present. A bad verdict ends with the failed jobs' own error lines.
 """
 from __future__ import annotations
@@ -32,14 +32,14 @@ MAX_WAIT = 270
 INTERVAL = 15
 #: After this long, read half as often: every session on the account shares one hourly GitHub allowance.
 SLOW_AFTER = 60
-#: How long after a push a required check may still be about to start.
+#: How long after a push a check may still be about to start.
 START_GRACE = timedelta(minutes=5)
 BAD, NOT_YET, UNREADABLE = 1, 3, 4
 _FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 #: A commit status that has not reported yet. A check run still going has no conclusion at all.
 _RUNNING = {"PENDING", "EXPECTED"}
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                "{pullRequest(number:$number){state isDraft mergeable baseRefName isInMergeQueue autoMergeRequest{enabledAt} "
+                "{pullRequest(number:$number){state isDraft mergeable mergeStateStatus isMergeQueueEnabled baseRefName isInMergeQueue autoMergeRequest{enabledAt} "
                 "timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{"
                 "...on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){"
                 "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}}}")
@@ -48,7 +48,7 @@ _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(own
 #: two places a required check is set (a ruleset, classic branch protection).
 _HEAD_CHECKS_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-    "{pullRequest(number:$number){state mergeable createdAt baseRefName baseRef{refUpdateRule{requiredStatusCheckContexts} "
+    "{pullRequest(number:$number){state mergeable createdAt updatedAt baseRefName baseRef{refUpdateRule{requiredStatusCheckContexts} "
     "rules(first:100){nodes{parameters{...on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}} "
     "commits(last:1){nodes{commit{oid checkSuites(first:100){nodes{createdAt status workflowRun{workflow{name}}}} "
     "statusCheckRollup{state contexts(first:100){totalCount nodes{"
@@ -211,9 +211,13 @@ class Head:
                 required.add(check["context"])
         self.missing = sorted(required - {c["name"] for c in self.checks}) if pr.get("state", "OPEN") == "OPEN" else []
         # GitHub opens a commit's check suites when it is pushed; the commit's own date is when it was made.
-        pushed = max(min((s.get("createdAt") or "" for s in suites), default=""), pr.get("createdAt") or "") if suites else ""
-        self.never_started = bool(self.missing and not self.running and pushed
-                                  and _now() - datetime.fromisoformat(pushed.replace("Z", "+00:00")) > START_GRACE)
+        # With no suite to date it by, the PR's last change is never before the push.
+        pushed = (max(min(s.get("createdAt") or "" for s in suites), pr.get("createdAt") or "") if suites
+                  else pr.get("updatedAt") or "")
+        overdue = bool(not self.running and pushed
+                       and _now() - datetime.fromisoformat(pushed.replace("Z", "+00:00")) > START_GRACE)
+        self.never_started = bool(self.missing) and overdue
+        self.no_ci = not self.checks and overdue
 
     def missing_line(self) -> str:
         names = ", ".join(self.missing)
@@ -250,6 +254,11 @@ def read_checks(number: int, repo: str) -> Reading:
             verdict = BAD
         elif head.missing:
             verdict = BAD if head.never_started else None
+        elif head.no_ci:
+            verdict = BAD
+            extra.append(f"  its last push ({head.sha}) was over {START_GRACE.seconds // 60} minutes ago and nothing is running: "
+                         "waiting will not start any. No CI covers this change: nothing to wait for. "
+                         "CI should have run: git commit --allow-empty -m 'Start CI', then push")
         elif pr.get("mergeable") == "UNKNOWN" and pr.get("state") == "OPEN":
             verdict = None      # main just moved: asking makes GitHub work it out, so the next read knows
             extra.append("  GitHub is still working out whether it conflicts with its base branch")
@@ -344,6 +353,15 @@ def _head_checks(number: int, repo: str) -> tuple[list, str, str]:
     return [_failed_line(c) for c in head.failed], stuck, waiting_for
 
 
+def _behind(number: int, pr: dict) -> str:
+    """Why auto-merge will not merge a PR whose base branch requires it up to date, or "". A merge queue
+    tests the PR on top of the base branch itself, so there a branch that is behind is no reason."""
+    if pr.get("mergeStateStatus") != "BEHIND" or pr.get("isMergeQueueEnabled"):
+        return ""
+    return (f"it is behind {pr.get('baseRefName') or 'its base branch'}, which only merges a branch that is up to date: "
+            f"gh pr update-branch {number}")
+
+
 def read_merge(number: int, repo: str) -> Reading:
     pr = _pull_request(_MERGE_QUERY, number, repo)
     if not pr:
@@ -377,6 +395,7 @@ def read_merge(number: int, repo: str) -> Reading:
         return BAD, "\n".join(filter(None, [conflict, _ejection(pr), f"  then queue it again if auto-merge is off: gh pr merge {number} --auto"]))
     if pr["autoMergeRequest"]:
         failed, stuck, waiting_for = _head_checks(number, repo)
+        stuck = "; ".join(filter(None, [_behind(number, pr), stuck]))
         head = f"PR #{number}: OPEN, auto-merge on"
         if stuck:
             head += f", but {stuck}"

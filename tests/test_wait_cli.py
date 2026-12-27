@@ -547,3 +547,28 @@ def test_failure_lines_without_a_test_name():
     assert wait_cli.failure_lines(log("setup", "", "boom", exited, "Post job cleanup")) == ["setup", "boom"]
     many = wait_cli.failure_lines(log(*(f"FAILED t.py::t{i}" for i in range(20))))
     assert len(many) == wait_cli.MAX_LINES + 1 and many[-1] == "... and 8 more"
+
+
+@pytest.mark.parametrize("suites", [None, [], [("CodeQL", "COMPLETED")]])      # None: not even an app's own suite
+def test_no_checks_long_after_the_push_settles_instead_of_run_it_again(gh, minutes_after_push, suites):
+    """Nothing was going to change, yet every call said "run this again"."""
+    bare = commit(suites=suites or [], updatedAt="2026-01-02T10:00:00Z")
+    if suites is None:
+        bare["data"]["repository"]["pullRequest"]["commits"]["nodes"][0]["commit"]["checkSuites"]["nodes"].clear()
+    gh["answers"] = [bare]
+    minutes_after_push(5)
+    assert wait("pr", "5", "--seconds", "0")[0] == 3
+    minutes_after_push(6)
+    code, out = wait("pr", "5")
+    assert code == 1 and "no checks reported" in out and "waiting will not start any" in out
+    assert "shipping.md Step 0" in out and gh["now"] == 0
+
+
+def test_merged_names_a_branch_behind_its_base_unless_a_queue_updates_it(gh):
+    behind = {**AUTO, "mergeStateStatus": "BEHIND", "baseRefName": "main"}
+    gh["answers"] = [pull(**behind), head_checks(check("a", "SUCCESS"))] * 2
+    code, out = wait("pr", "5", "--merged")
+    assert code == 1 and "behind main" in out and "gh pr update-branch 5" in out
+    gh["answers"] = [pull(**behind, isMergeQueueEnabled=True), head_checks(check("a", "SUCCESS"))]
+    code, out = wait("pr", "5", "--merged", "--seconds", "0")
+    assert code == 3 and "behind" not in out

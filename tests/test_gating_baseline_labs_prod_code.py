@@ -120,3 +120,12 @@ def test_a_humans_own_session_is_not_bound(monkeypatch, tmp_path):
                "tool_input": {"command": DISPATCH + " -f command=dumpdata"}}
     code, _, _ = guard.run_session(payload, env={})
     assert code == 0
+
+
+def test_every_labs_rail_says_what_to_do_when_the_tools_are_not_there():
+    """The tools it names are absent where connect-labs is not signed in, and the message did not say so."""
+    rules = json.loads((PLUGIN / "agent-core" / "gating-baseline.json").read_text())
+    text = [r["message"] for group in rules.values() if isinstance(group, list) for r in group
+            if isinstance(r, dict) and "the ops_* tools" in r.get("message", "")]
+    assert len(text) == 3
+    assert all("not signed in on this machine" in m and "ToolSearch" in m for m in text)
