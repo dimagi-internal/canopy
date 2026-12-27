@@ -9,11 +9,15 @@ The bugs are the ones tests miss most often: a boundary moved by one step, a con
 from __future__ import annotations
 
 import ast
+import json
 import os
 import random
 import re
+import signal
 import subprocess
+import threading
 import time
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -157,6 +161,48 @@ def _passes(command: list[str], repo: Path, timeout: float) -> bool:
         return False  # the bug made it hang, which a test run does notice
 
 
+def _note(repo: Path) -> Path:
+    """Where the planted bug and the file it replaced are kept while a bug is in place (this checkout's git folder)."""
+    git = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=repo, capture_output=True, text=True).stdout.strip()
+    return (Path(git) if git else repo) / "canopy-planted-bug.json"
+
+
+def put_back(repo: Path) -> str:
+    """Undo the bug a killed run left behind and return its file, or "". A file changed since is left alone."""
+    note = _note(repo)
+    if not note.is_file():
+        return ""
+    try:
+        left = json.loads(note.read_text(encoding="utf-8"))
+    except ValueError:      # killed while writing the note, which is before the bug is planted
+        left = None
+    undone = ""
+    if left and (path := Path(left["path"])).is_file() and path.read_bytes() == left["planted"].encode():
+        path.write_bytes(left["original"].encode())
+        undone = str(path)
+    note.unlink()
+    return undone
+
+
+@contextmanager
+def _stopped_like_ctrl_c():
+    """A time limit ends a command with SIGTERM, which skips every `finally`. Make it unwind instead."""
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def stop(number, _frame):
+        raise SystemExit(128 + number)
+
+    signals = [getattr(signal, name) for name in ("SIGTERM", "SIGHUP") if hasattr(signal, name)]
+    before = {s: signal.signal(s, stop) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
 def run(repo: Path, chosen: list[tuple[str, Mutant]], command: list[str], report=lambda *_: None,
         wider: list[str] | None = None) -> dict:
     """Plant each bug in turn, run `command`, put the file back. Refuses a command that already fails.
@@ -173,17 +219,21 @@ def run(repo: Path, chosen: list[tuple[str, Mutant]], command: list[str], report
         if not _passes(commands[file], repo, 3600):
             raise RuntimeError(f"the tests for {file} fail before any bug is planted")
         limits[file] = max(30.0, 4 * (time.monotonic() - start))
-    survived, caught, wide_limit = [], 0, None
+    survived, caught, wide_limit, note = [], 0, None, _note(repo)
     for file, mutant in chosen:
         path = repo / file
         original = path.read_bytes()
 
         def lives(command, limit):
-            try:
-                path.write_bytes(mutant.source.encode())
-                return _passes(command, repo, limit)
-            finally:
-                path.write_bytes(original)
+            with _stopped_like_ctrl_c():
+                try:
+                    note.write_text(json.dumps({"path": str(path.resolve()), "original": original.decode(),
+                                                "planted": mutant.source}), encoding="utf-8")
+                    path.write_bytes(mutant.source.encode())
+                    return _passes(command, repo, limit)
+                finally:
+                    path.write_bytes(original)
+                    note.unlink(missing_ok=True)
 
         alive = lives(commands[file], limits[file])
         if alive and wider:
