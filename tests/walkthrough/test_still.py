@@ -298,3 +298,85 @@ def test_pictures_are_waited_for_and_a_missing_one_fails_the_shot(server, chromi
     assert "gone.png" in by_id["broken-allowed"]["warnings"][0]
     assert by_id["unseen"]["ok"], by_id["unseen"]["error"]
     assert by_id["other-part"]["ok"], by_id["other-part"]["error"]
+
+
+# --------------------------------------------------------------------------- a page behind a login
+
+
+def test_the_login_must_be_in_the_environment(tmp_path, monkeypatch):
+    monkeypatch.delenv("NOPE", raising=False)
+    with pytest.raises(still.UsageError, match="the environment has no NOPE"):
+        still.validate_shots([_shot(tmp_path, bearer_env="NOPE")])
+    with pytest.raises(still.UsageError, match="until"):
+        still.validate_shots([_shot(tmp_path, until="soon")])
+
+
+class _Recorder(BaseHTTPRequestHandler):
+    def do_GET(self):  # noqa: N802
+        self.server.seen.append((self.path, self.headers.get("Authorization")))
+        time.sleep(self.server.slow.get(self.path, 0))
+        to = self.server.redirects.get(self.path)
+        body = self.server.pages.get(self.path, "").encode()
+        self.send_response(302 if to else 200)
+        if to:
+            self.send_header("Location", to)
+        self.send_header("Content-Type", "text/html")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *a):
+        pass
+
+
+def _serve():
+    s = ThreadingHTTPServer(("127.0.0.1", 0), _Recorder)
+    s.seen, s.pages, s.redirects, s.slow = [], {}, {}, {}
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    return s, f"http://127.0.0.1:{s.server_port}"
+
+
+def test_the_login_reaches_the_shots_own_origin_and_no_other(chromium, tmp_path, monkeypatch):
+    monkeypatch.setenv("CAPTURE_TEST_LOGIN", "s3cret")
+    launch = still.browser_launch.launch  # Chromium keeps an answered-for page off this machine's other ports
+    monkeypatch.setattr(still.browser_launch, "launch", lambda chromium, **kw: launch(
+        chromium, **kw, args=["--disable-features=LocalNetworkAccessChecks"]))
+    (home, here), (other, there) = _serve(), _serve()
+    home.redirects["/away"] = f"{there}/redirected"
+    home.redirects["/moved"] = "/moved-data"
+    home.redirects["/start"] = "/page?x=1"
+    home.pages["/page?x=1"] = (f'<p data-err>first</p><p data-err>second</p>drawn enough text for a page<script>fetch("/data");'
+                       f'fetch("{there}/direct").catch(()=>0);fetch("/away").catch(()=>0);fetch("/moved");'
+                       "setTimeout(() => { throw new Error('boom') })</script>")
+    (shot,) = still.validate_shots([{"id": "a", "url": f"{here}/start", "out": str(tmp_path / "a.png"), "until": "load",
+                                     "bearer_env": "CAPTURE_TEST_LOGIN", "read": {"err": "[data-err]", "none": "[data-x]"}}])
+    (got,) = still.run_batch([shot])["shots"]
+    assert got["ok"], got["error"]
+    assert got["landed_url"] == f"{here}/page?x=1" and got["status"] == 200
+    assert {auth for _, auth in home.seen} == {"Bearer s3cret"} and "/data" in dict(home.seen)
+    assert "/moved-data" in dict(home.seen)
+    assert {p for p, _ in other.seen} == {"/direct", "/redirected"}
+    assert [auth for _, auth in other.seen] == [None, None]
+    assert got["read"] == {"err": ["first", "second"], "none": []} and got["page_errors"] == ["boom"]
+    assert "s3cret" not in json.dumps(got)
+
+
+def test_a_page_that_leaves_for_another_site_is_not_photographed(chromium, tmp_path, monkeypatch):
+    monkeypatch.setenv("CAPTURE_TEST_LOGIN", "s3cret")
+    (home, here), (other, there) = _serve(), _serve()
+    home.redirects["/"] = f"{there}/accounts/login/"
+    (shot,) = still.validate_shots([{"id": "a", "url": f"{here}/", "out": str(tmp_path / "a.png"),
+                                     "bearer_env": "CAPTURE_TEST_LOGIN"}])
+    (got,) = still.run_batch([shot])["shots"]
+    assert got["error"]["kind"] == "auth_bounce" and other.seen == []
+
+
+def test_quiet_waits_for_what_a_drawn_page_is_still_fetching(chromium, tmp_path):
+    home, here = _serve()
+    home.slow["/slow"] = 2
+    home.pages["/"] = ("<p id=a>Loading the first things</p><script>fetch('/one').then(() => fetch('/slow'))"
+                       ".then(() => { a.textContent = 'All of it is here' })</script>")
+    (got,) = still.run_batch(still.validate_shots([
+        {"id": "a", "url": f"{here}/", "until": "load", "wait_for": "#a", "read": {"a": "#a"}, "quiet_s": 20,
+         "out": str(tmp_path / "a.png")}]))["shots"]
+    assert got["read"] == {"a": ["All of it is here"]} and got["warnings"] == []

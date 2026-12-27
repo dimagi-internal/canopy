@@ -36,7 +36,8 @@ rest optional — see ``SHOT_KEYS`` and ``validate_shots`` for each key and its 
 ``id, ok, url, landed_url, status, title, out, phone_out`` (null unless a phone shot
 was captured), ``page_text`` (top document + content frames, first 50k chars),
 ``page_text_path`` (``<out>.txt``, the full text, written whenever text was read, pass
-or fail), ``captured_at`` (ISO UTC), ``warnings`` and ``error`` (null or
+or fail), ``captured_at`` (ISO UTC), ``warnings``, ``page_errors`` (what the page's scripts threw),
+``read`` (``{name: [text, …]}`` for the shot's ``read`` selectors) and ``error`` (null or
 ``{kind, message, ...}``; kinds: auth_bounce, http_error, navigation_failed,
 wait_for_timeout, click_missing, blank_page, expected_missing, forbidden_text, picture_missing,
 selector_missing, clip_missing, clip_invalid, capture_failed, browser_launch_failed,
@@ -47,11 +48,13 @@ browser is launched and no report is written).
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import json
 import os
 import sys
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -72,8 +75,13 @@ SHOT_KEYS = frozenset({
     "id", "url", "out", "storage_state", "viewport", "phone", "phone_only", "phone_out",
     "full_page", "wait_for", "wait_for_timeout_s", "wait_ms", "click", "selector", "clip",
     "expect_text", "forbid_text", "allow_auth_url", "allow_blank",
-    "allow_missing_pictures",
+    "allow_missing_pictures", "until", "bearer_env", "read", "quiet_s",
 })
+#: What a navigation waits for: a quiet network (the default), or, for a page that keeps polling, its load event.
+UNTIL = ("networkidle", "load")
+MAX_PAGE_ERRORS = 20
+MAX_HOPS = 10
+QUIET_MS = 1000
 
 
 class UsageError(ValueError):
@@ -150,7 +158,16 @@ def validate_shots(raw: Any, *, default_storage_state: str | None = None) -> lis
             _need_str(clip, "to_text", f"{where} clip")
             if shot.get("selector"):
                 raise UsageError(f"{where}: 'clip' and 'selector' are mutually exclusive")
-        for key in ("wait_ms", "wait_for_timeout_s"):
+        until = shot.get("until", UNTIL[0])
+        if until not in UNTIL:
+            raise UsageError(f"{where}: 'until' must be one of {', '.join(UNTIL)}")
+        bearer = shot.get("bearer_env")
+        if bearer is not None and not os.environ.get(_need_str(shot, "bearer_env", where)):
+            raise UsageError(f"{where}: the environment has no {bearer}")
+        read = shot.get("read") or {}
+        if not isinstance(read, dict) or not all(isinstance(x, str) and x for kv in read.items() for x in kv):
+            raise UsageError(f"{where}: 'read' must be {{name: css selector}}")
+        for key in ("wait_ms", "wait_for_timeout_s", "quiet_s"):
             if key in shot and not (isinstance(shot[key], (int, float)) and shot[key] >= 0):
                 raise UsageError(f"{where}: '{key}' must be a non-negative number")
         shots.append({
@@ -170,6 +187,7 @@ def validate_shots(raw: Any, *, default_storage_state: str | None = None) -> lis
             "allow_auth_url": bool(shot.get("allow_auth_url")),
             "allow_blank": bool(shot.get("allow_blank")),
             "allow_missing_pictures": bool(shot.get("allow_missing_pictures")),
+            "until": until, "bearer_env": bearer, "read": dict(read), "quiet_s": shot.get("quiet_s", 0),
         })
     return shots
 
@@ -331,13 +349,85 @@ def _load_pictures(page: Any, shot: dict, region: dict | None, warnings: list[st
 
 # --------------------------------------------------------------------------- one capture
 
-def _navigate(page: Any, url: str, warnings: list[str]):
+def origin(url: str) -> str:
+    parts = urllib.parse.urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}".lower()
+
+
+def _hop(url: str, response: Any) -> str | None:
+    """Where a redirect goes, or None for any other answer."""
+    to = response.headers.get("location") if 300 <= response.status < 400 else None
+    return urllib.parse.urljoin(url, to) if to else None
+
+
+def _signed_get(request: Any, url: str, home: str, headers: dict, first: Any = None) -> tuple[Any, str]:
+    """(the answer, the address it came from), following redirects inside ``home`` with the login. One that leaves
+    ``home`` is returned as it is: a request passed on with a header keeps it through every redirect, to any site."""
+    for _ in range(MAX_HOPS):
+        response = first or request.get(url, headers=headers, max_redirects=0, fail_on_status_code=False)
+        first, to = None, _hop(url, response)
+        if to is None or origin(to) != home:
+            return response, url
+        url = to
+    raise ShotError("navigation_failed", f"{url} keeps redirecting")
+
+
+def _sign_in(context: Any, shot: dict) -> str:
+    """Send the login to the shot's own origin alone: a page may load from others, and none of them may see it.
+    Returns the address to open, its own redirects followed (the browser follows one without asking here again)."""
+    home, login = origin(shot["url"]), {"authorization": f"Bearer {os.environ[shot['bearer_env']]}"}
+
+    def send(route: Any) -> None:
+        headers = {**route.request.headers, **login}
+        if "text/event-stream" in headers.get("accept", ""):
+            route.abort()  # never ends, so it could not be answered whole; a picture needs no live updates
+            return
+        try:
+            first = route.fetch(headers=headers, max_redirects=0)
+            answer, _ = _signed_get(context.request, route.request.url, home, login, first)
+            route.fulfill(response=answer)
+        except Exception:  # noqa: BLE001 — no answer, or the page was closed meanwhile
+            with contextlib.suppress(Exception):
+                route.abort()
+
+    context.route(lambda url: origin(url) == home, send)
+    answer, url = _signed_get(context.request, shot["url"], home, login)
+    away = _hop(url, answer)
+    if away:
+        kind = "auth_bounce" if _looks_like_auth_url(away) else "navigation_failed"
+        raise ShotError(kind, f"{shot['url']} redirects to another site, {origin(away)}")
+    return url
+
+
+def _in_flight(page: Any) -> set:
+    """The page's requests that have no answer yet, kept up to date."""
+    waiting: set = set()
+    page.on("request", waiting.add)
+    page.on("requestfinished", waiting.discard)
+    page.on("requestfailed", waiting.discard)
+    return waiting
+
+
+def _wait_quiet(page: Any, waiting: set, cap_s: float) -> bool:
+    """Wait until the page has asked for nothing for QUIET_MS, for at most ``cap_s``: a page that has drawn may still
+    be fetching what it shows. False when it never went quiet."""
+    end, quiet_since = time.monotonic() + cap_s, time.monotonic()
+    while time.monotonic() < end:
+        if waiting:
+            quiet_since = time.monotonic()
+        elif time.monotonic() - quiet_since >= QUIET_MS / 1000:
+            return True
+        page.wait_for_timeout(WAIT_FOR_POLL_MS)
+    return False
+
+
+def _navigate(page: Any, url: str, warnings: list[str], until: str = "networkidle"):
     """goto, waiting for networkidle; a page that never goes idle (long-poll, analytics)
     is captured once ``load`` has fired, with a warning."""
     try:
-        return page.goto(url, wait_until="networkidle", timeout=NAV_TIMEOUT_MS)
+        return page.goto(url, wait_until=until, timeout=NAV_TIMEOUT_MS)
     except Exception as exc:  # noqa: BLE001
-        if "Timeout" not in type(exc).__name__ and "Timeout" not in str(exc):
+        if until == "load" or ("Timeout" not in type(exc).__name__ and "Timeout" not in str(exc)):
             raise ShotError("navigation_failed", f"could not load {url}: {exc}") from exc
     warnings.append("networkidle not reached in 90s; captured after the load event")
     try:
@@ -371,11 +461,16 @@ def _capture(browser: Any, shot: dict, *, phone: bool, path: str, result: dict) 
     ctx_kwargs: dict = dict(PHONE_CONTEXT) if phone else {"viewport": shot["viewport"]}
     if shot["storage_state"]:
         ctx_kwargs["storage_state"] = shot["storage_state"]
+    if shot["bearer_env"]:
+        ctx_kwargs["service_workers"] = "block"  # its requests would go round the route that signs them in
     context = browser.new_context(**ctx_kwargs)
     try:
+        url = _sign_in(context, shot) if shot["bearer_env"] else shot["url"]
         page = context.new_page()
-        warnings = result["warnings"]
-        resp = _navigate(page, shot["url"], warnings)
+        page.on("pageerror", lambda e: result["page_errors"].append(str(e)[:500])
+                if len(result["page_errors"]) < MAX_PAGE_ERRORS else None)
+        warnings, waiting = result["warnings"], _in_flight(page)
+        resp = _navigate(page, url, warnings, shot["until"])
         status = resp.status if resp is not None else None
         if not phone or shot["phone_only"]:
             result.update(landed_url=page.url, status=status)
@@ -396,9 +491,12 @@ def _capture(browser: Any, shot: dict, *, phone: bool, path: str, result: dict) 
                 page.wait_for_load_state("networkidle", timeout=10_000)
             except Exception:  # noqa: BLE001 — a click that keeps a socket open is fine
                 pass
+        if shot["quiet_s"] and not _wait_quiet(page, waiting, float(shot["quiet_s"])):
+            warnings.append(f"still loading after {shot['quiet_s']}s")
         if shot["wait_ms"]:
             page.wait_for_timeout(int(shot["wait_ms"]))
         _check_auth(shot, page.url)  # a client-side redirect after load
+        result["read"] = {name: page.locator(sel).all_inner_texts() for name, sel in shot["read"].items()}
         reading = page_reading(page)
         if not phone or shot["phone_only"]:
             try:
@@ -440,7 +538,7 @@ def _empty_result(shot: dict, error: dict | None = None) -> dict:
     return {"id": shot["id"], "ok": False, "url": shot["url"], "landed_url": None,
             "status": None, "title": None, "out": shot["out"], "phone_out": None,
             "page_text": "", "page_text_path": None, "captured_at": None,
-            "warnings": [], "error": error}
+            "warnings": [], "page_errors": [], "read": {}, "error": error}
 
 
 def _remove(*paths: str | None) -> None:

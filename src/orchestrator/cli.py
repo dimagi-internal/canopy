@@ -18,6 +18,7 @@ from orchestrator.eval_cli import eval_group
 from orchestrator.project_cli import project as project_group
 from orchestrator.runner_cli import runner as runner_group
 from orchestrator.screenshot_cli import screenshot_cmd
+from orchestrator.app_cli import app_group
 from orchestrator.secret_cli import secret_group
 from orchestrator.decide_guard_cli import decide_guard_group
 from orchestrator.ci_cli import ci_group
@@ -187,6 +188,7 @@ main.add_command(turn_group)
 main.add_command(queue_group)
 main.add_command(wait_group)
 main.add_command(screenshot_cmd)
+main.add_command(app_group)
 main.add_command(people_group)
 main.add_command(act_as_group)
 main.add_command(coach_group)
