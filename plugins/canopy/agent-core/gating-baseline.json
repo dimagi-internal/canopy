@@ -275,6 +275,13 @@
       "pattern": "\\bcanopy\\s+wait\\s+(?:pr|run|deploy)\\b(?:[^|;&\\n]|>&|&>)*(?:\\|(?!\\|)&?(?:[^|;&\\n]|>&|&>)*)+&&\\s*[^;\\n]*?\\bgh\\s+pr\\s+merge\\b",
       "drop": "(?:[ \\t]*\\|(?!\\|)&?[ \\t]*(?:tail|head|cat)\\b(?:[ \\t]+-?\\w+)*)+(?=[ \\t]*(?:&&|\\|))",
       "message": "BLOCKED: `canopy wait` piped into another command, then a merge: `&&` sees the pipe's answer, not the wait's, so the merge runs even when a check failed or is still running. Nothing in this command ran. The wait's output is short, so leave the pipe out:\n  canopy wait pr <n> --repo <owner/repo> && gh pr merge <n> --repo <owner/repo> --squash\nWhere the repo has required checks, `gh pr merge <n> --auto` waits for them by itself."
+    },
+    {
+      "tool": "Bash",
+      "inert_text": true,
+      "_pattern_doc": "A `git push`, then `gh pr merge --auto` in the same command. GitHub may not have taken in the push yet, so the queue is given the commit from before it and spends a whole run failing on what was just fixed. `--match-head-commit` ties the merge to the pushed commit. A pull request opened in the same command has no older commit, and a wait in between gives GitHub its time: both pass.",
+      "pattern": "(?:^|[;&|(\\n])\\s*git(?:\\s+-[Cc]\\s+\\S+)*\\s+push\\b(?!(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s(?:--delete|-d|--dry-run|-n)\\b)(?:(?!\\bgh\\s+pr\\s+create\\b|\\bcanopy\\s+(?:wait|queue)\\b)[\\s\\S])*?[;&|(\\n]\\s*(?:do\\s+)?gh\\s+pr\\s+merge\\b(?=(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s--auto\\b)(?!(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s--match-head-commit\\b)",
+      "message": "BLOCKED: `gh pr merge --auto` in the same command as a `git push`. GitHub may still hold the commit from before the push, and the merge queue then tests that one. Nothing in this command ran. Name the commit you pushed:\n  git push && gh pr merge <n> --repo <owner/repo> --auto --match-head-commit \"$(git rev-parse HEAD)\"\nIf GitHub answers that the head was modified, it has not taken in the push yet: run the merge again."
     }
   ],
   "channels": {
