@@ -286,6 +286,16 @@
       "_pattern_doc": "A `git push`, then `gh pr merge --auto` in the same command. GitHub may not have taken in the push yet, so the queue is given the commit from before it and spends a whole run failing on what was just fixed. `--match-head-commit` ties the merge to the pushed commit. A pull request opened in the same command has no older commit, and a wait in between gives GitHub its time: both pass.",
       "pattern": "(?:^|[;&|(\\n])\\s*git(?:\\s+-[Cc]\\s+\\S+)*\\s+push\\b(?!(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s(?:--delete|-d|--dry-run|-n)\\b)(?:(?!\\bgh\\s+pr\\s+create\\b|\\bcanopy\\s+(?:wait|queue)\\b)[\\s\\S])*?[;&|(\\n]\\s*(?:do\\s+)?gh\\s+pr\\s+merge\\b(?=(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s--auto\\b)(?!(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s--match-head-commit\\b)",
       "message": "BLOCKED: `gh pr merge --auto` in the same command as a `git push`. GitHub may still hold the commit from before the push, and the merge queue then tests that one. Nothing in this command ran. Name the commit you pushed:\n  git push && gh pr merge <n> --repo <owner/repo> --auto --match-head-commit \"$(git rev-parse HEAD)\"\nIf GitHub answers that the head was modified, it has not taken in the push yet: run the merge again."
+    },
+    {
+      "tool": "Bash",
+      "shared_runner_only": true,
+      "inert_text": true,
+      "_pattern_doc": "The GitHub token an agent is lent cannot be granted Checks, so in a private repo `gh pr checks` fails every time on a shared runner. With a pull request number (and a repo or not) it runs as `canopy wait pr <number> --seconds 0`, which looks once and falls back to the workflow runs and commit statuses: exit 0 passed, 1 failed, 3 still running. `put` never refuses, so any other form runs as written: in a public repo it works. tests/test_gating_baseline_pr_checks.py.",
+      "pattern": "(?:^|[;&|(\\n]|\\b(?:then|do|else|if|until|while)\\s)\\s*gh\\s+pr\\s+checks\\b(?:>&|&>|[^;|&\\n)])*",
+      "drop": "gh\\s+pr\\s+checks(?P<before>(?:\\s+(?:-R|--repo)[\\s=]+[\\w./-]+)?)\\s+(?P<n>\\d+|\\$\\w+|\\$\\{\\w+\\})(?P<after>(?:\\s+(?:-R|--repo)[\\s=]+[\\w./-]+)?)(?=(?:\\s*\\d?>(?:&\\d|\\s*\\S+))*\\s*$)",
+      "put": "canopy wait pr \\g<n>\\g<before>\\g<after> --seconds 0",
+      "message": "Not shown: a rule with `put` corrects the command or lets it run."
     }
   ],
   "channels": {
