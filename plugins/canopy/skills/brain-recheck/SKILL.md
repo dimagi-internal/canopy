@@ -31,7 +31,7 @@ Age is a reason to look, never a reason to close.
 
 | What you found | Set |
 |---|---|
-| Fixed, or overtaken: something else does the job now, the decision is made, or the work got finished another way | `set_output_status` `done`, with `refs` linking what shows it, and `why` in one sentence |
+| Fixed, or overtaken: something else does the job now, the decision is made, or the work got finished another way | `set_output_status` `done`, with `refs` linking what shows it, `how` (`stopped` when nothing was built for it), and what you `checked`: what you tried or looked at today and what you saw |
 | Partly done | `restate_output` with only what is left |
 | Still true, or you cannot tell | `restate_output` if its words or its confidence are out of date (`basis`: what you looked at today); else `set_output_status` with the status it already has |
 | An update draft for a period that is over | `set_output_status` `dismissed`, `why`: its period is over |
@@ -39,7 +39,8 @@ Age is a reason to look, never a reason to close.
 - **Close with `done`, not `dismissed`.** If a done problem is seen again it returns as a new finding that says it came
   back. A dismissed one swallows its repeats for weeks, because dismissing says people do not want to hear of it. That
   is a person's call.
-- **No link, no close.** If you cannot link to what fixed or replaced it, you cannot tell, so it stays open.
+- **No link, no close.** If you cannot link to what fixed or replaced it, you cannot tell, so it stays open. Merged is not
+  enough: try what went wrong again. A written rule asking agents to do better does not close one.
 - **High stakes** (`judgment.stakes`), or anything about security, access, money or a person: close it only when it is
   plainly fixed and you can link the fix. Otherwise keep it and name it in your report for the person to decide.
 - **Keeping one is a check too.** Always set or restate it, or it is due again tomorrow.

@@ -220,8 +220,9 @@ Then call `brain_emit` once per output:
 
 **Mark the predictions due** (`predictions_due`) before you end, with `brain_mark_prediction`: `output`, `held`, and
 `why`, what showed it, and `because`, the closest of the tool's reasons. For one that did not hold, tell apart a fix
-that was too weak, a cause that was wrong, a fix that was never live, and a claim that tests something else; look at when
-the fix went live before you call it weak. For one that held, `not_met` when the situation never came up. Check
+that was too weak, a cause that was wrong, a fix that was never live, and a claim that tests something else; name in
+`sources` where you saw it, so canopy can tell whether that was before the fix, and say `less_often` when it still happens but
+plainly less. For one that held, `not_met` when the situation never came up. Check
 each where it can be checked: the code on main, or what this run's sessions show. The absence of a failure counts only if
 the sessions had the chance to show it. Leave one you cannot check. Never mark one held to be kind to it: the scorecard is
 how people know whether this learner's confidence means anything.
