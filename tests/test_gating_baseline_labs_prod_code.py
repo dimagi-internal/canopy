@@ -110,6 +110,34 @@ def test_everything_else_passes(call, cmd):
     assert code == 0, (cmd, err)
 
 
+RUN = "ecs run-task --cluster labs-jj-cluster --task-definition web --overrides '{}'"
+EXEC = "ecs execute-command --cluster labs-jj-cluster --task abc --command 'python manage.py shell'"
+
+
+@pytest.mark.parametrize("cmd", [f"aws --profile labs-readwrite {RUN}", f"aws --profile=labs-readwrite {EXEC}",
+                                 f"cd x && aws --profile labs-readwrite {EXEC}"])
+def test_an_emergency_runs_with_the_access_a_person_approved(call, cmd):
+    """`labs-readwrite` exists only under a passkey approval; without one AWS refuses the call."""
+    code, _, err = call(cmd)
+    assert code == 0, (cmd, err)
+
+
+@pytest.mark.parametrize("cmd", [
+    f"aws --profile labs {RUN}",
+    f"aws --profile labs-readwrite-x {RUN}",
+    f"aws --profile labs-readwrite {RUN} --profile labs",
+    f"AWS_PROFILE=labs-readwrite aws {RUN}",
+    "aws ecs execute-command --cluster labs-jj-cluster --task abc --command 'echo --profile labs-readwrite x'",
+    f"aws --profile labs-readwrite sts get-caller-identity; aws {RUN}",
+    f"psql postgresql://app@{RDS}:5432/labs -c 'select 1' # aws --profile labs-readwrite ",
+    DISPATCH + " -f command='shell -c x' # aws --profile labs-readwrite ",
+])
+def test_nothing_else_opens_the_emergency_way(call, cmd):
+    code, _, err = call(cmd)
+    assert code == 2, cmd
+    assert "canopy aws request --role labs-readwrite" in err
+
+
 def test_a_humans_own_session_is_not_bound(monkeypatch, tmp_path):
     monkeypatch.setenv("CANOPY_PLUGIN_DIR", str(PLUGIN))
     for var in ("CANOPY_AGENT_SLUG", "CANOPY_AGENT"):
