@@ -45,7 +45,7 @@ def test_the_check_is_read_with_the_command_that_can(command, runs, monkeypatch)
     "gh pr checks my-branch -R o/r",
     "gh pr checks 7 --json name,state",
     "gh pr checks 7 --required",
-    "gh pr view 7 --json state,statusCheckRollup -q .state",
+    "gh pr list --json number,statusCheckRollup",
 ])
 def test_a_form_with_no_plain_equivalent_runs_as_written(command, monkeypatch):
     assert judge(command, monkeypatch) == (0, command, "")
@@ -83,3 +83,23 @@ def test_another_rail_still_judges_the_command_that_runs(monkeypatch):
     secret = {"tool": "Bash", "pattern": r"\bsecret\b", "message": "BLOCKED: secret."}
     code, _, err = judge("gh pr checks 7; cat secret", monkeypatch, deny=[secret])
     assert code == 2 and "BLOCKED: secret" in err
+
+
+@pytest.mark.parametrize("command, runs", [
+    ("gh pr view 7 --json state,statusCheckRollup -q .state", "canopy pr-view 7 --json state,statusCheckRollup -q .state"),
+    ("s=$(gh pr view 7 -R o/r --json=statusCheckRollup --jq '[.statusCheckRollup[]|.name]|length'); echo $s",
+     "s=$(canopy pr-view 7 -R o/r --json=statusCheckRollup --jq '[.statusCheckRollup[]|.name]|length'); echo $s"),
+    ("for n in 1 2; do gh pr view $n --json title,statusCheckRollup,files | head -5; done; gh pr view 3 --json state",
+     "for n in 1 2; do canopy pr-view $n --json title,statusCheckRollup,files | head -5; done; gh pr view 3 --json state"),
+])
+def test_a_view_that_asks_for_the_checks_runs_as_the_command_that_can_read_them(command, runs, monkeypatch):
+    assert judge(command, monkeypatch) == (0, runs, "")
+
+
+@pytest.mark.parametrize("command", [
+    "gh pr view 7 --json state -q .statusCheckRollup",
+    "gh pr view 7 --json title && echo --json statusCheckRollup",
+    'git commit -m "gh pr view 7 --json statusCheckRollup is refused"',
+])
+def test_a_view_that_does_not_ask_for_them_is_left_alone(command, monkeypatch):
+    assert judge(command, monkeypatch) == (0, command, "")
