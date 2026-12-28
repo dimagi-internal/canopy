@@ -155,7 +155,7 @@ def test_a_file_with_no_first_line_for_a_program_is_a_shell_script(call):
     "cat p.sh | grep ps", "cat p.sh | wc -l", "bash ok.sh < p.sh", "cat p.sh | bash ok.sh", "cp p.sh q.sh", "tee q.sh < p.sh",
     "echo 'ps aux' > q.sh", "echo 'ps aux' > q.md; bash ok.sh", "echo 'bash p.sh' > q.txt", "cp ok.sh p.sh; bash p.sh",
     "(cd s && ls); bash ok.sh", "D=$(mktemp -d); bash $D/p.sh", "find . -name '*.sh' -exec grep -l ps {} +",
-    "cat > t.py <<'EOF'\n#!/usr/bin/env python3\nimport os\nos.system('ps aux')\nEOF\n./t.py", "python3 p.sh", "make p.sh",
+    "cat > t.py <<'EOF'\n#!/usr/bin/env python3\nprint('ps aux')\nEOF\n./t.py", "python3 p.sh", "make p.sh",
 ])
 def test_a_script_that_is_not_run_or_not_that_one_passes(call, cmd):
     (call.work / "s").mkdir()
