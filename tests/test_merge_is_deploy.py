@@ -41,7 +41,7 @@ def test_shipping_takes_the_rare_yes_before_the_merge():
     assert "off by default" in s  # how merged work can wait
 
 
-@pytest.mark.parametrize("doc", ["shipping.md", "turn.md"])
+@pytest.mark.parametrize("doc", ["shipping.md", *sorted(p.name for p in CORE.glob("turn*.md"))])
 def test_no_guide_puts_a_yes_between_merge_and_deploy(doc):
     text = _flat(doc)
     for split in ("yes before deploying", "before merge or deploy", "a public write, a deploy)",

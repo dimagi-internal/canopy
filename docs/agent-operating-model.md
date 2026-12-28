@@ -134,7 +134,7 @@ What improves is the scaffolding (skills, hooks, rails, `CLAUDE.md`), never the 
 | To change | Read |
 |---|---|
 | What every new agent starts with | `_factory.py::templates`, then `packages/canopy_agent_factory/tests/test_factory.py` |
-| The turn procedure | `plugins/canopy/agent-core/turn.md` |
+| The turn procedure | `plugins/canopy/agent-core/turn.md` (every step, in order) and the `turn-*.md` beside it (the detail of a step) |
 | A rail or the session hook | `plugins/canopy/agent-core/gating_guard.py` (docstring first), `gating-baseline.json` |
 | Where a config value or secret lives | `plugins/canopy/agent-core/agent-runtime.md` |
 | Reviewing an agent's turns | `src/orchestrator/agent_review.py`, `docs/architecture/session-analysis.md` |
