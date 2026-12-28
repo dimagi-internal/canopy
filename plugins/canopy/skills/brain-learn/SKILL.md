@@ -133,7 +133,16 @@ your closing message too. Stopping because the turn or the run's budget is runni
 
 ## 3. Qualify, then emit
 
-Default is **not an output**. A candidate becomes one only when it has all of these:
+**On a system run, list before you choose.** As you finish each session, write down every separate thing in it that cost someone time, gave
+a wrong or unusable result, or had to be done again: a wait, a redo, a second fix, a merge or check that had to be run
+again, work cut off or never finished, a question left unanswered, a false alarm, not only errors. Do it from what
+happened, before thinking about what makes a good finding. When all sessions are read, go through the whole list: each
+item becomes a finding, joins one that is the same problem, or is dropped for a reason below. An item that cost something
+and has a quote is not dropped for being small, or because the session got past it in the end.
+
+On any other run the default is **not an output**, and two solid ones beat six thin ones.
+
+A candidate becomes an output only when it has all of these:
 
 - **A real quote** at a real position: you can point to the `source` and message `index` and the
   words are there. Never paraphrase a quote, and never cite an index you did not read.
@@ -145,7 +154,7 @@ Default is **not an output**. A candidate becomes one only when it has all of th
   person saying so). `inferred` = your reading of why. Never state an inferred cause as fact.
 
 Merge candidates that are the same thing across sources into one output with every source's evidence.
-Two solid outputs beat six thin ones. **Never two outputs for one problem in a run**: "agents hand work back",
+**Never two outputs for one problem in a run**: "agents hand work back",
 "agents ask before acting" and "agents stop short of done" seen in three sessions are one finding with three pieces of
 evidence, not three findings.
 
