@@ -811,6 +811,9 @@ cost** (rough effort / risk). Rank them, the one that unblocks the most first; n
 can say "1 yes, 2 no". Don't end on a question you could have answered yourself: an open question is
 worth their attention only when the branches lead to different work and you cannot pick from
 evidence. **Blockers get the same treatment:** name the exact command or action that clears each.
+**A question must be answerable from its own words**, in chat as much as on the board: what the thing is, as
+they would recognise it, what happens on yes and on no, and what you recommend. Check every fact and
+trade-off in it BEFORE you ask, not once they doubt it.
 **A step for a person carries its full link or the whole command, one you know works today**; a command that is
 only proposed is described in words, never shown as one to type.
 
