@@ -139,8 +139,9 @@ def gh_json(args: list, timeout: float = 30):
 _TOKEN_REFUSED = "Resource not accessible by "
 
 
-def _rows_from_actions(number: int, repo: str) -> list:
-    """The PR head's workflow runs and commit statuses, as rows. A fine-grained token can be given both;
+def _rows_from_actions(number: int, repo: str) -> tuple[list, str]:
+    """The PR head's workflow runs and commit statuses, as rows, and what was read. A fine-grained token can be given both;
+    one refused the statuses still has its runs, and the answer says the statuses were not read;
     one that was not given Actions is Unreadable, never a PR with no runs. Check runs posted by other
     GitHub Apps are not in either."""
     sha = gh_json(["pr", "view", str(number), "--json", "headRefOid",
@@ -150,7 +151,10 @@ def _rows_from_actions(number: int, repo: str) -> list:
     if "workflow_runs" not in listed:       # `gh api` prints a refusal as JSON on stdout
         raise Unreadable(f"its workflow runs: {str(listed.get('message') or 'no answer')[:300]}")
     runs = listed["workflow_runs"] or []
-    statuses = gh_json(["api", f"repos/{where}/commits/{sha}/status"]).get("statuses") or []
+    answer = gh_json(["api", f"repos/{where}/commits/{sha}/status"])
+    statuses = answer.get("statuses") or []
+    read = ("Actions runs only: this token may not read check runs or commit statuses" if "statuses" not in answer
+            else "Actions runs + commit statuses: this token may not read check runs")
     rows = []
     for run in runs:
         if run.get("status") != "completed":
@@ -163,7 +167,7 @@ def _rows_from_actions(number: int, repo: str) -> list:
         state = s.get("state") or "pending"
         bucket = {"success": "pass", "pending": "pending"}.get(state, "fail")
         rows.append({"name": s.get("context"), "state": state.upper(), "bucket": bucket})
-    return rows
+    return rows, read
 
 
 def _bucket(state: str) -> str:
@@ -274,8 +278,8 @@ def read_checks(number: int, repo: str) -> Reading:
     except Unreadable as exc:
         if _TOKEN_REFUSED not in str(exc):
             raise
-        rows = _rows_from_actions(number, repo)
-        via = " (from Actions runs + commit statuses: this token may not read check runs)"
+        rows, read = _rows_from_actions(number, repo)
+        via = f" (from {read})"
         buckets = {row["bucket"] for row in rows}
         verdict = None if "pending" in buckets else BAD if buckets & {"fail", "cancel"} else 0
     if not rows:
@@ -345,7 +349,7 @@ def _head_checks(number: int, repo: str) -> tuple[list, str, str]:
         if _TOKEN_REFUSED not in str(exc):
             return [], "", ""
         try:
-            rows = _rows_from_actions(number, repo)
+            rows, _ = _rows_from_actions(number, repo)
         except Unreadable:
             return [], "", ""
         running = [r["name"] for r in rows if r["bucket"] == "pending"]

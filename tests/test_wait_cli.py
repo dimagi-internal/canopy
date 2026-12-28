@@ -300,6 +300,15 @@ def test_a_token_that_may_not_read_checks_reads_actions_runs_and_statuses_instea
     assert ["api", "repos/o/r/actions/runs?head_sha=abc123&per_page=100"] == gh["calls"][2][1:]
 
 
+def test_statuses_the_token_may_not_read_are_said_to_be_unread(gh):
+    """A failed status would be behind that refusal, so the answer may not claim to have read them."""
+    gh["answers"] = [REFUSED, {"headRefOid": "s"},
+                     {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "success"}]},
+                     {"message": "Resource not accessible by personal access token", "status": "403"}]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == 0 and "may not read check runs or commit statuses" in out and "+ commit statuses" not in out
+
+
 def test_through_actions_a_failed_run_or_status_is_bad(gh):
     gh["answers"] = [REFUSED, {"headRefOid": "s"},
                      {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": "failure"}]},
