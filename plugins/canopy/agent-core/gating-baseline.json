@@ -326,30 +326,20 @@
       "tool": "Bash",
       "shared_runner_only": true,
       "inert_text": true,
-      "_pattern_doc": "The GitHub token an agent is lent cannot be granted Checks, so in a private repo `gh pr checks` fails every time on a shared runner. With a pull request number (and a repo or not) it runs as `canopy wait pr <number> --seconds 0`, which looks once and falls back to the workflow runs and commit statuses: exit 0 passed, 1 failed, 3 still running. `put` never refuses, so any other form runs as written: in a public repo it works. tests/test_gating_baseline_pr_checks.py.",
-      "pattern": "(?:^|[;&|(\\n]|\\b(?:then|do|else|if|until|while)\\s)\\s*gh\\s+pr\\s+checks\\b(?:>&|&>|[^;|&\\n)])*",
-      "drop": "gh\\s+pr\\s+checks(?P<before>(?:\\s+(?:-R|--repo)[\\s=]+[\\w./-]+)?)\\s+(?P<n>\\d+(?![\\d<>])|\\$\\w+|\\$\\{\\w+\\})(?P<after>(?:\\s+(?:-R|--repo)[\\s=]+[\\w./-]+)?)(?=(?:\\s*\\d?>(?:&\\d|\\s*\\S+))*\\s*$)",
-      "put": "canopy wait pr \\g<n>\\g<before>\\g<after> --seconds 0",
+      "_pattern_doc": "The GitHub token an agent is lent cannot be granted Checks, so in a private repo `gh pr checks` fails every time on a shared runner. `canopy pr-checks` takes the same arguments, asks GitHub first, and only when it is refused reads the workflow jobs and commit statuses. Every form (a number, a URL, a branch, `--watch`, `--json`, behind `timeout` or `VAR=x`), because each form left out was found refused later. `put` never refuses. tests/test_gating_baseline_pr_checks.py, tests/test_pr_view_cli.py.",
+      "pattern": "(?:^|[;&|(`\\n]|!\\s|\\b(?:ba|z)?sh\\s+-\\w*c\\s+['\"]|\\b(?:then|do|else|if|until|while)\\s)\\s*(?:(?:[A-Za-z_]\\w*=[^\\s;|&()]*|command|env|time|nohup|timeout\\s+(?:-[ks]\\s+\\S+\\s+|-\\S+\\s+)*[\\d.]+[smhd]?)\\s+)*gh\\s+pr\\s+checks\\b",
+      "drop": "gh\\s+pr\\s+checks$",
+      "put": "canopy pr-checks",
       "message": "Not shown: a rule with `put` corrects the command or lets it run."
     },
     {
       "tool": "Bash",
       "shared_runner_only": true,
       "inert_text": true,
-      "_pattern_doc": "`gh pr checks` with no number means the current branch's pull request; `canopy wait pr` needs the number, so it is looked up first. Why, and what `put` does: the rule above. tests/test_gating_baseline_pr_checks.py.",
-      "pattern": "(?:^|[;&|(\\n]|\\b(?:then|do|else|if|until|while)\\s)\\s*gh\\s+pr\\s+checks\\b(?:>&|&>|[^;|&\\n)])*",
-      "drop": "gh\\s+pr\\s+checks(?=(?:\\s*\\d?>(?:&\\d|\\s*\\S+))*\\s*$)",
-      "put": "canopy wait pr \"$(gh pr view --json number -q .number)\" --seconds 0",
-      "message": "Not shown: a rule with `put` corrects the command or lets it run."
-    },
-    {
-      "tool": "Bash",
-      "shared_runner_only": true,
-      "inert_text": true,
-      "_pattern_doc": "`gh pr view --json …statusCheckRollup…` is refused whole for the same reason as `gh pr checks` above. `canopy pr-view` takes the same arguments, asks GitHub first and fills that field from the workflow jobs only when it is refused. tests/test_gating_baseline_pr_checks.py, tests/test_pr_view_cli.py.",
-      "pattern": "(?:^|[;&|(\\n]|\\b(?:then|do|else|if|until|while)\\s)\\s*gh\\s+pr\\s+view\\b[^;|&\\n)]*?\\s--json[\\s=]+[\"']?[\\w,]*statusCheckRollup\\b",
-      "drop": "gh\\s+pr\\s+view",
-      "put": "canopy pr-view",
+      "_pattern_doc": "`gh pr view|list --json …statusCheckRollup…` is refused whole for the same reason. `canopy pr-view` and `canopy pr-list` fill that field in the same way.",
+      "pattern": "(?:^|[;&|(`\\n]|!\\s|\\b(?:ba|z)?sh\\s+-\\w*c\\s+['\"]|\\b(?:then|do|else|if|until|while)\\s)\\s*(?:(?:[A-Za-z_]\\w*=[^\\s;|&()]*|command|env|time|nohup|timeout\\s+(?:-[ks]\\s+\\S+\\s+|-\\S+\\s+)*[\\d.]+[smhd]?)\\s+)*gh\\s+pr\\s+(?:view|list)\\b[^;|&\\n)]*?\\s--json[\\s=]+[\\\"']?[\\w,]*statusCheckRollup\\b",
+      "drop": "gh\\s+pr\\s+(?P<verb>view|list)(?=\\s)",
+      "put": "canopy pr-\\g<verb>",
       "message": "Not shown: a rule with `put` corrects the command or lets it run."
     }
   ],

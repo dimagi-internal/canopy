@@ -244,17 +244,18 @@ _TEXT_RUNNER = re.compile(r"(?:^|[\s/])(?:bash|sh|zsh|dash|ksh|eval|ssh|su|trap|
                           r"|(?:^|\|)\s*\.(?=\s)")
 
 
-def _blank_inert(subject):
+def _blank_inert(subject, chars=";|&\n"):
     """`subject`, same length, with text that no shell runs unable to look like a command.
 
     Separators (`;`, `|`, `&`, newline) become spaces inside quoted strings and heredoc bodies;
     comments are blanked whole. Whether a string or body is inert is decided per pipeline, once
     it is all read: when any part of it is a `_TEXT_RUNNER`, its text is left as it is.
-    `$(…)` and backticks are always live, inside double quotes and unquoted heredocs too."""
+    `$(…)` and backticks are always live, inside double quotes and unquoted heredocs too.
+    `chars=None` blanks that text whole."""
     n = len(subject)
     out = list(subject)
 
-    def blank(start, end, chars=";|&\n"):
+    def blank(start, end, chars=chars):
         for k in range(start, end):
             if chars is None or subject[k] in chars:
                 out[k] = " "
@@ -1143,10 +1144,12 @@ def without_dropped(rule, tool_name, payload, subject):
     if not rule.get("drop") or tool_name != "Bash" or payload.get("permission_mode") != "bypassPermissions":
         return None
     try:
-        live = _blank_inert(subject)
+        live, runs = _blank_inert(subject), _blank_inert(subject, None)
         cuts = [(m.start() + d.start(), m.start() + d.end(), d.expand(rule.get("put", "")))
                 for m in re.finditer(rule["pattern"], live)
                 for d in [re.search(rule["drop"], m.group(0))] if d and d.end() > d.start()]
+        # Only a command that runs is corrected, never one in text the call writes (a script, a test, a message).
+        cuts = [c for c in cuts if runs[c[0]:c[1]] == subject[c[0]:c[1]]]
     except (re.error, RecursionError):
         return None
     for start, end, put in reversed(cuts):

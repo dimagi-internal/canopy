@@ -13,7 +13,8 @@ import webbrowser
 import pytest
 
 #: What a turn's own environment carries: its identity, its logins, and paths to more of them.
-_TURN_ENV = ("CANOPY_", "GOG_")
+_TURN_ENV = ("CANOPY_", "GOG_", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT", "AWS_", "ANTHROPIC_", "CLAUDE_CODE_", "SLACK_",
+             "GOOGLE_", "OPENAI_")
 #: Set on purpose by whoever runs the suite: folders some tests check against, never a secret.
 _KEPT = {"CANOPY_WEB_PATH", "CANOPY_PLUGIN_DIR"}
 

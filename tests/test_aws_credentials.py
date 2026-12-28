@@ -119,7 +119,8 @@ def test_rail_lets_the_profile_path_and_mentions_pass(cmd):
 def test_request_recommends_no_command_the_rail_blocks(monkeypatch):
     monkeypatch.setattr(aws_cli, "request_role", lambda role, *a, **k: {
         "id": 1, "status": "pending", "minutes": 60, "approval_url": "https://canopy.example/approvals/1"})
-    out = CliRunner().invoke(aws_cli.aws_group, ["request", "--role", "labs-read", "--reason", "r", "--agent", "hal"])
+    out = CliRunner().invoke(aws_cli.aws_group, ["request", "--role", "labs-read", "--reason", "r", "--agent", "hal",
+                                                 "--action", "logs:FilterLogEvents"])
     assert out.exit_code == 0, out.output
     commands = re.findall(r"canopy aws [^`\n]+", out.output)
     assert "canopy aws profile --role labs-read" in commands
@@ -169,7 +170,7 @@ def test_approval_required_says_how_to_ask(tmp_path):
                                 cache_dir=tmp_path, call=_unsealed(refuse))
     msg = exc.value.message
     assert "\n" not in msg
-    assert 'canopy aws request --role labs-readwrite --reason' in msg
+    assert 'canopy aws request --role labs-readwrite --action' in msg
 
 
 CARD = {"id": 7, "agent": "hal", "role": "labs-readwrite", "reason": "restore a rehearsal copy", "minutes": 90,
@@ -195,12 +196,37 @@ def test_request_command_prints_the_approval_page(monkeypatch):
 
     monkeypatch.setattr(aws_cli.canopy_web, "call", lambda *a, **k: CARD)
     r = CliRunner().invoke(aws_cli.aws_group, ["request", "--role", "labs-readwrite", "--reason", "restore",
-                                               "--minutes", "90", "--agent", "hal"])
+                                               "--minutes", "90", "--agent", "hal", "--action", "rds:CreateDBSnapshot"])
     assert r.exit_code == 0, r.output
     assert "https://canopy.dimagi.com/w/dimagi/approvals/41" in r.output
     r = CliRunner().invoke(aws_cli.aws_group, ["request", "--role", "labs-readwrite", "--reason", "x",
-                                               "--minutes", "481", "--agent", "hal"])
+                                               "--minutes", "481", "--agent", "hal", "--action", "s3:GetObject"])
     assert r.exit_code != 0
+
+
+def test_a_request_names_the_actions_it_is_for(monkeypatch):
+    """canopy-web refuses one the role can never take before a person is asked, so it has to be told."""
+    sent = []
+    monkeypatch.setattr(aws_cli.canopy_web, "call", lambda m, p, b=None, **k: sent.append(b) or dict(
+        CARD, role_never=["read or write IAM"]))
+    ask = ["request", "--role", "labs-readwrite", "--reason", "restore", "--agent", "hal"]
+    r = CliRunner().invoke(aws_cli.aws_group, [*ask, "--action", "ssm:SendCommand=labs-jj-web", "--action", "ecs:UpdateService"])
+    assert r.exit_code == 0, r.output
+    assert sent[-1]["actions"] == [{"action": "ssm:SendCommand", "on": "labs-jj-web"}, {"action": "ecs:UpdateService"}]
+    assert "can never: read or write IAM" in r.output
+    n = len(sent)
+    for wrong in ([], ["--action", "look at the logs"], ["--action", "ssm:*"]):
+        assert CliRunner().invoke(aws_cli.aws_group, [*ask, *wrong]).exit_code != 0
+    assert len(sent) == n
+
+
+def test_a_role_is_handed_back(monkeypatch):
+    seen = []
+    monkeypatch.setattr(aws_cli.canopy_web, "call", lambda m, p, *a, **k: seen.append((m, p)) or dict(
+        CARD, status="revoked", revoked_by="hal"))
+    r = CliRunner().invoke(aws_cli.aws_group, ["end", "7", "--agent", "hal"])
+    assert r.exit_code == 0 and seen == [("DELETE", "/api/agents/hal/aws-role-requests/7")]
+    assert "revoked by hal" in r.output
 
 
 def test_requests_command_lists_pending_and_live_grants(monkeypatch):

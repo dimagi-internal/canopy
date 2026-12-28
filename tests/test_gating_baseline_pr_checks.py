@@ -1,14 +1,11 @@
 """On a shared runner an agent's lent GitHub token may not read a private repo's check results: GitHub cannot
-grant it. So `gh pr checks`, with a number or for the current branch, runs as the canopy command that falls back to the workflow runs. Any other form
-runs as written, since in a public repo it works."""
+grant it. So `gh pr checks`, and a `gh pr view` or `gh pr list` that asks for them, runs as the canopy command that takes
+the same arguments and falls back to the workflow jobs, in every form and behind any prefix."""
 import json
 
 import pytest
 
 from tests.test_gating_drop import guard
-
-
-THIS_BRANCH = '"$(gh pr view --json number -q .number)"'
 
 
 def judge(command, monkeypatch, runner=True, mode="bypassPermissions", deny=()):
@@ -23,32 +20,18 @@ def judge(command, monkeypatch, runner=True, mode="bypassPermissions", deny=()):
     return code, ran, err
 
 
-@pytest.mark.parametrize("command, runs", [
-    ("gh pr checks 403 -R o/ada", "canopy wait pr 403 -R o/ada --seconds 0"),
-    ("gh pr checks -R o/ada 403", "canopy wait pr 403 -R o/ada --seconds 0"),
-    ("gh pr checks 393 2>&1 | tail -5; gh pr view 393 --json state",
-     "canopy wait pr 393 --seconds 0 2>&1 | tail -5; gh pr view 393 --json state"),
-    ("for p in 1 2; do gh pr checks $p --repo o/r; done",
-     "for p in 1 2; do canopy wait pr $p --repo o/r --seconds 0; done"),
-    ("cd x && gh pr checks 7 && gh pr checks 8", "cd x && canopy wait pr 7 --seconds 0 && canopy wait pr 8 --seconds 0"),
-    ("s=$(gh pr checks 7)", "s=$(canopy wait pr 7 --seconds 0)"),
-    ("gh pr checks", f"canopy wait pr {THIS_BRANCH} --seconds 0"),
-    ("sleep 45; gh pr checks 2>&1 | tail -5; gh pr checks 7",
-     f"sleep 45; canopy wait pr {THIS_BRANCH} --seconds 0 2>&1 | tail -5; canopy wait pr 7 --seconds 0"),
-])
-def test_the_check_is_read_with_the_command_that_can(command, runs, monkeypatch):
-    assert judge(command, monkeypatch) == (0, runs, "")
-
-
 @pytest.mark.parametrize("command", [
-    "gh pr checks --watch",
-    "gh pr checks my-branch -R o/r",
-    "gh pr checks 7 --json name,state",
-    "gh pr checks 7 --required",
-    "gh pr list --json number,statusCheckRollup",
+    "gh pr checks", "gh pr checks 403 -R o/ada", "gh pr checks -R o/ada 403", "gh pr checks --watch",
+    "gh pr checks my-branch -R o/r", "gh pr checks 7 --json name,state -q '.[].name'", "gh pr checks 7 --required",
+    "gh pr checks https://github.com/o/r/pull/7", "gh pr checks 7 -R o/$r",
+    "gh pr checks 393 2>&1 | tail -5; gh pr view 393 --json state",
+    "for p in 1 2; do gh pr checks $p --repo o/r; done", "cd x && gh pr checks 7 && gh pr checks 8",
+    "s=$(gh pr checks 7)", "sleep 45; gh pr checks 2>&1 | tail -5; gh pr checks 7",
+    "GH_PAGER=cat gh pr checks 7", "timeout 60 gh pr checks 7 --watch", "NO_COLOR=1 timeout -k 5 60s gh pr checks 7",
+    "bash -c 'gh pr checks 7'", "until gh pr checks 7; do sleep 9; done", "if ! gh pr checks 7; then echo no; fi",
 ])
-def test_a_form_with_no_plain_equivalent_runs_as_written(command, monkeypatch):
-    assert judge(command, monkeypatch) == (0, command, "")
+def test_every_form_of_the_check_runs_as_the_command_that_can_read_it(command, monkeypatch):
+    assert judge(command, monkeypatch) == (0, command.replace("gh pr checks", "canopy pr-checks"), "")
 
 
 @pytest.mark.parametrize("command", [
@@ -57,18 +40,13 @@ def test_a_form_with_no_plain_equivalent_runs_as_written(command, monkeypatch):
     "gh pr view 7 --json state,mergeStateStatus",
     "gh pr create --head b --title t --body 'reads statusCheckRollup'",
     "canopy wait pr 7 --seconds 0",
+    "cat > t.py <<'E'\nrun('s=$(gh pr checks 7)')\ngh pr checks 7\nE",
+    "git commit -m 'what to do gh pr checks 7 (gh pr checks 8)'",
+    "python3 - <<'E'\nx = \"`gh pr checks 7`\"\nE",
 ])
 def test_naming_it_or_another_read_passes_unchanged(command, monkeypatch):
     code, ran, _ = judge(command, monkeypatch)
     assert (code, ran) == (0, command)
-
-
-@pytest.mark.parametrize("command", ["gh pr checks 2>&1", "gh pr checks 2>/dev/null", "gh pr checks 2> err.txt",
-                                     "gh pr checks -R o/r 2>&1", "gh pr checks 22>&1"])
-def test_the_number_of_a_redirect_is_not_a_pull_request(command, monkeypatch):
-    """Else the checks of pull request 2 are read as this one's."""
-    ran = judge(command, monkeypatch)[1]
-    assert "wait pr 2" not in ran and command[command.index("2"):] in ran
 
 
 def test_a_persons_own_machine_is_left_alone(monkeypatch):
@@ -91,6 +69,9 @@ def test_another_rail_still_judges_the_command_that_runs(monkeypatch):
      "s=$(canopy pr-view 7 -R o/r --json=statusCheckRollup --jq '[.statusCheckRollup[]|.name]|length'); echo $s"),
     ("for n in 1 2; do gh pr view $n --json title,statusCheckRollup,files | head -5; done; gh pr view 3 --json state",
      "for n in 1 2; do canopy pr-view $n --json title,statusCheckRollup,files | head -5; done; gh pr view 3 --json state"),
+    ("gh pr list --json number,statusCheckRollup", "canopy pr-list --json number,statusCheckRollup"),
+    ("GH_PAGER=cat timeout 60 gh pr view 7 --json 'statusCheckRollup'",
+     "GH_PAGER=cat timeout 60 canopy pr-view 7 --json 'statusCheckRollup'"),
 ])
 def test_a_view_that_asks_for_the_checks_runs_as_the_command_that_can_read_them(command, runs, monkeypatch):
     assert judge(command, monkeypatch) == (0, runs, "")
@@ -98,6 +79,7 @@ def test_a_view_that_asks_for_the_checks_runs_as_the_command_that_can_read_them(
 
 @pytest.mark.parametrize("command", [
     "gh pr view 7 --json state -q .statusCheckRollup",
+    "gh pr list --json number,state",
     "gh pr view 7 --json title && echo --json statusCheckRollup",
     'git commit -m "gh pr view 7 --json statusCheckRollup is refused"',
 ])

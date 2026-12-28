@@ -316,7 +316,7 @@ def login_cmd(profile: str, reason: str, requested_by: str, timeout: int, force:
 # Agents get named roles; people keep the `labs` SSO profile. Every role is FENCED: an
 # agent gets one only while it holds a grant a person approved, unless canopy-web lists it
 # as standing for that role (settings.CANOPY_AWS_ROLE_AGENTS: Ada and Hal for labs-read,
-# for devops). `canopy aws request --role <name> --reason "..."` files the request and
+# for devops). `canopy aws request --role <name> --action <service:Action> --reason "..."` files the request and
 # prints the approval page, where an owner of the agent's workspace approves it with a
 # passkey; `canopy aws requests` lists them. Without a live grant canopy-web answers 403
 # `approval_required`, and `canopy aws credentials` says how to ask.
@@ -547,9 +547,21 @@ def profile_cmd(role: str):
                f"use `aws ... --profile {role}`")
 
 
+def parse_action(text: str) -> dict:
+    """`ssm:SendCommand=labs-jj-web` as canopy-web takes it."""
+    action, _, on = text.strip().partition("=")
+    if not re.fullmatch(r"[A-Za-z0-9-]+:[A-Za-z0-9]+", action):
+        raise click.UsageError(f"--action {text!r}: one AWS action by its exact name, and what on when you know it, "
+                               "e.g. --action ecs:UpdateService=labs-jj-web")
+    return {"action": action, **({"on": on.strip()} if on.strip() else {})}
+
+
 def request_role(role: str, reason: str, minutes: int, agent: str, call: Optional[Callable] = None,
-                 delivery: str = "auto", socket_path: str = AWS_BROKER_SOCKET) -> dict:
+                 delivery: str = "auto", socket_path: str = AWS_BROKER_SOCKET, actions: tuple = ()) -> dict:
     """File a request for a fenced role (`POST /api/agents/<slug>/aws-role-requests`); the request's card.
+
+    `actions`: what it is for, each `service:Action` or `service:Action=<on what>`. canopy-web refuses one the role
+    can never take, before a person is asked.
 
     `delivery`: `sealed` (the approver's browser makes the keys and seals them to this machine, so
     canopy-web never holds them), `custodial` (canopy-web makes them), or `auto`: sealed when the
@@ -564,7 +576,8 @@ def request_role(role: str, reason: str, minutes: int, agent: str, call: Optiona
     if not agent:
         raise click.ClickException("no agent: run inside an agent's session, or pass --agent <slug>")
     def ask(how: str) -> dict:
-        body = {"role": role, "reason": reason, "minutes": minutes}
+        body = {"role": role, "reason": reason, "minutes": minutes,
+                **({"actions": [parse_action(a) for a in actions]} if actions else {})}
         return call("POST", f"/api/agents/{agent}/aws-role-requests", body if how == "custodial" else
                     {**body, "delivery": how})
 
@@ -613,14 +626,36 @@ def describe_request(card: dict) -> str:
 @click.option("--delivery", default="auto", show_default=True, type=click.Choice(["auto", "sealed", "custodial"]),
               help="sealed: the approver's browser makes the keys and seals them to this machine (canopy-web never "
                    "holds them); custodial: canopy-web makes them; auto: sealed when the role has a sealed key.")
-def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str):
+@click.option("--action", "actions", multiple=True, required=True, metavar="SERVICE:ACTION[=ON]",
+              help="An AWS action you will call, and what on, e.g. ssm:SendCommand=labs-jj-web. Repeat for each. One the role can never take is refused before anybody is asked.")
+def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str, actions: tuple):
     """Ask a person to let this agent take a fenced AWS role; prints the approval page."""
     agent = agent or canopy_web.agent_context_slug()
-    card = request_role(role, reason, minutes, agent, delivery=delivery)
+    card = request_role(role, reason, minutes, agent, delivery=delivery, actions=actions)
+    if card.get("role_never"):
+        click.echo(f"{role} can never: " + "; ".join(card["role_never"]) + ". If the work needs one of these, withdraw "
+                   f"this: `canopy aws end {card.get('id')}`.")
     click.echo(f"aws/{role}: requested for {agent} (#{card.get('id')}, {card.get('status')}), {card.get('minutes')} minutes once approved. "
                f"An owner of {agent}'s workspace approves it with a passkey at:\n  {card.get('approval_url', '')}\n"
                f"Once approved: `canopy aws profile --role {role}` (once per machine), then "
-               f"`aws <service> <command> --profile {role}`.")
+               f"`aws <service> <command> --profile {role}`. Finished early: `canopy aws end {card.get('id')}`.")
+
+
+@aws_group.command("end")
+@click.argument("request_id", type=int)
+@click.option("--agent", "--slug", "agent", default="", help="Whose request. Default: this session's agent.")
+def end_cmd(request_id: int, agent: str):
+    """Hand an AWS role back before it runs out, or withdraw a request nobody has answered (its number is in `canopy aws requests`)."""
+    agent = agent or canopy_web.agent_context_slug()
+    if not agent:
+        raise click.ClickException("no agent: run inside an agent's session, or pass --agent <slug>")
+    try:
+        card = canopy_web.call("DELETE", f"/api/agents/{agent}/aws-role-requests/{request_id}")
+    except canopy_web.CanopyError as exc:
+        raise click.ClickException(f"canopy-web did not end #{request_id}: {exc}")
+    by = f" by {card['revoked_by']}" if card.get("revoked_by") else ""
+    click.echo(f"#{card.get('id')} {card.get('role')}: {card.get('status')}{by}. Keys already handed out last until "
+               "their own expiry, at most an hour.")
 
 
 @aws_group.command("requests")
