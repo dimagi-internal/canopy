@@ -20,11 +20,18 @@ you (canopy-web `AgentDelegation`): `GH_TOKEN`/`GITHUB_TOKEN`, a git credential 
   403 means your owner has not lent you one (or it lacks that repo): that is the finding. Say it in
   the report — "no GitHub identity for this turn; the owner lends one at the agent's Settings →
   External accounts → GitHub" — and stop the ship step there. There is no shared fallback on purpose.
-- **Say who caused the change.** The credential says whose authority; the trailer says who asked.
-  When `$CANOPY_REQUESTED_BY` is non-empty, end every commit message with
-  `Requested-by: $CANOPY_REQUESTED_BY` and put the same line in the PR body. On a laptop turn
-  (no variable), take it from the caller envelope (`who_is_asking`) when someone other than your
-  owner caused the work. Nobody in particular (a schedule, your own backlog) = no trailer.
+- **Say who caused the change, by first name only, never their email address.** The credential says
+  whose authority; the trailer says who asked. End every commit message and the PR body with
+  `Requested-by: <first name>`, in private repos too. `$CANOPY_REQUESTED_BY` holds the full name AND the
+  address (or only an address), so never paste it; this prints the line, or nothing when there is no name:
+
+  ```bash
+  first=${CANOPY_REQUESTED_BY%% *}; case "$first" in ''|*@*) ;; *) echo "Requested-by: $first";; esac
+  ```
+
+  On a laptop turn (no variable), take the first name from the caller envelope (`who_is_asking`) when
+  someone other than your owner caused the work. Nobody in particular (a schedule, your own backlog), or
+  no name = no trailer. A shared rail refuses an address on this line in `git commit` and `gh` posts.
 
 ## Public repos — what never goes in commits, PR titles or PR bodies
 
@@ -38,7 +45,7 @@ canopy and canopy-web are **public**, and so are many agent repos. Check with
 - **An edit is not a delete.** GitHub keeps PR and issue edit history and anyone can read it, so
   get the text right before you post it. Something that leaked needs the owner, not a quiet edit.
 
-The identity lines above (git author, `Requested-by:`) are the deliberate exception.
+The only exceptions are the git author the runner sets and the first name after `Requested-by:`.
 
 ## Step 0 — is there anything to wait FOR?
 
