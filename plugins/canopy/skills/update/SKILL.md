@@ -28,7 +28,7 @@ lands). A SHA can't collide that way.
 - `UP_TO_DATE <version>` → Tell the user "Already up to date at **vX.Y.Z**." and **STOP. Do nothing else.**
 - `UPGRADE_AVAILABLE <old> <new>` → Continue to Step 2.
 - `ERROR <reason>` → Show the error to the user and **STOP**.
-  `ERROR read_only`: this session may not change the installed plugin, so it cannot tell whether it is current.
+  `ERROR read_only`: `main` is newer, but this session may not change the installed plugin. A cloud machine updates itself; there is nothing to do here.
 
 `<old>` and `<new>` are sometimes the SAME version — that is a real upgrade, not a
 bug: the code differs even though the label was reused. Use `<new>` for Step 2.

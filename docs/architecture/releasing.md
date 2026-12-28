@@ -56,7 +56,8 @@ never conflict on the version files.
    creates a new cache dir, updates `installed_plugins.json`, and rebuilds the `canopy` CLI from the
    marketplace clone. The CLI is non-editable: never an editable install of a checkout, which couples
    `canopy` to your dev branch; for CLI dev use `uv run` from a worktree. Without this step the session
-   runs a stale plugin and a stale CLI.
+   runs a stale plugin and a stale CLI. A cloud session cannot install (`ERROR read_only`): skip this step
+   there, the machine updates itself.
 4. `/reload-plugins` to activate the new version in the current session. It only reloads skills from the
    existing cache; it does not detect version changes or re-install, which is why `/canopy:update` runs
    first.
