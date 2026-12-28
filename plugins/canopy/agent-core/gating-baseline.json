@@ -106,6 +106,41 @@
     },
     {
       "tool": "Bash",
+      "command_position": true,
+      "_pattern_doc": "The rail above, judged at the command itself, so a path (`/bin/ps`), a wrapper (`timeout 5 ps aux`, `xargs ps -o args`), an assignment or a `$(…)` in front of it hides nothing, and naming one in a commit message is not running it. It also knows the other ways to ask for the same text: `-eo`/`-Ao`/`-O`/`o`/`--format` with an args, command or cmd column (or `%a`), `ps u` and `ps <pid>` (BSD options print the command line), `pgrep --list-full`, `pstree -a`, `top -c`. tests/test_gating_baseline_process_cmdlines.py.",
+      "pattern": "(?:\\S*/)?(?:ps\\s+(?:(?:.*\\s)?(?:-?[A-Za-z]*[oO]\\s*|--format[=\\s]\\s*)(?:\\S*[^A-Za-z\\s])?(?:args|command|cmd)(?![A-Za-z])|.*%a|(?:.*\\s)?-[a-zA-Z]*(?:ax|xa|[fF])[a-zA-Z]*(?:\\s|$)|(?:[a-np-zA-Z]+|\\d+)(?:\\s|$))|pgrep\\s+(?:.*\\s)?(?:-[a-zA-Z]*[la][a-zA-Z]*|--list-full)(?:\\s|$)|pstree\\s+(?:.*\\s)?(?:-[a-zA-Z]*a[a-zA-Z]*|--arguments)(?:\\s|$)|top\\s+(?:.*\\s)?-[a-zA-Z]*c[a-zA-Z0-9]*(?:\\s|$))",
+      "message": "BLOCKED: this lists other processes' full command lines (or environments). This session's shell exports its environment INLINE on its command line — including the agent's credentials — so the listing prints secrets into the transcript (a printed key has to be rotated). To see or stop leftovers of this session: `canopy stop <name> --list`, then `canopy stop <name>`. Otherwise: `pgrep -f <pattern>` (PIDs only), `ps -o pid,etime,comm -p <pid>` (no arguments), or `pgrep -x <name>`.",
+      "harmless": "\\b(?:ps\\s+(?:-?(?:aux|ax|ef|eF|e|A))|pgrep\\s+-[a-z]+\\s+(?:\"[^\"$`\\\\]*\"|'[^']*'|[\\w./\\[\\]-]+))(?:\\s+2>\\s*/dev/null|\\s+2>&1)?(?:\\s*\\|\\s*grep(?:\\s+-[a-zA-Z]+)*\\s+(?:\"[^\"$`\\\\]*\"|'[^']*'|[\\w./\\[\\]-]+))*\\s*\\|\\s*(?:wc(?:\\s+-[lwc]+)?|grep\\s+-[a-zA-Z]*c[a-zA-Z]*\\s+(?:\"[^\"$`\\\\]*\"|'[^']*'|[\\w./\\[\\]-]+)|awk\\s+'\\{\\s*print \\$2;?\\s*\\}')(?=\\s*(?:$|[\\n;|&)]))|\\bps\\s+-?[a-zA-Z]*o\\s*[\\w,=]+(?:\\s+2>\\s*/dev/null|\\s+2>&1)?(?:\\s*\\|\\s*grep(?:\\s+-[a-zA-Z]+)*\\s+(?:\"[^\"$`\\\\]*\"|'[^']*'|[\\w./\\[\\]-]+))*\\s*\\|\\s*(?:wc(?:\\s+-[lwc]+)?|grep\\s+-[a-zA-Z]*c[a-zA-Z]*\\s+(?:\"[^\"$`\\\\]*\"|'[^']*'|[\\w./\\[\\]-]+))(?=\\s*(?:$|[\\n;|&)]))",
+      "_harmless_doc": "As above, and a listing with chosen columns that only a count can come out of. Not `awk '{print $2}'` there: column 2 may be the command line."
+    },
+    {
+      "tool": "Bash",
+      "agent_only": true,
+      "command_position": true,
+      "_agent_only_doc": "The file belongs to the person whose machine it is; their own session may read it.",
+      "_pattern_doc": "The person's own canopy token, read by an agent. An agent told never to use it ran a script that read it, and listed its owner's fleets as them. The scripts refuse now (canopy-web runner/ec2/_lib.sh); this is for a command that reads the file itself. At the command, so a commit message or a grep for the name passes. tests/test_gating_persons_token.py.",
+      "pattern": "(?:.*<\\s*\\S*\\.claude/canopy/workbench-token\\b|(?:\\S*/)?(?:cat|head|tail|tr|sed|awk|cut|cp|mv|ln|base64|xxd|od|strings|less|more|jq|source|\\.|scp|install|dd|python3?|node|ruby|perl)\\s.*\\S*\\.claude/canopy/workbench-token\\b|(?:\\S*/)?[ef]?grep\\s.*\\s\\S*\\.claude/canopy/workbench-token$)",
+      "message": "BLOCKED: {slug} reading ~/.claude/canopy/workbench-token. It is a person's own canopy login: whatever is done with it is done as them. {slug} has a login of its own: `canopy agent token --slug {slug}` (pipe it, never print it), or `canopy api <path>` for a read. A script that needs the person's login is run by that person, in their own terminal. `test -s` or `ls` still says whether the file is there."
+    },
+    {
+      "tool": "Bash",
+      "agent_only": true,
+      "written_text": true,
+      "_agent_only_doc": "The file belongs to the person whose machine it is; their own session may read it.",
+      "_pattern_doc": "The same file, opened by a program in a heredoc, or by its bare name after a `cd` into its folder.",
+      "pattern": "\\.claude/canopy/workbench-token['\\\"][\\s)]*\\.(?:read|open)|\\bopen\\([^\\n)]*\\.claude/canopy/workbench-token|\\bcd\\s+\\S*\\.claude/canopy/?[\\\"']?\\s*(?:&&|;|\\n)[^\\n]*\\b(?:cat|head|tail|tr|cp|sed|awk)\\b[^\\n;&|]*\\bworkbench-token|\\bcd\\s+\\S*\\.claude/canopy/?[\\\"']?\\s*(?:&&|;|\\n)[^\\n]*<\\s*workbench-token",
+      "message": "BLOCKED: {slug} reading ~/.claude/canopy/workbench-token. It is a person's own canopy login: whatever is done with it is done as them. {slug} has a login of its own: `canopy agent token --slug {slug}` (pipe it, never print it), or `canopy api <path>` for a read. A script that needs the person's login is run by that person, in their own terminal. `test -s` or `ls` still says whether the file is there."
+    },
+    {
+      "tool_pattern": "^(?:Read|Edit|Write|NotebookEdit|Grep)$",
+      "agent_only": true,
+      "_agent_only_doc": "The file belongs to the person whose machine it is; their own session may read it.",
+      "_pattern_doc": "The same file through a file tool.",
+      "pattern": "\\.claude/canopy/workbench-token$",
+      "message": "BLOCKED: {slug} reading ~/.claude/canopy/workbench-token. It is a person's own canopy login: whatever is done with it is done as them. {slug} has a login of its own: `canopy agent token --slug {slug}` (pipe it, never print it), or `canopy api <path>` for a read. A script that needs the person's login is run by that person, in their own terminal. `test -s` or `ls` still says whether the file is there."
+    },
+    {
+      "tool": "Bash",
       "agent_only": true,
       "_agent_only_doc": "A person's own session is not bound by the agent credential rails.",
       "inert_text": true,

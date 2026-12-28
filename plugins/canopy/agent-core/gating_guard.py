@@ -85,6 +85,12 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  machine (`on_shared_runner`). For rails about what may happen on a box other
                  people's work also runs on, which a person's own laptop is not.
 
+## A script is read too
+
+A call that runs a shell script (`bash x.sh`, `./x.sh`, `source x.sh`) is judged by the script's text as well, by the
+same rules, unless its repository holds it exactly as committed (`script_refusal`). Else a refused command only has to
+be written to a file first.
+
 ## Whose rails: the SESSION's agent
 
 Every agent plugin is installed at user scope, so a gating hook an agent plugin registers
@@ -1166,6 +1172,110 @@ def _run_corrected(cfg, repo_dir, payload, slug, name, agent, command):
         "hookEventName": "PreToolUse", "updatedInput": said.get("updatedInput") or fixed["tool_input"]}}), ""
 
 
+# ── what a script that is run holds ─────────────────────────────────────────────────────
+#
+# An agent whose command was refused wrote it to a file and ran the file, and it went through. So a call that runs
+# a shell script is judged by the script's text too. Not a script its repository holds as committed: that one was
+# reviewed, and an agent runs those all day.
+
+_IN_SCRIPT = "_canopy_in_script"
+_SCRIPT_BYTES = 200_000
+_SCRIPT_DEPTH = 3
+_WRITES_TO = re.compile(r"(?<![<>&\d])>{1,2}\s*(['\"]?)([^\s'\"<>|;&]+)\1")
+
+
+def _expanded(path, assigned):
+    """`path` with ~, $HOME and the variables this call sets filled in; None when something is left unknown."""
+    known = {"HOME": os.path.expanduser("~"), **{k: v for k, v in assigned.items() if v}}
+    path = re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: known.get(m.group(1) or m.group(2), m.group(0)), path)
+    return None if re.search(r"[$`*?]", path) else path
+
+
+def _scripts_run(subject, cwd):
+    """(path, text or None) of each file this call runs with a shell; the text when the call itself writes it."""
+    bodies = []
+    statements = _statements(subject, bodies)
+    commands = [words for s in statements for words in _scan_commands(s)]
+    assigned = _shell_assignments([w for w in commands if w and os.path.basename(w[0]) not in ("source", ".")])
+    written, found = {}, []
+    here, texts = cwd, {}
+    for k, start, end, _ in bodies:
+        texts.setdefault(k, []).append(subject[start:end])
+    for k, statement in enumerate(statements):
+        for words in _scan_commands(statement):
+            words = _drop_redirects([w for w in _strip_wrappers(words) if w != _OPAQUE_ARGS])
+            if not words:
+                continue
+            prog, args = os.path.basename(words[0]), words[1:]
+            if prog == "cd" and args:
+                target = _expanded(args[0], assigned)
+                here = _chdir(here, target) if target else None
+                continue
+            if prog in _SHELL_NAMES:
+                while args and args[0].startswith(("-", "+")):
+                    flag = args.pop(0)
+                    if flag != "--" and not flag.startswith("--") and re.search(r"[cns]", flag):
+                        args = []                     # -c: its text is read already; -n: nothing runs; -s: stdin
+                    elif flag in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") and args:
+                        args.pop(0)
+                path = args[0] if args else ""
+            elif prog in ("source", ".") and args:
+                path = args[0]
+            else:
+                path = words[0] if "/" in words[0] else ""
+            path = _expanded(path, assigned) if path else None
+            path = _chdir(here, path) if path else None
+            if path:
+                found.append((path, written.get(path), prog in _SHELL_NAMES or prog in ("source", ".")))
+        if k in texts:
+            target = _WRITES_TO.search(statement) or re.search(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"<>|;&]+)\1", statement)
+            path = _expanded(target.group(2), assigned) if target else None
+            path = _chdir(here, path) if path else None
+            if path:
+                written[path] = "\n".join(texts[k])
+    return found
+
+
+def _as_committed(path):
+    """Is this file in a git repository, exactly as committed there?"""
+    folder, name = os.path.split(path)
+    return bool(_git_run(["ls-files", "--", name], folder)) and not _git_run(["status", "--porcelain", "--", name], folder)
+
+
+def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
+    """Why a script this call runs is refused: the first rail its own text meets, or None."""
+    seen = payload.get(_IN_SCRIPT) or ()
+    if len(seen) >= _SCRIPT_DEPTH:
+        return None
+    try:
+        scripts = _scripts_run(subject, cwd)
+    except (RecursionError, ValueError, IndexError):
+        return None
+    for path, text, by_shell in scripts:
+        if path in seen:
+            continue
+        if text is None:
+            try:
+                if not os.path.isfile(path) or os.path.getsize(path) > _SCRIPT_BYTES:
+                    continue
+                with open(path, encoding="utf-8", errors="replace") as f:
+                    text = f.read()
+            except OSError:
+                continue
+            first = text.split("\n", 1)[0]
+            if not by_shell and not (first.startswith("#!") and re.search(r"\b(?:ba|z|da|k)?sh\b", first)):
+                continue
+            if _as_committed(path):
+                continue
+        inner = {**payload, "tool_name": "Bash", "tool_input": {"command": text}, "permission_mode": "default",
+                 "cwd": cwd, _IN_SCRIPT: (*seen, path)}
+        code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
+        if code == 2:
+            return (f"BLOCKED: {path} holds a command that is refused, so it is refused from a file as well. Change "
+                    f"the script, or use the way named here:\n{err}")
+    return None
+
+
 def _with_input(tool_input):
     """The call runs with `tool_input`. No permissionDecision: every permission rule still judges the command."""
     return 0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": tool_input}}), ""
@@ -1197,6 +1307,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             continue
         if rule.get("shared_runner_only") and not shared:
             continue
+        if rule.get("zsh_only") and payload.get(_IN_SCRIPT):    # a script names its own shell
+            continue
         if matches(rule, tool_name, subject) or (trains and matches(rule, tool_name, trains)):
             hint = ""
             if i >= len(baseline):
@@ -1213,6 +1325,11 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             if tool_name in SHELL_TOOLS and len(_statements(subject)) > 1:
                 hint += "\nNone of the commands in this call ran."
             return 2, "", msg.rstrip() + hint + "\n"
+
+    if tool_name in SHELL_TOOLS:
+        refusal = script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd)
+        if refusal:
+            return 2, "", refusal
 
     # The own-repo rail needs facts a regex cannot hold (who is asking, which repo is the
     # agent's own), so it is code, not a rule. After the rules: a forged-envelope attempt is
