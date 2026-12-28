@@ -52,7 +52,7 @@ own shell's command line and kills the call).
 machine: `uv run --with pytest --with pyyaml python -m pytest -q <path>`, from the repo root.
 
 **A picture of a page.** `canopy screenshot <address or local file> <out.png>` (`--phone`, `--expect TEXT`)
-uses the browser canopy already has. Never look for a browser on the machine or download one.
+uses the browser canopy already has; a canopy page opens signed in as you. Never look for a browser on the machine or download one.
 
 **A workspace app kept in a repo.** `canopy app check <folder>` runs canopy-web's own release and keeps nothing,
 `canopy app preview <folder>` opens it as a draft on made-up records and photographs every page, wide and phone,

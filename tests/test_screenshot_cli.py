@@ -19,7 +19,7 @@ def capture(monkeypatch):
 
     def run(cmd, **kw):
         shot = json.loads(Path(cmd[cmd.index("--shots") + 1]).read_text())[0]
-        seen["shot"] = shot
+        seen["shot"], seen["env"], seen["cmd"] = shot, kw["env"], cmd
         if seen["result"]["ok"]:
             Path(shot["out"]).write_bytes(PNG)
         Path(cmd[cmd.index("--report") + 1]).write_text(json.dumps({"shots": [seen["result"]]}))
@@ -51,6 +51,45 @@ def test_neither_an_address_nor_a_file_is_refused_before_any_browser(capture, tm
     got = CliRunner().invoke(main, ["screenshot", "nowhere.html", str(tmp_path / "s.png")])
     assert got.exit_code == 1 and "neither a web address" in got.output
     assert "shot" not in capture
+
+
+@pytest.fixture
+def login(monkeypatch):
+    monkeypatch.setenv("CANOPY_WEB_API_URL", "https://canopy.example")
+    monkeypatch.setattr(screenshot_cli.canopy_web, "resolve_token", lambda token: "s3cret")
+
+
+def test_a_canopy_page_opens_signed_in_and_the_login_is_only_in_the_environment(capture, login, tmp_path):
+    got = CliRunner().invoke(main, ["screenshot", "https://canopy.example:443/w/x/pulse", str(tmp_path / "s.png")])
+    assert got.exit_code == 0, got.output
+    assert capture["env"][capture["shot"]["bearer_env"]] == "s3cret"
+    assert "s3cret" not in got.output + json.dumps(capture["shot"]) + " ".join(capture["cmd"])
+
+
+@pytest.mark.parametrize("url", ["https://example.org/", "http://canopy.example/", "https://canopy.example.evil.org/",
+                                 "https://canopy.example:8443/", "https://canopy.example@evil.org/"])
+def test_no_other_site_gets_the_login(capture, login, tmp_path, url):
+    got = CliRunner().invoke(main, ["screenshot", url, str(tmp_path / "s.png")])
+    assert got.exit_code == 0, got.output
+    assert "bearer_env" not in capture["shot"] and "s3cret" not in capture["env"].values()
+
+
+def test_signed_out_and_a_given_storage_state_send_no_login(capture, login, tmp_path):
+    state = tmp_path / "state.json"
+    state.write_text("{}")
+    for extra in (["--signed-out"], ["--storage-state", str(state)]):
+        got = CliRunner().invoke(main, ["screenshot", "https://canopy.example/x", str(tmp_path / "s.png"), *extra])
+        assert got.exit_code == 0 and "bearer_env" not in capture["shot"], got.output
+
+
+def test_without_a_login_a_canopy_page_opens_signed_out_and_says_so(capture, login, monkeypatch, tmp_path):
+    def none(token):
+        raise RuntimeError("no login here")
+
+    monkeypatch.setattr(screenshot_cli.canopy_web, "resolve_token", none)
+    got = CliRunner().invoke(main, ["screenshot", "https://canopy.example/x", str(tmp_path / "s.png")])
+    assert got.exit_code == 0 and "signed out: no login here" in got.output
+    assert "bearer_env" not in capture["shot"]
 
 
 def test_the_turn_procedure_names_it():
