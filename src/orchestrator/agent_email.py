@@ -2319,13 +2319,23 @@ def dangling_threads(
         if r.get("id")
     }
 
+    return _band_threads(rows, identity, unread_ids=unread_ids, now=now, stale_after=stale_after,
+                         include_automated=include_automated, owners=owners,
+                         read=lambda tid: read(identity, tid, runner=runner))
+
+
+def _band_threads(rows: list[dict], identity: EmailIdentity, *, unread_ids: set, read,
+                  now: "dt.datetime", stale_after: int, include_automated: bool,
+                  owners: "dict[str, dict] | None") -> list[dict]:
+    """The rows whose last word is not ours, banded and oldest first (see `dangling_threads`).
+    `read(thread_id)` gives the thread as `read_thread` shapes it, whatever holds the mailbox."""
     owed = []
     for row in rows:
         tid = row.get("id")
         if not tid:
             continue
         try:
-            msgs = read(identity, tid, runner=runner).get("messages") or []
+            msgs = read(tid).get("messages") or []
         except Exception:
             continue  # one bad thread must not end the sweep
         if not msgs:
@@ -2367,8 +2377,68 @@ def dangling_threads(
             # Only meaningful on the unread, UNOWNED band: old AND unlooked-at.
             "stale": bool(disposition == "respond" and (age is None or age > stale_after)),
         })
-    owed.sort(key=lambda o: (o["age_days"] is None, -(o["age_days"] or 0)))
-    return owed
+    return _oldest_first(owed)
+
+
+def _oldest_first(owed: list[dict]) -> list[dict]:
+    return sorted(owed, key=lambda o: (o["age_days"] is None, -(o["age_days"] or 0)))
+
+
+def hosted_dangling_threads(
+    identity: EmailIdentity,
+    routes: list[dict],
+    *,
+    days: int = OWED_DEFAULT_DAYS,
+    limit: int = OWED_DEFAULT_LIMIT,
+    stale_after: int = STALE_AFTER_DAYS,
+    include_automated: bool = False,
+    now: "dt.datetime | None" = None,
+    owners: "dict[str, dict] | None" = None,
+) -> list[dict]:
+    """`dangling_threads` for the mailboxes canopy-web hosts (`routes`, from `hosted_routes`):
+    the same question and bands, asked of canopy-web instead of Gmail."""
+    from email.utils import format_datetime
+    now = now or dt.datetime.now(dt.timezone.utc)
+
+    def when(value) -> "dt.datetime | None":
+        try:
+            got = dt.datetime.fromisoformat(str(value or "").replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return got if got.tzinfo else got.replace(tzinfo=dt.timezone.utc)
+
+    def message(m: dict) -> dict:
+        sent, sender = when(m.get("created_at")), m.get("from_addr") or ""
+        return {"from": identity.email if m.get("direction") == "out" else sender,
+                "date": format_datetime(sent) if sent else "", "subject": m.get("subject") or "",
+                "is_automated": bool(_NOREPLY_FROM.search(sender))}
+
+    owed: list[dict] = []
+    for route in routes:
+        rows, unread_ids = [], set()
+        for t in ses_list_threads(route, slug=identity.slug, unread_only=False):
+            last = when(t.get("last_message_at"))
+            if last and (now - last).days >= days:
+                continue
+            # The counterpart is the newest message's other party, so a machine's needs no read.
+            if not include_automated and _NOREPLY_FROM.search(t.get("counterpart") or ""):
+                continue
+            rows.append({"id": t.get("thread_id"), "subject": t.get("subject")})
+            if t.get("unread"):
+                unread_ids.add(t.get("thread_id"))
+
+        def read(tid: str, route=route) -> dict:
+            try:
+                got = ses_read_thread(route, tid)
+            except AgentEmailError as e:
+                sys.stderr.write(f"WARNING: hosted thread {tid} not swept: {e}\n")
+                raise
+            return {"messages": [message(m) for m in got.get("messages") or []]}
+
+        owed += _band_threads(rows[:limit], identity, unread_ids=unread_ids, read=read, now=now,
+                              stale_after=stale_after, include_automated=include_automated,
+                              owners=owners)
+    return _oldest_first(owed)
 
 
 # Back-compat: `owed_replies` was the name for one day. Kept so nothing that
@@ -2529,6 +2599,11 @@ def preflight(
         if remedy:
             return False, remedy
         first_err = (r.stderr or "").strip().splitlines()[:1]
+        if re.search(r"insufficient\s?(?:Permissions|authentication scopes)", r.stderr or "", re.I) \
+                and has_no_gmail(identity):
+            # Google knew the token and refused only Gmail, which this account doesn't have.
+            return True, [f"OK: gog login ready (account {identity.account}, client {identity.client}); "
+                          "its mail is hosted by canopy-web, so it has no Gmail."]
         if re.search(r"OAuth client credentials missing|credentials-[\w-]+\.json", r.stderr or ""):
             # gog could not find the CLIENT file — not a token problem; reconnecting the
             # mailbox cannot fix it (reporting it as "token bad" sends people to reconnect a
@@ -2574,8 +2649,15 @@ def hosted_only(ident) -> bool:
     gog surface for it rather than fail. Declaring `google_account` turns gog back on.
     Only probes when it could matter (same rule as `require_google_account`); an
     unreachable canopy-web answers False, so the gog checks run as before."""
-    if getattr(ident, "google_account", ""):
-        return False
+    return not getattr(ident, "google_account", "") and has_no_gmail(ident)
+
+
+def has_no_gmail(ident) -> bool:
+    """Is the address gog runs as one whose mail canopy-web hosts, so there is no Gmail behind it?
+
+    True for a `hosted_only` agent, and for one whose `google_account` is itself a hosted
+    address: a Google login with Calendar and Drive but no Gmail, where every Gmail call answers
+    403. Ask this before a GMAIL call, and `hosted_only` before any gog call."""
     address = (getattr(ident, "account", "") or "").strip().lower()
     if not address or address.endswith("@" + GOOGLE_WORKSPACE_DOMAIN):
         return False
@@ -3608,29 +3690,32 @@ def _dangling_options(fn):
 def _run_dangling(repo, agent, account, client, days, limit, stale_after, older_than,
                   include_automated, as_json, no_owners=False, owner_lookup=None):
     try:
-        hosted = _hosted_identity(repo, agent, account)
-        if hosted is not None:
-            # This sweeps a Gmail inbox; a hosted mailbox has none. Its sweep is
-            # `canopy email inbox` — say so (an instrumented absence), exit 0.
-            click.echo(f"Skipped: {hosted.account} is a mailbox canopy-web hosts — no Gmail "
-                       "inbox to sweep. Sweep it with `canopy email inbox`.")
-            return
-        ident = _identity_from_opts(repo, agent, account, client)
+        ident = _identity_from_opts(repo, agent, account, client, gog=False)
+        gmail = not has_no_gmail(ident)
+        if gmail:
+            ident = _identity_from_opts(repo, agent, account, client)
+        # An explicit --account names one mailbox; else every address the agent has is swept.
+        routes, problems = hosted_routes([ident.account] if account else sorted(ident.addresses))
+        for problem in problems:
+            click.echo(f"WARNING: not swept, canopy-web could not say who hosts {problem}", err=True)
         owners = None
         if not no_owners:
             owners = (owner_lookup or harness_turn_owners)(ident.slug)
-        rows = dangling_threads(ident, days=days, limit=limit, stale_after=stale_after,
-                                include_automated=include_automated, owners=owners)
+        how = dict(days=days, limit=limit, stale_after=stale_after,
+                   include_automated=include_automated, owners=owners)
+        rows = _oldest_first((dangling_threads(ident, **how) if gmail else [])
+                             + (hosted_dangling_threads(ident, routes, **how) if routes else []))
+        swept = ", ".join(([ident.account] if gmail else []) + [r["address"] for r in routes])
     except AgentEmailError as e:
         raise click.ClickException(str(e))
     if older_than:
         rows = [o for o in rows if (o["age_days"] or 0) >= older_than]
     if as_json:
-        click.echo(json.dumps({"account": ident.account, "days": days,
+        click.echo(json.dumps({"account": ident.account, "swept": swept.split(", "), "days": days,
                                "stale_after": stale_after, "dangling": rows}, indent=2))
         return
     if not rows:
-        click.echo(f"No dangling threads in the last {days}d for {ident.account} "
+        click.echo(f"No dangling threads in the last {days}d for {swept} "
                    "— every thread's last word is ours.")
         return
 
@@ -3677,7 +3762,8 @@ def _run_dangling(repo, agent, account, client, days, limit, stale_after, older_
         click.echo("\n  Either no turn ever looked at it — the implicit failure this "
                    "sweep exists to catch —\n  or a draft is parked at the approval "
                    "gate. Read one:\n")
-        click.echo("    canopy email read <threadId> --repo <agent repo>\n")
+        click.echo("    canopy email read <threadId> --repo <agent repo>   (a UUID is a hosted "
+                   "thread)\n")
         click.echo("  A STALE one is usually closed rather than answered cold: the "
                    "answer has been\n  overtaken. Any reply still goes through your "
                    "approval gate.\n")
@@ -3710,7 +3796,8 @@ def email_dangling(repo, agent, account, client, days, limit, stale_after, older
 
     Run this EVERY turn, BEFORE any "inbox clear" early return. A dangling thread
     generates no new inbound by definition, so a turn driven by unread mail can never
-    surface it, and a quiet inbox is exactly when it matters most.
+    surface it, and a quiet inbox is exactly when it matters most. Sweeps Gmail and every
+    address canopy-web hosts for the agent; one without Gmail is swept on canopy-web alone.
 
     FINDING ONE IS NOT A VERDICT. What decides is whether a turn ever DISPOSED of it:
 

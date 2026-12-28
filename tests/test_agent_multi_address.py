@@ -15,10 +15,12 @@ body; and the readiness probe reading config instead of the hardcoded domain.
 
 Run: uv run --extra browser pytest tests/test_agent_multi_address.py
 """
+import datetime as dt
 import importlib.machinery
 import importlib.util
 import json
 import subprocess
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -395,14 +397,106 @@ def test_preflight_passes_a_hosted_only_agent(monkeypatch, tmp_path):
     assert "canopy-web hosts" in result.output and "google_account" in result.output
 
 
-def test_dangling_skips_a_hosted_only_agent_and_says_so(monkeypatch, tmp_path):
-    monkeypatch.setattr(canopy_web, "call", Web(addresses={SES: SES_ROUTE}))
+class HostedWeb(Web):
+    """Hosted threads as canopy-web lists and serves them: {uuid: (row, messages)}."""
+
+    def __init__(self, mail, **kw):
+        super().__init__(addresses={SES: SES_ROUTE}, **kw)
+        self.mail = mail
+
+    def __call__(self, method, path, body=None, **kw):
+        if path.startswith("/api/mail/threads/dimagi?"):
+            return {"items": [row for row, _ in self.mail.values()]}
+        if path.startswith("/api/mail/threads/dimagi/"):
+            return {"messages": self.mail[path.split("?")[0].rstrip("/").rsplit("/", 1)[1]][1]}
+        return super().__call__(method, path, body, **kw)
+
+
+def _hosted_mail():
+    at = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=3)).isoformat()
+    old = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=200)).isoformat()
+    them = lambda a="bob@x.org": {"direction": "in", "from_addr": a, "created_at": at}  # noqa: E731
+    ours = {"direction": "out", "from_addr": SES, "created_at": at}
+    row = lambda n, who, unread, when=at: {  # noqa: E731
+        "thread_id": _tid(n), "subject": f"about {n}", "unread": unread, "counterpart": who,
+        "last_message_at": when}
+    mail = {"waiting": (row("waiting", "bob@x.org", True), [ours, them()]),
+            "closed-out": (row("closed-out", "bob@x.org", False), [them()]),
+            "answered": (row("answered", "bob@x.org", False), [them(), ours]),
+            "machine": (row("machine", "no-reply@x.org", True), [them("no-reply@x.org")]),
+            "ancient": (row("ancient", "bob@x.org", True, old), [them()])}
+    return {_tid(name): kept for name, kept in mail.items()}
+
+
+def _tid(name):
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, name))
+
+
+@pytest.mark.parametrize("config", [
+    {"email": SES}, {"email": SES, "google_account": SES}, {"email": SES, "google_account": SES.upper()}])
+def test_dangling_sweeps_hosted_mail_and_never_asks_gmail_for_an_account_without_it(
+        monkeypatch, tmp_path, config):
+    monkeypatch.setattr(canopy_web, "call", HostedWeb(_hosted_mail()))
     monkeypatch.setattr(agent_email, "dangling_threads",
                         lambda *a, **k: pytest.fail("no Gmail inbox to sweep"))
-    result = CliRunner().invoke(email_group, ["dangling", "--repo", str(_repo(tmp_path, email=SES))])
+    monkeypatch.setattr(agent_email, "reconcile_client",
+                        lambda ident, **k: SimpleNamespace(changed=False, note=""))
+    repo = str(_repo(tmp_path, **config))
+    result = CliRunner().invoke(email_group, ["dangling", "--repo", repo, "--json", "--no-owners"])
     assert result.exit_code == 0, result.output
-    assert result.output.startswith("Skipped:")
-    assert "canopy email inbox" in result.output
+    got = {t["thread_id"]: t for t in json.loads(result.output)["dangling"]}
+    assert {k: v["disposition"] for k, v in got.items()} == {
+        _tid("waiting"): "respond", _tid("closed-out"): "handled"}
+    assert got[_tid("waiting")]["ever_replied"] and got[_tid("waiting")]["age_days"] == 3
+
+
+def test_dangling_says_which_hosted_thread_it_could_not_read(monkeypatch, tmp_path):
+    mail = {k: v for k, v in _hosted_mail().items() if k == _tid("waiting")}
+    web = HostedWeb(mail)
+    def call(method, path, body=None, **kw):
+        if path.startswith("/api/mail/threads/dimagi/"):
+            raise canopy_web.CanopyError(f"GET {path} -> 503")
+        return web(method, path, body, **kw)
+    monkeypatch.setattr(canopy_web, "call", call)
+    result = CliRunner().invoke(email_group, ["dangling", "--repo", str(_repo(tmp_path, email=SES)),
+                                              "--no-owners"])
+    assert result.exit_code == 0 and f"{_tid('waiting')} not swept" in result.stderr
+
+
+def test_dangling_sweeps_gmail_and_the_hosted_address_of_an_agent_with_both(monkeypatch, tmp_path):
+    monkeypatch.setattr(canopy_web, "call", HostedWeb(_hosted_mail()))
+    monkeypatch.setattr(agent_email, "reconcile_client",
+                        lambda ident, **k: SimpleNamespace(changed=False, note=""))
+    monkeypatch.setattr(agent_email, "dangling_threads", lambda *a, **k: [
+        {"thread_id": "gmail-1", "age_days": 9, "disposition": "respond", "last_from": "c@x.org",
+         "subject": "s", "ever_replied": True}])
+    repo = str(_repo(tmp_path, email=GMAIL, addresses=[SES]))
+    result = CliRunner().invoke(email_group, ["dangling", "--repo", repo, "--json", "--no-owners"])
+    assert result.exit_code == 0, result.output
+    got = json.loads(result.output)
+    assert [t["thread_id"] for t in got["dangling"]][0] == "gmail-1" and len(got["dangling"]) == 3
+    assert got["swept"] == [GMAIL, SES]
+
+
+@pytest.mark.parametrize("stderr, ok", [
+    ("Google API error (403 insufficientPermissions): Request had insufficient authentication scopes.", True),
+    ("oauth2: invalid_grant: Token has been expired or revoked.", False)])
+def test_preflight_of_a_google_login_without_gmail_asks_only_that_the_login_works(monkeypatch, stderr, ok):
+    monkeypatch.setattr(canopy_web, "call", Web(addresses={SES: SES_ROUTE}))
+    monkeypatch.setattr(agent_email, "session_keyring_problems", lambda *a, **k: [])
+    monkeypatch.setattr(agent_email, "gog_client_credentials", lambda *a, **k: "creds")
+    ident = EmailIdentity(slug="ada", account=SES, client="canopy", google_account=SES)
+    run = lambda *a, **k: SimpleNamespace(returncode=1, stdout="", stderr=stderr)  # noqa: E731
+    assert agent_email.preflight(ident, runner=run)[0] is ok
+    gmail = EmailIdentity(slug="ada", account=GMAIL, client="canopy")
+    assert agent_email.preflight(gmail, runner=run)[0] is False
+
+
+def test_an_account_without_gmail_is_not_an_unreachable_inbox(monkeypatch, tmp_path):
+    monkeypatch.setattr(canopy_web, "call", Web(addresses={SES: SES_ROUTE}))
+    monkeypatch.setattr(agent_email, "find_agent_repo",
+                        lambda slug: _repo(tmp_path, email=SES, google_account=SES))
+    assert agent_health.mailbox_is_hosted("ada")
 
 
 def test_health_does_not_flag_a_hosted_only_agent_inbox(monkeypatch):

@@ -112,12 +112,12 @@ def google_account_for(slug: str) -> str:
 
 
 def mailbox_is_hosted(slug: str) -> bool:
-    """True when the agent's mail is wholly canopy-hosted (`agent_email.hosted_only`): no
+    """True when the agent has no Gmail (`agent_email.has_no_gmail`): no
     gog inbox exists to probe, so its absence is not a health flag."""
-    from orchestrator.agent_email import (AgentEmailError, find_agent_repo, hosted_only,
+    from orchestrator.agent_email import (AgentEmailError, find_agent_repo, has_no_gmail,
                                           resolve_email_identity)
     try:
-        return hosted_only(resolve_email_identity(find_agent_repo(slug)))
+        return has_no_gmail(resolve_email_identity(find_agent_repo(slug)))
     except (AgentEmailError, OSError, ValueError):
         return False
 
