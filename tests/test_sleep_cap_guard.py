@@ -227,6 +227,10 @@ W1, W2 = "canopy wait pr 1 --merged 2>&1 | tail -3", "canopy wait pr 2 --merged 
     ("sleep 600 & wait $!", 600),
     ("(sleep 600; echo done) & echo started", 0),
     ("while true; do sleep 5; done & wait", g.INF),
+    # One read, unless it is told to wait; a loop of reads is a wait with no end.
+    ("canopy wait plugin 1.2.3", 1),
+    ("canopy wait plugin 1.2.3 --seconds 200", 200),
+    ("while ! canopy wait plugin 1.2.3; do :; done", g.INF),
 ])
 def test_parallel_waits_count_the_longest_and_sequential_ones_add_up(cmd, seconds):
     assert g.wait_seconds(cmd) == seconds

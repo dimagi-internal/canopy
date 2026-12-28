@@ -177,6 +177,16 @@ canopy waits, finish the rest, say in your reply what is left, and end the turn.
 turn that may not set up a schedule) it says so: wait as above. It is the conversation that is started, so a helper
 agent leaves this to the main session. The MCP tool is `watch_pull_request`; `stop_watching_pull_request` takes it back.
 
+**Is a canopy merge live on this machine?** The `canopy` command updates first, the plugin (rules, hooks, skills) later:
+
+```bash
+canopy wait plugin --for-pr <n>     # or a version: canopy wait plugin 1.2.3. Reads once
+```
+
+Exit 0: that version or a later one is installed, so a session that starts now loads it; one already running, yours
+included, may keep the old hooks until it restarts. Exit 3: not yet. Don't poll the plugin folder or hold the turn for
+it, and there is no `--wake` for this: say in your reply what is left to check, end the turn, and run it in a later one.
+
 **Merge in one Bash call, wait in the next.** A wait that has to be refused takes the whole call with it, so
 merges in the same command are lost too. Several PRs: merge them all, then wait for them.
 

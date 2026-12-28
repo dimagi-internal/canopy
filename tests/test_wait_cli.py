@@ -673,3 +673,81 @@ def test_a_merge_not_settled_yet_names_wake_to_an_agent_only(gh, web, monkeypatc
     monkeypatch.setattr("orchestrator.agent_dispatch.in_agent_context", lambda *a: False)
     gh["answers"] = [pull(isInMergeQueue=True)]
     assert "--wake" not in wait("pr", "5", "--merged", "--repo", "o/r")[1]
+
+
+# --- `plugin`: what is installed on this machine ----------------------------------------------------------------
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    """Record a canopy plugin version as this machine's (None: only another plugin is installed)."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    registry = tmp_path / ".claude" / "plugins" / "installed_plugins.json"
+    registry.parent.mkdir(parents=True)
+
+    def put(version):
+        plugins = {"canopy-web@canopy": [{"version": "9.9.9"}]}
+        if version:
+            plugins["canopy@canopy"] = [{"version": version}]
+        registry.write_text(json.dumps({"plugins": plugins}))
+    return put
+
+
+@pytest.mark.parametrize("have,want,code", [("1.2.9", "1.2.9", 0), ("1.2.10", "1.2.9", 0), ("1.2.9", "1.2.10", 3),
+                                            (None, "1.2.9", 1)])
+def test_plugin_compares_this_machines_version_and_reads_once(gh, installed, have, want, code):
+    installed(have)
+    got, out = wait("plugin", want)
+    assert got == code and f"this machine: {have or 'none installed'}" in out and f"wanted: {want}" in out
+    assert not gh["calls"] and gh["now"] == 0
+
+
+def test_plugin_there_does_not_claim_the_running_session_has_it(installed):
+    installed("1.2.9")
+    assert "this one included, may still have the hooks" in wait("plugin", "1.2.9")[1]
+
+
+def test_plugin_not_there_says_to_end_the_turn_not_to_run_it_again_now(installed):
+    installed("1.2.9")
+    out = wait("plugin", "1.3.0")[1]
+    assert "end the turn" in out and "canopy wait plugin 1.3.0" in out and "run this again" not in out
+
+
+def test_plugin_with_seconds_sees_it_arrive(gh, installed, monkeypatch):
+    installed("1.2.9")
+    monkeypatch.setitem(wait_cli.wait_until.__kwdefaults__, "sleep", lambda s: installed("1.3.0"))
+    assert wait("plugin", "1.3.0", "--seconds", "60")[0] == 0
+
+
+def bump(version):
+    return {"commit": {"message": f"chore: bump version to {version} [skip bump]"}}
+
+
+MERGED_PR = {"state": "MERGED", "mergeCommit": {"oid": "a" * 40}, "baseRefName": "main"}
+
+
+@pytest.mark.parametrize("have,code", [("1.2.9", 3), ("1.2.10", 0)])
+def test_plugin_for_a_pr_wants_the_first_version_after_its_merge(gh, installed, have, code):
+    installed(have)
+    gh["answers"] = [MERGED_PR, {"commits": [{"commit": {"message": "Another change (#8)"}}, bump("1.2.10"), bump("1.2.11")]}]
+    got, out = wait("plugin", "--for-pr", "7", "--repo", "dimagi-internal/canopy")
+    assert got == code and "first in canopy 1.2.10" in out and "wanted: 1.2.10" in out
+
+
+@pytest.mark.parametrize("answers,code,says", [
+    ([MERGED_PR, {"commits": []}], 3, "no version holds it yet"),
+    ([{"state": "OPEN"}], 3, "not merged"),
+    ([{"state": "CLOSED"}], 1, "not merged"),
+    ([MERGED_PR, {"message": "Not Found"}], 4, "Not Found"),
+])
+def test_plugin_for_a_pr_no_version_holds(gh, installed, answers, code, says):
+    installed("1.2.9")
+    gh["answers"] = answers
+    got, out = wait("plugin", "--for-pr", "7")
+    assert got == code and says in out
+
+
+@pytest.mark.parametrize("args", [(), ("1.2.3", "--for-pr", "7"), ("latest",), ("--for-pr", "7", "--repo", "o/r"),
+                                  ("1.2.3", "--wake")])
+def test_plugin_refuses_what_it_cannot_answer(installed, args):
+    assert wait("plugin", *args)[0] == 2

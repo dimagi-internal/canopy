@@ -384,12 +384,14 @@ class _Walk:
 
 
 def _canopy_wait_seconds(args) -> float:
-    """`canopy wait` polls by itself (src/orchestrator/wait_cli.py): `--seconds`, default 240."""
+    """`canopy wait` polls by itself (src/orchestrator/wait_cli.py): `--seconds`, default 240 (`plugin`: one read)."""
     for i, a in enumerate(args):
         value = a[len("--seconds="):] if a.startswith("--seconds=") else (
             args[i + 1] if a == "--seconds" and i + 1 < len(args) else "")
         if value:
             return _duration(value) or 0.0
+    if args[:2] == ["wait", "plugin"]:
+        return 1.0  # one read; not 0, so a loop of them still counts as a wait
     return 0.0 if "--help" in args else 240.0
 
 
