@@ -217,3 +217,25 @@ def test_a_PARKED_clone_is_not_compared(tmp_path, home):
     site = _installed_cli(tmp_path, "aws = True\n")
 
     assert _run(home, clone, site).startswith("UP_TO_DATE")
+
+
+def test_a_fetch_that_fails_is_an_error_not_up_to_date(tmp_path, home):
+    """The clone's own copy of main is only as new as its last fetch, so without one nothing is known."""
+    origin, work = _origin_with_version(tmp_path, "0.2.369")
+    clone = _clone(tmp_path, origin)
+    _registry(home, "0.2.369", _head_sha(work))
+    origin.rename(tmp_path / "gone.git")
+
+    assert _run(home, clone) == "ERROR fetch_failed"
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder this user may not write")
+def test_a_clone_this_session_may_not_write_says_so(tmp_path, home):
+    origin, work = _origin_with_version(tmp_path, "0.2.369")
+    clone = _clone(tmp_path, origin)
+    _registry(home, "0.2.369", _head_sha(work))
+    (clone / ".git").chmod(0o555)
+    try:
+        assert _run(home, clone) == "ERROR read_only"
+    finally:
+        (clone / ".git").chmod(0o755)

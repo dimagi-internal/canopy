@@ -4,7 +4,7 @@
 # Output: exactly one line, one of:
 #   UP_TO_DATE <version>
 #   UPGRADE_AVAILABLE <local> <remote>
-#   ERROR <reason>
+#   ERROR <reason>      (read_only: this session may not write the clone, so it can neither look nor update)
 #
 # What it does:
 #   1. Read the installed canopy version AND commit SHA from
@@ -72,7 +72,12 @@ if [ ! -d "$MARKETPLACE/.git" ]; then
   exit 0
 fi
 
-git -C "$MARKETPLACE" fetch --quiet origin main 2>/dev/null
+# Without a fetch the clone's origin/main is only as new as the last one, so comparing with it would say
+# UP_TO_DATE about a release nobody looked for. A cloud turn sees this folder read-only.
+if ! git -C "$MARKETPLACE" fetch --quiet origin main 2>/dev/null; then
+  if [ -w "$MARKETPLACE/.git" ]; then echo "ERROR fetch_failed"; else echo "ERROR read_only"; fi
+  exit 0
+fi
 # Always origin/main, never HEAD: the clone gets parked on feature branches, and
 # what ships is main regardless of what is checked out.
 REMOTE="$(git -C "$MARKETPLACE" show origin/main:VERSION 2>/dev/null | tr -d '[:space:]')"
