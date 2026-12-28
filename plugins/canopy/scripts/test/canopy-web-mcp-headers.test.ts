@@ -98,14 +98,19 @@ describe('canopy-web-mcp-headers', () => {
       expect(JSON.parse(stdout)).toEqual({ Authorization: 'Bearer person-pat' });
     });
 
-    it('ignores a confined profile and an agent slug: a marketplace is the person\'s', async () => {
+    it('ignores a confined profile: a marketplace is the person\'s', async () => {
       await writeFile(tokenPath, 'person-pat\n', 'utf8');
       const { stdout } = await archive({
         CANOPY_WORKBENCH_TOKEN: tokenPath,
         CANOPY_PROFILE: join(dir, 'profile.json'),
-        CANOPY_AGENT: 'ace',
       });
       expect(JSON.parse(stdout)).toEqual({ Authorization: 'Bearer person-pat' });
+    });
+
+    it('gives an agent\'s session nothing from the person\'s token file', async () => {
+      await writeFile(tokenPath, 'person-pat\n', 'utf8');
+      const { stdout } = await archive({ CANOPY_WORKBENCH_TOKEN: tokenPath, CANOPY_AGENT: 'ace' });
+      expect(JSON.parse(stdout)).toEqual({});
     });
 
     it('emits {} with no token, and exits 0', async () => {
