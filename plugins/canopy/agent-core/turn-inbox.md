@@ -14,17 +14,16 @@ unread mail.
 canopy email dangling --repo <your agent repo>
 ```
 
-It sweeps the **Gmail** mailbox (`config/agent.json`: `google_account`, else `email`). A
-**canopy-hosted** address (the workspace's own mail domain) has no Gmail inbox, so `dangling` skips
-it; canopy-web stores every message to it, including mail that never started a turn, so sweep it
-with:
+It sweeps every mailbox the agent has: Gmail (`config/agent.json`: `google_account`, else `email`)
+and each **canopy-hosted** address (the workspace's own mail domain), and names what it swept. A
+machine's mail (a no-reply sender) is left out, so for a hosted address also list what is unread,
+which includes mail that never started a turn:
 
 ```bash
 canopy email inbox --repo <your agent repo>          # unread hosted threads (--all adds read ones)
 ```
 
-An agent with both a Gmail mailbox and a hosted address runs both sweeps (`inbox` lists only the
-hosted one, and says so on a Gmail-only agent). Every unread `inbox` line is **NEEDS ATTENTION**
+Every unread `inbox` line is **NEEDS ATTENTION**
 unless a turn already holds it (`live-turns.sh --ref <uuid>` shows `OTHERS>=1`: OWNED, leave it).
 Triage each as a normal Step 2 item: read it with `canopy email thread <uuid>`, act or draft, then
 `canopy email mark-read <uuid>` (handled, keep) or `canopy email archive <uuid>` (handled or not
