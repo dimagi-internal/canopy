@@ -4,19 +4,26 @@ Agents kept working this out by hand: hunting for a browser on the machine, or d
 This is the shared capture (`scripts.walkthrough.still`) behind one command: it refuses to save a
 sign-in page, an error page or a blank one, and says which it was. Many pictures, clicks or clips:
 call that module with a shots file (its docstring).
+
+A page of canopy-web itself opens signed in as whoever runs the command: the login goes to the
+capture through its environment, and the capture sends it to canopy-web's origin alone.
 """
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import urllib.parse
 from pathlib import Path
 
 import click
 
+from orchestrator import canopy_web
 from orchestrator.doctor import _installed_plugin_dir
 
+TOKEN_ENV = "CANOPY_CAPTURE_BEARER"
 RESOLVER = Path("scripts") / "canopy-runtime.sh"
 
 
@@ -44,6 +51,22 @@ def runtime_root() -> Path:
     return Path(got.stdout.strip())
 
 
+def _origin(url: str) -> tuple:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme, parts.hostname, parts.port or {"http": 80, "https": 443}.get(parts.scheme)
+
+
+def canopy_login(url: str) -> str | None:
+    """This process's canopy-web login when `url` is on canopy-web's own origin, else None."""
+    if _origin(url) != _origin(canopy_web.resolve_base_url(None)):
+        return None
+    try:
+        return canopy_web.resolve_token(None)
+    except Exception as exc:  # noqa: BLE001 — a public page still opens without one
+        click.echo(f"warning: opening the page signed out: {exc}", err=True)
+        return None
+
+
 @click.command("screenshot")
 @click.argument("page")
 @click.argument("out", type=click.Path(dir_okay=False, path_type=Path))
@@ -53,12 +76,14 @@ def runtime_root() -> Path:
 @click.option("--viewport-only", is_flag=True, help="Only what fits the window, not the full page.")
 @click.option("--expect", multiple=True, metavar="TEXT", help="Fail unless the page shows TEXT (repeatable).")
 @click.option("--storage-state", type=click.Path(exists=True, dir_okay=False, path_type=Path),
-              help="A Playwright storage state, for a page behind a sign-in.")
-def screenshot_cmd(page, out, phone, width, height, viewport_only, expect, storage_state):
+              help="A Playwright storage state, for a page behind another site's sign-in.")
+@click.option("--signed-out", is_flag=True, help="Open a canopy page as a visitor, without your login.")
+def screenshot_cmd(page, out, phone, width, height, viewport_only, expect, storage_state, signed_out):
     """Save a picture of PAGE (a web address or a local file) to OUT, a .png.
 
     Refuses to save a sign-in page, an error page or a blank one. Uses the browser canopy already
-    has on this machine: never look for one or download one yourself.
+    has on this machine: never look for one or download one yourself. A canopy page opens signed
+    in as you.
     """
     out = out.expanduser().resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -67,13 +92,17 @@ def screenshot_cmd(page, out, phone, width, height, viewport_only, expect, stora
             "expect_text": list(expect)}
     if storage_state is not None:
         shot["storage_state"] = str(storage_state.resolve())
+    env = dict(os.environ)
+    login = None if signed_out or storage_state is not None else canopy_login(shot["url"])
+    if login:
+        shot["bearer_env"], env[TOKEN_ENV] = TOKEN_ENV, login
     with tempfile.TemporaryDirectory() as tmp:
         shots, report = Path(tmp) / "shots.json", Path(tmp) / "report.json"
         shots.write_text(json.dumps([shot]), encoding="utf-8")
         ran = subprocess.run(
             ["uv", "run", "--extra", "browser", "python", "-m", "scripts.walkthrough.still",
              "--shots", str(shots), "--report", str(report)],
-            cwd=runtime_root(), capture_output=True, text=True)
+            cwd=runtime_root(), capture_output=True, text=True, env=env)
         try:
             got = json.loads(report.read_text(encoding="utf-8"))["shots"][0]
         except (OSError, ValueError, LookupError):
