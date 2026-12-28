@@ -244,3 +244,79 @@ def test_a_pipe_that_can_only_print_counts_ids_or_names_passes(call, cmd):
 ])
 def test_anything_else_in_the_pipe_stays_blocked(call, cmd):
     assert call(cmd)[0] == 2, cmd
+
+
+# ── the forms such a listing is typed in ──
+
+@pytest.mark.parametrize("cmd", [
+    # text a shell is handed
+    "bash -lc '@'", "bash -ec '@'", "bash -euo pipefail -c 'cd x; @'", "bash <<< '@'", "echo '@' | bash",
+    "printf 'ls\\n@\\n' | sudo bash", "cat <<'EOF' | bash\nls\n@\nEOF", "sudo bash <<'EOF'\n@\nEOF", "eval '@'",
+    "bash -c 'bash -c \"@\"'",
+    # substitutions
+    "echo `@`", 'echo "`@`"', "x=`@`; ls",
+    # wrappers with options that take a value
+    "sudo -u root @", "sudo --user root -n @", "nice -n 5 @", "timeout -s KILL 5 @", "timeout -k 1 5 @",
+    "stdbuf -oL @", "stdbuf -o L @", "setsid @", "env -u X @", "nohup setsid nice -n 5 @", "flock /tmp/l @",
+    "pgrep x | xargs -n 1 ps -o args -p", "pgrep x | xargs -d '\\n' -P 2 ps -o args -p", "pgrep x | xargs -I {} ps -o args -p {}",
+    "find . -maxdepth 0 -exec @ \\;", "find . -exec sudo -u x @ {} +",
+    # one line written as two, a variable, a comment or a message in front of it
+    "ps \\\n aux", "ps -eo pid,\\\nargs", "P=ps; $P aux", "F=pid,args\nps -eo \"$F\"", "C='sudo ps aux'; $C",
+    "# don't\n@", "git commit -m \"$(cat <<'EOF'\nit's done :)\nEOF\n)\" && @", "echo $((1<<2)); @", "echo ${X/ #/}; @",
+])
+def test_a_listing_behind_what_an_agent_types_in_front_of_it_is_blocked(call, cmd):
+    assert call(cmd.replace("@", "ps aux"))[0] == 2, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "ps -C bash u", "ps -A u", "ps -p 12 u", "ps -u me u", "ps --pid 12 u", "ps -e f", "ps -e w", "ps -eo 'pid args'",
+    "ps -eO pid", "ps 2>/dev/null aux", "ps -eo 2>/dev/null pid,args", "ps -p $(pgrep x) -o args", "ps -fp $(pgrep x)",
+    "pgrep --list-f x",
+])
+def test_the_other_ways_to_ask_ps_for_arguments_are_blocked(call, cmd):
+    assert call(cmd)[0] == 2, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "cat /proc/*/cmdline", "cat /proc/12/cmd*", "cat /proc/12/{cmdline,status}", "cat /proc//12/cmdline",
+    "cat /proc/12/'cmdline'", "cat /proc/12/task/12/cmdline", "cat /proc/12/*",
+    "cat /proc/$(pgrep x)/cmdline", "cat /proc/$(pgrep -f x | head -1)/cmdline", "tr '\\0' ' ' < /proc/$(pgrep -f x)/cmdline",
+    "cat \"/proc/$(pgrep -f x)/environ\"", "echo \"$(</proc/12/cmdline)\"",
+    "cd /proc/12 && cat cmdline", "cd /proc && cat 12/cmdline", "cd /proc; for p in [0-9]*; do cat $p/cmdline; done",
+    "for p in /proc/[0-9]*; do tr '\\0' ' ' < $p/cmdline; done", "D=/proc/12; cat $D/cmdline", "D=/proc/12; cat \"${D}/environ\"",
+    "find /proc -maxdepth 2 -name cmdline -exec cat {} +", "find /proc -name 'cmd*' | xargs cat",
+    "grep -ra . /proc --include=cmdline", "grep -r x /proc/12", "grep -z PATH /proc/1/environ", "xargs -0 -n1 < /proc/12/cmdline",
+    "python3 -c \"print(open('/proc/12/cmdline').read())\"",
+])
+def test_reading_it_from_proc_is_blocked(call, cmd):
+    assert call(cmd)[0] == 2, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    # only a count, or nothing, comes out
+    "ps -e -o pid,args | wc -l", "ps -A -o args | wc -l", "ps aux --no-headers | wc -l", "ps -ef --no-headers | wc -l",
+    "ps auxww | grep -c x", "ps aux | sort | uniq | wc -l", "n=$(ps aux | grep '[x]y' | grep -v z | wc -l); echo $n",
+    "ps aux | grep -q x && echo yes", "sudo -u me ps aux 2>/dev/null | grep -ic x",
+    # columns without arguments
+    "ps axo pid,comm", "ps -axo pid,comm", "ps -eo 'pid comm'", "ps -p $(pgrep x) -o pid,comm", "ps -o pid= -p \"$(pgrep x)\"",
+    "ps -C 'a b' -o pid,comm", "ps -t pts/0", "ps -g 12", "ps --ppid 1 -o pid,comm", "ps -eLo pid,tid,comm",
+    # text that names it
+    "grep -rn '/proc/12/cmdline' docs/", "grep -n -e x -e /proc/12/cmdline a.py", "rg /proc/self/environ src",
+    "git commit -m 'stop reading /proc/1/cmdline'", "gh pr create --title x --body 'cat /proc/1/cmdline is refused'",
+    "ls  # not /proc/1/cmdline", "canopy task create --body 'reads /proc/1/cmdline'", "echo 'ps aux' | grep ps",
+    "find . -name '*.sh' -exec grep -l 'ps aux' {} +", "gh pr create --body \"$(cat <<'EOF'\nit's `ps aux`; ps -ef\nEOF\n)\"",
+    # the rest of /proc, and other programs
+    "cat /proc/cpuinfo", "cat /proc/cmdline", "cat /proc/12/status", "cat /proc/*/status", "cat /proc/sys/net/core/*",
+    "grep -r x /proc/sys", "ls /proc/12/", "ls /proc/12/cmdline", "find /proc/sys -name x", "find . -name cmdline",
+    "docker ps -a", "systemctl status", "docker top x", "w", "htop", "command -v ps", "uv run pytest -k ps",
+])
+def test_counts_plain_columns_and_text_that_names_it_pass(call, cmd):
+    assert call(cmd)[0] == 0, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "ps aux > f | wc -l", "ps aux | sort -o f | wc -l", "ps aux | uniq - f | wc -l", "ps aux | sed 'w f' | wc -l",
+    "ps aux | grep x > f | wc -l", "ps aux | grep -e c", "ps aux | wc -l; ps -ef", "ps aux || wc -l",
+])
+def test_a_pipe_that_writes_the_listing_elsewhere_is_no_count(call, cmd):
+    assert call(cmd)[0] == 2, cmd

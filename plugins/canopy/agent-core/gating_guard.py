@@ -56,10 +56,12 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  runner is not refused a command that works there.
   command_position  test the pattern (anchored, `re.match`) at the COMMAND WORD of each simple
                  command (`_command_lines`): wrappers like sudo/env/exec/time and VAR=value
-                 prefixes dropped, quotes removed, heredoc bodies skipped, `$(…)` and
-                 `bash -c '…'` scanned as commands. For rails about RUNNING a command, so naming
-                 it — a grep regex, a commit message, an echo, a heredoc line, `cat` of the
-                 script — never fires. Implies per_statement.
+                 prefixes dropped, quotes removed, heredoc bodies skipped, `$(…)`, `find -exec` and
+                 text a shell is handed (`bash -c '…'`, `echo '…' | bash`) read as commands.
+                 For rails about RUNNING a command, so naming it — a grep regex, a commit message,
+                 an echo, a heredoc line, `cat` of the script — never fires. Implies per_statement.
+  count_passes   with command_position: a command whose pipe can only print a count, or nothing
+                 (`… | grep x | wc -l`, `… | grep -q x`), is not tested (`_only_counted`).
   unquoted       match the shell subject with its quoted strings ('…', "…") blanked out first, so
                  a rail about a COMMAND does not fire on a commit message or echo that only
                  mentions it (and a `;` inside quotes does not split a statement).
@@ -87,9 +89,9 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
 
 ## A script is read too
 
-A call that runs a shell script (`bash x.sh`, `./x.sh`, `source x.sh`) is judged by the script's text as well, by the
-same rules, unless its repository holds it exactly as committed (`script_refusal`). Else a refused command only has to
-be written to a file first.
+A call that runs a shell script (`bash x.sh`, `./x.sh`, `source x.sh`, `cat x.sh | bash`), one it writes itself
+included, is judged by the script's text as well, by the same rules, unless its repository holds it exactly as committed
+(`script_refusal`). Else a refused command only has to be written to a file first.
 
 ## Whose rails: the SESSION's agent
 
@@ -126,6 +128,10 @@ rails are DATA read from the plugin directory (`load_baseline`), not an import o
 lives in its own tool venv, unreachable from this interpreter) and not a `canopy` subprocess
 (its startup cost would be paid on every Bash/Edit/Write call). Do not replace either.
 """
+import fnmatch
+import functools
+import glob
+import itertools
 import json
 import os
 import re
@@ -139,12 +145,17 @@ import sys
 # and a statement is never smaller than a real one, so a violation inside one still matches it.
 _HEREDOC_HEAD = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\2")
 _SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh")
+_ANSI_STRING = re.compile(r"(?:[^'\\]|\\.)*", re.S)
+# Text in which no character means anything to the shell, so a reader can take it in one step.
+_PLAIN_TEXT = re.compile(r"[\w./:=,@%+~^*?\[\]!-]+")
 
 
 def _quoted_end(text, i):
     """The index just past the quoted string or backtick span starting at `text[i]`."""
     q, n = text[i], len(text)
     if q == "'":
+        if text[i - 1:i] == "$":                       # $'it\'s'
+            return min(n, _ANSI_STRING.match(text, i + 1).end() + 1)
         j = text.find("'", i + 1)
         return n if j < 0 else j + 1
     j = i + 1
@@ -162,9 +173,19 @@ def _statements(subject, bodies=None):
     """The subject split into individual shell statements (raw text, quotes kept).
 
     A heredoc body is data (a file being written, a PR body), so it is no statement of its
-    own; the exception is a body fed to a shell (`bash <<EOF`), whose lines are statements.
+    own; the exception is a body fed to a shell (`bash <<EOF`, `cat <<EOF | sudo bash`), whose
+    lines are statements.
     `bodies`, a list, is given each body: (index of its statement, start, end, delimiter quoted)."""
-    out, cur, pending = [], [], []
+    out, found = _split_statements(subject)
+    if bodies is not None:
+        bodies.extend(found)
+    return list(out)
+
+
+@functools.lru_cache(maxsize=32)                       # every `per_statement` rail asks for the same call's
+def _split_statements(subject):
+    out, cur, pending, bodies = [], [], [], []
+    piped_from = {}                                    # statement index -> the index whose output it reads
     i, n = 0, len(subject)
 
     def flush():
@@ -173,7 +194,19 @@ def _statements(subject, bodies=None):
             out.append(s)
         cur.clear()
 
+    def fed_to_shell(index):
+        """Does a shell read what statement `index` is given on stdin, itself or down its pipe?"""
+        while index is not None and index < len(out):
+            words = _strip_wrappers(out[index].split())
+            if words and os.path.basename(words[0]) in _SHELL_NAMES:
+                return True
+            index = next((k for k, source in piped_from.items() if source == index), None)
+        return False
+
     while i < n:
+        m = _PLAIN_TEXT.match(subject, i)
+        if m:
+            cur.append(m.group()); i = m.end(); continue
         c = subject[i]
         if c == "\\":
             cur.append(subject[i:i + 2]); i += 2; continue
@@ -186,13 +219,12 @@ def _statements(subject, bodies=None):
         if subject.startswith("<<", i) and not subject.startswith("<<<", i):
             m = _HEREDOC_HEAD.match(subject, i)
             if m:
-                head = "".join(cur).split()
-                fed_to_shell = bool(head) and os.path.basename(head[0]) in _SHELL_NAMES
-                pending.append((m.group(3), fed_to_shell, len(out), bool(m.group(2))))
+                pending.append((m.group(3), len(out), bool(m.group(2))))
                 cur.append(m.group(0)); i = m.end(); continue
         if c == "\n":
             flush(); i += 1
-            for delim, fed_to_shell, index, quoted in pending:
+            line_end = len(out)
+            for delim, index, quoted in pending:
                 body, start, end = [], i, n
                 while i < n:
                     j = subject.find("\n", i)
@@ -202,39 +234,50 @@ def _statements(subject, bodies=None):
                         end = at
                         break
                     body.append(line)
-                if bodies is not None:
-                    bodies.append((index, start, end, quoted))
-                if fed_to_shell:
+                bodies.append((index, start, end, quoted))
+                if index < line_end and fed_to_shell(index):
                     out.extend(_statements("\n".join(body)))
             pending = []
             continue
+        if c == "|" and subject[i + 1:i + 2] != "|" and subject[i - 1:i] not in ("|", ">"):
+            flush()
+            if out:
+                piped_from[len(out)] = len(out) - 1
+            i += 1; continue
+        if c == "|" and subject[i - 1:i] == ">":       # `>| file`
+            cur.append(c); i += 1; continue
         if c in ";|":
             flush(); i += 1; continue
         if c == "&" and not (subject[i - 1:i] in ("<", ">") or subject[i + 1:i + 2] == ">"):
             flush(); i += 1; continue
         cur.append(c); i += 1
     flush()
-    return out
+    return tuple(out), tuple(bodies)
 
 
-def _command_lines(subject, depth=0):
+@functools.lru_cache(maxsize=32)
+def _command_lines(subject, counted=True):
     """Each simple command in `subject`, from its COMMAND WORD on, as one line of words.
 
     Leading env assignments and wrappers (sudo, env, exec, time, nohup, nice, timeout, xargs,
     then/do/else …) are dropped, quotes are removed, heredoc bodies are skipped, and `$(…)`,
-    backticks and `bash -c '…'` are scanned as commands of their own — so `^gh\\s+workflow`
-    sees `sudo gh workflow …` but never `git commit -m "… gh workflow …"`."""
-    lines = []
-    commands = (words for stmt in _statements(subject) for words in _scan_commands(stmt))
-    for words in commands:
-        words = [w for w in _strip_wrappers(words) if w != _OPAQUE_ARGS]
-        if not words:
+    backticks, `find -exec` and text a shell is handed (`bash -c '…'`, `echo '…' | bash`) are read as
+    commands of their own — so `^gh\\s+workflow` sees `sudo gh workflow …` but never
+    `git commit -m "… gh workflow …"`. A variable this call sets is filled in, a `$(…)` inside a
+    word is `$()`, redirects come last, and a space INSIDE a word is a no-break space: `\\s`
+    matches both, a plain space in a pattern is the end of a word. After `cd /proc/…` a relative
+    path is shown in full. `counted=False` leaves out what can only end up as a count (`_only_counted`)."""
+    lines, line = [], _Line(None)
+    for w, words in _commands_run(subject, line):
+        if not counted and _only_counted(words):
             continue
-        lines.append(" ".join(words))
-        if depth < 3 and os.path.basename(words[0]) in _SHELL_NAMES and "-c" in words[1:]:
-            k = words.index("-c", 1)
-            if k + 1 < len(words):
-                lines.extend(_command_lines(words[k + 1], depth + 1))
+        plain, redirects = _redirects(w)
+        plain += [part for pair in redirects for part in pair if part]
+        if line.cwd and line.cwd.startswith("/proc"):
+            plain = plain[:1] + [p if p.startswith(("/", "-", "$")) else os.path.join(line.cwd, p) for p in plain[1:]]
+        if plain:
+            lines.append(" ".join((_INNER_COMMAND.sub("$()", p) if "$(" in p else p).replace(" ", "\u00a0")
+                                  for p in plain))
     return lines
 
 
@@ -923,7 +966,8 @@ def matches(rule, tool_name, subject):
         # (a compound command, or a python heredoc that merely quoted the pattern's own example
         # strings). Default stays whole-string.
         if rule.get("command_position") and shell:
-            return any(re.match(pat, line) is not None for line in _command_lines(subject))
+            return any(re.match(pat, line) is not None
+                       for line in _command_lines(subject, not rule.get("count_passes")))
         if rule.get("per_statement"):
             return any(re.search(pat, _unquoted(s) if unquote else s) is not None
                        for s in _statements(subject))
@@ -1181,59 +1225,47 @@ def _run_corrected(cfg, repo_dir, payload, slug, name, agent, command):
 _IN_SCRIPT = "_canopy_in_script"
 _SCRIPT_BYTES = 200_000
 _SCRIPT_DEPTH = 3
-_WRITES_TO = re.compile(r"(?<![<>&\d])>{1,2}\s*(['\"]?)([^\s'\"<>|;&]+)\1")
-
-
-def _expanded(path, assigned):
-    """`path` with ~, $HOME and the variables this call sets filled in; None when something is left unknown."""
-    known = {"HOME": os.path.expanduser("~"), **{k: v for k, v in assigned.items() if v}}
-    path = re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: known.get(m.group(1) or m.group(2), m.group(0)), path)
-    return None if re.search(r"[$`*?]", path) else path
 
 
 def _scripts_run(subject, cwd):
-    """(path, text or None) of each file this call runs with a shell; the text when the call itself writes it."""
-    bodies = []
-    statements = _statements(subject, bodies)
-    commands = [words for s in statements for words in _scan_commands(s)]
-    assigned = _shell_assignments([w for w in commands if w and os.path.basename(w[0]) not in ("source", ".")])
-    written, found = {}, []
-    here, texts = cwd, {}
-    for k, start, end, _ in bodies:
-        texts.setdefault(k, []).append(subject[start:end])
-    for k, statement in enumerate(statements):
-        for words in _scan_commands(statement):
-            words = _drop_redirects([w for w in _strip_wrappers(words) if w != _OPAQUE_ARGS])
-            if not words:
-                continue
-            prog, args = os.path.basename(words[0]), words[1:]
-            if prog == "cd" and args:
-                target = _expanded(args[0], assigned)
-                here = _chdir(here, target) if target else None
-                continue
-            if prog in _SHELL_NAMES:
-                while args and args[0].startswith(("-", "+")):
-                    flag = args.pop(0)
-                    if flag != "--" and not flag.startswith("--") and re.search(r"[cns]", flag):
-                        args = []                     # -c: its text is read already; -n: nothing runs; -s: stdin
-                    elif flag in ("-o", "+o", "-O", "+O", "--rcfile", "--init-file") and args:
-                        args.pop(0)
-                path = args[0] if args else ""
-            elif prog in ("source", ".") and args:
-                path = args[0]
-            else:
-                path = words[0] if "/" in words[0] else ""
-            path = _expanded(path, assigned) if path else None
-            path = _chdir(here, path) if path else None
-            if path:
-                found.append((path, written.get(path), prog in _SHELL_NAMES or prog in ("source", ".")))
-        if k in texts:
-            target = _WRITES_TO.search(statement) or re.search(r"\btee\s+(?:-a\s+)?(['\"]?)([^\s'\"<>|;&]+)\1", statement)
-            path = _expanded(target.group(2), assigned) if target else None
-            path = _chdir(here, path) if path else None
-            if path:
-                written[path] = "\n".join(texts[k])
+    """(path, text or None, by a shell) of each file this call runs; the text when the call itself writes it.
+    `by a shell` is False for `./x`, which its first line decides."""
+    line, found = _Line(cwd), []
+    for w, words in _commands_run(subject, line):
+        plain = _redirects(w)[0]
+        if not plain:
+            continue
+        prog, args = os.path.basename(plain[0]), plain[1:]
+        shell = prog in _SHELL_NAMES or prog in ("source", ".")
+        kind, path = _shell_call(args) if prog in _SHELL_NAMES else \
+            ("file", args[0]) if shell and args else ("file", plain[0]) if "/" in plain[0] else ("", "")
+        for name, pieces in [("", line.stdin(w, words))] if kind == "stdin" else \
+                _contents(line, path) if kind == "file" else []:
+            text = "\n".join(piece for piece, _ in pieces if piece is not None)
+            if text and name:
+                found.append((name, text, shell))
+            found += [(file, piece, shell) for piece, file in pieces
+                      if file and not file.startswith("$") and (piece is None or not name)]
+        line.wrote(w, words)
     return found
+
+
+def _contents(line, path):
+    """(full path, its pieces) of the script `path` names: several when it is a pattern (`*.sh`)."""
+    full = line.place(path)
+    if not full:
+        return []
+    names = [full]
+    if re.search(r"[*?\[]", full):
+        names = [p for p in line.files if fnmatch.fnmatch(p, full)]
+        names += [p for p in sorted(glob.glob(full))[:_LOOP_ITEMS] if p not in names]
+    return [(name, line.files.get(name, [(None, name)])) for name in names]
+
+
+def _a_shell_runs(text):
+    """Does a shell run this file when it is started by its path? One with no `#!` line is a shell script."""
+    first = text.split("\n", 1)[0]
+    return bool(re.search(r"\b(?:ba|z|da|k)?sh\b", first)) if first.startswith("#!") else "\0" not in text
 
 
 def _as_committed(path):
@@ -1262,11 +1294,10 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
                     text = f.read()
             except OSError:
                 continue
-            first = text.split("\n", 1)[0]
-            if not by_shell and not (first.startswith("#!") and re.search(r"\b(?:ba|z|da|k)?sh\b", first)):
+            if (by_shell or _a_shell_runs(text)) and _as_committed(path):
                 continue
-            if _as_committed(path):
-                continue
+        if not by_shell and not _a_shell_runs(text):
+            continue
         inner = {**payload, "tool_name": "Bash", "tool_input": {"command": text}, "permission_mode": "default",
                  "cwd": cwd, _IN_SCRIPT: (*seen, path)}
         code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
@@ -1545,7 +1576,8 @@ _GITHUB_REPO = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s?#]+?)(?:\.git)?/*(?
 _PLAIN_REPO = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?$")
 # The shell keywords a command can follow on its own line (`then gh pr merge 3`) count too.
 _SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!"})
-_WRAPPERS = frozenset({"sudo", "env", "command", "exec", "nohup", "time", "nice", "builtin", "xargs"}) | _SHELL_KEYWORDS
+_WRAPPERS = frozenset({"sudo", "env", "command", "exec", "nohup", "time", "nice", "builtin", "xargs",
+                       "timeout", "ionice", "stdbuf", "setsid", "flock"}) | _SHELL_KEYWORDS
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # A word `$(cmd)` that stands alone in a command's arguments: what it prints becomes more arguments.
 _OPAQUE_ARGS = "\0$(args)"
@@ -1633,11 +1665,25 @@ def repo_key(text):
 
 def _substitution_end(text, i):
     """The index of the `)` closing a `$(` whose body starts at `i` (len(text) if none)."""
-    depth, n = 1, len(text)
+    depth, n, heredocs = 1, len(text), []
     while i < n:
         c = text[i]
         if c == "\\":
             i += 2; continue
+        if c == "<" and text.startswith("<<", i):
+            m = None if text.startswith("<<<", i) else _HEREDOC_HEAD.match(text, i)
+            if m:
+                heredocs.append(m.group(3))
+            i = m.end() if m else i + 3; continue
+        if c == "\n" and heredocs:                     # a body may hold any quote or bracket
+            for delim in heredocs:
+                end = re.compile(r"\n[ \t]*" + re.escape(delim) + r"[ \t]*(?=\n|\)|$)").search(text, i)
+                i = end.end() if end else i
+            heredocs = []
+            i = max(i, 0) if text[i:i + 1] in ("\n", ")") else i + 1; continue
+        if c == "#" and text[i - 1] in " \t\n;|&(":     # a comment may too
+            j = text.find("\n", i)
+            i = n if j < 0 else j; continue
         if c == "'":
             j = text.find(c, i + 1)
             i = (n if j < 0 else j) + 1; continue
@@ -1656,14 +1702,43 @@ def _substitution_end(text, i):
     return n
 
 
-def _scan_commands(text, depth=0):
-    """`text` as a list of simple commands, each a list of words (quotes removed).
+class _Words(list):
+    """The words of one simple command, and where it stands in the call."""
+    group = ()             # the `(…)` and `$(…)` it is in, outermost first
+    source = sink = None   # the commands before and after it in its pipe
+    bodies = ()            # its heredocs
+
+
+class _Folders:
+    """A `cd` inside `(…)` or `$(…)` ends with it."""
+
+    def __init__(self):
+        self.outer = []
+
+    def at(self, words, cwd):
+        """The folder `words` runs in, `cwd` being where the command before it left off."""
+        group = getattr(words, "group", ())
+        while self.outer and self.outer[-1][0] != group[len(self.outer) - 1:len(self.outer)]:
+            cwd = self.outer.pop()[1]
+        while len(self.outer) < len(group):
+            self.outer.append((group[len(self.outer):len(self.outer) + 1], cwd))
+        return cwd
+
+
+_GROUPS = itertools.count()
+_SCAN_DEPTH = 6
+_REDIRECT_START = re.compile(r"<<<|<>|<&|<|>>|>\||>&|>")
+
+
+def _scan_commands(text, depth=0, group=()):
+    """`text` as a list of simple commands, each a list of words (`_Words`, quotes removed).
 
     Quote-aware, unlike _statements: `;`, `&&`, `||`, `|`, `&`, `(`, `)` and newlines end a
-    command only outside quotes, heredoc bodies are dropped (a PR body that quotes `git push`
-    is not a push), and `$(…)`/backtick text inside quotes is scanned as commands too."""
-    cmds, words, cur = [], [], []
-    quoted_inner, quoted_substitutions = [], []
+    command only outside quotes, heredoc bodies are kept apart (a PR body that quotes `git push`
+    is not a push), and `$(…)`/backtick text, inside quotes too, is scanned as commands that
+    come right after the one they are in."""
+    cmds, words, cur = [], _Words(), []
+    inner, last, pipe, group_floor = [], None, None, len(group)
     i, n = 0, len(text)
     pending_heredocs = []
     in_word = False
@@ -1675,51 +1750,78 @@ def _scan_commands(text, depth=0):
         cur, in_word = [], False
 
     def end_cmd():
-        nonlocal words
+        nonlocal words, last, pipe
         end_word()
         if words:
+            words.group, words.source = group, pipe
+            if pipe is not None:
+                pipe.sink = words
+            last, pipe = words, None
             cmds.append(words)
-        words = []
+            words = _Words()
+        if inner:
+            cmds.extend(inner)
+            inner.clear()
+
+    def substitution(body):
+        """The commands of a `$(…)`; returns what stands for it inside a word."""
+        if body.strip() == "pwd":
+            return "$PWD"
+        if depth < _SCAN_DEPTH:
+            inner.extend(_scan_commands(body, depth + 1, (*group, next(_GROUPS))))
+        return "$()"
 
     while i < n:
+        m = _PLAIN_TEXT.match(text, i)
+        if m:
+            cur.append(m.group()); in_word = True; i = m.end(); continue
         c = text[i]
         if c == "\\" and i + 1 < n:
-            cur.append(text[i + 1]); in_word = True; i += 2; continue
+            if text[i + 1] != "\n":            # else the line goes on
+                cur.append(text[i + 1]); in_word = True
+            i += 2; continue
         if c == "'":
-            j = text.find("'", i + 1)
-            j = n if j < 0 else j
-            cur.append(text[i + 1:j]); in_word = True; i = j + 1; continue
+            if cur and cur[-1] == "$":         # $'…'
+                j = _ANSI_STRING.match(text, i + 1).end()
+                cur[-1] = _unescaped(text[i + 1:j])
+            else:
+                j = text.find("'", i + 1)
+                j = n if j < 0 else j
+                cur.append(text[i + 1:j])
+            in_word = True; i = j + 1; continue
         if c == '"':
             j, buf = i + 1, []
             while j < n and text[j] != '"':
-                if text[j] == "\\" and j + 1 < n:
-                    buf.append(text[j + 1]); j += 2
+                d = text[j]
+                if d == "\\" and j + 1 < n:
+                    if text[j + 1] != "\n":
+                        buf.append(text[j + 1] if text[j + 1] in '$`"\\' else text[j:j + 2])
+                    j += 2
+                elif d == "`" or text.startswith("$(", j):   # raw text: it may hold quotes and parens
+                    end = _quoted_end(text, j) - 1 if d == "`" else _substitution_end(text, j + 2)
+                    if end < n and not (d == "$" and text.startswith("$((", j)):
+                        body = substitution(text[j + (1 if d == "`" else 2):end])
+                        buf.append(body if body == "$PWD" else text[j:end + 1]); j = end + 1
+                    else:
+                        buf.append(d); j += 1
                 else:
-                    if text.startswith("$(", j):   # from the raw text: it may hold quotes and parens
-                        end = _substitution_end(text, j + 2)
-                        if end < n:
-                            quoted_substitutions.append(text[j + 2:end])
-                    buf.append(text[j]); j += 1
-            body = "".join(buf)
-            cur.append(body); in_word = True; i = j + 1
-            quoted_inner.append(body)
+                    buf.append(d); j += 1
+            cur.append("".join(buf)); in_word = True; i = j + 1
             continue
-        if c == "`":
-            j = text.find("`", i + 1)
-            j = n if j < 0 else j
-            quoted_inner.append(text[i + 1:j]); in_word = True; i = j + 1; continue
         if c == "\n":
             end_cmd()
             i += 1
-            while pending_heredocs:
-                delim = pending_heredocs.pop(0)
+            for delim, owner in pending_heredocs:
+                start, stop = i, n
                 while i < n:
                     j = text.find("\n", i)
                     j = n if j < 0 else j
-                    line = text[i:j]
-                    i = j + 1
-                    if line.strip() == delim:
+                    at, i = i, j + 1
+                    if text[at:j].strip() == delim:
+                        stop = at
                         break
+                owner.bodies = (*owner.bodies, text[start:stop])
+            pending_heredocs.clear()
             continue
         if c in " \t":
             end_word(); i += 1; continue
@@ -1727,68 +1829,345 @@ def _scan_commands(text, depth=0):
             j = text.find("\n", i)
             i = n if j < 0 else j; continue
         if c == "<" and text.startswith("<<", i) and not text.startswith("<<<", i):
-            m = re.match(r"<<-?\s*(['\"]?)([A-Za-z0-9_.-]+)\1", text[i:])
+            m = _HEREDOC_HEAD.match(text, i)
             if m:
-                pending_heredocs.append(m.group(2))
-                i += m.end(); continue
-        if c in ";|(){}" or (c == "&" and not (cur and cur[-1].endswith((">", "<")))):
-            if c in "{}" and in_word:
-                cur.append(c); i += 1; continue
-            if c in "{}":                      # `{ cmd; }` grouping: a word, never a command end
-                i += 1; continue
-            end_cmd(); i += 1; continue
-        if c == "$" and text.startswith("$(", i):
-            if in_word and depth < 3:          # `https://x:$(cmd)@host/…`: the word goes on
-                j = _substitution_end(text, i + 2)
-                cmds.extend(_scan_commands(text[i + 2:j], depth + 1))
-                cur.append("$()"); i = j + 1; continue
-            if words:                          # its output is more of this command's arguments
-                words.append(_OPAQUE_ARGS)
-            end_cmd(); i += 2; continue        # `$(cmd)`: cmd is a command of its own
+                pending_heredocs.append((m.group(3), words))
+                end_word(); i = m.end(); continue
+        if c in "<>" or (c == "&" and text[i + 1:i + 2] == ">"):   # a redirect: `2>&1`, `cat>f`, `&>f`
+            if in_word and not "".join(cur).isdigit():
+                end_word()
+            m = _REDIRECT_START.match(text, i + (c == "&"))
+            cur.append(("&" if c == "&" else "") + m.group()); in_word = True; i = m.end(); continue
+        if c in "{}":
+            if in_word or c == "{" and text[i + 1:i + 2].strip():
+                m = re.compile(r"\{\}|.").match(text, i)
+                cur.append(m.group()); in_word = True; i = m.end(); continue
+            i += 1; continue                   # `{ cmd; }` grouping: a word, never a command end
+        if c in ";|()&":
+            end_cmd()
+            if c == "(":
+                group = (*group, next(_GROUPS))
+            elif c == ")" and len(group) > group_floor:
+                group = group[:-1]
+            elif c == "|" and text[i + 1:i + 2] == "|":
+                i += 1
+            elif c == "|":
+                pipe = last
+            i += 1; continue
+        if c == "$" and text.startswith("${", i):   # `${x# }`: no comment, no quote
+            j = text.find("}", i)
+            if j > 0 and not re.search(r"[`'\"]|\$\(", text[i:j]):
+                cur.append(text[i:j + 1]); in_word = True; i = j + 1; continue
+        if c == "`" or c == "$" and text.startswith("$(", i):
+            start = i + (1 if c == "`" else 2)
+            j = _quoted_end(text, i) - 1 if c == "`" else _substitution_end(text, start)
+            if text.startswith("$((", i):      # arithmetic: `<<` and `#` are no heredoc or comment
+                cur.append("$()"); in_word = True; i = j + 1; continue
+            mark = substitution(text[start:j])
+            i = j + 1
+            if mark == "$()" and words and not in_word and (i >= n or text[i] in " \t\n;|&()<>`"):
+                words.append(_OPAQUE_ARGS)     # its output is more of this command's arguments
+            else:                              # `https://x:$(cmd)@host/…`: the word goes on
+                cur.append(mark); in_word = True
+            continue
         cur.append(c); in_word = True; i += 1
     end_cmd()
-    if depth < 3:
-        for inner in quoted_substitutions:
-            cmds.extend(_scan_commands(inner, depth + 1))
-        for body in quoted_inner:
-            for inner in re.findall(r"`([^`]*)`", body):
-                cmds.extend(_scan_commands(inner, depth + 1))
     return cmds
 
 
+_ESCAPE = re.compile(r"\\(?:x([0-9A-Fa-f]{1,2})|0?([0-7]{1,3})|(.))", re.S)
+_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "", "e": "\x1b"}
+
+
+def _unescaped(text):
+    """`text` as `$'…'`, printf and echo -e write it."""
+    if "\\" not in text:
+        return text
+    return _ESCAPE.sub(lambda m: chr(int(m[1], 16)) if m[1] else chr(int(m[2], 8)) if m[2]
+                       else _ESCAPES.get(m[3], m[3]), text)
+
+
+#: The one-letter options of each wrapper that take a value, which may be the next word.
+_WRAPPER_VALUES = {
+    "sudo": "CDghpRrTtUu", "env": "Cu", "exec": "a", "time": "fo", "nice": "n", "ionice": "cnPpu",
+    "stdbuf": "eio", "timeout": "ks", "xargs": "adEILnPs", "flock": "wE",
+}
+#: Their long ones.
+_WRAPPER_LONG_VALUES = frozenset({
+    "--user", "--group", "--host", "--prompt", "--chdir", "--unset", "--format", "--output", "--input", "--error",
+    "--adjustment", "--class", "--classdata", "--kill-after", "--signal", "--arg-file", "--delimiter", "--max-args",
+    "--max-procs", "--max-chars", "--timeout"})
+#: How many words come before the command: `timeout 5 cmd`, `flock file cmd`.
+_WRAPPER_WORDS = {"timeout": 1, "flock": 1}
+_ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\+?=")
+
+
 def _strip_wrappers(words):
-    """Drop leading env assignments and wrappers (`sudo`, `env`, `command`, `timeout 5`…)."""
+    """Drop leading env assignments and wrappers (`sudo -u x`, `env`, `command`, `timeout 5`…)."""
     w = list(words)
     while w:
         head = os.path.basename(w[0])
-        if re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0]):
+        if _ASSIGNMENT.match(w[0]):
+            w.pop(0)
+        elif head in _SHELL_KEYWORDS:
             w.pop(0)
         elif head in _WRAPPERS:
             w.pop(0)
-            while w and (w[0].startswith("-") or re.match(r"^[A-Za-z_][A-Za-z0-9_]*=", w[0])):
-                w.pop(0)
-        elif head in ("timeout", "nice") and len(w) > 1:
-            w.pop(0)
-            while w and (w[0].startswith("-") or re.match(r"^[\d.]+[smhd]?$", w[0])):
-                w.pop(0)
+            takes = _WRAPPER_VALUES.get(head, "")
+            while w and (w[0].startswith("-") or _ASSIGNMENT.match(w[0])):
+                option = w.pop(0)
+                if option == "--":
+                    break
+                k = next((k for k, letter in enumerate(option) if letter in takes), None) \
+                    if option[:1] == "-" and option[:2] != "--" else None
+                if w and (option in _WRAPPER_LONG_VALUES or k is not None and k == len(option) - 1):
+                    w.pop(0)
+            if len(w) > 1:
+                del w[:_WRAPPER_WORDS.get(head, 0)]
         else:
             break
     return w
 
 
+_REDIRECT = re.compile(r"(\d*(?:<<<|<>|<&|<|>>|>\||>&|>)|&>>?)(.*)", re.S)
+
+
+def _redirects(words):
+    """`words` without their redirects, and those as (operator, target)."""
+    plain, found = [], []
+    rest = iter(words)
+    for w in rest:
+        m = _REDIRECT.match(w) if w[:1] in "<>&0123456789" else None
+        if m:
+            found.append((m[1], m[2] or next(rest, "")))
+        else:
+            plain.append(w)
+    return plain, found
+
+
 def _drop_redirects(words):
-    out, skip = [], False
-    for w in words:
-        if skip:
-            skip = False
+    return _redirects(words)[0]
+
+
+# ── what a call runs, in order ────────────────────────────────────────────────────────
+
+_INNER_COMMAND = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
+_SET_IN_CALL = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
+_LOOP_ITEMS = 20
+_SHELL_DEPTH = 4
+
+
+class _Line:
+    """Where a call stands as its commands are read: its folder, the variables it set, the files it wrote.
+
+    What cannot be known keeps its name (`$S` after `S=$(mktemp)`): the same name later is the same file."""
+
+    def __init__(self, cwd):
+        self.cwd = self.back = cwd
+        self.values = {}       # name -> value, None when the call sets it to something unknown
+        self.loops = {}        # name -> the words a `for` gives it
+        self.files = {}        # path -> what the call wrote there, as `printed` gives it
+
+    def learn(self, commands):
+        known = [w for w in commands if os.path.basename(w[0]) not in ("source", ".")]
+        for name, value in _shell_assignments(known).items():
+            opaque = value is None or re.search(r"\$\(|`|\$\{?" + name + r"\b", value)
+            self.values[name] = None if opaque else value
+        for words in commands:
+            words = [w for w in words if w not in _SHELL_KEYWORDS]
+            if words[:1] == ["for"] and words[2:3] == ["in"]:
+                self.loops[words[1]] = [w for w in words[3:] if w != _OPAQUE_ARGS][:_LOOP_ITEMS]
+
+    def fill(self, words):
+        """`words` with the variables this call sets filled in: once, or once for each turn of a loop."""
+        names = {a or b for w in words if "$" in w for a, b in _SET_IN_CALL.findall(w)}
+        if not names:
+            return [words]
+        loop = next((name for name in names if self.loops.get(name)), None)
+        out = []
+        for item in self.loops[loop] if loop else [None]:
+            known = {**self.values, loop: item}
+            filled = [self._filled(w, known) for w in words]
+            if words[0].startswith("$") and " " in filled[0]:       # `C='sudo ls'; $C`
+                filled = _strip_wrappers(filled[0].split() + filled[1:])
+            if filled:
+                out.append(filled)
+        return out
+
+    def _filled(self, word, known):
+        for _ in range(3):
+            before = word
+            word = _SET_IN_CALL.sub(lambda m: known.get(m[1] or m[2]) or "$" + (m[1] or m[2]), word)
+            if word == before or len(word) > 10_000:
+                break
+        return word
+
+    def place(self, path):
+        """The full path of `path` here; one that starts with `$` when only its name is known, None when nothing is."""
+        def outside(m):
+            name = m[1]
+            value = self.cwd if name == "PWD" else None if name in self.values else os.environ.get(name)
+            return value if value and value.startswith(("/", "$")) else m[0]
+        path = os.path.expanduser(re.sub(r"^\$(\w+)", outside, path))
+        if not path or "`" in path or "$(" in path:
+            return None
+        if path.startswith(("/", "$")):
+            return os.path.normpath(path)
+        return os.path.normpath(os.path.join(self.cwd, path)) if self.cwd else None
+
+    def cd(self, args):
+        args = [a for a in args if a == "-" or not a.startswith("-")]
+        target = self.back if args[:1] == ["-"] else self.place(args[0] if args else "~")
+        self.back, self.cwd = self.cwd, target if target and not re.search(r"[*?]", target) else None
+
+    def content(self, path):
+        """The pieces of a file, each (its text, or None when it has to be read from the disk; its path)."""
+        full = self.place(path)
+        return [(text, name or full) for text, name in self.files.get(full, [(None, full)])] if full else []
+
+    def stdin(self, w, words):
+        """The pieces a command reads: `< file`, `<<< text`, a heredoc, or what the command before it prints."""
+        for op, target in _redirects(w)[1]:
+            if op in ("<", "0<"):
+                return self.content(target)
+            if op == "<<<":
+                return [(target, "")]
+        if words.bodies:
+            return [(body, "") for body in words.bodies]
+        source = words.source
+        w = source and self.fill(_strip_wrappers(source) or [""])[0]
+        return self.printed(w, source) if w else []
+
+    def printed(self, w, words):
+        """The pieces a command prints, [] when that is not known."""
+        plain = _redirects(w)[0]
+        prog, args = os.path.basename(plain[0]) if plain else "", plain[1:]
+        if prog == "echo":
+            while args and re.fullmatch(r"-[neE]+", args[0]):
+                args = args[1:]
+            return [(_unescaped(" ".join(args)), "")]
+        if prog == "printf" and args:
+            form, args = _unescaped(args[0]), args[1:]
+            holes = len(re.findall(r"%[-\d.]*[sbdq]", form))
+            turns = [args[k:k + holes] for k in range(0, len(args), holes)][:200] if holes else [[]]
+            return [("".join(re.sub(r"%[-\d.]*[sbdq]", lambda m, it=iter(turn): next(it, ""), form)
+                             for turn in turns or [[]]), "")]
+        files = [a for a in args if not a.startswith("-")]
+        if prog == "cat" and files:
+            return [piece for name in files for piece in self.content(name)]
+        return self.stdin(w, words) if prog in ("cat", "tee") else []
+
+    def wrote(self, w, words):
+        """Note the files this command writes, when what it puts in them is known."""
+        plain, redirects = _redirects(w)
+        prog, args = os.path.basename(plain[0]) if plain else "", plain[1:]
+        if prog == "install" and "-m" in args[:-1]:
+            del args[args.index("-m"):args.index("-m") + 2]
+        names = [a for a in args if not a.startswith("-")]
+        targets = [(target, op.endswith(">>")) for op, target in redirects if re.match(r"1?>(?!&)|&>", op)]
+        if prog == "tee":
+            targets += [(name, "-a" in args or "--append" in args) for name in names]
+        if targets:
+            pieces = self.printed(w, words)
+            for target, adds in targets:
+                full = self.place(target)
+                if full and pieces:
+                    self.files[full] = (self.content(target) if adds else []) + pieces
+                elif full and not adds:
+                    self.files.pop(full, None)
+        elif prog in ("cp", "mv", "ln", "install") and len(names) > 1:
+            into = self.place(names[-1])
+            for name in names[:-1] if into else []:
+                folder = len(names) > 2 or names[-1].endswith("/") or os.path.isdir(into)
+                self.files[os.path.join(into, os.path.basename(name)) if folder else into] = self.content(name)
+
+
+def _shell_call(args):
+    """What `bash <args>` runs: ("text", it), ("file", its path), ("stdin", "") or ("", "") for nothing."""
+    args, text, stdin = list(args), False, False
+    while args and args[0][:1] in ("-", "+") and args[0]:
+        flag = args.pop(0)
+        if flag in ("-", "--"):
+            break
+        if flag.startswith("--"):
+            del args[:flag in ("--rcfile", "--init-file")]
             continue
-        if re.match(r"^\d*(?:>>?|<|&>>?)$", w):
-            skip = True
-            continue
-        if re.match(r"^\d*(?:>>?|<|&>)\S", w):
-            continue
-        out.append(w)
-    return out
+        if "n" in flag:
+            return "", ""
+        text, stdin = text or "c" in flag, stdin or "s" in flag
+        del args[:len(re.findall("[oO]", flag))]       # `-euo pipefail`
+    if text:
+        return ("text", args[0]) if args else ("", "")
+    return ("file", args[0]) if args and not stdin else ("stdin", "")
+
+
+def _commands_run(text, line, depth=0):
+    """(words, `_Words`) of each command that runs when `text` does, its wrappers dropped and variables filled in.
+    `line`, a `_Line`, stands where the command does. Text handed to a shell (`-c`, stdin, eval) runs too."""
+    commands = _scan_commands(text)
+    if "$" in text:
+        line.learn(commands)
+    folders = _Folders()
+    for words in commands:
+        line.cwd = folders.at(words, line.cwd)
+        w = ["$()" if x == _OPAQUE_ARGS else x for x in _strip_wrappers(words)]
+        for filled in line.fill(w) if w else []:
+            yield from _command_run(filled, words, line, depth)
+            if os.path.basename(filled[0]) in ("cd", "pushd", "popd"):
+                line.cd(filled[1:] if filled[0] != "popd" else ["-"])
+
+
+def _command_run(w, words, line, depth):
+    yield w, words
+    prog = os.path.basename(w[0])
+    texts, here = [], line.cwd
+    if prog in _SHELL_NAMES:
+        kind, value = _shell_call(_redirects(w[1:])[0])
+        texts = [value] if kind == "text" else [
+            piece for piece, path in line.stdin(w, words) if piece and not path] if kind == "stdin" else []
+    elif prog == "eval":
+        texts = [" ".join(w[1:])]
+    elif prog == "uv" and w[1:2] == ["run"]:
+        k = next((k for k, x in enumerate(w) if os.path.basename(x) in _SHELL_NAMES), None)
+        if k:
+            yield from _command_run(w[k:], words, line, depth)
+    elif prog == "find":
+        for k, x in enumerate(w):
+            if x in ("-exec", "-execdir", "-ok") and k + 1 < len(w):
+                end = next((e for e in range(k + 1, len(w)) if w[e] in (";", "+")), len(w))
+                inner = _strip_wrappers(w[k + 1:end])
+                if inner:
+                    yield from _command_run(inner, words, line, depth)
+    if depth < _SHELL_DEPTH:
+        for text in texts:
+            yield from _commands_run(text, line, depth + 1)
+            if prog != "eval":
+                line.cwd = here
+
+
+#: Commands that hand on what they read, or less of it, and write nothing else.
+_PIPE_FILTERS = frozenset({"grep", "egrep", "fgrep", "sort", "uniq", "head", "tail", "cut", "tr"})
+
+
+def _only_counted(words):
+    """Can what this command prints only come out of its pipe as a count, or not at all?"""
+    first, stage = True, words
+    while stage is not None:
+        plain, redirects = _redirects(_strip_wrappers(stage))
+        if not first:
+            if not plain or any(w == _OPAQUE_ARGS or "$(" in w or "`" in w for w in plain):
+                return False
+            prog = os.path.basename(plain[0])
+            if prog == "wc" or prog.endswith("grep") and any(
+                    re.match(r"-[^-efmABCd]*[cq]|--(?:count|quiet)$", w) for w in plain[1:]):
+                return True
+            if prog not in _PIPE_FILTERS or prog == "sort" and any(re.match(r"-\w*o|--o", w) for w in plain) \
+                    or prog == "uniq" and any(not w.startswith("-") for w in plain[1:]):
+                return False
+        if any(not op.startswith(("2", "<", "0")) for op, _ in redirects):
+            return False
+        first, stage = False, stage.sink
+    return False
 
 
 def _git_run(args, cwd, timeout=4):
@@ -2198,9 +2577,9 @@ def _shell_assignments(cmds):
             return {}
         if prog in _VARIABLE_WRITERS:
             for a in words[1:]:
-                name = a.split("=", 1)[0]
+                name, sets, value = a.partition("=")
                 if re.fullmatch(r"[A-Za-z_]\w*", name):
-                    found[name] = None
+                    note(name, value if sets and prog in ("export", "declare", "typeset", "local") else None)
     return found
 
 
@@ -2445,9 +2824,10 @@ def _gh_env(words, name="GH_REPO"):
 
 
 def _violation(cmds, cwd, own, depth):
-    remotes = {}
+    remotes, folders = {}, _Folders()
     assigned = _shell_assignments(cmds)
     for words in cmds:
+        cwd = folders.at(words, cwd)
         opaque = _OPAQUE_ARGS in words
         words = [x for x in words if x != _OPAQUE_ARGS]
         w = _drop_redirects(_strip_wrappers(words))
@@ -2674,7 +3054,9 @@ def merge_before_checks_refusal(subject, cwd):
         return ""
     cwd = os.path.abspath(cwd) if cwd else None
     waited, opened, opened_in = False, False, ""
+    folders = _Folders()
     for words in _scan_commands(subject):
+        cwd = folders.at(words, cwd)
         w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
         if not w:
             continue
@@ -2727,8 +3109,9 @@ def merge_before_checks_refusal(subject, cwd):
 
 def _gh_pr_calls(subject, cwd, *verbs):
     """Each `gh pr <verb>` in the command: (its words, the directory it runs in, or None when its words do not say)."""
-    cwd = os.path.abspath(cwd) if cwd else None
+    cwd, folders = os.path.abspath(cwd) if cwd else None, _Folders()
     for words in _scan_commands(subject or ""):
+        cwd = folders.at(words, cwd)
         w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
         if not w:
             continue
@@ -2802,7 +3185,9 @@ def _published_text(subject, cwd):
     """What a `git commit` or a `gh` post in the command publishes: the command's own text and the files it
     names. "" when it holds no such call."""
     cwd, found, text = os.path.abspath(cwd) if cwd else None, False, [subject]
+    folders = _Folders()
     for words in _scan_commands(subject):
+        cwd = folders.at(words, cwd)
         w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
         if not w:
             continue

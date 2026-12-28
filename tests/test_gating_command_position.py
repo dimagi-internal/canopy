@@ -105,3 +105,24 @@ def test_statements_split_only_outside_quotes_and_heredocs():
 def test_a_bare_set_rail_ignores_the_word_in_a_pattern_or_heredoc(cmd, blocked):
     rule = {"tool": "Bash", "per_statement": True, "pattern": r"^(?:export|set)\s*$"}
     assert fires(rule, cmd) is blocked, cmd
+
+
+def test_statements_a_pipe_hands_to_a_shell_are_statements():
+    assert engine._statements("cat <<EOF | sudo bash\nx; y\nEOF") == ["cat <<EOF", "sudo bash", "x", "y"]
+    assert engine._statements("cat <<EOF | tee f\nx; y\nEOF\nbash g") == ["cat <<EOF", "tee f", "bash g"]
+    assert engine._statements("echo x >| f; ls") == ["echo x >| f", "ls"]
+
+
+def test_a_cd_in_a_subshell_or_a_substitution_ends_with_it():
+    def folder_of_the_last(cmd):
+        folders, cwd = engine._Folders(), "/w"
+        for words in engine._scan_commands(cmd):
+            cwd = folders.at(words, cwd)
+            if words[0] == "cd":
+                cwd = engine._chdir(cwd, words[1])
+        return cwd
+    assert folder_of_the_last("(cd /a && ls); git push") == "/w"
+    assert folder_of_the_last("(cd /a); (git push)") == "/w"
+    assert folder_of_the_last('x="$(cd /a && pwd)"; git push') == "/w"
+    assert folder_of_the_last("cd /a && (cd b; ls) && git push") == "/a"
+    assert folder_of_the_last("(cd /a && git push)") == "/a"

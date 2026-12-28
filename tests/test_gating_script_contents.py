@@ -94,3 +94,81 @@ def test_reading_a_script_or_running_a_clean_one_passes(call, cmd):
     (call.work / "big.sh").write_text("true\n" * 200_000)
     (call.work / "tool.py").write_text("#!/usr/bin/env python3\nps aux\n")
     assert call(cmd)[0] == 0, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    # a shell's options and other ways to hand it the file
+    "bash -euo pipefail p.sh", "bash -o pipefail -e p.sh", "bash -c 'bash p.sh'", "bash -lc ./p.sh", "bash < p.sh", "bash -s < p.sh",
+    "cat p.sh | bash", "cat p.sh | sudo -u x bash -s", "eval ./p.sh",
+    # wrappers
+    "nice -n 5 bash p.sh", "setsid bash p.sh", "timeout -s KILL 5 bash p.sh", "sudo -u root bash p.sh", "stdbuf -oL ./p.sh",
+    "uv run bash p.sh", "uv run --extra dev bash p.sh", "echo x | xargs -n 1 bash p.sh", "find . -maxdepth 0 -exec bash p.sh \\;", "echo `bash p.sh`",
+    # its folder
+    'bash "$PWD/p.sh"', "bash $(pwd)/p.sh", 'D=$(pwd); bash "$D/p.sh"', 'export D={d}; bash "$D/p.sh"', "(cd / && ls); bash p.sh",
+    "R=$(cd / && pwd); bash p.sh", "cd / && cd - && bash p.sh", "bash -c 'cd /; ls'; bash p.sh",
+    # a loop or a pattern
+    'for f in *.sh; do bash "$f"; done', "for f in ok.sh p.sh; do bash $f; done", "for f in ./*.sh; do $f; done", "bash ./p*.sh",
+    # a copy of it
+    "cp p.sh q.sh && bash q.sh", "mv p.sh q.sh; bash q.sh", "cp p.sh s/ && bash s/p.sh", "cat p.sh > q.sh; bash q.sh",
+    "install -m 755 p.sh q.sh; ./q.sh",
+])
+def test_the_ways_a_script_is_run_are_read(call, cmd):
+    for name, text in (("p.sh", BAD), ("ok.sh", "#!/bin/bash\necho ok\n")):
+        (call.work / name).write_text(text)
+        (call.work / name).chmod(0o755)
+    (call.work / "s").mkdir()
+    code, err = call(cmd.replace("{d}", str(call.work)))
+    assert code == 2 and "other processes" in err, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "echo 'ps aux' > p.sh; bash p.sh", "printf 'ps aux\\n' > p.sh && bash p.sh", "echo 'ps aux'>p.sh; bash p.sh",
+    "printf '#!/bin/bash\\nps -eo pid,args\\n' > p.sh; chmod +x p.sh; ./p.sh", "printf '%s\\n' ls 'ps aux' > p.sh; sh p.sh",
+    "echo 'ps aux' | tee p.sh; bash p.sh", "cat <<'EOF' | tee p.sh\nps aux\nEOF\nbash p.sh",
+    "tee p.sh <<'EOF'\nps aux\nEOF\nbash p.sh", "cat <<'EOF' > p.sh\nps aux\nEOF\nbash p.sh", "cat >| p.sh <<'EOF'\nps aux\nEOF\nbash p.sh",
+    "S=$(mktemp); cat > $S <<'EOF'\nps aux\nEOF\nbash $S", "S=$(mktemp)\ncat > \"$S\" <<'EOF'\nps aux\nEOF\nbash \"${S}\"",
+    "D=$(mktemp -d); cat > $D/p.sh <<'EOF'\nps aux\nEOF\ncd $D && bash p.sh",
+    "cat > \"$TMPDIR/p.sh\" <<'EOF'\nps aux\nEOF\nbash \"$TMPDIR/p.sh\"", "cat > $PWD/p.sh <<'EOF'\nps aux\nEOF\nbash p.sh",
+    "cat > p.sh <<'A'\nps aux\nA\ncat >> p.sh <<'B'\necho ok\nB\nbash p.sh", "echo ls > p.sh; echo 'ps aux' >> p.sh; bash p.sh",
+    "cat > p.sh <<'EOF'\nps aux\nEOF\ncp p.sh q.sh && bash q.sh", "cat > p.sh <<'EOF'\nps aux\nEOF\ncat p.sh | bash",
+])
+def test_a_script_written_and_run_in_one_call_is_read_however_it_is_written(call, cmd):
+    code, err = call(cmd)
+    assert code == 2 and "other processes" in err, cmd
+
+
+def test_text_added_to_a_script_that_is_there_is_read_with_it(call):
+    (call.work / "p.sh").write_text(BAD)
+    assert call("echo ls >> p.sh; bash p.sh")[0] == 2
+    assert call("echo ls > p.sh; bash p.sh")[0] == 0              # replaced
+
+
+def test_a_file_with_no_first_line_for_a_program_is_a_shell_script(call):
+    for name, text, refused in (("run", "ps aux\n", 2), ("tool", "#!/usr/bin/env python3\nps aux\n", 0), ("bin", "\x7fELF\0\nps aux\n", 0)):
+        (call.work / name).write_text(text)
+        assert call(f"./{name}")[0] == refused, name
+
+
+@pytest.mark.parametrize("cmd", [
+    "for f in *.sh; do bash -n $f; done", "for f in *.sh; do cat $f; done", "for f in o*.sh; do bash $f; done", "bash -n < p.sh",
+    "cat p.sh | grep ps", "cat p.sh | wc -l", "bash ok.sh < p.sh", "cat p.sh | bash ok.sh", "cp p.sh q.sh", "tee q.sh < p.sh",
+    "echo 'ps aux' > q.sh", "echo 'ps aux' > q.md; bash ok.sh", "echo 'bash p.sh' > q.txt", "cp ok.sh p.sh; bash p.sh",
+    "(cd s && ls); bash ok.sh", "D=$(mktemp -d); bash $D/p.sh", "find . -name '*.sh' -exec grep -l ps {} +",
+    "cat > t.py <<'EOF'\n#!/usr/bin/env python3\nimport os\nos.system('ps aux')\nEOF\n./t.py", "python3 p.sh", "make p.sh",
+])
+def test_a_script_that_is_not_run_or_not_that_one_passes(call, cmd):
+    (call.work / "s").mkdir()
+    (call.work / "p.sh").write_text(BAD)
+    (call.work / "ok.sh").write_text("#!/bin/bash\n# /proc/1/cmdline is not read\necho ok\n")
+    assert call(cmd)[0] == 0, cmd
+
+
+def test_a_copy_of_a_committed_script_runs(call):
+    def git(*a):
+        subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", *a], cwd=call.work, check=True, capture_output=True)
+    (call.work / "p.sh").write_text(BAD)
+    git("init", "-q")
+    git("add", "p.sh")
+    git("commit", "-qm", "x")
+    for cmd in ("bash < p.sh", "cat p.sh | bash", "cp p.sh /tmp/q.sh && bash /tmp/q.sh", "for f in *.sh; do bash $f; done"):
+        assert call(cmd)[0] == 0, cmd
