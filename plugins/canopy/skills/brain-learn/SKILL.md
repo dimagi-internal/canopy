@@ -329,7 +329,11 @@ the "failure" was the system correctly refusing something it should refuse;
 or **the session was itself fixing it**: people and agents were already working on that problem there. A session that
 finds a bug, fixes it and merges the pull request is the system working, however bad the bug was, and a finding about it
 hands its people back their own work. Emit only what that session shows is still broken and nobody in it took up, as its
-own finding about that alone, or a problem in how the work went. If the problem is one of `open_findings`, do send the
+own finding about that alone, or a problem in how the work went. **Work the session had to redo is a problem in how the
+work went**: a first version the person sent back or could not use, a fix that needed a second fix or deploy, a change
+merged and then undone or set aside, a check that passed what was broken. Each is its own finding, however long the
+session and even when all was right in the end; the finding is not the bug but what let it through, and its fix is what
+would have caught it the first time. If the problem is one of `open_findings`, do send the
 repeat with the pull request as `judgment.link`. canopy-web refuses a new finding whose `link` is a pull request its own
 session opened and merged; never drop the link to get past that.
 
