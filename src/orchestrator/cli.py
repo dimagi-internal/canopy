@@ -28,6 +28,7 @@ from orchestrator.checkin_cli import checkin_group
 from orchestrator.thread_cli import thread_group
 from orchestrator.turn_cli import turn_group
 from orchestrator.stop_cli import stop_cmd
+from orchestrator.pr_view_cli import pr_view
 from orchestrator.queue_cli import queue_group
 from orchestrator.wait_cli import wait_group
 from orchestrator.people_cli import people_group
@@ -188,6 +189,7 @@ main.add_command(thread_group)
 main.add_command(turn_group)
 main.add_command(queue_group)
 main.add_command(wait_group)
+main.add_command(pr_view)
 main.add_command(screenshot_cmd)
 main.add_command(app_group)
 main.add_command(people_group)

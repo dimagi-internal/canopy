@@ -306,6 +306,16 @@
       "drop": "gh\\s+pr\\s+checks(?=(?:\\s*\\d?>(?:&\\d|\\s*\\S+))*\\s*$)",
       "put": "canopy wait pr \"$(gh pr view --json number -q .number)\" --seconds 0",
       "message": "Not shown: a rule with `put` corrects the command or lets it run."
+    },
+    {
+      "tool": "Bash",
+      "shared_runner_only": true,
+      "inert_text": true,
+      "_pattern_doc": "`gh pr view --json …statusCheckRollup…` is refused whole for the same reason as `gh pr checks` above. `canopy pr-view` takes the same arguments, asks GitHub first and fills that field from the workflow jobs only when it is refused. tests/test_gating_baseline_pr_checks.py, tests/test_pr_view_cli.py.",
+      "pattern": "(?:^|[;&|(\\n]|\\b(?:then|do|else|if|until|while)\\s)\\s*gh\\s+pr\\s+view\\b[^;|&\\n)]*?\\s--json[\\s=]+[\"']?[\\w,]*statusCheckRollup\\b",
+      "drop": "gh\\s+pr\\s+view",
+      "put": "canopy pr-view",
+      "message": "Not shown: a rule with `put` corrects the command or lets it run."
     }
   ],
   "channels": {
