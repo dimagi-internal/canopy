@@ -183,7 +183,7 @@ def needs_approval(role: str, agent: str) -> click.ClickException:
     return click.ClickException(
         f"AWS role {role} needs a person's approval, and {agent} holds no live grant for it in this conversation "
         "(a grant answers only the conversation that asked). "
-        f'Ask: canopy aws request --role {role} --reason "<why, now>"')
+        f'Ask: canopy aws request --role {role} --action <service:Action=on what> --reason "<why, now>"')
 
 
 def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/canopy-aws/sock", opener: Callable[[str, str, str], str] = _open_on_this_machine,
