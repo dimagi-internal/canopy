@@ -2,6 +2,7 @@
 GitHub limit every session on the account shares. Run through the hook's own main(), with a transcript."""
 import io
 import json
+import time
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -11,18 +12,31 @@ from tests.test_sleep_cap_guard import g
 LOOK = "gh pr view 3696 -R o/r --json state,mergedAt -q .state"
 
 
+def rows(cmds, every):
+    """Transcript rows for `cmds`, `every` seconds apart, the last one now."""
+    now = datetime.now(timezone.utc)
+    return "".join(json.dumps({
+        "timestamp": (now - timedelta(seconds=every * (len(cmds) - 1 - k))).isoformat().replace("+00:00", "Z"),
+        "message": {"content": [{"type": "tool_use", "name": "Bash", "id": f"t{k}", "input": {"command": c}}]},
+    }) + "\n" for k, c in enumerate(cmds))
+
+
 @pytest.fixture
 def ask(tmp_path, monkeypatch, capsys):
-    def run(cmd, earlier, every=15):
-        """The hook's exit code and words for `cmd`, after `earlier` commands `every` seconds apart."""
-        now, path = datetime.now(timezone.utc), tmp_path / "t.jsonl"
-        path.write_text("".join(json.dumps({
-            "timestamp": (now - timedelta(seconds=every * (len(earlier) - k))).isoformat().replace("+00:00", "Z"),
-            "message": {"content": [{"type": "tool_use", "name": "Bash", "id": f"t{k}", "input": {"command": c}}]},
-        }) + "\n" for k, c in enumerate([*earlier, cmd])))
+    def run(cmd, earlier, every=15, helper=None, **more):
+        """The hook's exit code and words for `cmd`, after `earlier` commands `every` seconds apart. With `helper`,
+        a helper agent asks: `earlier` is in its own file, as Claude Code lays them out, and `helper` in the session's."""
+        path = tmp_path / "t.jsonl"
+        own = path if helper is None else tmp_path / "t" / "subagents" / "agent-a1b2.jsonl"
+        own.parent.mkdir(parents=True, exist_ok=True)
+        own.write_text(rows([*earlier, cmd], every))
+        if helper is not None:
+            path.write_text(rows([*helper, "ls"], every))
+            more["agent_id"] = "a1b2"
+        tool_input = {"command": cmd, **more.pop("tool_input", {})}
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({
             "tool_name": "Bash", "tool_use_id": f"t{len(earlier)}", "transcript_path": str(path),
-            "tool_input": {"command": cmd}})))
+            "tool_input": tool_input, **more})))
         return g.main(), capsys.readouterr().err
     return run
 
@@ -93,3 +107,103 @@ def test_a_loop_after_a_wait_or_that_does_not_wait_passes(ask):
     look = "for n in 1 2 3; do gh pr view $n --json state; done"
     assert ask(look, [look] * 3)[0] == 0
     assert ask("cat > poll.sh <<'E'\n" + LOOP + "\nE", [LOOP])[0] == 0
+
+
+def test_a_helper_agent_is_judged_on_its_own_calls(ask):
+    """The hook is given the session's transcript, which holds none of a helper's calls."""
+    code, said = ask(LOOP, [LOOP], every=250, helper=[])
+    assert code == 2 and "canopy wait pr" in said
+    assert ask(LOOK, [LOOK] * 6, helper=[])[0] == 2
+    assert ask(LOOP, [], helper=[LOOP])[0] == 0  # the session's round is not the helper's
+
+
+def test_a_helper_whose_own_calls_cannot_be_found_passes(ask):
+    assert ask(LOOP, [LOOP], agent_id="gone")[0] == 0
+    assert ask(LOOP, [LOOP], agent_id="../../t")[0] == 0
+
+
+VIEW = "gh pr view 7 -R o/r --json state -q .state"
+SAME_WAIT = [
+    f"for i in $(seq 8); do sleep 30; {VIEW}; done",
+    f"for i in 1 2 3 4; do {VIEW}; sleep 60; done",
+    "for i in $(seq 8); do gh pr -R o/r view 7 --json state; sleep 30; done",
+    "for i in $(seq 8); do gh -R o/r pr view 7 --json state; sleep 30; done",
+    "for i in $(seq 8); do gh --repo=o/r pr checks 7; sleep 30; done",
+    "for i in $(seq 8); do gh pr view -R o/r 7; sleep 30; done",
+    "for i in $(seq 8); do gh pr view https://github.com/o/r/pull/7 --json state; sleep 30; done",
+    "for i in $(seq 8); do gh pr list -R o/r --json number,state; sleep 30; done",
+    "for i in $(seq 8); do gh api repos/o/r/pulls/7 --jq .merged; sleep 30; done",
+    "for i in $(seq 8); do gh api -X GET 'repos/o/r/pulls?state=open' --jq '.[].number'; sleep 30; done",
+    f'until [ "$({VIEW})" = MERGED ]; do sleep 20; done',
+    f'while [ "$({VIEW})" != "MERGED" ]; do sleep 20; done',
+    f"while [[ $({VIEW}) == OPEN ]]; do sleep 20; done",
+    "until gh pr view 7 -R o/r --json state | grep -q MERGED; do sleep 20; done",
+    f"# wait for #7\nwhile true; do\n  s=$({VIEW})  # its state\n  [ \"$s\" = MERGED ] && break\n  sleep 20\ndone",
+    f"timeout 240 bash -c 'until {VIEW} | grep -q MERGED; do sleep 20; done'",
+    f"sleep 200; {VIEW}",
+    f"sleep 200 && {VIEW}",
+    f'sleep 200; s=$({VIEW}); echo "$s"',
+    "sleep 200\ngh -R o/r pr view 7",
+    "PR=7; sleep 200; gh pr view $PR -R o/r --json state",
+]
+
+
+@pytest.mark.parametrize("cmd", SAME_WAIT)
+def test_the_same_wait_written_differently_gets_one_round(ask, cmd):
+    assert ask(cmd, [])[0] == 0
+    code, said = ask(cmd, [cmd, "git status"], every=100)
+    assert code == 2 and "canopy wait pr" in said
+    if "7" in cmd:
+        assert "canopy wait pr 7" in said and "-R o/r`" in said
+
+
+def test_a_new_spelling_does_not_buy_another_round(ask):
+    for cmd in SAME_WAIT:
+        assert ask(cmd, [f"for i in $(seq 8); do {VIEW}; sleep 30; done"], every=250)[0] == 2
+
+
+@pytest.mark.parametrize("cmd", [
+    # a loop that waits on something else
+    "until curl -sf localhost:8000/health; do sleep 2; done",
+    "while pgrep -f pytest; do sleep 5; done; " + VIEW,
+    VIEW + "; until test -f out.txt; do sleep 5; done",
+    "for i in $(seq 8); do test -f out.txt && break; echo 'then gh pr view 7'; sleep 20; done",
+    "until gh pr view 7 -R o/r --json reviews -q '.reviews[].state' | grep -q APPROVED; do sleep 20; done",
+    "until gh api repos/o/r/pulls/7/comments --jq length | grep -qv 0; do sleep 20; done",
+    "for i in 1 2 3; do gh pr merge 7 --squash && break; sleep 20; done",
+    "for i in 1 2 3; do gh api -X PUT repos/o/r/pulls/7/merge && break; sleep 20; done",
+    # one look
+    VIEW,
+    "sleep 5; " + VIEW,                                       # a pause for GitHub to catch up, not a wait
+    "gh pr list -R o/r",
+    # many pull requests, one look each
+    "for n in 1 2 3; do gh pr view $n -R o/r --json state; sleep 1; done",
+    'for n in $(gh pr list --json number -q ".[].number"); do echo "$n $(gh pr view "$n" --json state)"; sleep 1; done',
+    "gh pr list --json number -q '.[].number' | while read -r n; do gh pr checks $n; sleep 1; done",
+    "for u in a/7 b/8; do n=${u##*/}; gh api repos/o/r/pulls/$n --jq .state; sleep 1; done",
+    "for r in a b c; do gh pr list -R o/$r; sleep 1; done",
+    "for d in a b c; do (cd $d && gh pr list); sleep 1; done",
+])
+def test_what_is_not_a_hand_made_wait_for_a_pull_request_passes(ask, cmd):
+    assert ask(cmd, [cmd, cmd], every=100)[0] == 0
+    assert ask(cmd, [f"for i in $(seq 8); do {VIEW}; sleep 30; done"], every=250)[0] == 0
+
+
+def test_a_long_sleep_before_a_look_at_another_pull_request_passes(ask):
+    assert ask("sleep 200; " + VIEW, ["sleep 200; " + VIEW.replace("7", "8")], every=250)[0] == 0
+
+
+def test_a_loop_that_would_be_stopped_at_the_limit_gets_one_round_too(ask):
+    """Cutting the wait short is no reason to let it go round again."""
+    cmd = f"for i in $(seq 20); do {VIEW}; sleep 30; done"
+    more = {"permission_mode": "bypassPermissions", "tool_input": {"timeout": 600000}}
+    assert ask(cmd, [], **more)[0] == 0
+    code, said = ask(cmd, [cmd], every=280, **more)
+    assert code == 2 and "canopy wait pr 7" in said
+
+
+def test_a_large_transcript_is_quick(ask):
+    noise = ["cat > x.md <<'E'\n" + "gh pr view 7 sleep do \"text\" " * 200 + "\nE"] * 250
+    began = time.monotonic()
+    assert ask(LOOP, [LOOP, *noise], every=0.5)[0] == 2
+    assert time.monotonic() - began < 3

@@ -66,7 +66,8 @@ Many short looks are a wait too (`repeated_check`): the same pull request or run
 `REPEAT_LIMIT` times in `REPEAT_WINDOW_S`, each in a call of its own, uses up the hourly GitHub allowance
 every session on the account shares. The next such call is refused and pointed at `canopy wait`. Counted
 from the session transcript, only for a call that does nothing but look, and from the last `canopy wait` on.
-A loop that sleeps between looks (`polls_by_hand`) gets one round.
+A wait written by hand (`hand_poll`: a loop that sleeps between looks, or a long sleep and a look) gets one
+round. A helper agent is judged on its own transcript (`_own_transcript`).
 
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
@@ -664,7 +665,28 @@ def _one_shot(env) -> bool:
     return "CANOPY_REQUESTED_BY" in env
 
 
+_API_PULL = re.compile(r"\bgh\s+api\s[^|;&\n]*?\brepos/(?P<repo>[^\s\"'/]+/[^\s\"'/]+)/pulls/(?P<n>\d+)(?=[\s\"')]|$)")
 _GH_WAITED = re.compile(r"\bgh\s+(?P<kind>pr|run)\s+(?:checks|view|watch)\b(?P<args>[^|;&\n)`]*)")
+
+
+_REPO_FIRST = re.compile(r"\bgh((?:\s+(?:-R[\s=]*|--repo[\s=]+)[^\s;&|]+)?)\s+(pr|run|api)\b"
+                         r"((?:\s+(?:-R[\s=]*|--repo[\s=]+)[^\s;&|]+)?)[ \t]+([^\s;&|]+)")
+
+
+def _repo_last(cmd: str) -> str:
+    """gh takes -R anywhere; put one written before the verb after it, so every pattern here sees one spelling."""
+    def swap(m):
+        repo = re.sub(r"^\s*(?:-R[\s=]*|--repo[\s=]+)", " -R ", m[1] or m[3])
+        return f"gh {m[2]} {m[4]}{repo}" if repo else m[0]
+    return _REPO_FIRST.sub(swap, cmd)
+
+
+def _literal(cmd: str, value: str) -> str:
+    """`value`, or for a variable the one literal this command gives it ("" when that cannot be told)."""
+    if var := re.fullmatch(r"\$\{?(\w+)\}?", value):
+        given = set(re.findall(rf"(?:^|[\s;&|(]){var[1]}=[\"']?([^\s;&|)\"']*)", cmd))
+        return given.pop() if len(given) == 1 else ""
+    return value
 
 
 def _repo_named(cmd: str, args: str) -> str:
@@ -673,21 +695,23 @@ def _repo_named(cmd: str, args: str) -> str:
     flag = re.search(r"(?:^|\s)(?:-R|--repo)[\s=]+[\"']?([^\s\"']+)", args)
     if not flag:
         return ""
-    value = flag[1]
-    if var := re.fullmatch(r"\$\{?(\w+)\}?", value):
-        given = set(re.findall(rf"(?:^|[\s;&|(]){var[1]}=[\"']?([^\s;&|)\"']*)", cmd))
-        value = given.pop() if len(given) == 1 else ""
+    value = _literal(cmd, flag[1])
     return value if re.fullmatch(r"[\w.-]+/[\w.-]+", value) else "<owner/repo>"
 
 
 def ready_command(cmd: str) -> str:
     """The `canopy wait` that does what this hand-written GitHub wait is for, or "" when the call does not
     name exactly one pull request or run by number."""
-    found = set()
+    cmd, found = _repo_last(cmd), set()
+    for m in _API_PULL.finditer(cmd):
+        found.add(("pr", m["n"], m["repo"] if re.fullmatch(r"[\w.-]+/[\w.-]+", m["repo"]) else "<owner/repo>"))
     for m in _GH_WAITED.finditer(cmd):
         kind, args = m["kind"], m["args"]
         url = re.search(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|actions/runs)/(\d+)", args)
         number = url[2] if url else next(iter(re.findall(r"(?<![\w=/.-])\d+(?![\w/.-])", args)), "")
+        if not number:  # `PR=7; gh pr view $PR`
+            given = [_literal(cmd, var) for var in re.findall(r"\$\{?\w+\}?", args)]
+            number = next(filter(str.isdigit, given), "")
         if not number:
             return ""
         repo = url[1] if url else _repo_named(cmd, args)
@@ -695,7 +719,7 @@ def ready_command(cmd: str) -> str:
     if len(found) != 1:
         return ""
     [(kind, number, repo)] = found
-    merged = " --merged" if kind == "pr" and re.search(r"\bMERGED\b|\bmergedAt\b", cmd) else ""
+    merged = " --merged" if kind == "pr" and re.search(r"\bMERGED\b|\bmergedAt\b|\.merged\b", cmd) else ""
     return f"canopy wait {kind} {number}{merged}{f' -R {repo}' if repo else ''}"
 
 
@@ -710,11 +734,11 @@ REPEAT_WINDOW_S = 600
 _TRANSCRIPT_TAIL = 2 * 1024 * 1024
 _STATE_WORDS = re.compile(r"\b(?:state|status|conclusion|mergedAt|merged|mergeStateStatus|mergeable|statusCheckRollup"
                           r"|isInMergeQueue|mergeQueueEntry|mergeQueue|autoMergeRequest)\b")
-_NUMBER = r"[\"']?#?(?P<n>\d+)\b"
+_NUMBER = r"(?:-R\s+[^\s-]\S*\s+|-\S+\s+)*[\"']?#?(?P<n>\d+)\b"
 _CHECKS = (
-    ("pr", re.compile(r"\bgh\s+pr\s+checks\s+(?:-\S+\s+)*" + _NUMBER), False),
-    ("pr", re.compile(r"\bgh\s+pr\s+view\s+(?:-\S+\s+)*" + _NUMBER), True),
-    ("run", re.compile(r"\bgh\s+run\s+(?:view|watch)\s+(?:-\S+\s+)*" + _NUMBER + r"(?![^|;&\n]*--log)"), False),
+    ("pr", re.compile(r"\bgh\s+pr\s+checks\s+" + _NUMBER), False),
+    ("pr", re.compile(r"\bgh\s+pr\s+view\s+" + _NUMBER), True),
+    ("run", re.compile(r"\bgh\s+run\s+(?:view|watch)\s+" + _NUMBER + r"(?![^|;&\n]*--log)"), False),
     ("pr", re.compile(r"\bgh\s+api\s[^|;&\n]*\brepos/[^\s\"']+/pulls/(?P<n>\d+)(?=[\s\"']|$)"), False),
     ("run", re.compile(r"\bgh\s+api\s[^|;&\n]*\brepos/[^\s\"']+/actions/runs/(?P<n>\d+)(?:/jobs)?(?=[\s\"'?]|$)"), False),
     ("pr", re.compile(r"\bgh\s+api\s+graphql\b.*?\b(?:pullRequest\s*\(\s*number\s*:\s*|number=)(?P<n>\d+)", re.S), True),
@@ -722,18 +746,29 @@ _CHECKS = (
 #: What a call may also hold and still only look: reading, printing, shaping text, small shell glue.
 _LOOKS_ONLY = re.compile(r"(?:gh\s+(?:pr\s+(?:view|checks|list|status)|run\s+(?:view|list|watch)|api)|sleep|echo|printf|date|jq|grep|egrep"
                          r"|head|tail|cat|tr|cut|sort|uniq|wc|sed\s+-n|awk|true|cd|python3?\s+-c)(?=\s|$)")
-_GH_WRITES = re.compile(r"\bgh\s+api\b.*(?:-X|--method)[\s=]*[\"']?(?!GET)|\bmutation\b", re.S)
+_GH_WRITES = re.compile(r"\bgh\s+api\b.*(?:-X|--method)(?![\s=\"']*GET)|\bmutation\b", re.S)
 
 
 def status_checks(cmd: str) -> set:
     """The pull requests and runs whose state this command reads, or empty when it does anything else too."""
     if "gh" not in cmd or _GH_WRITES.search(cmd):
         return set()
+    cmd = _repo_last(cmd)
     found = {(kind, m["n"]) for kind, pattern, only_state in _CHECKS for m in pattern.finditer(cmd)
              if not only_state or _STATE_WORDS.search(cmd)}
     if not found:
         return set()
     return found if all(_LOOKS_ONLY.match(st) for st in top_statements(cmd)) else set()
+
+
+def _own_transcript(data: dict) -> str:
+    """The transcript that holds the caller's own calls. The hook is given the session's, also for a helper agent,
+    whose calls are in `<session>/subagents/agent-<agent_id>.jsonl` beside it; "" when that is not there."""
+    path, helper = data.get("transcript_path") or "", str(data.get("agent_id") or "")
+    if not path or not helper or os.path.basename(path) == f"agent-{helper}.jsonl":
+        return path
+    own = os.path.join(os.path.splitext(path)[0], "subagents", f"agent-{helper}.jsonl")
+    return own if re.fullmatch(r"[\w-]+", helper) and os.path.isfile(own) else ""
 
 
 def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
@@ -759,26 +794,130 @@ def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
     return out
 
 
-def polls_by_hand(cmd: str) -> bool:
-    """A loop that sleeps between looks at a pull request or run."""
-    looked = _GH_WAITED.search(cmd)
-    if not looked or not re.search(r"\bdo\b", cmd[:looked.start()]) or "sleep" not in cmd[looked.end():]:
-        return False
+_GH_READ = re.compile(r"\bgh\s+(?:(?P<kind>pr)\s+(?P<verb>checks|view|list|status)|(?P<run>run)\s+(?:view|watch)"
+                      r"|(?P<api>api))\b(?P<args>[^|;&\n)`]*)")
+_PULLS = re.compile(r"\brepos/\S+?/pulls(?:/(?P<n>[^\s/?]+)(?:/merge)?)?(?:\?\S*)?(?=\s|$)")
+_API_WRITES = re.compile(r"\s(?:-X|--method)(?![\s=]*GET\b)")
+#: The `--json` fields a wait for the merge or the checks reads. Reviews and comments are another wait.
+_MERGE_FIELDS = re.compile(rf"{_STATE_WORDS.pattern}|\b(?:closed|closedAt|mergeCommit)\b")
+_OPERAND = re.compile(r"(?<!\S)(?:#?\d+|https?://\S+|\S*\$\S+)(?!\S)")
+#: What a command can directly follow.
+_BEFORE_COMMAND = (_SEPARATORS | _TRANSPARENT | {"(", "{", "do", "while", "until"}) - {"in"}
+#: A shorter sleep before one look lets GitHub catch up; it is not a wait.
+_WAIT_FROM_S = 30
+
+
+def _looks(text: str, cmd: str) -> list:
+    """Each read of a pull request's or run's state in `text`: (which one, the words that choose it)."""
+    out = []
+    for m in _GH_READ.finditer(text):
+        args = m["args"]
+        if m["api"]:
+            if re.match(r"\s+graphql\b", args):
+                query = text[m.start():].split(" ; ")[0]
+                if re.search(r"\bpullRequests?\b", query) and _STATE_WORDS.search(query) and "mutation" not in query:
+                    number = re.search(r"\bnumber\s*[:=]\s*(\d+)", query)
+                    out.append((("pr", number[1] if number else ""), query))
+            elif (path := _PULLS.search(args)) and not _API_WRITES.search(args):
+                out.append((("pr", _literal(cmd, path["n"] or "list")), path[0]))
+            continue
+        fields = re.search(r"\s--json[\s=]+(\S+)", args)
+        if m["run"] and "--log" in args or m["verb"] == "view" and fields and not _MERGE_FIELDS.search(fields[1]):
+            continue
+        repo = " ".join(re.findall(r"(?:-R|--repo)[\s=]+\S+", args))
+        rest = re.sub(r"\s(?:-R|--repo|--json|-q|--jq|-t|--template)[\s=]+\S+", " ", args)
+        named = _OPERAND.search(rest) if m["verb"] not in ("list", "status") else None
+        which = named[0] if named else ""
+        number = re.search(r"/pull/(\d+)", which)
+        number = number[1] if number else _literal(cmd, which.lstrip("#")) or which
+        out.append(((m["kind"] or "run", number or (m["verb"] if m["verb"] in ("list", "status") else "")), f"{which} {repo}"))
+    return out
+
+
+def _loops(toks: list) -> list:
+    """The tokens of every loop, `for` to `done`, the inner ones first."""
+    out, open_at = [], []
+    for i, tok in enumerate(toks):
+        if i and toks[i - 1] not in _BEFORE_COMMAND:
+            continue
+        if tok in ("for", "while", "until"):
+            open_at.append(i)
+        elif tok == "done" and open_at:
+            out.append(toks[open_at.pop():i])
+    return out
+
+
+def _sleeps_in(toks: list) -> bool:
+    return any(tok in ("sleep", "gsleep") and before in _BEFORE_COMMAND for before, tok in zip(toks, toks[1:]))
+
+
+def _code(tok: str) -> str:
+    """A token as text to search for commands: of a quoted string only what `$(…)` runs in it is one."""
+    if not re.search(r"\s", tok):
+        return tok
+    at = re.search(r"\$\(|`", tok)
+    at = at.start() if at else len(tok)
+    return re.sub(r"\bgh\s", "gh_", tok[:at]) + tok[at:]
+
+
+def _repeated_looks(loop: list, cmd: str) -> set:
+    """What this loop looks at again each time round. A look its own variable chooses (`for n in 1 2 3; do gh pr
+    view $n`) is one look at each."""
+    text = " ".join(map(_code, loop))
+    head = re.match(r"for (\w+)\b|for \( \( (\w+)|(?:while|until) (?:\w+=\S* )*read((?: -?\w+)+)", text)
+    names = set(re.findall(r"(?<![-\w])[A-Za-z_]\w*", " ".join(filter(None, head.groups())))) if head else set()
+    if loop[0] == "for":  # its word list is read once
+        text = text.partition(" do ")[2]
+
+    def chosen(words):
+        return any(re.search(rf"\$\{{?{n}\b|\[{n}\]", words) for n in names)
+
+    for name, value in re.findall(r"(?<!\S)(\w+)=([^;]*)", text):
+        if chosen(value):
+            names.add(name)
+    if any(map(chosen, re.findall(r"\bcd [^;&]*|\bGH_REPO=\S*", text))):
+        return set()
+    return {which for which, words in _looks(text, cmd) if not chosen(words)}
+
+
+def hand_poll(cmd: str):
+    """None, or (is it a loop, what it looks at) for a wait on a pull request or run written by hand: a loop that
+    sleeps between looks, or a long sleep with a look and nothing else."""
+    if not re.search(r"\bgh\s", cmd) or "sleep" not in cmd or re.search(r"\bcanopy\s+wait\b", cmd):
+        return None
     try:
-        return wait_seconds(cmd) > 0
+        # `_tokens` puts the call on one line, where a comment would hide all that follows it.
+        cmd = _repo_last(re.sub(r"(?m)(^|[ \t;])#(?!\d).*$", r"\1", _HEREDOC.sub(" ", cmd)))
+        toks = _tokens(cmd)
+        for i, tok in enumerate(toks[2:], 2):
+            if toks[i - 1] in ("-c", "-lc") and os.path.basename(toks[i - 2]) in _SHELLS and (inner := hand_poll(tok)):
+                return inner
+        seen = set()
+        for loop in _loops(toks):
+            if _sleeps_in(loop):
+                seen |= _repeated_looks(loop, cmd)
+        if seen:
+            return True, seen
+        stmts = [re.sub(r"^\w+=[\"']?(?:\$\(\s*|`|\S*$)", "", st) or "true" for st in top_statements(cmd)]
+        if all(map(_LOOKS_ONLY.match, stmts)) and wait_seconds(cmd) >= _WAIT_FROM_S:
+            seen = {which for which, _ in _looks(" ".join(map(_code, toks)), cmd)}
+        return (False, seen) if seen else None
     except Exception:  # noqa: BLE001 — unparseable: fail open
-        return False
+        return None
 
 
-def _polled_again(cmd: str, earlier: list) -> str:
-    """The refusal for a second round of a hand-made poll with no `canopy wait` since the first, or ""."""
-    since = 0
-    for past in earlier:
-        since = 0 if re.search(r"\bcanopy\s+wait\b", past) else since + polls_by_hand(past)
-    if not since:
+def _polled_again(cmd: str, poll: tuple, earlier: list) -> str:
+    """The refusal for a second round of a hand-made poll with no `canopy wait` since the first, or "". Any two
+    loops are two rounds; a sleep and a look is one only of a wait for the same pull request or run."""
+    for past in reversed(earlier):
+        if re.search(r"\bcanopy\s+wait\b", past):
+            return ""
+        if (before := hand_poll(past)) and (before[0] and poll[0] or before[1] & poll[1]):
+            break
+    else:
         return ""
     ready = ready_command(cmd) or "canopy wait pr <n> --merged -R <owner/repo>"
-    return (f"canopy: a second round of a hand-made loop over GitHub. It prints a state and nothing else: a pull request "
+    return (f"canopy: a second round of a hand-made wait on GitHub. It prints a state and nothing else: a pull request "
             f"nobody queued says OPEN exactly like one about to merge, so the rounds can go on for nothing. Run this instead, "
             f"with `timeout: 270000`: `{ready}` (for several, one after the other). It says when nothing will merge it, when a "
             "check failed and when it is settled (exit 3: not yet, run it again).")
@@ -788,15 +927,15 @@ def repeated_check(data: dict, now=None):
     """None, or the refusal for one more short look at a pull request or run this session keeps looking at."""
     tool_input = data.get("tool_input") or {}
     cmd = tool_input.get("command") or ""
-    path = data.get("transcript_path") or ""
+    path = _own_transcript(data)
     if data.get("tool_name") != "Bash" or not path or cap_seconds() is None:
         return None
-    looked, by_hand = status_checks(cmd), polls_by_hand(cmd)
+    looked, by_hand = status_checks(cmd), hand_poll(cmd)
     if not looked and not by_hand:
         return None
     now = now or datetime.now(timezone.utc)
     earlier = _recent_commands(path, now - timedelta(seconds=REPEAT_WINDOW_S), str(data.get("tool_use_id") or ""))
-    if by_hand and (again := _polled_again(cmd, earlier)):
+    if by_hand and (again := _polled_again(cmd, by_hand, earlier)):
         return again
     if not looked:
         return None
@@ -888,11 +1027,12 @@ def main() -> int:
         changed = bounded(tool, tool_input, data.get("permission_mode", "")) if reason else None
     except Exception:
         return 0  # fail open
-    if not reason:
+    if changed or not reason:  # a wait cut at the limit is a round like any other
         try:
-            reason = repeated_check(data)
+            again = repeated_check(data)
         except Exception:
-            return 0  # fail open
+            again = None  # fail open
+        reason, changed = again or reason, None if again else changed
     if changed:
         # No permissionDecision: every permission rule still judges the command.
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": changed}}))
