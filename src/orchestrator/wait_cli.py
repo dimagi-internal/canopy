@@ -1,4 +1,4 @@
-"""`canopy wait pr|run|deploy` — one bounded wait on GitHub: the state table and a verdict.
+"""`canopy wait pr|run|deploy|plugin` — one bounded wait on GitHub: the state table and a verdict.
 
 An agent waits for CI in steps the prompt cache survives (`plugins/canopy/hooks/sleep_cap_guard.py`):
 one foreground call of at most 270 s, then another if it is not done. This is that call, so nobody
@@ -8,6 +8,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait pr 42 --merged    until the PR is merged, or nothing will merge it
     canopy wait run 1234567       until a workflow run has finished
     canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
+    canopy wait plugin 1.2.3      is that canopy plugin version (or later) on this machine? Reads once
     canopy wait pr 42 --merged --wake   end your turn instead: canopy starts this conversation again when it is over
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
@@ -24,6 +25,7 @@ import re
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Callable, Optional
 
 import click
@@ -514,6 +516,49 @@ def read_deploy(number: int, repo: str, workflow: str) -> Reading:
     return BAD, "\n".join([head, *failed, f"no {workflow} run carries it now: start a deploy"])
 
 
+#: The commit `auto-version-bump.yml` pushes to main after a merge: the first version with that merge in it.
+_BUMP = re.compile(r"chore: bump version to (\d+(?:\.\d+)+) ")
+
+
+def _first_version_with(number: int, repo: str) -> tuple[Optional[int], str, str]:
+    """(verdict, version, text): the first canopy version holding merged PR ``number``. While there is none the
+    version is "", and the verdict is None when one may still come."""
+    pr = gh_json(["pr", "view", str(number), "--json", "state,mergeCommit,baseRefName", "--repo", repo])
+    if pr["state"] != "MERGED":
+        return (None if pr["state"] == "OPEN" else BAD), "", f"PR #{number}: {pr['state']}, not merged, so no plugin version holds it"
+    commit = pr["mergeCommit"]["oid"]
+    since = gh_json(["api", f"repos/{repo}/compare/{commit}...{pr['baseRefName']}?per_page=100"])    # oldest first
+    if "commits" not in since:
+        raise Unreadable(str(since.get("message") or "no answer")[:300])
+    bump = next(filter(None, (_BUMP.match(c["commit"]["message"]) for c in since["commits"])), None)
+    head = f"PR #{number}: merged as {commit[:9]}"
+    if not bump:
+        return None, "", f"{head}, and no version holds it yet: the bump follows the merge within minutes"
+    return None, bump[1], f"{head}, first in canopy {bump[1]}"
+
+
+def read_plugin(version: str, number: Optional[int], repo: str) -> Reading:
+    """Is this version of the canopy plugin, or a later one, installed here? What a running session has loaded is
+    not on disk, so a yes is only about the files a new session loads."""
+    from orchestrator.doctor import _version_key
+    from orchestrator.skill_catalog import _read_installed_plugin_versions
+
+    have = _read_installed_plugin_versions(Path.home() / ".claude" / "plugins" / "installed_plugins.json").get("canopy")
+    lines = [f"canopy plugin on this machine: {have or 'none installed'}"]
+    if number is not None:
+        verdict, version, said = _first_version_with(number, repo)
+        lines.append(said)
+        if not version:
+            return verdict, "\n".join(lines)
+    lines.append(f"wanted: {version} or later")
+    if not have:
+        return BAD, "\n".join(lines)
+    if _version_key(have) < _version_key(version):
+        return None, "\n".join(lines)
+    return 0, "\n".join([*lines, "A session that starts now loads it. One already running, this one included, may still have the "
+                         "hooks and skills it started with until it restarts: this command cannot see which it has"])
+
+
 def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False,
                sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
     """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
@@ -619,11 +664,11 @@ def _wake(read: Callable[[], Reading], *, number: int, repo: str, **asked) -> No
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
-def _finish(code: int, text: str, hint: str = "") -> None:
+def _finish(code: int, text: str, hint: str = "", not_yet: str = "not settled yet: run this again") -> None:
     click.echo(text)
     if code == BAD and (why := _why(text)):
         click.echo(why)
-    click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: "not settled yet: run this again",
+    click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: not_yet,
                 UNREADABLE: "GitHub could not be read"}[code])
     if code == NOT_YET and hint:
         click.echo(hint)
@@ -642,7 +687,7 @@ _hours = click.option("--hours", type=click.IntRange(1, 24), default=6, show_def
 
 @click.group("wait")
 def wait_group():
-    """Wait for a PR's checks, its merge, its deploy, or a workflow run: at most 270 s a call.
+    """Wait for a PR's checks, its merge, its deploy, a workflow run, or a canopy plugin version: at most 270 s a call.
 
     Exit 0 settled and good, 1 settled and not good, 3 not yet (run it again), 4 unreadable.
     Give the Bash call a timeout of 270000 so it is not moved to the background.
@@ -694,3 +739,32 @@ def wait_deploy(number: int, workflow: str, wake: bool, hours: int, repo: str, s
     # Confirmed, because a deploy just requested takes a moment to be listed.
     _finish(*wait_until(lambda: read_deploy(number, repo, workflow), seconds, confirm=seconds >= INTERVAL),
             _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo))
+
+
+#: The one repo whose version is the canopy plugin's.
+PLUGIN_REPO = "dimagi-internal/canopy"
+
+
+@wait_group.command("plugin")
+@click.argument("version", required=False, default="")
+@click.option("--for-pr", type=int, metavar="NUMBER", help="Instead of VERSION: the first version holding this merged canopy PR.")
+@click.option("--repo", "-R", type=click.Choice([PLUGIN_REPO]), default=PLUGIN_REPO, show_default=True,
+              help="The repo of --for-pr. Only canopy's own.")
+@click.option("--seconds", "--timeout", "seconds", type=click.IntRange(0, MAX_WAIT), default=0, show_default=True,
+              help="Longest this call waits. 0 reads once: a plugin seldom arrives while you wait.")
+def wait_plugin(version: str, for_pr: Optional[int], repo: str, seconds: int):
+    """Is canopy plugin VERSION, or a later one, installed on this machine?
+
+    The `canopy` command and the plugin (rules, hooks, skills) are updated separately, so
+    `canopy --version` does not answer this. Exit 0 is about the files a new session loads,
+    not about what a running session has loaded.
+    """
+    if bool(version) == (for_pr is not None):
+        raise click.UsageError("give a VERSION or --for-pr NUMBER, one of the two")
+    if version and not re.fullmatch(r"\d+(\.\d+)+", version):
+        raise click.UsageError(f"{version!r} is not a version like 1.2.3")
+    asked = version or f"--for-pr {for_pr}"
+    _finish(*wait_until(lambda: read_plugin(version, for_pr, repo), seconds),
+            not_yet="not there yet. Don't hold the turn open or poll for it: a machine updates its plugin around turns, "
+                    "not for a waiting one, and canopy cannot start this conversation again for this (there is no --wake). "
+                    f"Say in your reply what is left to check, end the turn, and run this in a later one: canopy wait plugin {asked}")

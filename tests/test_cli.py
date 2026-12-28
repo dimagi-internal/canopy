@@ -140,10 +140,10 @@ class TestUnknownCommandSaysWhatExists:
 
     def test_a_command_of_another_group_is_found(self):
         assert "`canopy agent dispatch` takes: --slug (required)" in self.said("dispatch")
-        assert "`canopy wait` has: deploy, pr, run" in self.said("agent", "wait")
+        assert "`canopy wait` has: deploy, plugin, pr, run" in self.said("agent", "wait")
 
     def test_nothing_close_lists_what_the_group_has(self):
-        assert "`canopy wait` has: deploy, pr, run" in self.said("wait", "zzzz")
+        assert "`canopy wait` has: deploy, plugin, pr, run" in self.said("wait", "zzzz")
 
     def test_an_unknown_option_lists_the_commands_own(self):
         out = self.said("wait", "pr", "5", "--zzzz")
