@@ -91,7 +91,7 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
 
 A call that runs a shell script (`bash x.sh`, `./x.sh`, `source x.sh`, `cat x.sh | bash`), one it writes itself
 included, is judged by the script's text as well, by the same rules, unless its repository holds it exactly as committed
-(`script_refusal`). Else a refused command only has to be written to a file first.
+or this plugin ships it (`script_refusal`). Else a refused command only has to be written to a file first.
 
 ## Whose rails: the SESSION's agent
 
@@ -938,6 +938,44 @@ def bash_tool_is_zsh(env=None):
                for d in ("/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"))
 
 
+@functools.lru_cache(maxsize=None)
+def _search(pat):
+    """`re.search` for `pat`. One made only of `(?=.*…)` over the whole text (`(?s)`) can only match where it matches at
+    the start, so it is tried there alone: tried again from every character, a script of 30 KB took minutes, and a
+    hook that runs out of time refuses nothing."""
+    rest, whole = pat.removeprefix("(?s)"), pat.startswith("(?s)(?=.*")
+    while whole and rest:
+        end = _group_end(rest) if rest.startswith("(?=.*") else 0
+        whole, rest = bool(end), rest[end:]
+    compiled = re.compile(pat)
+    return compiled.match if whole else compiled.search
+
+
+def _group_end(pat):
+    """Where the group `pat` opens with ends, or 0 when an alternative or a quantifier could undo that reading."""
+    depth = i = 0
+    in_class = False
+    while i < len(pat):
+        c = pat[i]
+        if c == "\\":
+            i += 1
+        elif in_class:
+            in_class = c != "]"
+        elif c == "[":
+            in_class = True
+            i += len(re.match(r"\^?\]?", pat[i + 1:])[0])
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if not depth:
+                return 0 if pat[i + 1:i + 2] in ("|", "?", "*", "+", "{") else i + 1
+        elif c == "|" and depth == 1:
+            return 0
+        i += 1
+    return 0
+
+
 def matches(rule, tool_name, subject):
     """Does this rule fire on this call?"""
     if not tool_applies(rule, tool_name):
@@ -969,7 +1007,7 @@ def matches(rule, tool_name, subject):
             return any(re.match(pat, line) is not None
                        for line in _command_lines(subject, not rule.get("count_passes")))
         if rule.get("per_statement"):
-            return any(re.search(pat, _unquoted(s) if unquote else s) is not None
+            return any(_search(pat)(_unquoted(s) if unquote else s) is not None
                        for s in _statements(subject))
         if (rule.get("text_call") or rule.get("written_text")) and tool_name == "Bash":
             try:
@@ -990,7 +1028,7 @@ def matches(rule, tool_name, subject):
                 subject = _blank_inert(subject)
             except RecursionError:
                 pass    # nested past reading: match the raw text, the stricter of the two
-        return re.search(pat, _unquoted(subject) if unquote else subject) is not None
+        return _search(pat)(_unquoted(subject) if unquote else subject) is not None
     except re.error:
         return False
 
@@ -1274,6 +1312,12 @@ def _as_committed(path):
     return bool(_git_run(["ls-files", "--", name], folder)) and not _git_run(["status", "--porcelain", "--", name], folder)
 
 
+def _released(path, root=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))):
+    """Is this one of the scripts of the plugin this guard ships in? Reviewed and released with the guard itself, but
+    installed in no repository. Whoever could change it there could change the guard."""
+    return os.path.realpath(path).startswith(root + os.sep)
+
+
 def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
     """Why a script this call runs is refused: the first rail its own text meets, or None."""
     seen = payload.get(_IN_SCRIPT) or ()
@@ -1294,7 +1338,7 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
                     text = f.read()
             except OSError:
                 continue
-            if (by_shell or _a_shell_runs(text)) and _as_committed(path):
+            if (by_shell or _a_shell_runs(text)) and (_released(path) or _as_committed(path)):
                 continue
         if not by_shell and not _a_shell_runs(text):
             continue

@@ -5,6 +5,7 @@ when a call runs a shell script that is not in a repository as committed, the ra
 import importlib.machinery
 import importlib.util
 import json
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -172,3 +173,40 @@ def test_a_copy_of_a_committed_script_runs(call):
     git("commit", "-qm", "x")
     for cmd in ("bash < p.sh", "cat p.sh | bash", "cp p.sh /tmp/q.sh && bash /tmp/q.sh", "for f in *.sh; do bash $f; done"):
         assert call(cmd)[0] == 0, cmd
+
+
+def _installed(tmp_path, monkeypatch):
+    """This plugin as a machine has it: a copy in no repository, its own guard judging the call."""
+    root = tmp_path / "cache" / "canopy"
+    shutil.copytree(PLUGIN, root, ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
+    monkeypatch.delenv("CANOPY_PLUGIN_DIR", raising=False)
+    loader = importlib.machinery.SourceFileLoader("gating_guard_installed", str(root / "agent-core" / "gating_guard.py"))
+    guard = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(guard)
+    repo = tmp_path / "agent"
+    (repo / "config").mkdir(parents=True)
+    (repo / "config" / "gating.json").write_text(json.dumps({"slug": "eva", "channels": [], "approve": [], "deny": []}))
+    return root, lambda cmd: guard.run(str(repo), {
+        "tool_name": "Bash", "cwd": str(tmp_path), "tool_input": {"command": cmd}, "permission_mode": "bypassPermissions"})[0]
+
+
+def test_the_scripts_canopy_installs_run(tmp_path, monkeypatch):
+    # live-turns.sh lists processes and prints session ids only: every turn is told to run it, and it was refused.
+    root, code = _installed(tmp_path, monkeypatch)
+    assert code(f'"{root}/scripts/live-turns.sh" --slug eva') == 0
+    for script in sorted(root.rglob("*.sh")):
+        assert code(f"bash {script}") == 0, script
+
+
+def test_only_the_scripts_canopy_installs(tmp_path, monkeypatch):
+    root, code = _installed(tmp_path, monkeypatch)
+    live = f"{root}/scripts/live-turns.sh"
+    bad = tmp_path / "p.sh"
+    bad.write_text(BAD)
+    (root / "scripts" / "link.sh").symlink_to(bad)
+    assert code(f"bash {bad}") == 2
+    assert code(f"bash {root}/scripts/link.sh") == 2                    # a link out of the plugin
+    assert code(f"bash {root}/scripts/../../../p.sh") == 2              # a path out of it
+    assert code(f"cp {bad} {live} && bash {live}") == 2                 # another text under its name
+    assert code(f"echo 'ps aux' > {live}; bash {live}") == 2
+    assert code("ps aux") == 2
