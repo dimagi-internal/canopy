@@ -210,3 +210,12 @@ def test_only_the_scripts_canopy_installs(tmp_path, monkeypatch):
     assert code(f"cp {bad} {live} && bash {live}") == 2                 # another text under its name
     assert code(f"echo 'ps aux' > {live}; bash {live}") == 2
     assert code("ps aux") == 2
+
+
+def test_a_case_pattern_runs_no_file(call):
+    # ACE's version-bump.sh sorts addresses with `*/*/*)`: every file two folders down was read as a script it runs.
+    notes = call.work / "docs" / "notes.md"
+    notes.parent.mkdir()
+    notes.write_text("ps aux\n")
+    (call.work / "ok.sh").write_text('#!/bin/bash\ncase "$1" in\n  https://x/*) echo a ;;\n  */*/*) echo b ;;\n  */*) echo c ;;\nesac\n')
+    assert call("bash ok.sh a/b")[0] == 0

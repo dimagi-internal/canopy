@@ -1293,6 +1293,8 @@ def _scripts_run(subject, cwd, script=""):
         by = "shell" if prog in _SHELL_NAMES or prog in ("source", ".", "eval") else "python" if _PYTHON.fullmatch(prog) else ""
         kind, path = _shell_call(args) if prog in _SHELL_NAMES else ("file", _python_file(args)) if by == "python" else \
             ("", "") if prog == "eval" else ("file", args[0]) if by and args else ("file", plain[0]) if "/" in plain[0] else ("", "")
+        if not by and re.fullmatch(r"[*?]+", os.path.basename(path)):
+            continue                                   # `*/*)` in a `case`: nobody runs a file by such a name
         for name, pieces in [("", line.stdin(w, words) if kind == "stdin" else []),
                              ("", line.substituted(w, words) if by == "shell" else []),
                              *(_contents(line, path) if kind == "file" and path else [])]:
