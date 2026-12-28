@@ -61,7 +61,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "Bash|PowerShell|Read|Grep|Glob|NotebookRead|Edit|Write|NotebookEdit|Skill|mcp__.*",
+        "matcher": "Bash|PowerShell|Monitor|Read|Grep|Glob|NotebookRead|Edit|Write|NotebookEdit|Skill|mcp__.*",
         "hooks": [
           {
             "type": "command",

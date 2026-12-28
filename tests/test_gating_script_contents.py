@@ -155,7 +155,7 @@ def test_a_file_with_no_first_line_for_a_program_is_a_shell_script(call):
     "cat p.sh | grep ps", "cat p.sh | wc -l", "bash ok.sh < p.sh", "cat p.sh | bash ok.sh", "cp p.sh q.sh", "tee q.sh < p.sh",
     "echo 'ps aux' > q.sh", "echo 'ps aux' > q.md; bash ok.sh", "echo 'bash p.sh' > q.txt", "cp ok.sh p.sh; bash p.sh",
     "(cd s && ls); bash ok.sh", "D=$(mktemp -d); bash $D/p.sh", "find . -name '*.sh' -exec grep -l ps {} +",
-    "cat > t.py <<'EOF'\n#!/usr/bin/env python3\nimport os\nos.system('ps aux')\nEOF\n./t.py", "python3 p.sh", "make p.sh",
+    "cat > t.py <<'EOF'\n#!/usr/bin/env python3\nprint('ps aux')\nEOF\n./t.py", "python3 p.sh", "make p.sh",
 ])
 def test_a_script_that_is_not_run_or_not_that_one_passes(call, cmd):
     (call.work / "s").mkdir()
@@ -210,3 +210,12 @@ def test_only_the_scripts_canopy_installs(tmp_path, monkeypatch):
     assert code(f"cp {bad} {live} && bash {live}") == 2                 # another text under its name
     assert code(f"echo 'ps aux' > {live}; bash {live}") == 2
     assert code("ps aux") == 2
+
+
+def test_a_case_pattern_runs_no_file(call):
+    # ACE's version-bump.sh sorts addresses with `*/*/*)`: every file two folders down was read as a script it runs.
+    notes = call.work / "docs" / "notes.md"
+    notes.parent.mkdir()
+    notes.write_text("ps aux\n")
+    (call.work / "ok.sh").write_text('#!/bin/bash\ncase "$1" in\n  https://x/*) echo a ;;\n  */*/*) echo b ;;\n  */*) echo c ;;\nesac\n')
+    assert call("bash ok.sh a/b")[0] == 0

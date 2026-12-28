@@ -37,3 +37,16 @@ def test_only_a_pattern_of_words_anywhere_is_tried_once(pat, whole):
     assert (guard._search(pat).__name__ == "match") is whole
     for text in ("", "a", "b", "xb a", "b\na", "a\nb", "x\nab)]"):
         assert bool(guard._search(pat)(text)) is bool(re.search(pat, text)), text
+
+
+@pytest.mark.parametrize("text", [
+    LINE * 300, "grep -r x " + "a " * 20_000, "grep -r " + "-A 3 " * 8_000, "rg " + "-e x " * 8_000, "tar c " + "~/.claude/canopy" * 2_500,
+    "cp -r " + "~/.claude/canopyx " * 2_200, "echo " + "p.sh " * 8_000 + "| xargs -n1 bash", 'eval "$(cat x)"\n' * 2_000,
+    'bash "$(dirname "$0")/x.sh"\n' * 1_400, '$(cd "$(dirname "$0")' + "/.." * 13_000, "find . -exec bash {} \\;\n" * 1_600,
+], ids=range(11))
+def test_what_a_long_call_runs_is_found_in_time(tmp_path, text):
+    [folder_rail] = [r for r in RULES if "rsync|scp) (?=" in r["pattern"]]
+    start = time.process_time()
+    guard._scripts_run(text, str(tmp_path), "/a/b.sh")
+    guard.matches(folder_rail, "Bash", text)
+    assert time.process_time() - start < 3

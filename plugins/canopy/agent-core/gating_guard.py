@@ -92,6 +92,8 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
 A call that runs a shell script (`bash x.sh`, `./x.sh`, `source x.sh`, `cat x.sh | bash`), one it writes itself
 included, is judged by the script's text as well, by the same rules, unless its repository holds it exactly as committed
 or this plugin ships it (`script_refusal`). Else a refused command only has to be written to a file first.
+A Python file it runs is judged by the literal commands it hands to `os` or `subprocess` and the literal paths it opens
+(`_python_calls`), never by the words in it. The Monitor tool's `command` is a Bash command.
 
 ## Whose rails: the SESSION's agent
 
@@ -128,6 +130,7 @@ rails are DATA read from the plugin directory (`load_baseline`), not an import o
 lives in its own tool venv, unreachable from this interpreter) and not a `canopy` subprocess
 (its startup cost would be paid on every Bash/Edit/Write call). Do not replace either.
 """
+import collections
 import fnmatch
 import functools
 import glob
@@ -135,6 +138,7 @@ import itertools
 import json
 import os
 import re
+import shlex
 import sys
 
 # Statement separators in a Bash command line, found only OUTSIDE quotes, `$(…)`, backticks and
@@ -1265,24 +1269,39 @@ _SCRIPT_BYTES = 200_000
 _SCRIPT_DEPTH = 3
 
 
-def _scripts_run(subject, cwd):
-    """(path, text or None, by a shell) of each file this call runs; the text when the call itself writes it.
-    `by a shell` is False for `./x`, which its first line decides."""
+# The folder of the script itself, as a script spells it: `$(dirname "$0")`, `${0%/*}`, `$(cd "$(dirname "$0")/.." && pwd)`.
+_THIS = r'"?\$(?:0|\{0\}|BASH_SOURCE|\{BASH_SOURCE(?:\[0\])?\})"?'
+_ITS_FOLDER = (r"(?:\$\(dirname (?:-- )?(?:" + _THIS + r'|"?\$\((?:readlink -f|realpath) ' + _THIS + r'\)"?)\)'
+               r"|\$\{(?:0|BASH_SOURCE(?:\[0\])?)%/\*\})")
+_SCRIPT_FOLDER = re.compile(
+    r'\$\(cd (?:-P )?(?:-- )?"?' + _ITS_FOLDER + r'(?P<up>(?:/\.\.)*)"?(?: *>/dev/null(?: 2>&1)?)? *&& *pwd(?: -P)?\)|' + _ITS_FOLDER)
+
+
+def _scripts_run(subject, cwd, script=""):
+    """(path, text or None, what runs it) of each file this call runs; the text when the call itself writes it.
+    What runs it is "shell", "python", or "" for `./x`, which its first line decides. `script` is the file `subject`
+    was read from, whose folder it may name."""
+    folder = os.path.dirname(script)
+    if re.fullmatch(r"/[\w./@:+-]*", folder):          # nothing in it that a shell would read
+        subject = _SCRIPT_FOLDER.sub(lambda m: os.path.normpath(folder + (m["up"] or "")), subject)
     line, found = _Line(cwd), []
     for w, words in _commands_run(subject, line):
         plain = _redirects(w)[0]
         if not plain:
             continue
         prog, args = os.path.basename(plain[0]), plain[1:]
-        shell = prog in _SHELL_NAMES or prog in ("source", ".")
-        kind, path = _shell_call(args) if prog in _SHELL_NAMES else \
-            ("file", args[0]) if shell and args else ("file", plain[0]) if "/" in plain[0] else ("", "")
-        for name, pieces in [("", line.stdin(w, words))] if kind == "stdin" else \
-                _contents(line, path) if kind == "file" else []:
+        by = "shell" if prog in _SHELL_NAMES or prog in ("source", ".", "eval") else "python" if _PYTHON.fullmatch(prog) else ""
+        kind, path = _shell_call(args) if prog in _SHELL_NAMES else ("file", _python_file(args)) if by == "python" else \
+            ("", "") if prog == "eval" else ("file", args[0]) if by and args else ("file", plain[0]) if "/" in plain[0] else ("", "")
+        if not by and re.fullmatch(r"[*?]+", os.path.basename(path)):
+            continue                                   # `*/*)` in a `case`: nobody runs a file by such a name
+        for name, pieces in [("", line.stdin(w, words) if kind == "stdin" else []),
+                             ("", line.substituted(w, words) if by == "shell" else []),
+                             *(_contents(line, path) if kind == "file" and path else [])]:
             text = "\n".join(piece for piece, _ in pieces if piece is not None)
             if text and name:
-                found.append((name, text, shell))
-            found += [(file, piece, shell) for piece, file in pieces
+                found.append((name, text, by))
+            found += [(file, piece, by) for piece, file in pieces
                       if file and not file.startswith("$") and (piece is None or not name)]
         line.wrote(w, words)
     return found
@@ -1306,6 +1325,89 @@ def _a_shell_runs(text):
     return bool(re.search(r"\b(?:ba|z|da|k)?sh\b", first)) if first.startswith("#!") else "\0" not in text
 
 
+def _python_runs(text):
+    """Does python run this file when it is started by its path?"""
+    first = text.split("\n", 1)[0]
+    return first.startswith("#!") and bool(re.search(r"\bpython[\d.]*\b|\buv run\b", first))
+
+
+_PY_RUNNERS = frozenset({"os.system", "os.popen", *("subprocess." + name for name in (
+    "run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput"))})
+
+
+def _python_calls(source, cwd):
+    """The tool calls a Python file comes to: (tool, its input) for each literal command it hands to `os` or
+    `subprocess`, and for each literal path it opens. Text it only holds, prints or writes is none, and neither is a
+    command or a path it puts together as it runs."""
+    if not re.search(r"\b(?:os|subprocess|open|read_text|read_bytes|write_text|write_bytes)\b", source):
+        return []
+    import ast                                         # only a call that runs such a file pays for it
+    import warnings
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            nodes = list(ast.walk(ast.parse(source)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    names = {"open": "open"}                           # what a name here stands for: `sp` -> `subprocess`
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            names.update({a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0] for a in node.names})
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+
+    def dotted(node):
+        if isinstance(node, ast.Name):
+            return names.get(node.id, "")
+        base = dotted(node.value) if isinstance(node, ast.Attribute) else ""
+        return base and f"{base}.{node.attr}"
+
+    def literal(node):
+        return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
+
+    def path_of(node):
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            parts = [path_of(node.left), path_of(node.right)]
+        elif isinstance(node, ast.Call):
+            name = dotted(node.func)
+            if name == "pathlib.Path.home":
+                return "~"
+            if name in ("pathlib.Path", "os.path.expanduser", "os.path.join"):
+                parts = [path_of(a) for a in node.args]
+            elif isinstance(node.func, ast.Attribute) and node.func.attr in ("expanduser", "resolve", "absolute"):
+                return path_of(node.func.value)
+            else:
+                return None
+        else:
+            return literal(node)
+        return os.path.join(*parts) if parts and None not in parts else None
+
+    calls = []
+    for node in nodes:
+        if not isinstance(node, ast.Call):
+            continue
+        name, args = dotted(node.func), node.args
+        if name in _PY_RUNNERS:
+            given = args[0] if args else next((k.value for k in node.keywords if k.arg in ("args", "cmd", "command")), None)
+            words = [literal(x) for x in given.elts] if isinstance(given, (ast.List, ast.Tuple)) else [None]
+            command = literal(given) if None in words or not words else shlex.join(words)
+            if command:
+                calls.append(("Bash", {"command": command}))
+            continue
+        method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if name in ("open", "io.open"):
+            path, mode = path_of(args[0]) if args else None, args[1:2]
+        elif method in ("open", "read_text", "read_bytes", "write_text", "write_bytes"):
+            path, mode = path_of(node.func.value), args[:1] if method == "open" else []
+        else:
+            continue
+        mode = next(iter(mode), None) or next((k.value for k in node.keywords if k.arg == "mode"), None)
+        writes = method.startswith("write") or re.search("[wax+]", literal(mode) or "")
+        if path:
+            calls.append(("Write" if writes else "Read", {"file_path": os.path.join(cwd or "/", os.path.expanduser(path))}))
+    return [call for k, call in enumerate(calls) if call not in calls[:k]]
+
+
 def _as_committed(path):
     """Is this file in a git repository, exactly as committed there?"""
     folder, name = os.path.split(path)
@@ -1318,19 +1420,26 @@ def _released(path, root=os.path.dirname(os.path.dirname(os.path.realpath(__file
     return os.path.realpath(path).startswith(root + os.sep)
 
 
+def _installed(path):
+    """Is this a file of an installed plugin? An agent's own tools run from there, in no repository: some list processes
+    to find a session and print its id only. For Python files alone, which nobody read before."""
+    return os.path.realpath(path).startswith(os.path.join(os.path.realpath(os.path.expanduser("~/.claude/plugins/cache")), ""))
+
+
 def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
     """Why a script this call runs is refused: the first rail its own text meets, or None."""
     seen = payload.get(_IN_SCRIPT) or ()
     if len(seen) >= _SCRIPT_DEPTH:
         return None
     try:
-        scripts = _scripts_run(subject, cwd)
+        scripts = _scripts_run(subject, cwd, seen[-1] if seen else "")
     except (RecursionError, ValueError, IndexError):
         return None
-    for path, text, by_shell in scripts:
+    for path, text, by in scripts:
         if path in seen:
             continue
-        if text is None:
+        on_disk = text is None
+        if on_disk:
             try:
                 if not os.path.isfile(path) or os.path.getsize(path) > _SCRIPT_BYTES:
                     continue
@@ -1338,16 +1447,16 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
                     text = f.read()
             except OSError:
                 continue
-            if (by_shell or _a_shell_runs(text)) and (_released(path) or _as_committed(path)):
-                continue
-        if not by_shell and not _a_shell_runs(text):
+        by = by or ("shell" if _a_shell_runs(text) else "python" if _python_runs(text) else "")
+        if not by or on_disk and (_released(path) or _as_committed(path) or by == "python" and _installed(path)):
             continue
-        inner = {**payload, "tool_name": "Bash", "tool_input": {"command": text}, "permission_mode": "default",
-                 "cwd": cwd, _IN_SCRIPT: (*seen, path)}
-        code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
-        if code == 2:
-            return (f"BLOCKED: {path} holds a command that is refused, so it is refused from a file as well. Change "
-                    f"the script, or use the way named here:\n{err}")
+        for tool, given in [("Bash", {"command": text})] if by == "shell" else _python_calls(text, cwd):
+            inner = {**payload, "tool_name": tool, "tool_input": given, "permission_mode": "default",
+                     "cwd": cwd, _IN_SCRIPT: (*seen, path)}
+            code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
+            if code == 2:
+                return (f"BLOCKED: {path} holds a command that is refused, so it is refused from a file as well. Change "
+                        f"the script, or use the way named here:\n{err}")
     return None
 
 
@@ -1358,6 +1467,9 @@ def _with_input(tool_input):
 
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     tool_name = payload.get("tool_name", "")
+    if tool_name == "Monitor" and isinstance((payload.get("tool_input") or {}).get("command"), str):
+        tool_name = "Bash"                             # it runs its command in the same shell
+        payload = {**payload, "tool_name": tool_name}
     shared = on_shared_runner()
     if not agent and tool_name in READ_TOOLS and not shared:
         return 0, "", ""
@@ -1621,7 +1733,7 @@ _PLAIN_REPO = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.gi
 # The shell keywords a command can follow on its own line (`then gh pr merge 3`) count too.
 _SHELL_KEYWORDS = frozenset({"do", "then", "else", "elif", "if", "while", "until", "!"})
 _WRAPPERS = frozenset({"sudo", "env", "command", "exec", "nohup", "time", "nice", "builtin", "xargs",
-                       "timeout", "ionice", "stdbuf", "setsid", "flock"}) | _SHELL_KEYWORDS
+                       "timeout", "ionice", "stdbuf", "setsid", "flock", "strace"}) | _SHELL_KEYWORDS
 _SHELLS = frozenset({"bash", "sh", "zsh", "dash", "ksh"})
 # A word `$(cmd)` that stands alone in a command's arguments: what it prints becomes more arguments.
 _OPAQUE_ARGS = "\0$(args)"
@@ -1751,6 +1863,7 @@ class _Words(list):
     group = ()             # the `(…)` and `$(…)` it is in, outermost first
     source = sink = None   # the commands before and after it in its pipe
     bodies = ()            # its heredocs
+    fed = outputs = ()     # the text inside its `<(…)`, and inside each `$(…)` that is a word of its own
 
 
 class _Folders:
@@ -1881,6 +1994,8 @@ def _scan_commands(text, depth=0, group=()):
             if in_word and not "".join(cur).isdigit():
                 end_word()
             m = _REDIRECT_START.match(text, i + (c == "&"))
+            if text.startswith("<(", i):
+                words.fed = (*words.fed, text[i + 2:_substitution_end(text, i + 2)])
             cur.append(("&" if c == "&" else "") + m.group()); in_word = True; i = m.end(); continue
         if c in "{}":
             if in_word or c == "{" and text[i + 1:i + 2].strip():
@@ -1911,6 +2026,7 @@ def _scan_commands(text, depth=0, group=()):
             i = j + 1
             if mark == "$()" and words and not in_word and (i >= n or text[i] in " \t\n;|&()<>`"):
                 words.append(_OPAQUE_ARGS)     # its output is more of this command's arguments
+                words.outputs = (*words.outputs, text[start:j])
             else:                              # `https://x:$(cmd)@host/…`: the word goes on
                 cur.append(mark); in_word = True
             continue
@@ -1935,6 +2051,7 @@ def _unescaped(text):
 _WRAPPER_VALUES = {
     "sudo": "CDghpRrTtUu", "env": "Cu", "exec": "a", "time": "fo", "nice": "n", "ionice": "cnPpu",
     "stdbuf": "eio", "timeout": "ks", "xargs": "adEILnPs", "flock": "wE",
+    "strace": "abeEIoOpPsSuUX",
 }
 #: Their long ones.
 _WRAPPER_LONG_VALUES = frozenset({
@@ -1998,6 +2115,7 @@ def _drop_redirects(words):
 _INNER_COMMAND = re.compile(r"\$\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
 _SET_IN_CALL = re.compile(r"\$(?:(\w+)|\{(\w+)\})")
 _LOOP_ITEMS = 20
+_FIND_LOOKS = 5000
 _SHELL_DEPTH = 4
 
 
@@ -2099,7 +2217,97 @@ class _Line:
         files = [a for a in args if not a.startswith("-")]
         if prog == "cat" and files:
             return [piece for name in files for piece in self.content(name)]
-        return self.stdin(w, words) if prog in ("cat", "tee") else []
+        return self.stdin(w, words) if prog in ("cat", "tee", "") else []       # "": `$(< file)`
+
+    def output(self, body):
+        """The pieces `body`, the inside of a `$(…)` or `<(…)`, prints when it is one pipe; [] when that is not known."""
+        commands = _scan_commands(body)
+        last = commands[-1] if commands else None
+        pipe = [last]
+        while pipe[-1] is not None:
+            pipe.append(pipe[-1].source)
+        w = last and len(pipe) - 1 == len(commands) and next(iter(self.fill(_strip_wrappers(last) or [""])), None)
+        return self.printed(w, last) if w else []
+
+    def substituted(self, w, words):
+        """The pieces of the script a shell takes from a substitution: `eval "$(cat x)"`, `bash -c "$(cat x)"`,
+        `bash <(cat x)`, `source <(cat x)`."""
+        prog, args = os.path.basename(w[0]), _redirects(w)[0][1:]
+        kind, text = _shell_call(args) if prog in _SHELL_NAMES else ("text", " ".join(args)) if prog == "eval" else \
+            ("stdin", "") if prog in ("source", ".") and not args else ("", "")
+        if kind == "stdin":
+            return self.output(words.fed[0]) if words.fed else []
+        if kind != "text":
+            return []
+        if text == "$()":
+            return self.output(words.outputs[-1]) if words.outputs else []
+        start = 2 if text.startswith("$(") else 1 if text.startswith("`") else 0
+        end = start and (_substitution_end(text, 2) if start == 2 else _quoted_end(text, 0) - 1)
+        return self.output(text[start:end]) if start and end == len(text) - 1 else []
+
+    def with_input(self, w, words):
+        """`w`, once for each time `xargs` runs it, with the words it is given when those are known."""
+        before = words[:len(words) - len(w)]
+        k = next((k for k, x in enumerate(before) if os.path.basename(x) == "xargs"), None)
+        if k is None or not w:
+            return [w]
+        options = " ".join(before[k + 1:])
+        lines = re.search(r"(?:^| )(?:-\w*[0dI]|--null|--delim)", options)
+        given = [x.strip() for text, _ in self.stdin(w, words) if text
+                 for x in re.split(r"[\n\0]+" if lines else r"[\s\0]+", text) if x.strip()]
+        source = _strip_wrappers(words.source or [])
+        if not given and source and _runs_a_file(w):
+            given = self.found(source) if os.path.basename(source[0]) == "find" else \
+                [x for x in _drop_redirects(source)[1:] if x[:1] != "-"] if source[0] == "ls" else []
+        if not given:
+            return [w]
+        given = given[:200]
+        mark = re.search(r"(?:^| )-\w*I ?(\S+)", options)
+        if mark:
+            return [[x.replace(mark[1], one) for x in w] for one in given[:_LOOP_ITEMS]]
+        size = re.search(r"(?:^| )(?:-\w*[nL] ?|--max-(?:args|lines)[= ])(\d+)", options)
+        size = max(1, int(size[1])) if size else len(given)
+        return [w + given[at:at + size] for at in range(0, len(given), size)][:_LOOP_ITEMS]
+
+    def found(self, w):
+        """The files `find` hands on, [] when it asks for more than a name, a type or a depth. It looks at no more
+        than `_FIND_LOOKS` entries, the nearest first: a hook that searches a whole disk runs out of time."""
+        rest, roots, tests = _redirects(w)[0][1:], [], {}
+        while rest and rest[0][:1] not in ("-", "!", "("):
+            roots.append(rest.pop(0))
+        while rest:
+            test = rest.pop(0)
+            if test in ("-exec", "-execdir", "-ok"):
+                del rest[:next((k for k, x in enumerate(rest) if x in (";", "+")), len(rest)) + 1]
+            elif test in ("-name", "-iname", "-type", "-maxdepth") and rest and test not in tests:
+                tests[test] = rest.pop(0)
+            elif test not in ("-print", "-print0"):
+                return []
+        depth = tests.get("-maxdepth", "99")
+        if tests.get("-type", "f") != "f" or not depth.isdigit():
+            return []
+
+        def wanted(name):
+            return fnmatch.fnmatchcase(name, tests.get("-name", "*")) \
+                and fnmatch.fnmatchcase(name.lower(), tests.get("-iname", "*").lower())
+        tops = [top for top in map(self.place, roots or ["."]) if top]
+        out = [p for p in self.files if wanted(os.path.basename(p)) and any(p.startswith(top + "/") for top in tops)]
+        folders = collections.deque((top, 1) for top in tops if top.startswith("/"))
+        looks = 0
+        while folders and looks < _FIND_LOOKS and len(out) < _LOOP_ITEMS:
+            folder, level = folders.popleft()
+            try:
+                entries = sorted(itertools.islice(os.scandir(folder), _FIND_LOOKS - looks), key=lambda e: e.name)
+            except OSError:
+                continue
+            looks += len(entries)
+            for entry in entries if level <= int(depth) else []:
+                if entry.is_dir(follow_symlinks=False):
+                    if entry.name != ".git":
+                        folders.append((entry.path, level + 1))
+                elif wanted(entry.name) and entry.path not in out:
+                    out.append(entry.path)
+        return out[:_LOOP_ITEMS]
 
     def wrote(self, w, words):
         """Note the files this command writes, when what it puts in them is known."""
@@ -2155,10 +2363,57 @@ def _commands_run(text, line, depth=0):
     for words in commands:
         line.cwd = folders.at(words, line.cwd)
         w = ["$()" if x == _OPAQUE_ARGS else x for x in _strip_wrappers(words)]
-        for filled in line.fill(w) if w else []:
+        for filled in [f for given in line.with_input(w, words) for f in line.fill(given)] if w else []:
             yield from _command_run(filled, words, line, depth)
             if os.path.basename(filled[0]) in ("cd", "pushd", "popd"):
                 line.cd(filled[1:] if filled[0] != "popd" else ["-"])
+
+
+_PYTHON = re.compile(r"python[\d.]*")
+#: The options of `uv run` that take the next word.
+_UV_VALUES = frozenset({
+    "--with", "-w", "--with-editable", "--with-requirements", "--extra", "--no-extra", "--group", "--no-group", "--only-group",
+    "--package", "--python", "-p", "--env-file", "--directory", "--project", "--index", "--default-index", "--index-url", "-i",
+    "--extra-index-url", "--find-links", "-f", "--cache-dir", "--config-file", "--color"})
+
+
+def _runs_a_file(w):
+    """Does `w` run a file it is given: a shell, python, or `{}` itself?"""
+    prog = os.path.basename(w[0])
+    return prog in _SHELL_NAMES or bool(_PYTHON.fullmatch(prog)) or w[0] == "{}"
+
+
+def _python_file(args):
+    """The file `python <args>` runs, "" for `-c`, `-m` or its input."""
+    args = list(args)
+    while args and args[0].startswith("-"):
+        flag = args.pop(0)
+        if flag == "-" or flag[:2] != "--" and re.search("[cm]", flag):
+            return ""
+        del args[:flag in ("-W", "-X")]
+    return args[0] if args else ""
+
+
+def _uv_python(w):
+    """The python command `uv run` starts, [] when it starts something else."""
+    rest = w[2:]
+    while rest and rest[0].startswith("-"):
+        flag = rest.pop(0)
+        if flag in ("-m", "--module"):
+            return []
+        del rest[:flag in _UV_VALUES]
+    if rest and rest[0].endswith(".py"):
+        return ["python3", *rest]
+    return rest if rest and _PYTHON.fullmatch(os.path.basename(rest[0])) else []
+
+
+def _script_text(args):
+    """The command `script` is given (`-c`), "" when it is given none."""
+    for k, x in enumerate(args):
+        m = re.fullmatch(r"(?:-[aefq]*c|--command=)(.*)", x, re.S)
+        if m or x == "--command":
+            return m[1] if m and m[1] else " ".join(args[k + 1:k + 2])
+    return ""
 
 
 def _command_run(w, words, line, depth):
@@ -2171,10 +2426,20 @@ def _command_run(w, words, line, depth):
             piece for piece, path in line.stdin(w, words) if piece and not path] if kind == "stdin" else []
     elif prog == "eval":
         texts = [" ".join(w[1:])]
+    elif prog == "watch":                              # it hands its words to `sh -c` as one line
+        rest = _redirects(w[1:])[0]
+        while rest and rest[0].startswith("-"):
+            del rest[:1 + bool(re.fullmatch(r"-[a-zA-Z]*[nq]|--interval|--equexit", rest[0]))]
+        texts = [" ".join(rest)]
+    elif prog == "script":
+        texts = [_script_text(w[1:])]
+    elif prog == "busybox" and w[1:]:
+        yield from _command_run(w[1:], words, line, depth)
     elif prog == "uv" and w[1:2] == ["run"]:
         k = next((k for k, x in enumerate(w) if os.path.basename(x) in _SHELL_NAMES), None)
-        if k:
-            yield from _command_run(w[k:], words, line, depth)
+        inner = w[k:] if k else _uv_python(w)
+        if inner:
+            yield from _command_run(inner, words, line, depth)
     elif prog == "find":
         for k, x in enumerate(w):
             if x in ("-exec", "-execdir", "-ok") and k + 1 < len(w):
@@ -2182,6 +2447,11 @@ def _command_run(w, words, line, depth):
                 inner = _strip_wrappers(w[k + 1:end])
                 if inner:
                     yield from _command_run(inner, words, line, depth)
+                if inner and _runs_a_file(inner) and any("{}" in x for x in inner):
+                    for path in line.found(w):
+                        yield from _command_run([x.replace("{}", path) for x in inner], words, line, depth)
+    if prog in _SHELL_NAMES or prog in ("eval", "source", "."):
+        texts += [text for text, path in line.substituted(w, words) if text and not path]
     if depth < _SHELL_DEPTH:
         for text in texts:
             yield from _commands_run(text, line, depth + 1)
