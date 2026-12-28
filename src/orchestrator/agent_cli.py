@@ -1116,6 +1116,34 @@ def agent_bootstrap(slugs, repo, dry_run):
 # are the open ones: proposed, accepted-not-now, accepted-next-up, under way.
 OPEN_TASK_STATUSES = ("suggested", "backlog", "todo", "in_progress")
 
+#: In every short row even when empty, so a script may index them.
+_ROW_ALWAYS = frozenset({
+    "key", "ext_id", "url", "title", "status", "next_action", "owner", "assigned", "waiting_on_email",
+    "ask_open", "due", "links", "notes", "updated_at",
+})
+#: The card's own words, which grow with every run that works it.
+_ROW_LONG = ("notes", "plan", "rationale", "review", "verified_note")
+_ROW_TEXT_MAX = 200
+#: What a card is for canopy-web, or says twice: nothing a reader of a board acts on.
+_ROW_NEVER = frozenset({
+    "position", "rank", "idempotency_key", "batch_key", "category", "origin", "drive_folder_id",
+    "project_ext_id", "project_handle", "project_name",
+})
+
+
+def _short_row(task: dict) -> dict:
+    """One card of a board listing: no empty or internal fields, and of a long text only its END (the newest
+    note is last), with `<field>_chars` saying how long the whole is. A board printed whole was
+    cut off as too large for one tool result, so every reader had to go and read a saved file."""
+    row = {k: v for k, v in task.items()
+           if k in _ROW_ALWAYS or (k not in _ROW_NEVER and v not in (None, "", [], {}))}
+    for field in _ROW_LONG:
+        text = row.get(field)
+        if isinstance(text, str) and len(text) > _ROW_TEXT_MAX:
+            row[field] = "…" + text[-_ROW_TEXT_MAX:]
+            row[f"{field}_chars"] = len(text)
+    return row
+
 
 @agent.command("tasks")
 @click.option("--slug", required=True)
@@ -1128,14 +1156,19 @@ OPEN_TASK_STATUSES = ("suggested", "backlog", "todo", "in_progress")
               help="Only cards whose own account is behind (`stale_reason`): work ran for it "
                    "after it was last reported on, or it has waited on a person for days. "
                    "Re-check each against live state before trusting what it says.")
+@click.option("--full", is_flag=True,
+              help="Every field of every card, notes whole. For ONE card use `canopy agent task <key>`.")
 @click.option("--json", "--json-output", "_as_json", is_flag=True, help="Accepted; the output is always JSON.")
-def agent_tasks(slug, open_only, statuses, stale, _as_json):
+def agent_tasks(slug, open_only, statuses, stale, full, _as_json):
     """List the agent's board tasks (JSON) — e.g. to compute the next ext_id.
 
     Unfiltered by default, because computing the next ext_id needs the FULL set including
     resolved tasks. Pass `--open` for the turn-start board drain, which wants the opposite:
     a board's signal is its handful of unresolved tasks, while its payload grows without
     bound as tasks close.
+
+    A card is a short row: empty and internal fields are left out and long texts show only their end, with
+    `notes_chars` giving the whole length. `canopy agent task <key>` reads one card whole.
     """
     if open_only and statuses:
         raise click.ClickException("--open and --status are alternatives; pass one or the other.")
@@ -1148,7 +1181,7 @@ def agent_tasks(slug, open_only, statuses, stale, _as_json):
             tasks = [t for t in tasks if normalize_task_status(t.get("status")) in wanted]
         if stale:
             tasks = [t for t in tasks if t.get("stale_reason")]
-        _emit(tasks)
+        _emit(tasks if full else [_short_row(t) for t in tasks])
     except (CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
 
@@ -1700,7 +1733,7 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
             if client.get_task(task_id).get("next_action") == DISPATCH_NEXT_ACTION:
                 fields["next_action"] = ""
         answer = client.patch_task(task_id, **fields)
-        _emit(answer)
+        _emit(_short_row(answer))
         if answer.get("stopped_waiting_on"):
             who = answer["stopped_waiting_on"]
             click.echo(f"{task_id} no longer waits on {who}: a new next step or --assigned ends the wait. Still "
