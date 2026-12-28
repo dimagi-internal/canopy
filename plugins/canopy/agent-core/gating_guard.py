@@ -1145,7 +1145,8 @@ def without_dropped(rule, tool_name, payload, subject):
         return None
     for start, end, put in reversed(cuts):
         subject = subject[:start] + put + subject[end:]
-    return subject if cuts and not matches(rule, tool_name, subject) else None
+    # What is left over refuses the call, except under `put`, which leaves it as written.
+    return subject if cuts and ("put" in rule or not matches(rule, tool_name, subject)) else None
 
 
 def _run_corrected(cfg, repo_dir, payload, slug, name, agent, command):
