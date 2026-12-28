@@ -312,6 +312,43 @@ def test_agent_tasks_status_accepts_human_spelling(fake_http):
     assert _tasks(fake_http, "--status", "wip") == ["T3"]
 
 
+def _board_of(fake_http, card, *args):
+    _, responses = fake_http
+    responses[("GET", "agents/echo/tasks/")] = (200, json.dumps([card]))
+    r = CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo", *args])
+    assert r.exit_code == 0, r.output
+    return json.loads(r.output)[0]
+
+
+_LONG_CARD = {"key": "CON-1", "ext_id": "T1", "title": "live work", "status": "in_progress", "next_action": "",
+              "priority": 0, "ask_open": False, "score": "", "milestone": None, "labels": [],
+              "notes": "first run. " * 300 + "newest note"}
+
+
+def test_agent_tasks_prints_a_short_row_per_card(fake_http):
+    """19 open cards were 84 KB, more than one tool result holds: over half of it old notes."""
+    row = _board_of(fake_http, _LONG_CARD)
+    assert row["notes"].endswith("newest note") and len(row["notes"]) < 250
+    assert row["notes_chars"] == len(_LONG_CARD["notes"])
+    assert not {"score", "milestone", "labels"} & set(row)
+    assert (row["next_action"], row["priority"], row["ask_open"]) == ("", 0, False)
+
+
+def test_agent_tasks_full_prints_the_whole_card(fake_http):
+    assert _board_of(fake_http, _LONG_CARD, "--full") == _LONG_CARD
+
+
+def test_agent_set_answers_with_the_short_row(fake_http):
+    """Six updates printed 59 KB: each one answered with the card's whole history."""
+    _, responses = fake_http
+    responses[("PATCH", "agents/echo/tasks/T1/")] = (200, json.dumps(_LONG_CARD))
+    r = CliRunner().invoke(main, ["agent", "set", "--slug", "echo", "--task-id", "T1", "--status", "done",
+                                  "--next-action", ""])
+    assert r.exit_code == 0, r.output
+    row = json.loads(r.output)
+    assert row["ext_id"] == "T1" and row["notes_chars"] == len(_LONG_CARD["notes"])
+
+
 def test_agent_tasks_open_and_status_together_is_an_error(fake_http):
     _, responses = fake_http
     responses[("GET", "agents/echo/tasks/")] = (200, json.dumps(_BOARD))
