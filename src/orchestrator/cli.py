@@ -40,6 +40,7 @@ from orchestrator.local_cli import local_group, private_runner_group
 from orchestrator.vault_cli import vault_group
 from orchestrator.vault_mint_cli import rotate_own_login_cmd, test_person_group
 from orchestrator.google_account import google_account_group
+from orchestrator.cli_guesses import accept as accept_guesses, api_cmd
 from orchestrator.workspace_cli import agents_group, workspace_group
 from orchestrator.kb_cli import kb_group, mcp_headers_cmd
 
@@ -201,6 +202,7 @@ main.add_command(stop_cmd)
 main.add_command(vault_group)
 main.add_command(google_account_group)
 main.add_command(workspace_group)
+main.add_command(api_cmd)
 main.add_command(agents_group)
 main.add_command(kb_group)
 main.add_command(fleet_group)
@@ -2797,3 +2799,7 @@ def cursor_reset(key, yes, repo, local):
     except CursorError as e:
         raise click.ClickException(str(e))
     click.echo(f"reset {key}")
+
+
+# Last: it goes over every command registered above.
+accept_guesses(main)
