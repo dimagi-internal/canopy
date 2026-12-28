@@ -66,6 +66,7 @@ Many short looks are a wait too (`repeated_check`): the same pull request or run
 `REPEAT_LIMIT` times in `REPEAT_WINDOW_S`, each in a call of its own, uses up the hourly GitHub allowance
 every session on the account shares. The next such call is refused and pointed at `canopy wait`. Counted
 from the session transcript, only for a call that does nothing but look, and from the last `canopy wait` on.
+A loop that sleeps between looks (`polls_by_hand`) gets one round.
 
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
@@ -756,6 +757,31 @@ def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
     return out
 
 
+def polls_by_hand(cmd: str) -> bool:
+    """A loop that sleeps between looks at a pull request or run."""
+    looked = _GH_WAITED.search(cmd)
+    if not looked or not re.search(r"\bdo\b", cmd[:looked.start()]) or "sleep" not in cmd[looked.end():]:
+        return False
+    try:
+        return wait_seconds(cmd) > 0
+    except Exception:  # noqa: BLE001 — unparseable: fail open
+        return False
+
+
+def _polled_again(cmd: str, earlier: list) -> str:
+    """The refusal for a second round of a hand-made poll with no `canopy wait` since the first, or ""."""
+    since = 0
+    for past in earlier:
+        since = 0 if re.search(r"\bcanopy\s+wait\b", past) else since + polls_by_hand(past)
+    if not since:
+        return ""
+    ready = ready_command(cmd) or "canopy wait pr <n> --merged -R <owner/repo>"
+    return (f"canopy: a second round of a hand-made loop over GitHub. It prints a state and nothing else: a pull request "
+            f"nobody queued says OPEN exactly like one about to merge, so the rounds can go on for nothing. Run this instead, "
+            f"with `timeout: 270000`: `{ready}` (for several, one after the other). It says when nothing will merge it, when a "
+            "check failed and when it is settled (exit 3: not yet, run it again).")
+
+
 def repeated_check(data: dict, now=None):
     """None, or the refusal for one more short look at a pull request or run this session keeps looking at."""
     tool_input = data.get("tool_input") or {}
@@ -763,11 +789,15 @@ def repeated_check(data: dict, now=None):
     path = data.get("transcript_path") or ""
     if data.get("tool_name") != "Bash" or not path or cap_seconds() is None:
         return None
-    looked = status_checks(cmd)
-    if not looked:
+    looked, by_hand = status_checks(cmd), polls_by_hand(cmd)
+    if not looked and not by_hand:
         return None
     now = now or datetime.now(timezone.utc)
     earlier = _recent_commands(path, now - timedelta(seconds=REPEAT_WINDOW_S), str(data.get("tool_use_id") or ""))
+    if by_hand and (again := _polled_again(cmd, earlier)):
+        return again
+    if not looked:
+        return None
     counts = dict.fromkeys(looked, 0)
     for past in earlier:
         if re.search(r"\bcanopy\s+wait\b", past):

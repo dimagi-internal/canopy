@@ -73,3 +73,23 @@ def test_no_transcript_lets_it_through(monkeypatch):
     monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({
         "tool_name": "Bash", "tool_input": {"command": LOOK}, "transcript_path": "/nowhere.jsonl"})))
     assert g.main() == 0
+
+
+LOOP = ('for i in $(seq 8); do for n in 3989 3990; do echo "$(date +%H:%M) $n:$(gh pr view $n -R o/r --json state -q .state)"; '
+        'done; sleep 30; done')
+
+
+def test_a_hand_made_loop_gets_one_round(ask):
+    """It printed OPEN for a pull request nobody had queued, four rounds long."""
+    assert ask(LOOP, [])[0] == 0
+    code, said = ask(LOOP, [LOOP, "git status"], every=250)
+    assert code == 2 and "canopy wait pr" in said and "nobody queued" in said
+    one = LOOP.replace("$n ", "3989 ")
+    assert "canopy wait pr 3989" in ask(one, [one], every=250)[1]
+
+
+def test_a_loop_after_a_wait_or_that_does_not_wait_passes(ask):
+    assert ask(LOOP, [LOOP, "canopy wait pr 3989 --merged -R o/r"], every=200)[0] == 0
+    look = "for n in 1 2 3; do gh pr view $n --json state; done"
+    assert ask(look, [look] * 3)[0] == 0
+    assert ask("cat > poll.sh <<'E'\n" + LOOP + "\nE", [LOOP])[0] == 0

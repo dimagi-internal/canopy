@@ -91,13 +91,14 @@ function confinedProfile() {
 // the config dir (~/.claude), in the background, for the PERSON — never for a confined
 // caller, an agent turn, or a chat. So this mode skips every session-scoped source
 // (confined profile, scoped caller token, agent PAT, chat key) and answers with the
-// person's token alone: $CANOPY_WEB_PAT, else the workbench-token file. No token →
+// person's token alone: $CANOPY_WEB_PAT, else the workbench-token file, which an agent's
+// session never reads (`agentSession`), run by hand or not. No token →
 // `{}` (the fetch 401s and setup tells the person to sign in), never a crash.
 if (process.argv.includes("--archive")) {
   let out = {};
   try {
     let token = (process.env.CANOPY_WEB_PAT || "").trim();
-    if (!token) {
+    if (!token && !agentSession()) {
       const tokenFile =
         process.env.CANOPY_WORKBENCH_TOKEN ||
         path.join(os.homedir(), ".claude", "canopy", "workbench-token");

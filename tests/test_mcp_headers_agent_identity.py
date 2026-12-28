@@ -120,3 +120,17 @@ def test_an_agent_session_never_falls_back_to_the_operator(tmp_path):
     # A human working in an agent's repo may opt back in, as with the canopy CLI.
     assert _run(home, tmp_path, {"CANOPY_AGENT": "hal", "CANOPY_ALLOW_OPERATOR_IDENTITY": "1"}) \
         == f"Bearer {OPERATOR}"
+
+
+def test_the_catalog_mode_gives_an_agents_session_nothing_of_the_persons(tmp_path):
+    """`--archive` is for the person's own Claude Code; run by an agent it printed the person's token."""
+    home = _home(tmp_path)
+
+    def archive(env):
+        r = subprocess.run(["node", str(SCRIPT), "--archive"], cwd=str(tmp_path), capture_output=True, text=True, timeout=20,
+                           env={"PATH": os.environ["PATH"], "HOME": str(home), **env})
+        assert r.returncode == 0, r.stderr
+        return json.loads(r.stdout)
+
+    assert archive({}) == {"Authorization": f"Bearer {OPERATOR}"}
+    assert archive({"CANOPY_AGENT": "hal"}) == {}

@@ -34,6 +34,7 @@ def test_a_pipe_that_only_trims_is_taken_out(command, runs):
 
 
 @pytest.mark.parametrize("command", [f"canopy wait pr 7 | tee /tmp/x && {MERGE}",
+                                     f"canopy pr-checks 7 -R o/r 2>&1 | grep -q pass && {MERGE}",
                                      f"canopy wait pr 7 | grep settled && {MERGE}",
                                      f"canopy wait pr 7 | tail -3 | grep settled && {MERGE}"])
 def test_any_other_pipe_is_refused_with_the_plain_form(command):

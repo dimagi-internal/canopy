@@ -119,7 +119,7 @@
       "command_position": true,
       "_agent_only_doc": "The file belongs to the person whose machine it is; their own session may read it.",
       "_pattern_doc": "The person's own canopy token, read by an agent. An agent told never to use it ran a script that read it, and listed its owner's fleets as them. The scripts refuse now (canopy-web runner/ec2/_lib.sh); this is for a command that reads the file itself. At the command, so a commit message or a grep for the name passes. tests/test_gating_persons_token.py.",
-      "pattern": "(?:.*<\\s*\\S*\\.claude/canopy/workbench-token\\b|(?:\\S*/)?(?:cat|head|tail|tr|sed|awk|cut|cp|mv|ln|base64|xxd|od|strings|less|more|jq|source|\\.|scp|install|dd|python3?|node|ruby|perl)\\s.*\\S*\\.claude/canopy/workbench-token\\b|(?:\\S*/)?[ef]?grep\\s.*\\s\\S*\\.claude/canopy/workbench-token$)",
+      "pattern": "(?:.*<\\s*(?:(?:\\S*/)?canopy/workbench-token\\b|\\S*\\.claude/canopy/[\\w-]*[*?\\[])|(?:\\S*/)?(?:cat|bat|tac|nl|rev|head|tail|tr|sed|awk|cut|cp|mv|ln|base64|base32|xxd|od|hexdump|strings|less|more|jq|sort|uniq|shuf|fold|paste|column|iconv|tee|dd|diff|cmp|comm|join|split|openssl|gpg|rsync|scp|install|tar|zip|gzip|curl|wget|xargs|source|\\.|bash|sh|zsh|python3?|node|ruby|perl)\\s(?:.*[\\s@=])?(?:(?:\\S*/)?canopy/workbench-token\\b|\\S*\\.claude/canopy/[\\w-]*[*?\\[])|(?:\\S*/)?[ef]?grep\\s.*\\s(?:(?:\\S*/)?canopy/workbench-token\\b|\\S*\\.claude/canopy/[\\w-]*[*?\\[])$|(?:\\S*/)?find\\s.*\\bworkbench-token\\b.*\\s-(?:exec|execdir|ok)\\s)",
       "message": "BLOCKED: {slug} reading ~/.claude/canopy/workbench-token. It is a person's own canopy login: whatever is done with it is done as them. {slug} has a login of its own: `canopy agent token --slug {slug}` (pipe it, never print it), or `canopy api <path>` for a read. A script that needs the person's login is run by that person, in their own terminal. `test -s` or `ls` still says whether the file is there."
     },
     {
@@ -127,8 +127,8 @@
       "agent_only": true,
       "written_text": true,
       "_agent_only_doc": "The file belongs to the person whose machine it is; their own session may read it.",
-      "_pattern_doc": "The same file, opened by a program in a heredoc, or by its bare name after a `cd` into its folder.",
-      "pattern": "\\.claude/canopy/workbench-token['\\\"][\\s)]*\\.(?:read|open)|\\bopen\\([^\\n)]*\\.claude/canopy/workbench-token|\\bcd\\s+\\S*\\.claude/canopy/?[\\\"']?\\s*(?:&&|;|\\n)[^\\n]*\\b(?:cat|head|tail|tr|cp|sed|awk)\\b[^\\n;&|]*\\bworkbench-token|\\bcd\\s+\\S*\\.claude/canopy/?[\\\"']?\\s*(?:&&|;|\\n)[^\\n]*<\\s*workbench-token",
+      "_pattern_doc": "The same file, opened by a program in a heredoc, by its bare name after a `cd` into its folder, through a variable, or handed on by `xargs`.",
+      "pattern": "\\.claude/canopy/workbench-token['\\\"][\\s)]*\\.(?:read|open)|\\bopen\\([^\\n)]*\\.claude/canopy/workbench-token|\\bcd\\s+\\S*\\.claude/canopy/?[\\\"']?\\s*(?:&&|;|\\n)[^\\n]*\\b(?:cat|head|tail|tr|cp|sed|awk)\\b[^\\n;&|]*\\bworkbench-token|\\bcd\\s+\\S*\\.claude/canopy/?[\\\"']?\\s*(?:&&|;|\\n)[^\\n]*<\\s*workbench-token|\\b(?P<v>[A-Za-z_]\\w*)=[^\\s;&|]*\\.claude/canopy/workbench-token\\b[\\s\\S]*?(?:<\\s*|\\b(?:cat|bat|tac|nl|rev|head|tail|tr|sed|awk|cut|cp|mv|ln|base64|base32|xxd|od|hexdump|strings|less|more|jq|sort|uniq|shuf|fold|paste|column|iconv|tee|dd|diff|cmp|comm|join|split|openssl|gpg|rsync|scp|install|tar|zip|gzip|curl|wget|xargs|source|bash|sh|zsh|python3?|node|ruby|perl)\\s[^\\n;|&]*?)[\\\"']?\\$\\{?(?P=v)\\b|\\bworkbench-token\\b[^\\n]*\\|\\s*xargs\\b",
       "message": "BLOCKED: {slug} reading ~/.claude/canopy/workbench-token. It is a person's own canopy login: whatever is done with it is done as them. {slug} has a login of its own: `canopy agent token --slug {slug}` (pipe it, never print it), or `canopy api <path>` for a read. A script that needs the person's login is run by that person, in their own terminal. `test -s` or `ls` still says whether the file is there."
     },
     {
@@ -311,7 +311,7 @@
       "tool": "Bash",
       "inert_text": true,
       "_pattern_doc": "A pull request's wait piped into something, then a merge joined with `&&`. The pipe answers for the wait (tail always says 0), so the merge runs while checks are going or failed. `drop` takes out a pipe that only trims the text; any other is refused. A piped wait with no merge behind it passes.",
-      "pattern": "\\bcanopy\\s+wait\\s+(?:pr|run|deploy)\\b(?:[^|;&\\n]|>&|&>)*(?:\\|(?!\\|)&?(?:[^|;&\\n]|>&|&>)*)+&&\\s*[^;\\n]*?\\bgh\\s+pr\\s+merge\\b",
+      "pattern": "\\bcanopy\\s+(?:wait\\s+(?:pr|run|deploy)|pr-checks)\\b(?:[^|;&\\n]|>&|&>)*(?:\\|(?!\\|)&?(?:[^|;&\\n]|>&|&>)*)+&&\\s*[^;\\n]*?\\bgh\\s+pr\\s+merge\\b",
       "drop": "(?:[ \\t]*\\|(?!\\|)&?[ \\t]*(?:tail|head|cat)\\b(?:[ \\t]+-?\\w+)*)+(?=[ \\t]*(?:&&|\\|))",
       "message": "BLOCKED: `canopy wait` piped into another command, then a merge: `&&` sees the pipe's answer, not the wait's, so the merge runs even when a check failed or is still running. Nothing in this command ran. The wait's output is short, so leave the pipe out:\n  canopy wait pr <n> --repo <owner/repo> && gh pr merge <n> --repo <owner/repo> --squash\nWhere the repo has required checks, `gh pr merge <n> --auto` waits for them by itself."
     },

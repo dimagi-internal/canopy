@@ -2669,7 +2669,7 @@ def merge_before_checks_refusal(subject, cwd):
     A private agent repo has no required checks, so nothing on GitHub holds the merge back. A PR opened seconds ago has
     no run to show yet, and one the same command opens does not exist when this looks, so in a repo with workflows both
     count as not yet started. Quiet for `--auto`, for a
-    merge the command joins to `canopy wait pr`, and when GitHub or the PR cannot be read."""
+    merge the command joins to `canopy wait pr` or `canopy pr-checks`, and when GitHub or the PR cannot be read."""
     if not subject or "merge" not in subject:
         return ""
     cwd = os.path.abspath(cwd) if cwd else None
@@ -2681,7 +2681,8 @@ def merge_before_checks_refusal(subject, cwd):
         if w[0] == "cd":
             cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
             continue
-        waited = waited or [os.path.basename(w[0]), *w[1:3]] == ["canopy", "wait", "pr"]
+        waited = waited or [os.path.basename(w[0]), *w[1:3]] == ["canopy", "wait", "pr"] or (
+            [os.path.basename(w[0]), *w[1:2]] == ["canopy", "pr-checks"])
         if waited or os.path.basename(w[0]) != "gh":
             continue
         repo, pos = _gh_parts(w)
