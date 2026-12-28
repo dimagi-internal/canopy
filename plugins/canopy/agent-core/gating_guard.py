@@ -1131,18 +1131,20 @@ def own_files_only(rule, tool_name, subject, payload):
 
 def without_dropped(rule, tool_name, payload, subject):
     """The Bash command with what the rule's `drop` pattern matches taken out of each place the rule fires, or None
-    when the call is refused instead. For a rule with one mechanical correction (`2>&1` before a JSON parser). Only in
+    when the call is refused instead. For a rule with one mechanical correction (`2>&1` before a JSON parser). A rule
+    with `put` writes that in its place, with the groups of `drop` filled in, and never refuses. Only in
     `bypassPermissions` mode, as `with_head`; never inside quoted text, which the caller meant as written."""
     if not rule.get("drop") or tool_name != "Bash" or payload.get("permission_mode") != "bypassPermissions":
         return None
     try:
         live = _blank_inert(subject)
-        cuts = [(m.start() + d.start(), m.start() + d.end()) for m in re.finditer(rule["pattern"], live)
+        cuts = [(m.start() + d.start(), m.start() + d.end(), d.expand(rule.get("put", "")))
+                for m in re.finditer(rule["pattern"], live)
                 for d in [re.search(rule["drop"], m.group(0))] if d and d.end() > d.start()]
     except (re.error, RecursionError):
         return None
-    for start, end in reversed(cuts):
-        subject = subject[:start] + subject[end:]
+    for start, end, put in reversed(cuts):
+        subject = subject[:start] + put + subject[end:]
     return subject if cuts and not matches(rule, tool_name, subject) else None
 
 
@@ -1201,6 +1203,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             corrected = command and _run_corrected(cfg, repo_dir, payload, slug, name, agent, command)
             if corrected:
                 return corrected
+            if "put" in rule:    # it swaps one command for another that does the same: never a reason to refuse
+                continue
             msg = rule.get("message") or ("BLOCKED by " + slug + " gating policy (deny rule).")
             if tool_name in SHELL_TOOLS and len(_statements(subject)) > 1:
                 hint += "\nNone of the commands in this call ran."
