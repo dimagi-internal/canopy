@@ -229,13 +229,33 @@ def test_a_fetch_that_fails_is_an_error_not_up_to_date(tmp_path, home):
     assert _run(home, clone) == "ERROR fetch_failed"
 
 
-@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs a folder this user may not write")
-def test_a_clone_this_session_may_not_write_says_so(tmp_path, home):
+@pytest.fixture
+def read_only_clone(tmp_path, home):
+    """(origin, work, clone): the clone cannot be written, as on a cloud machine, and its copy of main is the installed one."""
+    if os.name == "nt" or os.geteuid() == 0:
+        pytest.skip("needs a folder this user may not write")
     origin, work = _origin_with_version(tmp_path, "0.2.369")
     clone = _clone(tmp_path, origin)
     _registry(home, "0.2.369", _head_sha(work))
     (clone / ".git").chmod(0o555)
-    try:
-        assert _run(home, clone) == "ERROR read_only"
-    finally:
-        (clone / ".git").chmod(0o755)
+    yield origin, work, clone
+    (clone / ".git").chmod(0o755)
+
+
+def test_a_read_only_clone_still_says_up_to_date(home, read_only_clone):
+    _, _, clone = read_only_clone
+    assert _run(home, clone) == "UP_TO_DATE 0.2.369"
+
+
+def test_a_read_only_clone_says_main_is_newer(home, read_only_clone):
+    """Not UPGRADE_AVAILABLE: the answer to that is an install, which this session may not do."""
+    _, work, clone = read_only_clone
+    _git(work, "commit", "-q", "--allow-empty", "-m", "newer")
+    _git(work, "push", "-q", "origin", "main")
+    assert _run(home, clone).startswith("ERROR read_only: main is newer than 0.2.369")
+
+
+def test_a_read_only_clone_with_no_network_is_an_error(tmp_path, home, read_only_clone):
+    origin, _, clone = read_only_clone
+    origin.rename(tmp_path / "gone.git")
+    assert _run(home, clone) == "ERROR fetch_failed"

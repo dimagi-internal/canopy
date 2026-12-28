@@ -4,7 +4,7 @@
 # Output: exactly one line, one of:
 #   UP_TO_DATE <version>
 #   UPGRADE_AVAILABLE <local> <remote>
-#   ERROR <reason>      (read_only: this session may not write the clone, so it can neither look nor update)
+#   ERROR <reason>      (read_only: main is newer, but this session may not write the clone, so it cannot install)
 #
 # What it does:
 #   1. Read the installed canopy version AND commit SHA from
@@ -73,9 +73,14 @@ if [ ! -d "$MARKETPLACE/.git" ]; then
 fi
 
 # Without a fetch the clone's origin/main is only as new as the last one, so comparing with it would say
-# UP_TO_DATE about a release nobody looked for. A cloud turn sees this folder read-only.
+# UP_TO_DATE about a release nobody looked for. A cloud turn sees this folder read-only: there, ask GitHub for
+# main's SHA, which writes nothing. The machine installs its own updates.
 if ! git -C "$MARKETPLACE" fetch --quiet origin main 2>/dev/null; then
-  if [ -w "$MARKETPLACE/.git" ]; then echo "ERROR fetch_failed"; else echo "ERROR read_only"; fi
+  SEEN=""
+  [ -w "$MARKETPLACE/.git" ] || SEEN="$(git -C "$MARKETPLACE" ls-remote origin refs/heads/main 2>/dev/null | cut -f1)"
+  if [ -z "$SEEN" ]; then echo "ERROR fetch_failed"
+  elif [ "$SEEN" = "$LOCAL_SHA" ]; then echo "UP_TO_DATE $LOCAL"
+  else echo "ERROR read_only: main is newer than $LOCAL, and this session cannot install it"; fi
   exit 0
 fi
 # Always origin/main, never HEAD: the clone gets parked on feature branches, and
