@@ -907,6 +907,8 @@ def matches(rule, tool_name, subject):
     if not pat:
         return True
     try:
+        if rule.get("harmless") and shell:
+            subject = re.sub(rule["harmless"], "true", subject)
         # `per_statement` rails test each shell statement on its own. A multi-lookahead rail
         # (e.g. "a curl AND this URL AND a write verb") otherwise conjoins fragments from
         # UNRELATED statements in the same call: a free GET of /items in one statement plus an

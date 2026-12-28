@@ -1,0 +1,84 @@
+"""The guesses agents type run as the command they mean (orchestrator/cli_guesses.py)."""
+import json
+from unittest import mock
+
+import click
+import pytest
+from click.testing import CliRunner
+
+from orchestrator import cli_guesses
+from orchestrator.cli import main
+
+
+def run(*args, **env):
+    return CliRunner(env=env).invoke(main, list(args), prog_name="canopy")
+
+
+@pytest.mark.parametrize("typed", sorted(cli_guesses.COMMANDS))
+def test_a_guessed_command_is_there_and_hidden(typed):
+    real = cli_guesses.find(main, cli_guesses.COMMANDS[typed])
+    alias = cli_guesses.find(main, typed)
+    assert alias.hidden and not real.hidden
+    assert run(*typed.split(), "--help").exit_code == 0
+
+
+@pytest.mark.parametrize("args", [
+    ["agent", "cred", "requests", "--slug", "ada"],
+    ["agent", "tasks", "--agent", "ada"],
+    ["agent", "set", "--slug", "ada", "--ext-id", "T1", "--append-links", "a|b", "--quote", "x"],
+    ["email", "read", "--thread-id", "abc"],
+    ["email", "read", "--thread", "abc"],
+])
+def test_a_guessed_flag_reaches_the_command(args):
+    n = next(i for i, a in enumerate(args) if a.startswith("--"))
+    cmd = cli_guesses.find(main, " ".join(args[:n]))
+    ctx = cmd.make_context(cmd.name, args[n:])
+    got = {k: v for k, v in ctx.params.items() if v}
+    assert got and set(map(str, args[n:])) >= {v for v in got.values() if isinstance(v, str)}
+
+
+def test_the_flags_value_lands_under_the_real_name():
+    cmd = cli_guesses.find(main, "agent set")
+    params = cmd.make_context("set", ["--agent", "ada", "--ext-id", "T1", "--add-link", "a|b", "--append-link", "c"]).params
+    assert (params["slug"], params["task_id"]) == ("ada", "T1")
+    assert set(params["append_link"]) == {"a|b", "c"}
+
+
+def test_a_command_that_has_both_flags_keeps_their_meanings():
+    @click.command()
+    @click.option("--slug")
+    @click.option("--agent")
+    def both(slug, agent):
+        click.echo(f"{slug} {agent}")
+    cli_guesses._more_flags(both)
+    assert CliRunner().invoke(both, ["--slug", "a", "--agent", "b"]).output == "a b\n"
+
+
+def test_help_and_errors_keep_the_real_names():
+    assert "--ext-id" not in run("agent", "set", "--help").output
+    assert "whoami" not in run("--help").output.split("Commands:")[1]
+
+
+def test_agent_list_is_about_the_sessions_own_agent():
+    cmd = cli_guesses.find(main, "agent list")
+    with mock.patch.dict("os.environ", {"CANOPY_AGENT": "ada"}):
+        assert cmd.make_context("list", []).params["slug"] == "ada"
+    assert "Missing option" in run("agent", "landscape", CANOPY_AGENT="ada").output
+
+
+class TestApi:
+    def test_it_reads_and_prints(self):
+        with mock.patch("orchestrator.canopy_web.call", return_value={"a": 1}) as call:
+            out = run("api", "api/agents/ada/", "--workspace", "w")
+        assert json.loads(out.output) == {"a": 1}
+        call.assert_called_once_with("GET", "/api/agents/ada/", workspace="w")
+
+    @pytest.mark.parametrize("path", [
+        "/api/agents/ada/credentials/resolve", "/api/agents/ada/secret-requests/1", "/api/tokens/",
+        "/api/agents/ada/vault/x", "/api/x/../agents/ada", "/api/agents/ada/cred%65ntials", "/admin/", "POST",
+        "https://example.com/api/x",
+    ])
+    def test_a_credential_a_way_round_or_another_address_is_refused(self, path):
+        with mock.patch("orchestrator.canopy_web.call") as call:
+            assert run("api", path).exit_code == 1
+        call.assert_not_called()

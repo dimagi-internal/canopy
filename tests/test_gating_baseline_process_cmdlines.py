@@ -162,3 +162,43 @@ def test_text_that_only_names_env_passes(call, cmd):
 def test_an_environment_dump_among_quotes_and_heredocs_is_blocked(call, cmd):
     cmd = cmd.replace("@", "env")
     assert call(cmd)[0] == 2, cmd
+
+
+# ── `harmless`: a pipe that can only print a count, process ids or names is cut out before the rail reads the call ──
+
+@pytest.mark.parametrize("cmd", [
+    'pkill -f "[p]ytest --ds=x"; sleep 1; ps aux | grep "[p]ytest" | wc -l',
+    "ps aux | grep \"[m]anage.py migrate\" | awk '{print $2}' | head; ps aux | grep \"[b]uild.sh\"|awk '{print $2}'",
+    'date; pgrep -fl "[c]laude" | grep -c .',
+    "ps -ef 2>/dev/null | wc -l",
+    'env | grep -oE "^(ACE|CANOPY|LABS)[A-Z_]*" | sort | tr \'\\n\' \' \'',
+    "ls -la; env | grep -oE '^(ACE|OCS)[A-Z_0-9]*'",
+    "env | grep -iE 'KINDORA|LABS' | sed 's/=.*/=<set>/'",
+    "cd /x && env | grep -i '^VIRTUAL_ENV\\|^UV_' | sed 's/=.*/=…/'",
+])
+def test_a_pipe_that_can_only_print_counts_ids_or_names_passes(call, cmd):
+    assert call(cmd)[0] == 0, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    "ps aux | grep x | wc -l; ps aux | grep x",           # one harmless listing does not free the next
+    "ps aux | wc -l; cat /proc/123/environ",
+    "ps aux && ls | wc -l",
+    "ps aux | tee /dev/stderr | wc -l",
+    "ps aux | grep x | awk '{print $11}'",
+    "ps aux | grep x | awk '{print $2, $11}'",
+    "ps aux | awk '{print $2}{print}'",
+    "ps aux | grep \"$(cat x)\" | wc -l",
+    "ps aux | head -3",
+    "env | grep -oE '^(ACE)[A-Z_]*=.*'",
+    "env | grep -oE '^ACE.*'",
+    "env | grep -oE '^ACE|[A-Z0-9]+'",                    # the second half matches inside values
+    "env | grep -oE '[A-Z_0-9]+'",
+    "env | grep -oiE '^ACE[A-Z_]*'",
+    "env | sed 's/=.*/&/'",
+    "env | sed 's/=.*/x/;s/a/b/' ; env",
+    "env | sed -n p",
+    "env | sort; env | sed 's/=.*/=set/'",
+])
+def test_anything_else_in_the_pipe_stays_blocked(call, cmd):
+    assert call(cmd)[0] == 2, cmd
