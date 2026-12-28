@@ -1214,6 +1214,9 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         refusal = merge_before_checks_refusal(subject, cwd)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
+        refusal = requester_address_refusal(subject, cwd)
+        if refusal:
+            return 2, "", refusal.rstrip() + "\n"
         refusal = closes_a_pr_refusal(subject, cwd)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
@@ -2657,6 +2660,70 @@ def closes_a_pr_refusal(subject, cwd):
                         "close, fix or resolve before a number as \"close that when this merges\". Nothing in this "
                         f"command ran. To point at it, write `the fix is in {target}#{number}`.")
     return ""
+
+
+#: A `Requested-by:` line up to its end: a newline (typed or as `\\n`) or the quote that closes the text.
+_REQUESTED_BY = re.compile(r"requested[- ]by\**\s*[:=][*\"' \t]*((?:(?!\\n)[^\n\"'])*)", re.I)
+_REQUESTER_VARIABLE = re.compile(r"\$(?:CANOPY_REQUESTED_BY\b|\{CANOPY_REQUESTED_BY\b([^}]*)\})")
+_AN_ADDRESS = re.compile(r"[^\s<>@]@[\w-]")
+#: `gh <noun> <verb>` that posts text. `gh api` is checked whatever it does.
+_GH_POSTS = frozenset({"create", "edit", "comment", "review", "merge", "close", "reopen"})
+
+
+def _published_text(subject, cwd):
+    """What a `git commit` or a `gh` post in the command publishes: the command's own text and the files it
+    names. "" when it holds no such call."""
+    cwd, found, text = os.path.abspath(cwd) if cwd else None, False, [subject]
+    for words in _scan_commands(subject):
+        w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
+        if not w:
+            continue
+        prog, where = os.path.basename(w[0]), cwd
+        if prog == "cd":
+            cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
+            continue
+        if prog == "git":
+            i, where = _global_git_cwd(w, cwd)
+            if w[i:i + 1] not in (["commit"], ["merge"], ["tag"]):
+                continue
+        elif prog == "gh":
+            noun, verb = (_gh_parts(w)[1] + ["", ""])[:2]
+            if noun != "api" and not (noun in ("pr", "issue", "release") and verb in _GH_POSTS):
+                continue
+        else:
+            continue
+        found = True
+        for flag, value in zip(w, w[1:] + [""]):
+            if flag.startswith(("--file=", "--body-file=", "--notes-file=", "--input=")):
+                path = flag.split("=", 1)[1]
+            elif flag in ("--file", "--body-file", "--notes-file", "--input", "--field") \
+                    or re.fullmatch(r"-[A-Za-z]*F", flag):
+                path = value.split("=@", 1)[-1]          # `gh api -F body=@file`
+            else:
+                continue
+            try:
+                with open(os.path.join(where or "/", os.path.expanduser(path)), encoding="utf-8") as f:
+                    text.append(f.read(200_000))
+            except (OSError, ValueError):
+                pass
+    return "\n".join(text) if found else ""
+
+
+def requester_address_refusal(subject, cwd, env=None):
+    """The deny message for a commit, PR or issue whose `Requested-by:` line carries an email address, typed or
+    through $CANOPY_REQUESTED_BY (a name AND an address); "" otherwise. In a public repo it is there for good."""
+    if not subject or not re.search(r"\b(?:git|gh)\b", subject):
+        return ""
+    value = (os.environ if env is None else env).get("CANOPY_REQUESTED_BY") or ""
+
+    def filled(m):      # `${VAR%% *}` keeps what is before the first space: no address, unless that is all there is
+        return value.split("<")[0] if (m[1] or "").startswith("%%") else "someone@address"
+    text = _REQUESTER_VARIABLE.sub(filled, _published_text(subject, cwd))
+    if not any(_AN_ADDRESS.search(line) for line in _REQUESTED_BY.findall(text)):
+        return ""
+    return ("BLOCKED: this `Requested-by:` line would publish a person's email address. Commits and PR history cannot "
+            "be recalled. Nothing in this command ran. $CANOPY_REQUESTED_BY holds a name and an address: write the "
+            "first name only (`Requested-by: Sam`), and leave the line out when there is no name.")
 
 
 def main(repo_dir=None, argv=None):
