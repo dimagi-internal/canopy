@@ -202,6 +202,7 @@ Then call `brain_emit` once per output:
   "stakes": "low | high",
   "route": "act | digest | hold | owner",
   "question": "with owner: the one decision, answerable yes or no, with what you recommend",
+  "stricter": "high stakes only, and only when true: what the fix then refuses, hides, narrows or records",
   "prediction": {"claim": "plainly true or false by that day", "check_by": "YYYY-MM-DD"},
   "link": "the PR or task on it, once there is one"
 }
@@ -211,6 +212,10 @@ Then call `brain_emit` once per output:
   0.9, nine in ten should hold. Seen once with an inferred cause is 0.5 or less; the same failure proven in several
   sessions is 0.8 or more. Not knowing whether it is already fixed lowers it.
 - **Stakes** are `high` when it touches security, who may see or do what, money, sending outside, or is hard to undo.
+- **Stricter** (optional) lets an agent ship a high-stakes fix with nobody asked, so say it only when the WHOLE fix makes
+  something stricter: a secret hidden from a log, a risky command refused, a check added. Leave it out when any part gives
+  somebody access, spends money, changes consent, sends to people, deletes data, or takes away what people use today, and
+  when you are unsure. The route is then `digest`. If an older canopy-web refuses the field, send the output again without it.
 - **Route** is the next step, one of: `act`, an agent can ship the fix in a fleet repo and undo it (never with high
   stakes); `owner`, only a person can decide it; `digest`, worth telling people, nothing to ship; `hold`, not enough to
   act on until it is seen again. A one-off you are unsure of is `hold`. Use `owner` only for a real decision, never
