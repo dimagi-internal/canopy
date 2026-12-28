@@ -94,14 +94,20 @@ def _weekly_schedule() -> str:
         return "no schedule runs the coaching pass (one whose prompt is /canopy:coach)"
     if not any(r.get("enabled") for r in mine):
         return "the schedule that runs the coaching pass is switched off"
-    if all(r.get("paused_until") for r in mine if r.get("enabled")):
+    on = [r for r in mine if r.get("enabled") and not r.get("paused_until")]
+    if not on:
         return "the schedule that runs the coaching pass is paused"
+    creators = {str(r.get("created_by_email") or "").lower() for r in on}
+    if "" not in creators and creators == {sessions.own_email()}:
+        return f"the scheduled coaching pass may read nobody's sessions: {sessions.NO_PERSON}"
     return ""
 
 
 def _grant(person: str, people: list) -> str:
     if any((p.get("email") or "").lower() == person.lower() for p in people):
         return ""
+    if not people and sessions.no_person_behind():
+        return f"this run may read nobody's sessions: {sessions.NO_PERSON}"
     return (f"{person} has no coaching permission this agent may use now. Only they can turn it on: "
             "canopy-web Settings, Who can review your sessions")
 

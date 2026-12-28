@@ -195,10 +195,32 @@ def coachees() -> list:
     return body.get("people") or []
 
 
+#: canopy-web lets a scheduled run read for the PERSON who set the schedule up
+#: (`turn_asker._standing_of`). An agent's own login is no person, and a schedule's creator never changes.
+NO_PERSON = ("its schedule was set up by the agent's own login, so canopy-web shows it nobody's coaching permission. "
+             "This says nothing about whether anyone turned coaching on. A person must set the schedule up again: in "
+             "the agent's Triggers on canopy-web, or by asking the agent for it in a chat")
+
+
+def own_email() -> str:
+    """The email of the login this agent acts with, lower case."""
+    return str((_call("GET", "/api/me/") or {}).get("email") or "").lower()
+
+
+def no_person_behind() -> bool:
+    """Is this a run canopy started for a schedule the agent's own login set up?"""
+    who = envelope().get("who") or {}
+    email = str((who.get("user") or {}).get("email") or "").lower()
+    return who.get("kind") == "system" and bool(email) and email == own_email()
+
+
 def coachee(email: str) -> dict:
-    for p in coachees():
+    people = coachees()
+    for p in people:
         if (p.get("email") or "").lower() == email.lower():
             return p
+    if not people and no_person_behind():
+        refuse(f"this run may read nobody's sessions: {NO_PERSON}.")
     refuse(f"{email} has no live coaching grant to {coach()} — nothing of theirs may be read. "
            "They can turn coaching on from their canopy-web settings (Who can review your sessions).")
 
