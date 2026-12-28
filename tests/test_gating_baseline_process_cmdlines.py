@@ -46,6 +46,34 @@ def call(monkeypatch, tmp_path):
     "cat /proc/123/cmdline",
     "tr '\\0' ' ' < /proc/self/environ",
     "sleep 1; ps aux",
+    # The columns named another way.
+    "ps -eo pid,args",
+    "ps -Ao args",
+    "ps -eo user,lstart,etimes,args",
+    "ps -eopid,args",
+    "ps -eo pid,comm,args --sort=-rss | head",
+    "ps -wweo args",
+    "ps -eO args",
+    "ps o pid,args",
+    "ps --format pid,args",
+    "ps -e --format=pid,cmd",
+    "ps -eo '%p %a'",
+    "ps -eo pid,args | awk '{print $2}'",      # column 2 is the command line here
+    # The same listing behind a path, a wrapper or a substitution.
+    "/bin/ps -eo args",
+    "timeout 5 ps aux",
+    "command ps -ef",
+    "COLUMNS=500 ps aux",
+    "pgrep x | xargs ps -o args -p",
+    "x=$(ps -eo pid,args); echo \"$x\"",
+    # Other programs, and forms, that print it.
+    "ps u",
+    "ps 123",
+    "pgrep --list-full x",
+    "pstree -a",
+    "pstree -ap 1",
+    "top -b -c -n1",
+    "top -bcn1",
 ])
 def test_listing_full_command_lines_is_blocked(call, cmd):
     code, _, err = call(cmd)
@@ -62,6 +90,20 @@ def test_listing_full_command_lines_is_blocked(call, cmd):
     "grep -rn 'ps aux' docs/",
     "echo 'do not run ps aux'",
     "lsof -p 123",
+    "ps -eo pid,comm",
+    "ps -eo pid,etimes,rss,comm --sort=-rss | head",
+    "ps -Ao pid,ucmd",
+    "ps -e",
+    "ps -u me",
+    "ps -C python -o pid",
+    "ps -o pid= -p 1 --sort pid",
+    "pstree -p 1",
+    "top -b -n1 | head -5",
+    "git commit -m 'refuse ps -eo pid,args'",
+    "grep -rn 'top -c' docs/",
+    "ps -eo pid,args | grep -c wire",
+    "ps -eo pid,args | grep '[w]ire' | wc -l",
+    "cat > notes.md <<'EOF'\nps -eo pid,args\nEOF",
 ])
 def test_pids_and_command_names_pass(call, cmd):
     assert call(cmd)[0] == 0, cmd
