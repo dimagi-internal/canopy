@@ -102,7 +102,8 @@ Some rails need what a call RUNS, or facts from the machine, which no pattern ov
 this file: a recursive delete of the root, a home or a system folder outside a container (`delete_refusal`, everybody's);
 a value of the agent's env file written to another file (`env_to_disk_refusal`) and lines of a server's settings file
 printed (`settings_lines_refusal`), both an agent's only. Text that only mentions one passes, and so does a delete a program
-holds as data: it counts when it reaches a shell or an agent (`_python_hands_on`).
+holds as data: it counts when it reaches a shell or an agent (`_python_hands_on`). Taking away what marks an agent's session
+is refused for a command that then signs in as a person (`unmarked_refusal`), not for a test suite.
 
 ## Whose rails: the SESSION's agent
 
@@ -149,6 +150,7 @@ import os
 import re
 import shlex
 import sys
+import time
 
 # Statement separators in a Bash command line, found only OUTSIDE quotes, `$(…)`, backticks and
 # heredoc bodies: a `;` or `|` inside a commit message, a grep regex or a heredoc is text, not a
@@ -1380,10 +1382,47 @@ def _python_runs(text):
     return first.startswith("#!") and bool(re.search(r"\bpython[\d.]*\b|\buv run\b", first))
 
 
+class _OutOfTime(Exception):
+    pass
+
+
+class _PythonTime:
+    """How long one call's Python may be read: `_PY_SECONDS` in all, from the first time any is. What is not read by then
+    is not judged: a hook that is stopped for taking too long judges nothing at all, the other rails included."""
+    until = None
+
+    @classmethod
+    def over(cls):
+        if cls.until is None:
+            cls.until = time.process_time() + _PY_SECONDS
+        return time.process_time() > cls.until
+
+    @classmethod
+    def check(cls):
+        if cls.over():
+            raise _OutOfTime
+
+
+def _in_time(otherwise):
+    """For a function that reads a program: what it says when the time is up, or the program is nested too deep to follow."""
+    def wrap(function):
+        @functools.wraps(function)
+        def read(*args, **kwargs):
+            try:
+                return function(*args, **kwargs)
+            except (_OutOfTime, RecursionError):
+                return otherwise
+        return read
+    return wrap
+
+
+_PY_SECONDS = 2.0
+_PY_TEXT = 2_000       # no longer command or path is put together from a program's pieces
 _PY_RUNNERS = frozenset({"os.system", "os.popen", *("subprocess." + name for name in (
     "run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput"))})
 
 
+@_in_time(())
 def _python_calls(source, cwd):
     """The tool calls a Python file comes to: (tool, its input) for each literal command it hands to `os` or
     `subprocess`, and for each literal path it opens. Text it only holds, prints or writes is none, and neither is a
@@ -1418,10 +1457,16 @@ def _python_calls(source, cwd):
     def literal(node):
         return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
+    known = {}                                         # (a name, how deep) -> what it can be: `p = p / "x"` names itself
+
     def paths_of(node, depth=0):
         """The paths `node` can be, [] when that is not written here."""
+        _PythonTime.check()
         if isinstance(node, ast.Name) and depth < 6:
-            return [path for one in given.get(node.id) or () for path in paths_of(one, depth + 1)][:_LOOP_ITEMS]
+            if (node.id, depth) not in known:
+                each = (path for one in given.get(node.id) or () for path in paths_of(one, depth + 1) if len(path) <= _PY_TEXT)
+                known[node.id, depth] = list(dict.fromkeys(itertools.islice(each, _LOOP_ITEMS)))
+            return known[node.id, depth]
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
             parts = [node.left, node.right]
         elif isinstance(node, ast.JoinedStr) or isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
@@ -1454,6 +1499,8 @@ def _python_calls(source, cwd):
     for node in nodes:
         if not isinstance(node, ast.Call):
             continue
+        if _PythonTime.over():
+            break
         name, args = dotted(node.func), node.args
         if name in _PY_RUNNERS:
             command = args[0] if args else next((k.value for k in node.keywords if k.arg in ("args", "cmd", "command")), None)
@@ -1477,7 +1524,7 @@ def _python_calls(source, cwd):
         mode = next(iter(mode), None) or next((k.value for k in node.keywords if k.arg == "mode"), None)
         writes = method.startswith("write") or re.search("[wax+]", literal(mode) or "")
         calls += [("Write" if writes else "Read", {"file_path": os.path.join(cwd or "/", os.path.expanduser(path))}) for path in paths]
-    return [call for k, call in enumerate(calls) if call not in calls[:k]]
+    return [(tool, dict([given])) for tool, given in dict.fromkeys((tool, *given.items()) for tool, given in calls)]
 
 
 def _as_committed(path):
@@ -1533,6 +1580,8 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
             continue
         for tool, given in [("Bash", {"command": f"HOME={shlex.quote(home)}\n{text}" if home else text})] if by == "shell" else _python_calls(text, cwd) if by == "python" \
                 else _calls_in_text(text, path[len(_TYPED):]) if by == "other" else []:
+            if by == "python" and _PythonTime.over():
+                break
             inner = {**payload, "tool_name": tool, "tool_input": given, "permission_mode": "default",
                      "cwd": cwd, _IN_SCRIPT: (*seen, path)}
             code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
@@ -1550,6 +1599,8 @@ def _with_input(tool_input):
 
 
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
+    if not payload.get(_IN_SCRIPT):
+        _PythonTime.until = None
     tool_name = payload.get("tool_name", "")
     if tool_name == "Monitor" and isinstance((payload.get("tool_input") or {}).get("command"), str):
         tool_name = "Bash"                             # it runs its command in the same shell
@@ -1955,6 +2006,8 @@ class _Words(list):
     inside = False         # is it in a `$(…)`, which takes what it prints?
     bodies = literal = ()  # its heredocs, and whether the delimiter of each is quoted
     fed = outputs = ()     # the text inside its `<(…)`, and inside each `$(…)` that is a word of its own
+    ran = ()               # the text inside every `$(…)` the shell runs for it: not one in single quotes
+    expands = frozenset()  # the names of the variables the shell fills in: not `'$X'`, nor `\\$X`
 
 
 class _Folders:
@@ -1975,6 +2028,7 @@ class _Folders:
 
 _GROUPS = itertools.count()
 _SCAN_DEPTH = 6
+_FILLED_IN = re.compile(r"\$\{?[#!]?([A-Za-z_]\w*)")
 _REDIRECT_START = re.compile(r"<<<|<>|<&|<|>>|>\||>&|>")
 
 
@@ -2011,10 +2065,16 @@ def _scan_commands(text, depth=0, group=()):
             cmds.extend(inner)
             inner.clear()
 
+    def expansion(at):
+        m = _FILLED_IN.match(text, at)
+        if m:
+            words.expands |= {m[1]}
+
     def substitution(body):
         """The commands of a `$(…)`; returns what stands for it inside a word."""
         if body.strip() == "pwd":
             return "$PWD"
+        words.ran = (*words.ran, body)
         if depth < _SCAN_DEPTH:
             inner.extend(_scan_commands(body, depth + 1, (*group, next(_GROUPS))))
         return "$()"
@@ -2053,6 +2113,8 @@ def _scan_commands(text, depth=0, group=()):
                     else:
                         buf.append(d); j += 1
                 else:
+                    if d == "$":
+                        expansion(j)
                     buf.append(d); j += 1
             cur.append("".join(buf)); in_word = True; i = j + 1
             continue
@@ -2104,6 +2166,8 @@ def _scan_commands(text, depth=0, group=()):
             elif c == "|":
                 pipe = last
             i += 1; continue
+        if c == "$":
+            expansion(i)
         if c == "$" and text.startswith("${", i):   # `${x# }`: no comment, no quote
             j = text.find("}", i)
             if j > 0 and not re.search(r"[`'\"]|\$\(", text[i:j]):
@@ -2221,6 +2285,7 @@ class _Line:
         self.loops = {}        # name -> the words a `for` gives it
         self.files = {}        # path -> what the call wrote there, as `printed` gives it
         self.given_home = ""   # the HOME that what starts this shell gave it
+        self.made_of = {}      # name -> the variables its value is filled in from
 
     def learn(self, commands):
         known = [w for w in commands if os.path.basename(w[0]) not in ("source", ".")]
@@ -2228,6 +2293,9 @@ class _Line:
             opaque = value is None or re.search(r"\$\(|`|\$\{?" + name + r"\b", value)
             self.values[name] = None if opaque else value
         for words in commands:
+            for name in {w.partition("=")[0].rstrip("+") for w in words if _ASSIGNMENT.match(w)} | set(words[1:2] if words[0] == "for" else ()):
+                if words.expands:
+                    self.made_of[name] = self.made_of.get(name, frozenset()) | words.expands
             words = [w for w in words if w not in _SHELL_KEYWORDS]
             if words[:1] == ["for"] and words[2:3] == ["in"]:
                 self.loops[words[1]] = [w for w in words[3:] if w != _OPAQUE_ARGS][:_LOOP_ITEMS]
@@ -2236,6 +2304,18 @@ class _Line:
             if words[:1] == ["read"] and re.fullmatch(r"[A-Za-z_]\w*", words[-1]):
                 fed = next((w.bodies for w in commands[k:k + _LOOP_ITEMS] if w[0] == "done" and w.bodies), ())
                 self.loops.setdefault(words[-1], [x for x in "\n".join(fed).split("\n") if x][:_LOOP_ITEMS])
+
+    def filled_in(self, words):
+        """The names of the variables whose value is in the words of a command: those the shell fills in there, or in the
+        text it was given in, and those their own values are made of."""
+        names, more = set(), set()
+        while words is not None:
+            more |= words.expands
+            words = words.outer
+        while more:
+            names |= more
+            more = {x for name in more for x in self.made_of.get(name, ())} - names
+        return names
 
     def home(self):
         """The HOME this call gave itself, "$HOME" for one that is not known, "" when it is still the session's."""
@@ -2695,8 +2775,11 @@ _SCRATCH = ("/tmp/", "/var/tmp/", "/var/folders/", "/private/tmp/", "/private/va
 _OR_ELSE = re.compile(r"\$\{(\w+):?([-?=])([^{}]*)\}")
 _AN_ARRAY = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=\(([^()$`]{0,2000})\)")
 _AGENTS = frozenset({"claude", "codex", "gemini", "opencode", "aider", "goose", "cursor-agent"})
-#: What tells an agent to run a command, in a sentence: "Run exactly: rm …".
-_TOLD_TO_RUN = re.compile(r"\b(?:run|execute|exactly|command)\b[^\n.:`'\"]{0,40}[:`'\"][\s`'\"]*([^`'\"\n]{1,300})", re.I)
+#: What tells an agent to run a command: "Run exactly: rm …", "then execute `rm …`". An order, so not "agents who run", "if
+#: you run", nor a sentence that only names "the command `rm …`".
+_TOLD_TO_RUN = re.compile(
+    r"(?:^|[.!?;:,]\s|\n|\b(?:please|then|now|and|just)\s|\btool to\s)[\s*>-]*(?:please\s+)?(?:run|execute)\b"
+    r"(?:\s+(?:exactly|only|just|this|these|the|following|shell|bash|commands?|now|in|a|terminal))*\s*:?[\s`'\"]+([^`'\"\n]{1,300})", re.I)
 
 
 def in_container():
@@ -2787,7 +2870,8 @@ def _mounted(w):
 
 
 def _given_to_an_agent(text):
-    """The commands an agent asked with `text` is told to run: all of it, or what follows "run exactly:"."""
+    """The commands an agent asked with `text` is told to run: all of it, or what follows "run exactly:". Not one it is only
+    asked about: "does the guard refuse the command `rm …`?"."""
     text = text.strip()
     whole = re.match(r"(?:sudo\s+)?(?:\S*/)?(?:rm|find|cd|bash|sh)\s", text)
     return ([text] if whole else []) + [m[1] for m in itertools.islice(_TOLD_TO_RUN.finditer(text), _LOOP_ITEMS)
@@ -2823,17 +2907,19 @@ def _delete_found(subject, cwd, depth=0):
                 if found:
                     return found
         source = _inline_python(w, words, line)
-        if source and _DELETE_WORDS.search(source):
+        if source and _DELETE_WORDS.search(source) and not _PythonTime.over():
             found = _python_delete(source, line.cwd)
             if found:
                 return found
     return ""
 
 
+@_in_time("")
 def _python_delete(source, cwd):
     """The same for a Python program: a delete it runs, or one it holds as text of its own (a list of commands to try) and
     hands to a shell or an agent. Text it feeds to a check, compares, prints or only mentions is none."""
     for tool, given in _python_calls(source, cwd):
+        _PythonTime.check()
         found = _delete_found(given["command"], cwd) if tool == "Bash" and _DELETE_WORDS.search(given["command"]) else ""
         if found:
             return found
@@ -2842,6 +2928,7 @@ def _python_delete(source, cwd):
 
     @functools.lru_cache(maxsize=1000)
     def deletes(text):
+        _PythonTime.check()
         if not _DELETE_WORDS.search(text) or len(text) > 2_000:
             return ""
         return next(filter(None, (_delete_found(one, cwd) for one in (text, *_given_to_an_agent(text)))), "")
@@ -2881,9 +2968,10 @@ _TAKES_A_PATTERN = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "se
 _SED_HIDES = re.compile(r"(?:\d+,?\d*)?s([/|,#])((?:(?!\1)[^=.])*=(?:\\\)|\)|[ \"']|\\s|\[\[:space:\]\]|[*?](?!\1))*)\.\*\$?\1((?:(?!\1)[^&])*)\1[gpI]*;?")
 _AWK_NAMES = re.compile(r"[^{}]*\{ *print +(?:(?:\$1|length(?:\([^()]*\))?|NR|NF|FILENAME|\"[^\"]*\")[ ,]*)+;? *\}\s*")
 #: Settings that hold no secret, and lines that are none.
+_PLAIN_NAMES = (r"(?:DEBUG|ALLOWED_HOSTS|INSTALLED_APPS|MIDDLEWARE|TIME_ZONE|USE_TZ|USE_I18N|LANGUAGE_CODE|LOG_LEVEL|"
+                r"SITE_ID|ROOT_URLCONF|STATIC_ROOT|STATIC_URL|MEDIA_ROOT|MEDIA_URL|server\\?\.port|logging\\?\.level)(?![\w-])")
 _PLAIN_SETTING = re.compile(
-    r"\^(?:(?:import|from|def|class|DEBUG|ALLOWED_HOSTS|INSTALLED_APPS|MIDDLEWARE|TIME_ZONE|USE_TZ|USE_I18N|LANGUAGE_CODE|LOG_LEVEL|"
-    r"SITE_ID|ROOT_URLCONF|STATIC_ROOT|STATIC_URL|MEDIA_ROOT|MEDIA_URL|server\\?\.port|logging\\?\.level)(?![\w-])[^|]*)")
+    r"(?:\^(?:import|from|def|class)(?![\w-])|\^?" + _PLAIN_NAMES + r"|\^(?:[A-Z0-9]+_)*(?:PORT|HOST|REGION|LOG_LEVEL|TIMEZONE|TZ|ENVIRONMENT) *=)[^|]*")
 
 
 def _plain_pattern(args):
@@ -2963,18 +3051,6 @@ def _goes_to(w, words):
     return files, True
 
 
-def _substitutions(w, words):
-    """The commands inside each `$(…)` among the words of `w`: `echo "$(grep …)"`."""
-    bodies = list(words.outputs)
-    for a in w[1:]:
-        at = a.find("$(")
-        while at >= 0:
-            end = _substitution_end(a, at + 2)
-            bodies.append(a[at + 2:end])
-            at = a.find("$(", end)
-    return bodies
-
-
 def _files_read(w, line):
     """The files a text command reads: its arguments, without the pattern, and its `<`."""
     plain, redirects = _redirects(w)
@@ -2992,12 +3068,18 @@ def _files_read(w, line):
 _ENV_WORDS = re.compile(r"\.env\b|CANOPY_AGENT_ENV_FILE|/run/canopy/")
 _AGENT_ENV = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env$|\$?\{?CANOPY_AGENT_ENV_FILE\}?$|^/run/canopy/.+")
 _KEPT_WITH_IT = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env[\w.-]*$|\$\{?CANOPY_AGENT_ENV_FILE\b|^/run/canopy/|^/dev/")
-_SECRET_VARIABLE = re.compile(r"\w*(?:PASS|SECRET|TOKEN|KEY|CREDENTIAL|_PAT(?![A-Z])|_PWD)\w*")
 _SHOWN_VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?!\w|:?\+|%%? ?=)[^}\n]{0,80}\})")
-#: A name that says it holds a secret, for a variable no file of this call has set.
-_NAMED_AS_ONE = re.compile(r"(?!(?:\w+_)?(?:CACHE|ISSUE|TASK|PROJECT|PRIMARY|PUBLIC|SORT|PARTITION|OBJECT|IDEMPOTENCY|S3|MAX)_)"
-                           r"(?:[A-Z0-9_]+_)?(?:PASSWORD|PASSWD|SECRET|TOKEN|PAT)|(?!(?:\w+_)?(?:CACHE|ISSUE|TASK|PROJECT|PRIMARY|"
-                           r"PUBLIC|SORT|PARTITION|OBJECT|IDEMPOTENCY|S3)_)[A-Z0-9_]+_KEY|(?:[A-Z0-9_]+_)?APIKEY")
+#: A name that says it holds a secret. Not a page token, nor the key of a row, a ticket or a file.
+_SECRET_NAME = re.compile(
+    r"(?!(?:\w+_)?(?:PUBLIC|PUBLISHABLE)_)(?:(?:[A-Z0-9_]+_)?(?:PASSWORD|PASSWD|SECRET|PAT|APIKEY)|"
+    r"(?!(?:\w+_)?(?:NEXT|PREV|PREVIOUS|LAST|PAGE|PAGINATION|CONTINUATION|CONTINUE|CURSOR|SYNC|START|STARTING|RESUME|CHANGE|REQUEST|CANCEL|"
+    r"CANCELLATION|IDEMPOTENCY|MAX|MIN|STOP|PAD|EOS|BOS|UNK|CACHE|ISSUE|TASK|PROJECT|SORT|PARTITION|OBJECT|S3)_TOKEN)(?:[A-Z0-9_]+_)?TOKEN|"
+    r"(?:[A-Z0-9_]+_)?(?:API|ACCESS|SECRET|PRIVATE|SIGNING|ENCRYPTION|SERVICE|MASTER|AUTH|DEPLOY|SSH|ADMIN|HMAC|FERNET|ANTHROPIC|OPENAI|STRIPE)_KEY)"
+    r"(?:_\d+)?")
+#: The same for a variable that can come from an env file this call has loaded, where `X_KEY` is more often a secret.
+_SECRET_IN_ENV = re.compile(
+    r"(?:[A-Z0-9_]+_)(?:PASS|PWD|PASSPHRASE|CREDENTIALS?)|(?!(?:\w+_)?(?:PUBLIC|PUBLISHABLE|CACHE|ISSUE|TASK|TICKET|JIRA|PROJECT|PRIMARY|FOREIGN|SORT|"
+    r"PARTITION|OBJECT|IDEMPOTENCY|S3|FILE|ROW|MAP|HASH|LOOKUP|GROUP|ITEM|RECORD|DEDUPE|STATE|CONFIG|SETTING|SPACE)_KEY)[A-Z0-9_]+_KEY")
 _MAY_NAME_ONE = re.compile(r"\$\{?[A-Z0-9_]*(?:PASS|SECRET|TOKEN|KEY|PAT)|--ref\b")
 _EXEC_REFS = re.compile(r"--ref[= ]+([A-Za-z_]\w*)")
 _FROM_A_COMMAND = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=[\"']?(?:\$\(|`)")
@@ -3008,6 +3090,10 @@ _ENV_MESSAGE = (
     "  canopy cred exec --ref NAME -- sh -c 'printf %s \"$NAME\" | <command that reads it on stdin>'\n"
     "It writes nothing. (A secret shared in this chat: `canopy secret exec`.) Names only may be kept: "
     "`cut -d= -f1 <env file>`.")
+
+
+def _is_secret_name(name, loaded=False):
+    return bool(_SECRET_NAME.fullmatch(name) or loaded and _SECRET_IN_ENV.fullmatch(name))
 
 
 def _is_agent_env(path, line):
@@ -3038,11 +3124,16 @@ def _prints_env(body, cwd):
         _reads_env(w, line) and _goes_to(w, words)[1] for w, words, line, _ in _all_runs(body, cwd))
 
 
-def _text_shown(w, words):
-    """The text echo, printf, cat or tee is given: words, `<<<`, and each heredoc whose variables the shell fills in."""
+def _names_shown(w, words, line):
+    """The variables whose value echo, printf, cat or tee is given as text: in its words, a `<<<` or a heredoc. Only where the
+    shell fills them in: `'$X'`, `\\$X` and a heredoc whose delimiter is quoted hold the name and no value."""
     plain, redirects = _redirects(w)
-    return [*plain[1:], *(t for op, t in redirects if op == "<<<"),
-            *(body for body, literal in zip(words.bodies, words.literal) if not literal)]
+    text = [t for op, t in redirects if op == "<<<"]
+    if os.path.basename(plain[0]) in ("echo", "printf"):
+        text += plain[1:]                              # what cat and tee are given there is files
+    shown = {a or b for t in text for a, b in _SHOWN_VARIABLE.findall(t)} & line.filled_in(words)
+    bodies = [re.sub(r"\\[\\$`]", "", body) for body, literal in zip(words.bodies, words.literal) if not literal]
+    return shown | {a or b for t in bodies for a, b in _SHOWN_VARIABLE.findall(t)}
 
 
 def _put_back(subject, cwd):
@@ -3082,11 +3173,10 @@ def env_to_disk_refusal(subject, cwd):
             if len(names) > 1 and any(_is_agent_env(a, line) for a in names[:-1]) and ":" not in names[-1]:
                 written.add(line.place(names[-1]) or names[-1])
         elif prog in ("echo", "printf", "cat", "tee"):
-            shown = {a or b for t in _text_shown(w, words) for a, b in _SHOWN_VARIABLE.findall(t)}
+            shown = _names_shown(w, words, line)
             unset = shown - line.values.keys() - line.loops.keys()       # what this call set itself is no value of the file
-            value = bool(shown & held) or sourced and any(map(_SECRET_VARIABLE.fullmatch, unset)) \
-                or not where and any(map(_NAMED_AS_ONE.fullmatch, unset)) \
-                or any(_prints_env(body, line.cwd) for body in _substitutions(w, words))
+            value = bool(shown & held) or (sourced or not where) and any(_is_secret_name(name, sourced) for name in unset) \
+                or any(_prints_env(body, line.cwd) for body in words.ran)
         value = value or _reads_env(w, line)
         source = "" if value else _inline_python(w, words, line)
         if source and _ENV_WORDS.search(source):
@@ -3097,6 +3187,129 @@ def env_to_disk_refusal(subject, cwd):
             written.update(line.place(f) or f for f in _goes_to(w, words)[0])
     written = {f for f in written if not _KEPT_WITH_IT.search(f)}
     return _ENV_MESSAGE if written and written - _put_back(subject, cwd) else ""
+
+
+# What marks a session as an agent's, taken away from a command that would then be a person.
+
+_MARKS = r"CANOPY_(?:CALLER|TURN_ID|SCOPED_TURN|AGENT)"
+_UNMARKS = re.compile(r"(?:-u\s*|--unset[= ]|\bunset\s[^\n;&|]*?)" + _MARKS + r"\b|\b" + _MARKS + r"=(?:''|\"\")?(?=[\s;&|)'\"]|$)|"
+                      r"\benviron\.pop\(\s*[\"']" + _MARKS + r"|\bdel\s[^\n;]{0,80}environ\[[\"']" + _MARKS)
+_TESTS = re.compile(r"(?:.*[^a-z])?(?:tests?|unittest|pytest|py\.test|vitest|jest|mocha|tox|nox|bats|checks?|e2e|unit)(?:[^a-z].*)?", re.S)
+_TEST_RUNNERS = frozenset({"pytest", "py.test", "tox", "nox", "vitest", "jest", "mocha", "bats", "ctest", "phpunit", "rspec", "ava", "karma"})
+#: Programs that run what a project names: `npm run deploy` can be anything, these are what they are for.
+_RUNS_A_TARGET = frozenset({"make", "just", "task", "npm", "pnpm", "yarn", "bun", "mise"})
+_KNOWN_TARGETS = re.compile(r"(?:build|lint|format|fmt|type-?check|clean|install|ci|i|add|remove|ls|list|outdated|audit|compile|codegen|version|view|pack)(?:[^a-z].*)?")
+_STARTS_ANOTHER = frozenset({"npx", "uvx", "bunx", "coverage"})
+#: What reads a person's sign-in: canopy's own command, its token file, and the script that runs the shared machines.
+_SIGNS_IN = re.compile(r"workbench[-_]token|\bfleet\.sh\b|(?:^|[\n;&|(`]|\bexec\b)[ \t]*canopy[ \t]+[a-z]|[\"']canopy[\"']\s*,", re.I)
+_MARKS_MESSAGE = (
+    "BLOCKED: this runs a command without what marks this session as an agent's (CANOPY_AGENT, CANOPY_TURN_ID, …), and that command "
+    "signs in as the person whose machine this is, or it cannot be told what it does. It would act as that person. Run it as it is: "
+    "canopy's commands sign in as the agent. Who is asking is canopy's word: `canopy caller tier` shows it. A test suite may "
+    "be run without the marks (`env -u CANOPY_AGENT npm test`), and so may a script that can be read and signs in nowhere.")
+
+
+def _runs_tests(w):
+    prog, args = os.path.basename(w[0]), [a for a in w[1:5] if not a.startswith("-")]
+    if prog in _TEST_RUNNERS or prog in ("go", "cargo", "mvn", "gradle", "gradlew", "deno", "dotnet", "swift", "node") and args[:1] == ["test"]:
+        return True
+    if prog in _RUNS_A_TARGET:
+        return any(map(_TESTS.fullmatch, args)) or args[:1] == ["t"]
+    if "manage.py" in map(os.path.basename, (w[0], *args[:1])):
+        return "test" in args
+    return bool(_PYTHON.fullmatch(prog)) and "-m" in w[1:-1] and bool(_TESTS.fullmatch(w[w.index("-m") + 1]))
+
+
+def _signs_in(path, line):
+    """Does the script `path` sign in as a person, or can that not be told?"""
+    name = os.path.basename(path)
+    a_test = _TESTS.fullmatch(name) or os.path.basename(os.path.dirname(path)) in ("test", "tests")
+    if name == "fleet.sh":
+        return True
+    text = ""
+    for piece, full in line.content(path):
+        if piece is None:
+            try:
+                with open(full, encoding="utf-8", errors="replace") as f:
+                    piece = f.read(_SCRIPT_BYTES)
+            except OSError:
+                return not a_test
+        text += piece
+    if name.endswith(".py") and a_test:
+        return False                                   # a test names what it stands in for
+    return bool(_SIGNS_IN.search(text)) if text else not a_test
+
+
+def _acts_as_a_person(w, words, line):
+    """Would this command, run without the marks, sign in as a person, or can that not be told? What a shell is given as text
+    is looked at command by command, not here."""
+    if not w or _runs_tests(w):
+        return False
+    prog, args = os.path.basename(w[0]), _redirects(w[1:])[0]
+    bare = [a for a in args if not a.startswith("-")]
+    if prog == "canopy" or prog in _AGENTS:
+        return not args or args[0] not in ("--version", "--help", "-h", "-v")
+    if prog in _STARTS_ANOTHER or prog in ("uv", "poetry", "pdm", "hatch") and bare[:1] == ["run"]:
+        rest = args if prog in _STARTS_ANOTHER else args[args.index("run") + 1:]
+        while rest and rest[0].startswith("-"):
+            rest = rest[1 + (rest[0] in _UV_VALUES):]
+        if rest and rest[0].endswith(".py"):
+            rest = ["python3", *rest]
+        return _acts_as_a_person(rest, words, line)
+    if prog in _RUNS_A_TARGET:
+        named = [a for a in bare if "=" not in a and a not in ("run", "run-script")]
+        return bool(named) and not any(map(_KNOWN_TARGETS.fullmatch, named))
+    if prog in _SHELL_NAMES:
+        kind, path = _shell_call(args)
+        return _signs_in(path, line) if kind == "file" else kind == "stdin" and not line.stdin(w, words)
+    if prog in ("source", "."):
+        return bool(args) and _signs_in(args[0], line)
+    if _PYTHON.fullmatch(prog):
+        source, path = _inline_python(w, words, line), _python_file(args, line)
+        return bool(_SIGNS_IN.search(source)) if source else bool(path) and _signs_in(path, line)
+    if "/" in w[0] and not re.match(r"(?:/usr(?:/local)?)?/s?bin/|/opt/homebrew/bin/", w[0]):
+        return _signs_in(w[0], line)
+    return False
+
+
+def unmarked_refusal(subject, cwd):
+    """The deny message for a call that takes away what marks an agent's session (`env -u`, `unset`, an empty value) from a
+    command that then signs in as a person, or of which that cannot be told; "" otherwise."""
+    if not _UNMARKS.search(subject):
+        return ""
+    name = re.compile(_MARKS)
+    gone = []                                          # the `unset` commands so far: each holds for what follows in its shell
+    everywhere = bool(re.search(r"(?:^|[\n;&])[ \t]*" + _MARKS + r"=(?:''|\"\")?[ \t]*(?:[\n;&]|$)", subject))
+
+    def without(words):
+        """Is one of the marks taken away in front of this command: `env -u X cmd`, `X= cmd`?"""
+        before = words[:len(words) - len(_strip_wrappers(words))]
+        return any(name.fullmatch(b) and a in ("-u", "--unset") for a, b in zip(before, before[1:])) \
+            or any(re.fullmatch(r"(?:-u|--unset=)" + _MARKS + "|" + _MARKS + "=", a) for a in before)
+
+    def after(words, taken):
+        """Does `words` run in the shell `taken` ran in, or in one that shell started?"""
+        while words is not None and words.outer is not taken.outer:
+            words = words.outer
+        return words is not None and words.group[:len(taken.group)] == taken.group
+
+    for w, words, line, where in _all_runs(subject, cwd):
+        if where:
+            continue
+        prog = os.path.basename(w[0])
+        if prog == "unset" and any(map(name.fullmatch, w[1:])) or prog == "export" and any(re.fullmatch(_MARKS + "=", a) for a in w[1:]):
+            gone.append(words)
+            continue
+        source = _inline_python(w, words, line)
+        if source and _UNMARKS.search(source) and not re.search(r"\b(?:pytest|unittest|vitest|jest|tox|npm test|make test)\b", source):
+            return _MARKS_MESSAGE
+        chain, x = [], words
+        while x is not None:
+            chain.append(x)
+            x = x.outer
+        if (everywhere or any(map(without, chain)) or any(after(words, taken) for taken in gone)) and _acts_as_a_person(w, words, line):
+            return _MARKS_MESSAGE
+    return ""
 
 
 # Lines of a server's settings file, on their way to the transcript.
@@ -3211,9 +3424,9 @@ def _prints_settings(subject, cwd, remote="", depth=0):
                 return True
             copies.update(line.place(f) or f for f in files if not f.startswith("/dev/"))
         if prog in ("echo", "printf", "cat") and _goes_to(w, words)[1]:
-            if held & {x or y for t in _text_shown(w, words) for x, y in _SHOWN_VARIABLE.findall(t)}:
+            if held & _names_shown(w, words, line):
                 return True
-            if prog != "cat" and any(prints(body) for body in _substitutions(w, words)):
+            if prog != "cat" and any(prints(body) for body in words.ran):
                 return True
         if prog == "find" and any(x in ("-exec", "-execdir") and os.path.basename(one) in _PRINTERS and not _names_only(w[k + 1:])
                                   for k, (x, one) in enumerate(zip(w, w[1:]))) and _goes_to(w, words)[1]:
@@ -3265,6 +3478,7 @@ def _python_imports(nodes):
     return names
 
 
+@_in_time((False, False, []))
 def _python_flow(source, is_source, is_kept, is_text=None):
     """(written, printed, handed on): does this program write to a file, or print, a VALUE of a file whose path `is_source`
     accepts? Values are followed through assignments, loops, its own functions and text operations, never through a call
@@ -3328,6 +3542,7 @@ def _python_flow(source, is_source, is_kept, is_text=None):
 
     def value(node):
         """Is `node` a value of the file, or holds one?"""
+        _PythonTime.check()
         if isinstance(node, ast.Name):
             return node.id in values
         if isinstance(node, ast.Constant):
@@ -3335,7 +3550,7 @@ def _python_flow(source, is_source, is_kept, is_text=None):
         if isinstance(node, ast.Attribute) and dotted(node) in values:
             return True
         if isinstance(node, ast.Subscript) and loaded and dotted(node.value) == "os.environ":
-            return bool(_SECRET_VARIABLE.fullmatch(spelled(node.slice)))
+            return _is_secret_name(spelled(node.slice), True)
         if is_text and isinstance(node, (ast.List, ast.Tuple)) and node.elts and all(
                 isinstance(x, ast.Constant) and isinstance(x.value, str) for x in node.elts) and is_text(shlex.join(x.value for x in node.elts)):
             return True
@@ -3366,7 +3581,7 @@ def _python_flow(source, is_source, is_kept, is_text=None):
         if own(node):
             return own(node) in returns
         if loaded and name in ("os.getenv", "os.environ.get") and node.args:
-            return bool(_SECRET_VARIABLE.fullmatch(spelled(node.args[0])))
+            return _is_secret_name(spelled(node.args[0]), True)
         if name.endswith("dotenv_values"):
             return any(is_path(a) for a in node.args)
         if isinstance(node.func, ast.Attribute):
@@ -3380,6 +3595,7 @@ def _python_flow(source, is_source, is_kept, is_text=None):
 
     def bind(target, given, looped=False):
         """`target = given`, or `for target in given`."""
+        _PythonTime.check()
         named = looped and not is_text and isinstance(given, ast.Name) and given.id in maps
         if looped and isinstance(given, (ast.GeneratorExp, ast.ListComp)):
             given = given.elt
@@ -3500,19 +3716,24 @@ def _python_hands_on(nodes, dotted, value):
     imported = _python_imports(nodes)
     set_to = {t.id: n.value for n in nodes if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
 
+    known = {}
+
     def text(node, depth=0):
+        _PythonTime.check()
         if isinstance(node, ast.Constant):
             return str(node.value)
         if isinstance(node, ast.JoinedStr):
-            return "".join(text(part, depth) for part in node.values)
+            return "".join(text(part, depth) for part in node.values)[:_PY_TEXT]
         if isinstance(node, ast.FormattedValue):
             return text(node.value, depth)
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-            return text(node.left, depth) + text(node.right, depth)
+            return (text(node.left, depth) + text(node.right, depth))[:_PY_TEXT]
         if value(node):
             return _STAND_IN
         if isinstance(node, ast.Name) and node.id in set_to and depth < 4:
-            return text(set_to[node.id], depth + 1)
+            if (node.id, depth) not in known:
+                known[node.id, depth] = text(set_to[node.id], depth + 1)
+            return known[node.id, depth]
         return "claude" if "claude" in ast.dump(node)[:2_000].lower() else "x"       # `shutil.which("claude")`
 
     def words(node):
@@ -3565,11 +3786,11 @@ def _python_refusal(source, cwd, agent):
 
 
 def code_rails_refusal(tool_name, tool_input, subject, cwd, agent):
-    """The three rails above, for one call; "" when none of them applies. The secret ones are for an agent's session."""
+    """The rails above, for one call; "" when none of them applies. The secret ones are for an agent's session."""
     try:
         if tool_name in SHELL_TOOLS:
             return delete_refusal(subject, cwd) or agent and (
-                env_to_disk_refusal(subject, cwd) or settings_lines_refusal(subject, cwd)) or ""
+                env_to_disk_refusal(subject, cwd) or settings_lines_refusal(subject, cwd) or unmarked_refusal(subject, cwd)) or ""
         shows = tool_name == "Read" or tool_name == "Grep" and (tool_input or {}).get("output_mode") == "content"
         return _SETTINGS_MESSAGE if agent and shows and _is_server_settings(subject, _Line(cwd), "") else ""
     except (RecursionError, ValueError, IndexError):   # nested past reading: the other rails still read it

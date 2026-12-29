@@ -749,12 +749,25 @@ _LOOKS_ONLY = re.compile(r"(?:gh\s+(?:pr\s+(?:view|checks|list|status)|run\s+(?:
 _GH_WRITES = re.compile(r"\bgh\s+api\b.*(?:-X|--method)(?![\s=\"']*GET)|\bmutation\b", re.S)
 
 
+def _asked_repo(cmd: str, at: int) -> str:
+    """The owner/repo the gh call at `at` names (`-R`, or in a `repos/…` path), "" when it names none that can be read."""
+    call = re.match(r"[^|;&\n)`]*", cmd[at:])[0]
+    path = re.search(r"\brepos/([\w.-]+/[\w.-]+)/", call) or re.search(r"github\.com/([\w.-]+/[\w.-]+)/(?:pull|actions)/", call)
+    named = path[1] if path else _repo_named(cmd, call)
+    return "" if named.startswith("<") else named.lower()
+
+
+def _same(a: tuple, b: tuple) -> bool:
+    """Are these two looks, (kind, number, repository or ""), at one pull request or run?"""
+    return a[:2] == b[:2] and (a[2] == b[2] or not a[2] or not b[2])
+
+
 def status_checks(cmd: str) -> set:
     """The pull requests and runs whose state this command reads, or empty when it does anything else too."""
     if "gh" not in cmd or _GH_WRITES.search(cmd):
         return set()
     cmd = _repo_last(cmd)
-    found = {(kind, m["n"]) for kind, pattern, only_state in _CHECKS for m in pattern.finditer(cmd)
+    found = {(kind, m["n"], _asked_repo(cmd, m.start())) for kind, pattern, only_state in _CHECKS for m in pattern.finditer(cmd)
              if not only_state or _STATE_WORDS.search(cmd)}
     if not found:
         return set()
@@ -808,7 +821,7 @@ _WAIT_FROM_S = 30
 
 
 def _looks(text: str, cmd: str) -> list:
-    """Each read of a pull request's or run's state in `text`: (which one, the words that choose it)."""
+    """Each read of a pull request's or run's state in `text`: (kind, number, repository), and the words that choose it."""
     out = []
     for m in _GH_READ.finditer(text):
         args = m["args"]
@@ -817,9 +830,9 @@ def _looks(text: str, cmd: str) -> list:
                 query = text[m.start():].split(" ; ")[0]
                 if re.search(r"\bpullRequests?\b", query) and _STATE_WORDS.search(query) and "mutation" not in query:
                     number = re.search(r"\bnumber\s*[:=]\s*(\d+)", query)
-                    out.append((("pr", number[1] if number else ""), query))
+                    out.append((("pr", number[1] if number else "", ""), query))
             elif (path := _PULLS.search(args)) and not _API_WRITES.search(args):
-                out.append((("pr", _literal(cmd, path["n"] or "list")), path[0]))
+                out.append((("pr", _literal(cmd, path["n"] or "list") or path["n"], _asked_repo(text, m.start())), path[0]))
             continue
         fields = re.search(r"\s--json[\s=]+(\S+)", args)
         if m["run"] and "--log" in args or m["verb"] == "view" and fields and not _MERGE_FIELDS.search(fields[1]):
@@ -830,7 +843,8 @@ def _looks(text: str, cmd: str) -> list:
         which = named[0] if named else ""
         number = re.search(r"/pull/(\d+)", which)
         number = number[1] if number else _literal(cmd, which.lstrip("#")) or which
-        out.append(((m["kind"] or "run", number or (m["verb"] if m["verb"] in ("list", "status") else "")), f"{which} {repo}"))
+        out.append(((m["kind"] or "run", number or (m["verb"] if m["verb"] in ("list", "status") else ""),
+                     _asked_repo(f"{cmd}\n{m[0]}", len(cmd) + 1)), f"{which} {repo}"))
     return out
 
 
@@ -880,7 +894,7 @@ def _repeated_looks(loop: list, cmd: str) -> set:
     return {which for which, words in _looks(text, cmd) if not chosen(words)}
 
 
-_RUNS_A_FILE = re.compile(r"(?:^|[;&|(\n]|\buv run)\s*(?:(?P<by>\S*/?(?:bash|sh|zsh|python3?))\s+(?:-[a-zA-Z]*\s+)*(?P<file>[^\s;&|()<>'\"$-][^\s;&|()<>'\"$]*)"
+_RUNS_A_FILE = re.compile(r"(?:^|[;&|(\n]|\buv run)\s*(?:(?P<by>(?:\S*/)?(?:bash|sh|zsh|python3?))\s+(?:-[a-zA-Z]*\s+)*(?P<file>[^\s;&|()<>'\"$-][^\s;&|()<>'\"$]*)"
                           r"|(?P<path>[\w.~-]*/[^\s;&|()<>'\"$]*))")
 _PYTHON_TEXT = re.compile(r"\bpython[\d.]*\s+(?:-c\s+(?:\"(?P<a>(?:[^\"\\]|\\.)*)\"|'(?P<b>[^']*)')|(?:-\s*)?<<-?\s*(['\"]?)(?P<end>\w+)\3[^\n]*\n(?P<c>.*?)\n\s*(?P=end)\b)", re.S)
 
@@ -905,6 +919,13 @@ def _python_poll(code: str) -> set:
     return seen
 
 
+def _given_args(text: str, args: list) -> str:
+    """A script's text with the arguments it is given filled in: `$1`, `${1:?usage}`, `$@`."""
+    text = re.sub(r"\$(?:([1-9])|\{([1-9])(?::?[-?][^}\n]*)?\})",
+                  lambda m: args[int(m[1] or m[2]) - 1] if int(m[1] or m[2]) <= len(args) else m[0], text)
+    return re.sub(r"\"?\$[@*]\"?", lambda m: " ".join(args) or m[0], text)
+
+
 def _kept_poll(cmd: str, cwd: str):
     """`hand_poll` for a loop this command does not show: in a script file it runs, or in Python."""
     for m in _PYTHON_TEXT.finditer(cmd):
@@ -916,13 +937,15 @@ def _kept_poll(cmd: str, cwd: str):
             continue
         with open(path, encoding="utf-8", errors="replace") as fh:
             text = fh.read()
+        args = re.match(r"[^;&|()<>\n]*", cmd[at:])[0].split() if (at := cmd.find(m[0].strip()) + len(m[0].strip())) else []
         if "python" in (m["by"] or text.split("\n", 1)[0]):
             seen = _python_poll(text)
             found = (True, seen) if seen else None
         else:
-            found = hand_poll(text)
-        if found:
-            return found
+            found = hand_poll(_given_args(text, args))
+        if found:                                      # what it takes from its arguments is one thing for each of them
+            name = " ".join([os.path.basename(path), *args])
+            return found[0], {(kind, number if number.isdigit() or number in ("list", "status") else f"{number} of {name}", repo) for kind, number, repo in found[1]}
     return None
 
 
@@ -958,13 +981,31 @@ def hand_poll(cmd: str, cwd=None):
         return None
 
 
+def _waited_for(cmd: str, poll: tuple) -> set:
+    """The pull requests and runs a hand-made poll waits for, each (kind, number, repository). A number that cannot be told
+    is known by the command that asks, so only the same command asks for it again. A list of them is none: asking for one
+    again is a retry, or other work."""
+    out = set()
+    for kind, number, repo in poll[1]:
+        if number in ("list", "status"):
+            continue
+        var = re.fullmatch(r"\$\{?(\w+)\}?", number)
+        listed = var and re.search(rf"\bfor\s+{var[1]}\s+in\s+((?:[\"']?\d+[\"']?\s*)+)(?:;|\n|\bdo\b)", cmd)
+        for n in re.findall(r"\d+", listed[1]) if listed else [number]:
+            out.add((kind, n if n.isdigit() or " of " in n else f"{n} of {' '.join(cmd.split())}", repo))
+    return out
+
+
 def _polled_again(cmd: str, poll: tuple, earlier: list, cwd: str = "") -> str:
-    """The refusal for a second round of a hand-made poll with no `canopy wait` since the first, or "". Any two
-    loops are two rounds; a sleep and a look is one only of a wait for the same pull request or run."""
+    """The refusal for a second round of a hand-made poll with no `canopy wait` since the first, or "": one that waits
+    for a pull request or run the first waited for too."""
+    wanted = _waited_for(cmd, poll)
+    if not wanted:
+        return ""
     for past in reversed(earlier):
         if re.search(r"\bcanopy\s+wait\b", past):
             return ""
-        if (before := hand_poll(past, cwd)) and (before[0] and poll[0] or before[1] & poll[1]):
+        if (before := hand_poll(past, cwd)) and any(_same(a, b) for a in _waited_for(past, before) for b in wanted):
             break
     else:
         return ""
@@ -997,9 +1038,10 @@ def repeated_check(data: dict, now=None):
         if re.search(r"\bcanopy\s+wait\b", past):
             counts = dict.fromkeys(looked, 0)
             continue
-        for target in status_checks(past) & looked:
-            counts[target] += 1
-    (kind, number), seen = max(counts.items(), key=lambda kv: kv[1])
+        before = status_checks(past)
+        for target in looked:
+            counts[target] += any(_same(target, one) for one in before)
+    (kind, number, _), seen = max(counts.items(), key=lambda kv: kv[1])
     if seen < REPEAT_LIMIT:
         return None
     ready = ready_command(cmd) or f"canopy wait {kind} {number}"
