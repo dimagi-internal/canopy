@@ -42,7 +42,8 @@ _WAITS_FOR_YOU = re.compile(
     r"|'re (?:happy|ready|ok(?:ay)?))\b"
     r"|\b(?:wait(?:s|ing)?|need(?:s|ed)?|hold(?:s|ing)?|held|await(?:s|ing)?|pending|requires?)\b[^.!?]{0,40}\byour (?:[\w-]+ )?" + _YES + r"\b"
     r"|\b(?:I'd|I would|we'd) (?:like|want) your (?:[\w-]+ )?" + _YES + r"\b"
-    r"|\bif (?:that|it|this|everything|all of (?:this|that)) (?:looks|sounds|is|works) (?:good|right|fine|ok(?:ay)?)(?: (?:to|for|with) you)?\b"
+    r"|\bif (?:that|it|this) (?:looks|sounds|is) (?:good|right|fine|ok(?:ay)?)(?: (?:to|for|with) you)?,? (?:then )?I(?:'ll| will| can)\b"
+    r"|\bas soon as you (?:say|approve|confirm|agree|ok(?:ay)?|decide)\b"
     r"|\bwait(?:s|ing)? (?:on|for) you\b(?! (?:for|to (?!" + _VERDICT + r")))"
     r"|\b(?:(?:ready|there|open) for|needs?|(?:wait(?:s|ing)?|blocked) (?:on|for)) you to " + _VERDICT + r"\b"
     r"|\bready for your " + _YES + r"\b|\bwithout your (?:[\w-]+ )?" + _YES + r"\b|\ba (?:yes|go(?:-ahead)?|ok(?:ay)?) to (?:merge|deploy|publish|ship)\b"
@@ -69,7 +70,10 @@ _END = r"\s*(?:[.,;:!?)]|$|and I(?:'ll| will) (?:do it|do that|go ahead|proceed|
 _BARE = re.compile(
     r"\b(?:(?:shall|should|may|can) I|(?:want|like) me to)"
     r" (?:go ahead|proceed|do it|do that|continue)(?: with (?:it|this|that|them|both|all of them))?\s*(?:[,.?]|$)"
-    r"|^(?:(?:do|would) you )?(?:want|like) me to\s*\?"
+    r"|^(?:(?:do|would) you )?(?:want|like) me to\s*\?|^(?:shall|should|may|can) I\s*\?|^(?:good|ok(?:ay)?) to go\s*\?|^do you approve\s*\?"
+    r"|^(?:can|could|will|would) you give me (?:the|a|your) (?:go(?:-ahead)?|ok(?:ay)?|yes|green light)\s*\?"
+    r"|^give me (?:the|a|your) (?:go(?:-ahead)?|ok(?:ay)?|green light)(?: and I(?:'ll| will) (?:merge|deploy|publish|ship)(?: it)?)?\s*(?:[.!]|$)"
+    r"|^I(?:'d| would) like your (?:[\w-]+ )?" + _YES + r" first\s*(?:[.!]|$)"
     r"|^(?:do|can|may) I (?:have|get) your (?:[\w-]+ )?" + _YES + r"\s*(?:\?|to (?:merge|deploy|publish|ship)\b)"
     r"|^(?:ok(?:ay)?|good|ready) to (?:go ahead|proceed)\s*\?"
     r"|^(?:(?:I'm|I am|I|we|still|now|only)\s+)*(?:need|wait(?:ing)? (?:for|on)|await(?:ing)?|pending) your (?:[\w-]+ )?" + _YES + _END +
@@ -133,6 +137,7 @@ _SAYS_YES = re.compile(
 
 def sentences(text: str) -> list:
     text = re.sub(r"```.*?(?:```|\Z)", "\n", text or "", flags=re.S).replace("\u2019", "'").replace("\u201c", '"').replace("\u201d", '"')
+    text = re.sub(r"(?m)^\s*\d+[.)]\s+", "", text)  # a list's number is no sentence
     parts = re.split(r"\n+|(?<=[.!?])[\"')]?\s+", re.sub(r"[*`]+|(?<!\w)_+|_+(?!\w)", "", text))
     return [p for p in (re.sub(r"^\s*(?:[-+>#]+\s+|\d+[.)]\s+)*", "", part).strip() for part in parts) if p]
 

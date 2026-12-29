@@ -163,6 +163,11 @@ def test_a_question_nobody_is_there_to_answer_still_holds_the_stop(stop):
     "PR 7 (thresholds only) is ready: https://github.com/o/r/pull/7. Do you want me to go ahead?",
     "PR 7 is ready. All checks pass. Would you like me to proceed?",
     "PR 7 is ready. Want me to go ahead?",
+    "PR 7 is ready. Shall I?",
+    "PR 7 is ready. Good to go?",
+    "PR 7 is ready. I'd like your OK first.",
+    "PR 7 is ready. I'll merge it as soon as you confirm.",
+    "PR 7 is ready. Give me the green light and I'll merge it.",
     "PR 7 is ready. Let me know if you want me to go ahead.",
     "PR 7 is ready. Let me know if you'd like me to merge it.",
     "PR 7 is ready. If that looks good to you, I'll merge it.",
@@ -191,6 +196,7 @@ def test_a_person_plainly_told_is_not_told_again(stop, message):
     "Let me know if you want me to write the newsletter.",
     "Do I have your approval for the budget?",
     "I'd like your answer on the budget.",
+    "If that looks good the form now merges both lists.",
     "Should I publish the newsletter?",
     "I need your approval of the budget.",
     "The newsletter is drafted. It waits for your OK.",
@@ -224,6 +230,7 @@ def test_each_pr_needs_its_own_word(stop):
 @pytest.mark.parametrize("message", [
     "PRs 7 and 8 are open and ready. Do you want me to go ahead with both?",
     "- PR 7: thresholds\n- PR 8: roles table\n\nDo you want me to go ahead?",
+    "1. PR 7: the form\n2. PR 8: the colours\n\nShall I go ahead?",
     "- https://github.com/o/r/pull/7\n- https://github.com/o/r/pull/8\n\nShall I go ahead?",
 ])
 def test_one_question_after_several_prs_asks_about_all_of_them(stop, message):
