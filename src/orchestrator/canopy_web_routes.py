@@ -52,7 +52,7 @@ _OWNERSHIP_2 = (
         "vendored schema once it deploys and drop this entry")
 ALLOWED_MISSING: dict = {
     ("POST", "/api/me/act-as-requests/{}/collect"):
-        "collecting an act-as token (dimagi-internal/canopy-web#4094); `canopy act-as` calls it only when that "
+        "collecting an act-as token; `canopy act-as` calls it only when that "
         "server says `token_ready`. Refresh the vendored schema once it deploys and drop this entry",
 }
 
