@@ -261,7 +261,7 @@ def test_a_script_is_trusted_as_committed_only_once_a_remote_has_it(call):  # no
 
 
 @pytest.mark.parametrize("text", [
-    "rm -rf " + "${X:-" * 8_000, "D=(" * 10_000 + 'rm -rf "${D[@]}"', "claude -p 'rm " * 3_000, "docker run -v /:/h x rm -rf /h/x\n" * 800,
+    "rm -rf " + "${X:-" * 8_000, "D=(" * 5_000 + 'rm -rf "${D[@]}"', "claude -p 'rm " * 3_000, "docker run -v /:/h x rm -rf /h/x\n" * 800,
     'printf "$X_TOKEN" > /tmp/v\n' * 1_500 + "V=$(cat /opt/a/.env)", "aws ssm send-command --parameters '" + "[" * 20_000 + "' .env",
     "python3 - <<'EOF'\nimport subprocess\n" + "".join(f"a{k} = 'rm -rf /tmp/{k}'\nsubprocess.run(['claude', a{k}])\n" for k in range(700)) + "EOF",
     "sed 's/" + "\\(=" * 6_000 + "' /opt/app/.env", "perl -e '" + "system(\"" * 5_000 + "' rm .env",

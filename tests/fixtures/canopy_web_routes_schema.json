@@ -955,6 +955,11 @@
     "operationId": "create_trigger"
    }
   },
+  "/api/agents/{slug}/triggers/choices": {
+   "get": {
+    "operationId": "list_trigger_choices"
+   }
+  },
   "/api/agents/{slug}/triggers/{trigger_id}": {
    "delete": {
     "operationId": "delete_trigger"
@@ -1185,6 +1190,11 @@
     "operationId": "label_audit"
    }
   },
+  "/api/brain/audits/{audit_id}/match": {
+   "post": {
+    "operationId": "match_audit"
+   }
+  },
   "/api/brain/autonomy": {
    "get": {
     "operationId": "get_autonomy"
@@ -1256,6 +1266,11 @@
     "operationId": "knowledge_search"
    }
   },
+  "/api/brain/lately": {
+   "get": {
+    "operationId": "brain_lately"
+   }
+  },
   "/api/brain/learners/{slug}/": {
    "patch": {
     "operationId": "configure_learner"
@@ -1312,6 +1327,11 @@
   "/api/brain/outputs/{output_id}/uncount": {
    "post": {
     "operationId": "uncount_output"
+   }
+  },
+  "/api/brain/progress": {
+   "get": {
+    "operationId": "get_progress"
    }
   },
   "/api/brain/review": {
@@ -2704,6 +2724,11 @@
     "operationId": "approve_runner_fleet_tree_rsa_key"
    }
   },
+  "/api/harness/runner-fleets/trees/{tree_id}/sole-holdings": {
+   "get": {
+    "operationId": "runner_fleet_tree_sole_holdings"
+   }
+  },
   "/api/harness/runner-fleets/{fleet_id}": {
    "get": {
     "operationId": "get_runner_fleet"
@@ -3017,6 +3042,11 @@
   "/api/harness/runners/{runner_id}/delegated-checks": {
    "post": {
     "operationId": "post_delegated_checks"
+   }
+  },
+  "/api/harness/runners/{runner_id}/deleted-agents": {
+   "get": {
+    "operationId": "runner_deleted_agents"
    }
   },
   "/api/harness/runners/{runner_id}/directed": {
@@ -3359,6 +3389,11 @@
     "operationId": "report_slash_commands"
    }
   },
+  "/api/harness/runners/{runner_id}/sole-holdings": {
+   "get": {
+    "operationId": "runner_sole_holdings"
+   }
+  },
   "/api/harness/runners/{runner_id}/streams": {
    "get": {
     "operationId": "list_streams"
@@ -3407,6 +3442,11 @@
   "/api/harness/runners/{runner_id}/turns/{turn_id}/github-token": {
    "post": {
     "operationId": "turn_github_token"
+   }
+  },
+  "/api/harness/runners/{runner_id}/turns/{turn_id}/job-login": {
+   "post": {
+    "operationId": "turn_job_login"
    }
   },
   "/api/harness/runners/{runner_id}/unpause": {
@@ -3882,6 +3922,21 @@
     "operationId": "get_issue"
    }
   },
+  "/api/job-access/mail/threads": {
+   "get": {
+    "operationId": "job_mail_threads"
+   }
+  },
+  "/api/job-access/mail/threads/{uuid}": {
+   "get": {
+    "operationId": "job_mail_thread"
+   }
+  },
+  "/api/job-access/schedules/{schedule_id}/run-now": {
+   "post": {
+    "operationId": "job_run_now"
+   }
+  },
   "/api/labels/": {
    "get": {
     "operationId": "list_labels"
@@ -4132,6 +4187,11 @@
     "operationId": "get_act_as_request"
    }
   },
+  "/api/me/act-as-requests/{request_id}/collect": {
+   "post": {
+    "operationId": "collect_act_as_token"
+   }
+  },
   "/api/me/act-as-requests/{request_id}/stop": {
    "post": {
     "operationId": "stop_act_as_request"
@@ -4362,6 +4422,19 @@
     "operationId": "list_my_sessions"
    }
   },
+  "/api/me/start-at-once/": {
+   "get": {
+    "operationId": "list_start_at_once"
+   },
+   "post": {
+    "operationId": "turn_on_start_at_once"
+   }
+  },
+  "/api/me/start-at-once/off": {
+   "post": {
+    "operationId": "turn_off_start_at_once"
+   }
+  },
   "/api/me/tasks/": {
    "get": {
     "operationId": "list_my_tasks"
@@ -4375,6 +4448,11 @@
   "/api/me/work-requests/{request_id}": {
    "get": {
     "operationId": "get_work_request"
+   }
+  },
+  "/api/me/work-requests/{request_id}/stop": {
+   "post": {
+    "operationId": "stop_work_request"
    }
   },
   "/api/meetings/": {
@@ -6427,6 +6505,14 @@
   "/api/workspaces/{slug}/pulse/products": {
    "get": {
     "operationId": "workspace_pulse_products"
+   }
+  },
+  "/api/workspaces/{slug}/repair-agent": {
+   "get": {
+    "operationId": "get_repair_agent"
+   },
+   "put": {
+    "operationId": "set_repair_agent"
    }
   },
   "/api/workspaces/{slug}/retention": {
