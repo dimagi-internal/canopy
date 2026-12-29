@@ -1235,7 +1235,9 @@ def without_dropped(rule, tool_name, payload, subject):
                 for m in re.finditer(rule["pattern"], live)
                 for d in [re.search(rule["drop"], m.group(0))] if d and d.end() > d.start()]
         # Only a command that runs is corrected, never one in text the call writes (a script, a test, a message).
-        cuts = [c for c in cuts if runs[c[0]:c[1]] == subject[c[0]:c[1]]]
+        # A quoted word inside the cut (`gh -R "$repo" pr checks`) is part of that command: both its ends run.
+        cuts = [c for c in cuts if live[c[0]:c[1]] == subject[c[0]:c[1]]
+                and all(runs[i] == subject[i] for i in (c[0], c[1] - 1))]
     except (re.error, RecursionError):
         return None
     for start, end, put in reversed(cuts):

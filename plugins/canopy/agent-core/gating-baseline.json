@@ -335,10 +335,10 @@
       "tool": "Bash",
       "shared_runner_only": true,
       "inert_text": true,
-      "_pattern_doc": "The GitHub token an agent is lent cannot be granted Checks, so in a private repo `gh pr checks` fails every time on a shared runner. `canopy pr-checks` takes the same arguments, asks GitHub first, and only when it is refused reads the workflow jobs and commit statuses. Every form (a number, a URL, a branch, `--watch`, `--json`, behind `timeout` or `VAR=x`), because each form left out was found refused later. `put` never refuses. tests/test_gating_baseline_pr_checks.py, tests/test_pr_view_cli.py.",
-      "pattern": "(?:^|[;&|(`\\n]|!\\s|\\b(?:ba|z)?sh\\s+-\\w*c\\s+['\"]|\\b(?:then|do|else|if|until|while)\\s)\\s*(?:(?:[A-Za-z_]\\w*=[^\\s;|&()]*|command|env|time|nohup|timeout\\s+(?:-[ks]\\s+\\S+\\s+|-\\S+\\s+)*[\\d.]+[smhd]?)\\s+)*gh\\s+pr\\s+checks\\b",
-      "drop": "gh\\s+pr\\s+checks$",
-      "put": "canopy pr-checks",
+      "_pattern_doc": "The GitHub token an agent is lent cannot be granted Checks, so in a private repo `gh pr checks` fails every time on a shared runner. `canopy pr-checks` takes the same arguments, asks GitHub first, and only when it is refused reads the workflow jobs and commit statuses. Every form (a number, a URL, a branch, `--watch`, `--json`, behind `timeout`, `VAR=x` or `xargs`, `-R` before the verb, a full path), because each form left out was found refused later. `put` never refuses. tests/test_gating_baseline_pr_checks.py, tests/test_pr_view_cli.py.",
+      "pattern": "(?:^|[;&|(`\\n]|!\\s|\\b(?:ba|z)?sh\\s+-\\w*c\\s+['\"]|\\b(?:then|do|else|if|until|while)\\s)\\s*(?:(?:[A-Za-z_]\\w*=[^\\s;|&()]*|command|env|time|nohup|timeout\\s+(?:-[ks]\\s+\\S+\\s+|-\\S+\\s+)*[\\d.]+[smhd]?|xargs(?:\\s+-(?:[InPLd]\\s+[^\\s-]\\S*|\\S+))*)\\s+)*(?:/[\\w./-]*/)?gh(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*\\s+pr(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*\\s+checks\\b",
+      "drop": "(?:/[\\w./-]*/)?gh(?P<a>(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*)\\s+pr(?P<b>(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*)\\s+checks$",
+      "put": "canopy pr-checks\\g<a>\\g<b>",
       "message": "Not shown: a rule with `put` corrects the command or lets it run."
     },
     {
@@ -346,9 +346,9 @@
       "shared_runner_only": true,
       "inert_text": true,
       "_pattern_doc": "`gh pr view|list --json …statusCheckRollup…` is refused whole for the same reason. `canopy pr-view` and `canopy pr-list` fill that field in the same way.",
-      "pattern": "(?:^|[;&|(`\\n]|!\\s|\\b(?:ba|z)?sh\\s+-\\w*c\\s+['\"]|\\b(?:then|do|else|if|until|while)\\s)\\s*(?:(?:[A-Za-z_]\\w*=[^\\s;|&()]*|command|env|time|nohup|timeout\\s+(?:-[ks]\\s+\\S+\\s+|-\\S+\\s+)*[\\d.]+[smhd]?)\\s+)*gh\\s+pr\\s+(?:view|list)\\b[^;|&\\n)]*?\\s--json[\\s=]+[\\\"']?[\\w,]*statusCheckRollup\\b",
-      "drop": "gh\\s+pr\\s+(?P<verb>view|list)(?=\\s)",
-      "put": "canopy pr-\\g<verb>",
+      "pattern": "(?:^|[;&|(`\\n]|!\\s|\\b(?:ba|z)?sh\\s+-\\w*c\\s+['\"]|\\b(?:then|do|else|if|until|while)\\s)\\s*(?:(?:[A-Za-z_]\\w*=[^\\s;|&()]*|command|env|time|nohup|timeout\\s+(?:-[ks]\\s+\\S+\\s+|-\\S+\\s+)*[\\d.]+[smhd]?|xargs(?:\\s+-(?:[InPLd]\\s+[^\\s-]\\S*|\\S+))*)\\s+)*(?:/[\\w./-]*/)?gh(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*\\s+pr(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*\\s+(?:view|list)\\b[^;|&\\n)]*?\\s--json[\\s=]+[\\\"']?[\\w,]*statusCheckRollup\\b",
+      "drop": "(?:/[\\w./-]*/)?gh(?P<a>(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*)\\s+pr(?P<b>(?:\\s+(?:-R|--repo)[\\s=]*[^\\s;|&()]+)*)\\s+(?P<verb>view|list)(?=\\s)",
+      "put": "canopy pr-\\g<verb>\\g<a>\\g<b>",
       "message": "Not shown: a rule with `put` corrects the command or lets it run."
     }
   ],
