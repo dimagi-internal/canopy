@@ -489,3 +489,38 @@ def test_a_symlink_out_of_the_attachment_dir_is_refused(monkeypatch, capsys, pro
     prof["attachment_dirs"] = [str(turn_dir)]
     (profiles / f"{TASK}.json").write_text(json.dumps(prof))
     assert _run(monkeypatch, capsys, "Read", {"file_path": str(turn_dir / "1-link.png")})[0] == 2
+
+
+@pytest.mark.parametrize("tail", ["#;id", "#&&id", "#|sh", "# ;id", "#>out.txt", " #;id"])
+def test_a_command_is_judged_to_its_end(monkeypatch, capsys, profiles, tail):
+    """What bash would run after the part the profile lists is refused, wherever a `#` stands."""
+    _with_profile(profiles, tools=[], bash=["say --text *"])
+    for cmd in ("say --text a" + tail, "say --text a" + tail + "\n"):
+        assert _run(monkeypatch, capsys, "Bash", {"command": cmd})[0] == 2, cmd
+
+
+def test_a_hash_inside_a_word_is_text(monkeypatch, capsys, profiles):
+    _with_profile(profiles, tools=[], bash=["say --text *"])
+    for cmd in ("say --text a#b", "say --text 'issue #12; next'", " say --text ok\n"):
+        assert _run(monkeypatch, capsys, "Bash", {"command": cmd})[0] == 0, cmd
+
+
+def test_an_allowed_command_is_one_program_to_bash_too(tmp_path):
+    """Whatever the guard passes, bash gives to that one program as the same arguments, and starts nothing else."""
+    import random
+    import subprocess
+    prog = tmp_path / "say"
+    prog.write_text('#!/bin/sh\nfor a in "$@"; do printf "%s\\0" "$a"; done\nprintf "END\\0"\n')
+    prog.chmod(0o755)
+    rng, seen = random.Random(5), 0
+    for _ in range(6000):
+        cmd = "say --text " + "".join(rng.choice("ab #;&|<>()'\"!=^-\t\x0c\xa0") for _ in range(rng.randint(1, 7)))
+        toks = pg.argv(cmd)
+        if toks is None or len(toks) != 3 or toks[2].startswith("#") or seen >= 250:
+            continue
+        seen += 1
+        out = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, env={"PATH": f"{tmp_path}:/usr/bin:/bin"},
+                             capture_output=True, text=True)
+        assert out.stdout == "\0".join([*toks[1:], "END", ""]), cmd
+    assert seen > 100
+    assert [f.name for f in tmp_path.iterdir()] == ["say"]

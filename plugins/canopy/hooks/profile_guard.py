@@ -72,7 +72,8 @@ import sys
 #: 3 = writes are checked against `write_paths` (absent → none), not read_paths.
 #: 4 = honours `attachment_dirs`: the files a person sent with a private conversation's
 #:     turn, put in that turn's own directory, readable by Read and nothing else.
-PROFILE_ENFORCEMENT_VERSION = 4
+#: 5 = reads a command to its end, as bash does (`argv`): canopy-web gives new shell lines only to this one.
+PROFILE_ENFORCEMENT_VERSION = 5
 
 PROFILE_ROOT = os.path.expanduser("~/.canopy/profiles")
 # Wire names: the runner writes the profile file in these words, so they are read here
@@ -218,6 +219,8 @@ def argv(cmd: str):
         return None
     lex = shlex.shlex(cmd, posix=True, punctuation_chars=True)
     lex.whitespace_split = True
+    # Every character is judged: to shlex a `#` starts a comment anywhere, to bash only at the start of a word.
+    lex.commenters = ""
     try:
         toks = list(lex)
     except ValueError:                        # unbalanced quotes
@@ -309,7 +312,7 @@ def decide(tool: str, tool_input: dict, prof: dict, cwd: str, results_dir=None):
     name = _profile_words(may.get("name"))
     tools = may.get("tools") or []
     if tool == "Bash":
-        cmd = str((tool_input or {}).get("command") or "").strip()
+        cmd = str((tool_input or {}).get("command") or "").strip(" \t\n")   # no more than bash itself drops
         toks = argv(cmd)
         if toks is None:
             return (f"this session answers a caller through {name}; a command here is one "
