@@ -13,6 +13,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
 P = ".claude/" + "projects"
 SID = "3cfc42e2-93a1-4c5e-8a64-0a3e0a0e1c11"
@@ -128,4 +130,4 @@ def test_a_long_command_is_read_in_time(call):
     began = time.process_time()
     call(f"find {' '.join([f'~/{P}/x'] * 30)} | xargs ls " + "/a/b" * 800)
     call("cat > out.txt <<'EOF'\n" + f"see ~/{P}/x and a/b/c;\n" * 1000 + "EOF\nmake")
-    assert time.process_time() - began < 3
+    assert time.process_time() - began < limit(3)
