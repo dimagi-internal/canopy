@@ -2507,7 +2507,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
     if alongside and not task_ext_id:
         raise click.UsageError("--alongside only applies with --task")
     if not task_ext_id and not only_mentions:
-        said = "\n".join((title, prompt, next_action, links))
+        said = "\n".join((title, prompt, next_action, links, approved))
         if named := _open_cards(slug, cards_named(said), said):
             raise click.ClickException(which_card_refusal(slug, named))
     try:  # before the board: a turn with no person to act for must not leave a card
@@ -2699,12 +2699,12 @@ def _open_cards(slug: str, names: list[str], text: str) -> list[dict]:
             out.append({**card, "named": name})
     if out:  # only now is it worth asking who else there is
         others = _other_agents(slug)
-        out = [c for c in out if not said_of_another(c["named"], text, slug, others)]
+        out = [c for c in out if not said_of_another(c["named"], text, others)]
     return out
 
 
 def _other_agents(slug: str) -> list[str]:
-    """The slugs of the other agents this login can see; [] when they can't be read."""
+    """The slugs and names of the other agents this login can see; [] when they can't be read."""
     from orchestrator import canopy_web
 
     try:
@@ -2712,13 +2712,16 @@ def _other_agents(slug: str) -> list[str]:
     except (CanopyError, RuntimeError, OSError):
         return []
     rows = rows if isinstance(rows, list) else rows.get("items") or []
-    return [r["slug"] for r in rows if isinstance(r, dict) and r.get("slug") and r["slug"] != slug]
+    return [n for r in rows if isinstance(r, dict) and r.get("slug") != slug for n in (r.get("slug"), r.get("name")) if n]
 
 
 def _refuse_if_card_is_worked(slug: str, ref: str, *, thread_key: str) -> None:
     """Stop a dispatch onto a card that already has a dispatched turn going. What cannot be read stops nothing."""
+    import datetime as _dt
+    from urllib.parse import quote
+
     from orchestrator import canopy_web
-    from orchestrator.agent_dispatch import TURN_OPEN, TURNS_PATH, already_on_card_refusal, turns_on_card
+    from orchestrator.agent_dispatch import LAUNCHED_HOURS, TURN_OPEN, TURNS_PATH, already_on_card_refusal, turns_on_card
     from orchestrator.provenance import resolve_parent
 
     try:
@@ -2726,11 +2729,15 @@ def _refuse_if_card_is_worked(slug: str, ref: str, *, thread_key: str) -> None:
     except (CanopyError, RuntimeError, OSError):
         card = {}
     card = {**(card if isinstance(card, dict) else {}), "named": ref}
-    try:
-        rows = canopy_web.call("GET", f"{TURNS_PATH}?agent={slug}&status={','.join(TURN_OPEN)}&limit=200") or []
-    except (CanopyError, RuntimeError, OSError):
-        return
-    rows = rows if isinstance(rows, list) else rows.get("items") or []
+    since = quote((_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=LAUNCHED_HOURS)).isoformat())
+    rows: list[dict] = []
+    for query in (f"status={','.join(TURN_OPEN)}", f"status=done&since={since}"):
+        try:
+            got = canopy_web.call("GET", f"{TURNS_PATH}?agent={slug}&{query}&limit=200") or []
+        except (CanopyError, RuntimeError, OSError):
+            continue
+        rows += got if isinstance(got, list) else got.get("items") or []
+    rows = list({str(r.get("id")): r for r in rows}.values())
     if going := turns_on_card(rows, card, thread_key=thread_key, mine=resolve_parent().get("turn_id") or ""):
         raise click.ClickException(already_on_card_refusal(slug, ref, going))
 

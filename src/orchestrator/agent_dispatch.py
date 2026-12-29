@@ -915,8 +915,9 @@ def also_open_lines(turn: dict | None) -> list[str]:
 
 
 # A board card named in a brief: the agent's own number (T27, "card 27"), or a key (DIM-142), also in a link to it.
-# Only what the board then says is an open card counts, so this may match too much.
-_CARD_RX = re.compile(r"(?<![\w.-])(?:(T\d{1,9}|[A-Z][A-Z0-9]{1,9}-\d{1,9})|(?:task|card)\s+#?(\d{1,9}))(?![\w/-]|\.\w)",
+# Only what the board then says is an open card counts, so this may match too much: being asked costs one flag.
+_CARD_RX = re.compile(r"(?<![\w.-])(?:T-?(\d{1,9})|([A-Z][A-Z0-9]{1,9}-\d{1,9})"
+                      r"|(?:task|card|ticket)s?(?:\s+(?:number|no\.?))?\s*[:#]?\s*[#T]?(\d{1,9}))(?![\w-]|[/.]\w)",
                       re.IGNORECASE)
 #: The most names looked up on the board for one brief.
 CARDS_LOOKED_UP = 20
@@ -924,12 +925,17 @@ CARDS_LOOKED_UP = 20
 CARD_CLOSED = {"done", "declined", "canceled", "cancelled", "archived", "duplicate"}
 #: A turn in one of these has not ended.
 TURN_OPEN = ("queued", "claimed", "running", "needs_human")
+#: How long after a turn only launched its session that session is taken to be still at work.
+LAUNCHED_HOURS = 2
+
+
+def _card_name(m: re.Match) -> str:
+    return m[2].upper() if m[2] else f"T{m[1] or m[3]}"
 
 
 def cards_named(text: str) -> list[str]:
     """What may be cards in `text`, upper case, in order, each once."""
-    names = (m[1].upper() if m[1] else f"T{m[2]}" for m in _CARD_RX.finditer(text or ""))
-    return list(dict.fromkeys(names))[:CARDS_LOOKED_UP]
+    return list(dict.fromkeys(_card_name(m) for m in _CARD_RX.finditer(text or "")))[:CARDS_LOOKED_UP]
 
 
 def is_card_of(card: dict, slug: str) -> bool:
@@ -938,15 +944,17 @@ def is_card_of(card: dict, slug: str) -> bool:
     return not whose or slug in whose
 
 
-def said_of_another(name: str, text: str, slug: str, others) -> bool:
-    """Whether every sentence of `text` with the number `name` says it is another agent's (`others`): "eva's T27",
-    "T27 is on eva's board", "Eva: T27". A key is one card wherever it is named."""
-    if not re.fullmatch(r"T\d+", name):
+def said_of_another(name: str, text: str, others) -> bool:
+    """Whether `text` says right beside every mention of the number `name` that it is one of the agents `others`':
+    "eva's T27", "eva's open T27", "Eva: T27", "T27 is on eva's board". Anything looser is asked about. A key is one
+    card wherever it is named."""
+    if not others or not re.fullmatch(r"T\d+", name):
         return False
-    owner = re.compile(r"\b(" + "|".join(re.escape(o) for o in others) + r")(?:['\u2019]s\b|:)", re.IGNORECASE)
-    own = re.compile(rf"\b{re.escape(slug)}(?:['\u2019]s\b|:)", re.IGNORECASE)
-    holding = [s for s in re.split(r"(?<=[.!?;])\s+|\n+", text or "") if name in cards_named(s)]
-    return bool(others and holding) and all(owner.search(s) and not own.search(s) for s in holding)
+    who = "(?:" + "|".join(re.escape(o) for o in others) + ")"
+    before = re.compile(rf"\b{who}(?:['\u2019]s\s+(?:\w+\s+){{0,2}}|:\s*|/tasks/)$", re.IGNORECASE)
+    after = re.compile(rf"\s+(?:is\s+|belongs\s+)?(?:on|from|to)\s+(?:the\s+)?{who}\b", re.IGNORECASE)
+    found = [m for m in _CARD_RX.finditer(text or "") if _card_name(m) == name]
+    return bool(found) and all(before.search(text[:m.start()]) or after.match(text[m.end():]) for m in found)
 
 
 def which_card_refusal(slug: str, cards: list[dict]) -> str:
@@ -967,7 +975,9 @@ def turns_on_card(rows, card: dict, *, thread_key: str, mine: str = "") -> list[
     for r in rows or []:
         ref = r.get("origin_ref") or {}
         held = {str(x).upper() for x in (ref.get("task_ext_id"), r.get("raised_from_task_ext_id")) if x}
-        if (r.get("status") in TURN_OPEN and held & names
+        # A local runner's turn is `done` once its session starts: the work is then only beginning.
+        going = r.get("status") in TURN_OPEN or _SESSION_RX.search(str(r.get("result_note") or ""))
+        if (going and held & names
                 and ref.get("thread_key") != thread_key and str(r.get("id")) != mine):
             out.append(r)
     return out

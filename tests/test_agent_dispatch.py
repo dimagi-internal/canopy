@@ -1591,7 +1591,7 @@ def _board(monkeypatch, cards, turns=()):
         if method == "GET" and "/harness/turns/" in url:
             return 200, json.dumps(list(turns))
         if method == "GET" and url.endswith("/api/agents/"):
-            return 200, json.dumps([{"slug": "hal"}, {"slug": "eva"}])
+            return 200, json.dumps([{"slug": "hal"}, {"slug": "eva", "name": "Eva"}, {"slug": "coachy", "name": "Connect Coach"}])
         return ok(method, url, headers, data)
     _patch(monkeypatch, transport)
     monkeypatch.delenv("CANOPY_TURN_ID", raising=False)
@@ -1606,7 +1606,9 @@ def _send(*args):
                                    "hal's T27 is the card", "Do it.\n\nCard: T27",
                                    "#T27 please", "Finish card 27", "Finish task #27", "Do hal/T27",
                                    "Finish Jonathan's T27", "it's T27 on hal's board",
-                                   "eva's T27 is hers. Finish T27", "https://x.test/w/acme/tasks/T27"])
+                                   "eva's T27 is hers. Finish T27", "https://x.test/w/acme/tasks/T27", "https://x.test/tasks/T27/",
+                                   "Finish T27 using eva's notes", "From Eva: finish T27", "ticket 27", "card number 27",
+                                   "card: 27", "cards 27 and 28", "T-27"])
 @pytest.mark.parametrize("board", [["--title", "Send it"], ["--no-task"]])
 def test_a_brief_naming_an_open_card_is_asked_which_card_it_is_work_on(monkeypatch, brief, board):
     calls = _board(monkeypatch, {"T27": "in_progress"})
@@ -1624,12 +1626,13 @@ def test_saying_which_card_or_that_it_is_only_a_mention_sends_it(monkeypatch):
 
 
 @pytest.mark.parametrize("brief", ["After T27 (done), do this", "See eva's T27", "T27 on eva's board waits",
-                                   "eva's T27 and T3", "T27 is on eva's board", "eva's open T27", "Eva: T27",
+                                   "Connect Coach's T27", "see x.test/agents/eva/tasks/T27", "T27 belongs to eva",
+                                   "T27 on the eva board", "T27 is on eva's board", "eva's open T27", "Eva: T27",
                                    "See eva's EVA-9",
                                    "Save it as UTF-8 on a t3.medium", "https://x.test/T27/a", "Nothing named"])
 def test_what_names_no_open_card_of_that_agent_is_not_asked_about(monkeypatch, brief):
     _board(monkeypatch, {"T27": "done"} if "done" in brief else
-           {"T27": "in_progress"} if "eva" in brief.lower() or "http" in brief else {})
+           {"T27": "in_progress"} if "eva" in brief.lower() or "Coach" in brief or "http" in brief else {})
     r = _send("--title", "New work", "--prompt", brief)
     assert r.exit_code == 0, r.output
 
@@ -1657,6 +1660,12 @@ def test_a_second_dispatch_onto_a_card_being_worked_stops_and_points_at_the_firs
     assert r.exit_code != 0 and "canopy agent reply 11111111" in r.output and "--alongside" in r.output
     assert not [c for c in calls if c[0] == "POST"]
     assert _send("--task", "T27", "--prompt", "Send the test error", "--alongside").exit_code == 0
+
+
+@pytest.mark.parametrize("note, stopped", [("created session 'hal-x'", True), ("Sent the test error.", False)])
+def test_a_turn_that_only_launched_its_session_is_still_at_work(monkeypatch, note, stopped):
+    _board(monkeypatch, {"T27": "in_progress"}, [{**_going(task_ext_id="T27"), "status": "done", "result_note": note}])
+    assert ("already working on T27" in _send("--task", "T27", "--prompt", "x").output) is stopped
 
 
 def test_the_same_dispatch_again_another_card_or_the_turn_itself_is_no_second_one(monkeypatch):
