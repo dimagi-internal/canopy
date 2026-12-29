@@ -21,14 +21,14 @@
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.30.0",
-    "@remotion/bundler": "^4.0.0",
-    "@remotion/captions": "^4.0.0",
-    "@remotion/cli": "^4.0.0",
-    "@remotion/google-fonts": "^4.0.460",
-    "@remotion/renderer": "^4.0.0",
+    "@remotion/bundler": "4.0.552",
+    "@remotion/captions": "4.0.552",
+    "@remotion/cli": "4.0.552",
+    "@remotion/google-fonts": "4.0.552",
+    "@remotion/renderer": "4.0.552",
     "react": "^18.3.0",
     "react-dom": "^18.3.0",
-    "remotion": "^4.0.0",
+    "remotion": "4.0.552",
     "yaml": "^2.5.0",
     "zod": "4.6.7"
   },
@@ -38,9 +38,9 @@
     "@types/react": "^18.3.0",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",
-    "jsdom": "^25.0.0",
+    "jsdom": "^31.3.0",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
-    "vitest": "^3.2.7"
+    "vitest": "^4.1.12"
   }
 }
