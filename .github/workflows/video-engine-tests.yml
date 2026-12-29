@@ -12,14 +12,15 @@ name: video-engine tests
 # Offline: vitest runs under jsdom against pure functions. No Remotion render,
 # no browser download, no network.
 #
-# Note: canopy gitignores package-lock.json repo-wide, so this job uses
-# `npm install` (not `npm ci`), matching gws-tests.yml.
+# `npm ci` installs exactly the committed video-engine/package-lock.json, as
+# /canopy:setup does, so what is tested is what people run.
 
 on:
   push:
     paths:
       - 'video-engine/src/**'
       - 'video-engine/package.json'
+      - 'video-engine/package-lock.json'
       - 'video-engine/tsconfig.json'
       - 'video-engine/vitest.config.ts'
       - '.github/workflows/video-engine-tests.yml'
@@ -27,6 +28,7 @@ on:
     paths:
       - 'video-engine/src/**'
       - 'video-engine/package.json'
+      - 'video-engine/package-lock.json'
       - 'video-engine/tsconfig.json'
       - 'video-engine/vitest.config.ts'
       - '.github/workflows/video-engine-tests.yml'
@@ -52,7 +54,7 @@ jobs:
         with:
           node-version: '24'
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund
       - name: Type-check (tsc --noEmit)
         run: npm run typecheck
       - name: Run vitest suite
