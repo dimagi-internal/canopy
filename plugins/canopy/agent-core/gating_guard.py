@@ -1425,9 +1425,9 @@ _PY_RUNNERS = frozenset({"os.system", "os.popen", *("subprocess." + name for nam
 @_in_time(())
 def _python_calls(source, cwd):
     """The tool calls a Python file comes to: (tool, its input) for each literal command it hands to `os` or
-    `subprocess`, and for each literal path it opens. Text it only holds, prints or writes is none, and neither is a
+    `subprocess`, each literal path it opens, and each search through the saved sessions. Text it only holds, prints or writes is none, and neither is a
     command or a path it puts together as it runs."""
-    if not re.search(r"\b(?:os|subprocess|rmtree|open|read_text|read_bytes|write_text|write_bytes)\b", source):
+    if not re.search(r"\b(?:os|subprocess|rmtree|i?glob|rglob|open|read_text|read_bytes|write_text|write_bytes)\b", source):
         return []
     import ast                                         # only a call that runs such a file pays for it
     nodes = _python_nodes(source)
@@ -1512,6 +1512,15 @@ def _python_calls(source, cwd):
             calls += [("Bash", {"command": text}) for text in texts if text]
             continue
         method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
+        if name in ("glob.glob", "glob.iglob", "os.walk") or method in ("glob", "rglob"):
+            each = paths_of(args[0]) if args else []
+            if name not in ("glob.glob", "glob.iglob", "os.walk"):
+                between = ["**"] if method == "rglob" else []
+                each = [os.path.join(root, *between, one) for root in paths_of(node.func.value) for one in each]
+            # Those of saved sessions only: what else a program lists is no rail's business.
+            calls += [("Grep", {"path": os.path.expanduser(path)}) for path in each if ".claude/projects" in path
+                      and (name == "os.walk" or ".jsonl" in path or "**" in path)]
+            continue
         if name in ("open", "io.open"):
             paths, mode = paths_of(args[0]) if args else [], args[1:2]
         elif name == "shutil.rmtree":
