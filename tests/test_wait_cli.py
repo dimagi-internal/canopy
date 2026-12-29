@@ -675,6 +675,22 @@ def test_a_merge_not_settled_yet_names_wake_to_an_agent_only(gh, web, monkeypatc
     assert "--wake" not in wait("pr", "5", "--merged", "--repo", "o/r")[1]
 
 
+def test_an_agent_is_told_one_thing_while_a_merge_is_not_settled(gh, web, monkeypatch):
+    """It said "run this again" first, so agents did, a dozen times in one turn."""
+    gh["answers"] = [pull(isInMergeQueue=True)]
+    out = wait("pr", "5", "--merged", "--repo", "o/r")[1]
+    assert "--wake" in out and "run this again" not in out and "other work" in out
+    monkeypatch.setattr("orchestrator.agent_dispatch.in_agent_context", lambda *a: False)
+    assert "run this again" in wait("pr", "5", "--merged", "--repo", "o/r")[1]
+
+
+@pytest.mark.parametrize("args", [("deploy",), ("deploy", "--wake"), ("pr",), ("pr", "--merged")])
+def test_a_workflow_runs_number_is_not_looked_up_as_a_pull_request(gh, args):
+    gh["answers"] = ["Could not resolve to a PullRequest"]
+    code, out = wait(args[0], "52373950319", *args[1:], "--repo", "o/r")
+    assert code == 2 and "canopy wait run 52373950319 --repo o/r" in out and not gh["calls"]
+
+
 # --- `plugin`: what is installed on this machine ----------------------------------------------------------------
 
 @pytest.fixture

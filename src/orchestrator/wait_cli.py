@@ -635,9 +635,9 @@ def _wake_hint(command: str, repo: str) -> str:
 
     if not agent_dispatch.in_agent_context():
         return ""
-    return ("a merge queue or a deploy can take an hour. With nothing else to do, don't hold the turn open: "
-            f"`canopy wait {command} --wake{f' --repo {repo}' if repo else ''}`, then end your turn, and canopy starts "
-            "this conversation again when it is over")
+    return ("a merge queue or a deploy can take an hour, so don't ask again and again. Do other work that does not need "
+            f"it, then `canopy wait {command} --wake{f' --repo {repo}' if repo else ''}` and end your turn: canopy starts "
+            "this conversation again when it is over. Only where --wake says it cannot, wait with this command")
 
 
 def _wake(read: Callable[[], Reading], *, number: int, repo: str, **asked) -> None:
@@ -668,7 +668,7 @@ def _finish(code: int, text: str, hint: str = "", not_yet: str = "not settled ye
     click.echo(text)
     if code == BAD and (why := _why(text)):
         click.echo(why)
-    click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: not_yet,
+    click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: "not settled yet" if hint else not_yet,
                 UNREADABLE: "GitHub could not be read"}[code])
     if code == NOT_YET and hint:
         click.echo(hint)
@@ -678,11 +678,26 @@ def _finish(code: int, text: str, hint: str = "", not_yet: str = "not settled ye
 # `--timeout` and `-R` are the names agents reach for first (gh uses `-R`); they mean the same.
 _seconds = click.option("--seconds", "--timeout", "seconds", type=click.IntRange(0, MAX_WAIT), default=DEFAULT_WAIT,
                         show_default=True, help="Longest this call waits. 0 reads once.")
-_repo = click.option("--repo", "-R", default="", metavar="OWNER/REPO", help="Default: the current directory's repo.")
+_repo = click.option("--repo", "-R", default="", is_eager=True, metavar="OWNER/REPO", help="Default: the current directory's repo.")
 _wake_flag = click.option("--wake", is_flag=True, help="Don't wait: end your turn, and canopy starts this conversation "
                           "again when it is over (an agent's turn, a public repo).")
 _hours = click.option("--hours", type=click.IntRange(1, 24), default=6, show_default=True,
                       help="With --wake: start the conversation again after this long at the latest.")
+
+
+#: A workflow run's number has ten digits or more; no repo has this many pull requests.
+_RUN_IDS_FROM = 100_000_000
+
+
+def _not_a_run(ctx: click.Context, _param: click.Parameter, number: int) -> int:
+    if number >= _RUN_IDS_FROM:
+        repo = ctx.params.get("repo") or "OWNER/REPO"
+        raise click.BadParameter(f"{number} is a workflow run's number, and this takes a pull request's. For the run: "
+                                 f"`canopy wait run {number} --repo {repo}`")
+    return number
+
+
+_pr_number = click.argument("number", type=int, callback=_not_a_run)
 
 
 @click.group("wait")
@@ -695,7 +710,7 @@ def wait_group():
 
 
 @wait_group.command("pr")
-@click.argument("number", type=int)
+@_pr_number
 @click.option("--merged", is_flag=True, help="Wait for the merge instead of the checks.")
 @_wake_flag
 @_hours
@@ -722,7 +737,7 @@ def wait_run(run_id: int, repo: str, seconds: int):
 
 
 @wait_group.command("deploy")
-@click.argument("number", type=int)
+@_pr_number
 @click.option("--workflow", default=DEPLOY, show_default=True, help="The deploy workflow's file name.")
 @_wake_flag
 @_hours
