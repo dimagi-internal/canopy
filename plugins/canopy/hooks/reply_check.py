@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Stop hook: send a reply back once when it leaves a person with something they cannot act on.
+
+Each check is a fact that can be read off the reply (or GitHub), not a judgment of its wording:
+
+  no_link      a step in a canopy, Google or GitHub screen given as a menu path or button, with no link
+  on_disk      a document whose only address is a path on the agent's own machine
+  no_followup  "ask me in a week", "I haven't scheduled this": the proof is left for the person to remember
+  unfiled      a failure that "isn't mine", with no pull request, issue or card beside it
+  own_call     "shall I deploy it?": merging and deploying its own work is the agent's decision (canopy's shipping.md),
+               unless the reply names one of the kinds of change that need the owner
+  not_live     a canopy-web change of this session that is waiting to merge, or merged with no deploy carrying it,
+               and the reply says neither that it isn't live nor who deploys it (read off GitHub, whatever the words)
+
+Whether a reply is CLEAR cannot be told this way. Over 1,187 replies an owner answered (26 Nov to 28 Dec
+2026), length was the best single sign and still only doubled the chance they were lost, so it is not a check.
+Nor is an approval asked for in plain words with no link: replayed, nearly every hit only described one.
+
+It fires at most once per stop (`stop_hook_active`) and once per change for `not_live`. It fails open.
+
+Only for an agent that asks for it: `"reply_check": true` in its repo's `config/agent.json` (`wanted`). This is the
+one copy; it was kept in two agents' repos, and every change had to be carried from one to the other by hand.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+
+WEB = "dimagi-internal/canopy-web"
+_LINK = re.compile(r"https?://|\]\(/")
+_TICKET = re.compile(r"https?://|\]\(|#\d+|\b[A-Z]{2,5}-\d+\b|\bT\d+\b")
+_MENU = re.compile(r"(?:^|[\s(*\"“])\**(?:Settings|Members|Credentials|Account|Topology|Health|Channels?|Team|Home|"
+                   r"Runners?|Machines?|Schedules?)\b[\w' *]{0,25}(?:→|›|->| > )\s*\**[A-Z][^\n.;]{0,60}")
+_PRESS = re.compile(r"(?:^|[.:;]\s+|\bthen |\band |\byou (?:can |need to |should )?|^\s*(?:\d+\.|-)\s+)\**(?:Click|Press|Choose|Tick|Tap|click|press|choose|tick|tap)\s+\**[\"“]?\**(?!(?:Enter|Shift|Ctrl|Cmd|Esc|Tab|Return|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)\b)[A-Z][^\n.;]{0,50}", re.M)
+_SHIP = r"(?:merg(?:e|ed|ing)|deploy(?:ed|ing)?|ship it|(?:put|roll(?:ing)?) (?:it|this|that)[^.\n?]{0,10}(?:live|out))"
+_ASKS = re.compile(r"[^.\n?]*(?:\b(?:want me to|should I|shall I|(?:would|if) you(?: would|['’]d)? like (?:me to|this|it)|ok(?:ay)? (?:for me )?(?:to|with me)|"
+                   r"may I|can I|happy to)\b[^.\n?]{0,40}\b(?:" + _SHIP + r"|stay (?:on |here )?until)\b"
+                   r"|\b(?:say|reply|answer|tell me to) (?:with )?[\"“*]*(?:merge|deploy)\b"
+                   r"|\b" + _SHIP + r"\b[^.\n?]{0,40}\b(?:when you are|until you (?:confirm|say)|once you['’]ve))[^.\n?]*", re.I)
+_CODE = re.compile(r"\b(?:pull requests?|PRs?|deploy\w*|CI|tests?|branch|main|ship)\b|#\d+", re.I)
+# the person's say after all: they said to wait, or it is their own change
+_THEIRS = re.compile(r"\b(?:hold|held|wait(?:ing)? (?:until|for|with)|until (?:the|your|after)|you (?:asked|told|said|wanted)|your (?:own )?(?:pull request|PR|branch|change))\b", re.I)
+_BUILD = re.compile(r"\b(?:re)?build\b", re.I)      # "shall I build it?" asks about the work, not the deploy
+_OWNERS = re.compile(r"\b(?:AWS|IAM|CloudFormation|infrastructure|deploy pipeline|permissions?|access|who (?:can|may)|secrets?|deploy-hold|"
+                     r"unverified|needs? (?:your|an owner['’]s) (?:explicit )?yes)\b", re.I)
+_DOC = r"[^\s`)\"']+\.(?:md|html?|pdf|docx?|pptx?|xlsx?|csv)\b"
+_DISK = re.compile(r"(?<![\w/.:])(?:/tmp/|/private/tmp/|/home/)" + _DOC + r"|\b(?:saved|sits|lives|kept|stored)\b[^.\n]{0,25}"
+                   r"\bon this machine\b"
+                   r"|(?<!\S)`?~/" + _DOC + r"|\b(?:spec|docs?|document|draft|report|plan|comparison|write-up|summary|deck|page)\b[^\n]{0,140}"
+                   r"\b(?:in|to) (?:my|the|a) (?:scratchpad|scratch folder|working folder|worktree|local file)\b"
+                   r"|\bstored locally\b")
+_LATER = re.compile(
+    r"\b(?:ask|message|ping|remind|check back with) me\b[^.\n]{0,30}\b(?:in (?:about |around )?(?:a|an|one|two|a few|\d+) (?:few )?"
+    r"(?:day|week|month|hour)|next (?:week|month)|tomorrow|on (?:Mon|Tues|Wednes|Thurs|Fri)day)"
+    r"|\bI (?:haven['’]t|have not) (?:scheduled|booked)|\bno follow-?up is (?:booked|scheduled)"
+    r"|\bI won['’]t (?:see|know)[^.\n]{0,30}\bunless you"
+    r"|\bI (?:haven['’]t|have not) (?:yet )?seen (?:it|this|that) (?:work|happen|run)\b(?! since)"
+    r"|\b(?:hasn['’]t|has not) been (?:tested|tried|seen)\b[^.\n]{0,60}\byet\b"
+    r"|\bthe (?:real|first real) (?:test|proof) (?:is|comes|will)\b|\bthe proof (?:comes|will come)\b"
+    r"|\bwe['’]ll (?:only )?know (?:tomorrow|tonight|next|when|once|after)\b"
+    r"|\bworth checking\b[^.\n]{0,40}\bin (?:a|two|\d+) (?:day|week|month)", re.I)
+_BOOKED = re.compile(r"\bI(?:['’]ve| have|['’]ll)? (?:also )?(?:booked|scheduled|set up|check(?:ed)? again|look again|read (?:it|them) again)\b"
+                     r"|\b(?:check|follow-?up|run|schedule)\b[^.\n]{0,40}\b(?:runs|is booked|is scheduled|is set|will (?:run|read|check|look|tell))\b", re.I)
+_BROKEN = r"(?:fail(?:s|ed|ing|ures?)?|flaky|broken|red|timed out|errors)"
+_NOT_MINE = (r"(?:unrelated|pre-?existing|not (?:from |in |caused by |related to )(?:my|this|the)(?: \w+)? (?:change|fix|work|pull request)"
+             r"|n['’]t (?:from|in|caused by|related to|cause)\b|nothing to do with|(?:already |also )?(?:failing |broken |red |fails? )?on `?main\b"
+             r"|without my change|before I started|known issue|flaky)")
+_UNFILED = re.compile(r"\b" + _BROKEN + r"\b.{0,80}" + _NOT_MINE + "|" + _NOT_MINE + r".{0,80}\b" + _BROKEN + r"\b", re.I)
+_TEST = re.compile(r"\b(?:tests?|checks?|suite|CI|queue|builds?|lint)\b", re.I)
+_SETTLED = re.compile(r"\b(?:I(?:['’]ve| have)?|now|is|are|was|and) (?:now |also |since )?(?:fixed|filed|opened|repaired|corrected|added a card)\b"
+                      r"|\b(?:already|working) on it\b|['’]s board\b", re.I)
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+_NOT_LIVE = re.compile(r"\b(?:not|isn['’]t|aren['’]t|n['’]t)\b[^.\n]{0,30}\b(?:live|deployed|out)\b(?! any ?more)|\bbefore I deploy|\bno deploy\b", re.I)
+_WHO = re.compile(r"\b(?:I|we|you|Hal|Ada|Eva|Echo|someone)(?:['’]ll| will| then|['’]m| am| is)?(?: then| going to)? "
+                  r"(?:deploys?|deploying|starts? (?:a|the) deploy)\b|\b(?:needs|after|with|until)\b[^.\n]{0,20}\bdeploy\b", re.I)
+_ITSELF = re.compile(r"\bdeploy(?:s|ed|ment)?\b[^.\n]{0,40}\b(?:without|with nothing|by itself|itself|on its own|automatically)\b"
+                     r"|\b(?:automatically|itself)\b[^.\n]{0,20}\bdeploy", re.I)
+
+SAY = {
+    "no_link": "You send them to a screen without its address: {what}. Put the full https link there, and the exact words of the button.",
+    "on_disk": "A document's only address is on your machine, which gets replaced: {what}. Put it where they can open it and link it.",
+    "no_followup": "You leave the check for them to remember: {what}. Book a one-time follow-up now (create_schedule) and say when it "
+                   "runs, or say why none is needed.",
+    "unfiled": "You name a failure with nothing filed: {what}. Fix it, or file it and put the link beside it.",
+    "own_call": "You ask about your own merge or deploy: {what}. If nobody told you to wait and the change is yours, that is your decision: "
+                "do it, check it is live, and say so. If they did tell you to wait, or canopy's shipping.md keeps this kind of change for the owner, "
+                "say that beside the question.",
+    "not_live": "Merging does not deploy canopy-web, and no deploy carries {what}. Wait for the merge and deploy it now, or say it is not live and "
+                "who deploys it.",
+}
+
+
+def _short(text: str) -> str:
+    return '"' + " ".join(text.replace("*", "").split())[:110] + '"'
+
+
+def text_problems(reply: str) -> dict:
+    """{check: the words that tripped it}, for the checks the reply alone answers."""
+    found = {}
+    # code, and a quoted example, are not the reply's own words
+    body = re.sub(r"```.*?```|^\s*>.*$|(?<![^\s(\[])[\"“][^\"“”\n]{30,}[\"”]", "", reply, flags=re.S | re.M)
+    for para in re.split(r"\n\s*\n", body):
+        if "no_link" not in found and not _LINK.search(para):
+            m = _MENU.search(para) or (None if _LINK.search(body) else _PRESS.search(para))
+            if m:
+                found["no_link"] = _short(m.group(0))
+        if "on_disk" not in found and not _LINK.search(para) and (m := _DISK.search(para)):
+            found["on_disk"] = _short(m.group(0))
+        said = _SENTENCE.split(para)
+        for i, one in enumerate(said):
+            near = " ".join(said[i:i + 2])      # filed in the same breath: a link earlier on is about something else
+            if "unfiled" not in found and _TEST.search(one) and (m := _UNFILED.search(near)) and not _TICKET.search(near) \
+                    and not _SETTLED.search(near):
+                found["unfiled"] = _short(m.group(0))
+    m = next((m for m in _ASKS.finditer(body) if not _BUILD.search(m.group(0))
+              and not _OWNERS.search(near := body[max(0, m.start() - 250):m.end() + 150])
+              and not _THEIRS.search(near) and _CODE.search(near)), None)
+    if m:
+        found["own_call"] = _short(m.group(0))
+    if (m := _LATER.search(body)) and not _BOOKED.search(body):
+        found["no_followup"] = _short(m.group(0))
+    return found
+
+
+# --- not_live: what this session merged against what is deployed -------------------------------------------
+
+_CREATE = re.compile(r"\bgh\b[^\n|;&]*\bpr\s+(?:create|merge)\b|\bgh\s+api\b[^\n]*(?:/pulls\b|/merge\b|PullRequest)")
+_PR = re.compile(r"(?:github\.com/|repos/)?" + WEB + r"(?:/pulls?/|#)(\d+)")
+_NUMBER = re.compile(r"\bpr\s+merge\s+(?:-\S+\s+)*(\d+)\b")
+
+
+def web_prs(lines) -> list:
+    """canopy-web pull requests this session's `gh pr create|merge` calls printed or named."""
+    calls, prs = set(), []
+    for line in lines:
+        if "tool_use" not in line and "tool_result" not in line:
+            continue
+        try:
+            content = (json.loads(line).get("message") or {}).get("content")
+        except (ValueError, AttributeError):
+            continue
+        for b in content if isinstance(content, list) else []:
+            if not isinstance(b, dict):
+                continue
+            seen = ""
+            if b.get("type") == "tool_use":
+                seen = str((b.get("input") or {}).get("command") or "")
+                if not _CREATE.search(seen):
+                    continue
+                calls.add(b.get("id"))
+                if WEB in seen:
+                    prs += [n for n in _NUMBER.findall(seen) if n not in prs]
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                c = b.get("content")
+                seen = "\n".join(str(p.get("text") or "") for p in c if isinstance(p, dict)) if isinstance(c, list) else str(c or "")
+            prs += [n for n in dict.fromkeys(_PR.findall(seen)) if n not in prs]
+    return prs
+
+
+def gh(*args):
+    r = subprocess.run(["gh", "api", *args], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=6)
+    return json.loads(r.stdout)
+
+
+def undeployed(numbers: list, api=gh) -> list:
+    """The ones waiting to merge, and the merged ones no finished, running or queued deploy carries.
+    Unreadable counts as deployed."""
+    prs = [(n, api(f"repos/{WEB}/pulls/{n}")) for n in numbers[-3:]]
+    still_open = [n + " (not merged yet)" for n, pr in prs if pr.get("state") == "open" and not pr.get("draft")]
+    merged = [(n, pr["merge_commit_sha"]) for n, pr in prs if pr.get("merged_at") and pr.get("merge_commit_sha")]
+    if not merged:
+        return still_open
+    runs = api(f"repos/{WEB}/actions/workflows/deploy-labs.yml/runs?per_page=8")["workflow_runs"]
+    head = next((r["head_sha"] for r in runs if r.get("conclusion") in (None, "success")), "")
+    if not head:
+        return still_open
+    return still_open + [n for n, sha in merged if api(f"repos/{WEB}/compare/{sha}...{head}").get("status") not in ("ahead", "identical")]
+
+
+def _first_time(session: str, numbers: list) -> list:
+    """Once for a change waiting to merge, once more when it has merged: `undeployed` marks the waiting ones."""
+    path = os.path.join(tempfile.gettempdir(), "agent-not-live", re.sub(r"\W", "_", session)[:80] or "unknown")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a+", encoding="utf-8") as fh:
+        fh.seek(0)
+        old = fh.read().splitlines()
+        new = [n for n in numbers if n not in old]
+        fh.write("".join(n + "\n" for n in new))
+    return new
+
+
+def problems(data: dict, api=gh) -> dict:
+    reply = str(data.get("last_assistant_message") or "")
+    if data.get("stop_hook_active") or not reply.strip():
+        return {}
+    found = text_problems(reply)
+    try:
+        with open(data["transcript_path"], encoding="utf-8", errors="replace") as fh:
+            prs = web_prs(fh)
+        told = _WHO.search(reply) or (_NOT_LIVE.search(reply) and not _ITSELF.search(reply))
+        if prs and not told:
+            late = _first_time(str(data.get("session_id") or ""), undeployed(prs, api))
+            if late:
+                found["not_live"] = ", ".join("#" + n for n in late)
+    except Exception:  # noqa: BLE001 -- no transcript, no GitHub: the other checks still stand
+        pass
+    return found
+
+
+def wanted(env=os.environ) -> bool:
+    """Does this session's agent ask for the check?"""
+    repo = env.get("CLAUDE_PROJECT_DIR", "")
+    if not env.get("CANOPY_AGENT", "").strip() or not repo:
+        return False
+    with open(os.path.join(repo, "config", "agent.json"), encoding="utf-8") as fh:
+        return json.load(fh).get("reply_check") is True
+
+
+def main() -> int:
+    try:
+        if not wanted():
+            return 0
+        found = problems(json.load(sys.stdin))
+        if found:
+            print(json.dumps({"decision": "block", "reason": "Before this reply goes out:\n" + "\n".join(
+                "- " + SAY[k].format(what=v) for k, v in found.items()) +
+                "\nThen send the whole reply again, corrected, without mentioning this check."}))
+    except Exception:  # noqa: BLE001 -- a broken check never keeps a turn from ending
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
