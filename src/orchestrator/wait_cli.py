@@ -332,17 +332,18 @@ def _pushed_since(queued: dict) -> str:
 
 def _rest(path: str, repo: str):
     """One REST read of the repo, or Unreadable: `gh api` prints a refusal as JSON on stdout."""
-    doc = gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/{path}"])
+    doc = gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/{path}".rstrip("/")])
     if isinstance(doc, dict) and "message" in doc and "status" in doc and "url" not in doc:
         raise Unreadable(str(doc["message"])[:300])
     return doc
 
 
 def _rest_pages(path: str, key: str, repo: str) -> list:
-    """Every item of a REST list that comes a hundred at a time."""
+    """Every item of a REST list that comes a hundred at a time, under ``key`` or as the list itself ("")."""
     found: list = []
     for page in range(1, 11):
-        got = _rest(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}", repo).get(key) or []
+        doc = _rest(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}", repo)
+        got = doc if isinstance(doc, list) else doc.get(key) or []
         found += got
         if len(got) < 100:
             break
@@ -371,17 +372,34 @@ def _view(number: int, repo: str, fields: str) -> dict:
     return _rest_pr(number, repo)
 
 
+def _queued_by_its_events(number: int, repo: str, pr: dict) -> Optional[bool]:
+    """Is the last thing the merge queue did with this PR adding it? Its last removal goes in ``pr`` as GraphQL gives it.
+    None when the events cannot be read and nothing else rules it out."""
+    try:
+        events = [e for e in _rest_pages(f"issues/{number}/events", "", repo)
+                  if e.get("event") in ("added_to_merge_queue", "removed_from_merge_queue")]
+    except RateLimited:
+        raise
+    except Unreadable:
+        return False if pr["autoMergeRequest"] or pr["isDraft"] else None
+    if events and events[-1]["event"] == "added_to_merge_queue":
+        return True
+    pr["timelineItems"] = {"nodes": [{"createdAt": e["created_at"], "reason": "why is not known, only GraphQL says"}
+                                     for e in events[-1:]]}
+    return False
+
+
 def _over_rest(number: int, repo: str, *, checks: bool) -> dict:
-    """The PR in the shape `_HEAD_CHECKS_QUERY` (``checks``) or `_MERGE_QUERY` gives it, from REST alone. REST does not
-    know the merge queue: a PR the queue is testing shows by the branch made for it, and ``isInMergeQueue`` is None when
-    it may be waiting in line."""
+    """The PR in the shape `_HEAD_CHECKS_QUERY` (``checks``) or `_MERGE_QUERY` gives it, from REST alone. REST does
+    not name the merge queue's entries: a PR in it shows by the branch made to test it, or by its last queue event being that it
+    was added. ``isInMergeQueue`` is None when those events could not be read."""
     pr = _rest_pr(number, repo)
     base = quote(pr["baseRefName"], safe="")
     rules = _rest(f"rules/branches/{base}?per_page=100", repo)
     queue = pr["isMergeQueueEnabled"] = any(rule.get("type") == "merge_queue" for rule in rules)
     if pr["state"] == "OPEN" and queue and not checks:
         testing = _rest(f"git/matching-refs/heads/gh-readonly-queue/{base}/pr-{number}-", repo)
-        pr["isInMergeQueue"] = True if testing else False if pr["autoMergeRequest"] else None
+        pr["isInMergeQueue"] = True if testing else _queued_by_its_events(number, repo, pr)
     else:
         pr["isInMergeQueue"] = False
     if not checks:
@@ -487,6 +505,9 @@ def read_merge(number: int, repo: str) -> Reading:
             queued = _pull_request(_QUEUE_CHECKS_QUERY, number, repo)
         except Unreadable:      # extra to the queue state, so not reading it is not news
             queued = {}
+        if pr.get("over_rest"):
+            head += (f"\n  not known, only GraphQL says: whether a check failed there or a newer commit was pushed since "
+                     f"({pr['over_rest']})")
         entry = queued.get("mergeQueueEntry") or {}
         failed = _failed_in_queue(entry.get("headCommit"))
         dequeue = ("gh api graphql -f query='mutation{dequeuePullRequest("
@@ -514,12 +535,12 @@ def read_merge(number: int, repo: str) -> Reading:
             head += "; failed so far:"
         return (BAD if stuck else None), "\n".join(filter(None, [head, *failed, waiting_for]))
     if pr["isInMergeQueue"] is None:
-        return None, (f"PR #{number}: OPEN, auto-merge off, and it may be waiting in the merge queue: only GraphQL says "
-                      f"({pr['over_rest']})")
+        return None, (f"PR #{number}: OPEN, auto-merge off, and whether it is in the merge queue is not known: its queue events "
+                      f"could not be read ({pr['over_rest']})")
     why = _ejection(pr)
     return BAD, (f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
                  + ("" if pr.get("isMergeQueueEnabled") else f". Once it is ready: canopy queue merge {number}")
-                 + (f"\n{why}" if why else ""))
+                 + (f"\n{why}" if why else "") + (f"\n({pr['over_rest']})" if pr.get("over_rest") else ""))
 
 
 def _took_its_place(run_id: int, doc: dict, repo: str) -> str:
@@ -751,7 +772,7 @@ def _wake(read: Callable[[], Reading], *, number: int, repo: str, **asked) -> No
         _finish(code, text)
     click.echo(text)
     try:
-        repo = repo or gh_json(["repo", "view", "--json", "nameWithOwner"])["nameWithOwner"]
+        repo = repo or _rest("", repo)["full_name"]     # `gh repo view` is GraphQL
         said = canopy_web.call("POST", _WAKE_PATH, {"repo": repo, "number": number, **asked})
     except (RuntimeError, OSError, Unreadable) as exc:      # refused, no login, canopy-web or GitHub not reached
         click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. "

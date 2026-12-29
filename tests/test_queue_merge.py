@@ -166,6 +166,99 @@ def test_github_not_answering_merges_nothing(github):
     assert merge("1", "--seconds", "0")[0] == 4
 
 
+class RestOnly(GitHub):
+    """The same repo with the GraphQL allowance used up: every `gh pr` and GraphQL call is refused, REST answers."""
+
+    def run(self, cmd, **kw):
+        def ok(doc):
+            return subprocess.CompletedProcess(cmd, 0, json.dumps(doc), "")
+        path = next((a for a in cmd if a.startswith("repos/") or a == "rate_limit"), "").split("?")[0]
+        if "graphql" in cmd or cmd[1] == "pr":
+            return subprocess.CompletedProcess(cmd, 1, "", "GraphQL: API rate limit already exceeded")
+        if path == "rate_limit":
+            return ok({"resources": {"core": {"limit": 5000, "remaining": 9, "reset": 1},
+                                     "graphql": {"limit": 5000, "remaining": 0, "reset": 1767348840}}})
+        if "/compare/" in path or path.endswith("/update-branch"):
+            return super().run(cmd, **kw)
+        rest = path.removeprefix("repos/o/r/")
+        if rest.startswith("rules/"):
+            return ok([{"type": "merge_queue"}] if self.queue_on else [])
+        if rest == "branches/main":
+            return ok({"protection": {"required_status_checks": {"contexts": ["tests"]}}})
+        if rest.startswith("git/matching-refs/"):
+            return ok([])
+        if rest.endswith("/events"):
+            queued = self.prs[int(rest.split("/")[1])]["queued"]
+            return ok([{"event": "added_to_merge_queue", "created_at": "x"}] if queued else [])
+        if rest == "actions/runs":
+            return ok({"workflow_runs": []})
+        if rest.startswith("pulls/"):
+            number = int(rest.split("/")[1])
+            pr = self.prs[number]
+            if rest.endswith("/merge"):
+                assert cmd[cmd.index("-X") + 1] == "PUT" and "merge_method=squash" in cmd and f"sha={pr['head']}" in cmd
+                assert self._checks(pr) == "SUCCESS" and not pr["behind"], "merged what GitHub would refuse"
+                if pr["refuses"]:
+                    return subprocess.CompletedProcess(cmd, 1, json.dumps({"message": pr["refuses"]}), pr["refuses"])
+                pr["state"] = "MERGED"
+                self.did.append(("merge", number))
+                for other in self.prs.values():
+                    other["behind"] += 1
+                return ok({"merged": True})
+            doc = self._doc(number)
+            return ok({"state": "open" if doc["state"] == "OPEN" else "closed", "draft": doc["isDraft"],
+                       "merged_at": "x" if doc["state"] == "MERGED" else None, "mergeable": True, "auto_merge": None,
+                       "mergeable_state": doc["mergeStateStatus"].lower(), "base": {"ref": "main"}, "merge_commit_sha": "x",
+                       "head": {"sha": pr["head"]}, "created_at": "2020-01-01T00:00:00Z", "updated_at": "2020-01-01T00:00:00Z"})
+        pr = next(p for p in self.prs.values() if p["head"] == rest.split("/")[1])
+        if rest.endswith("/status"):
+            return ok({"statuses": []})
+        ended = self._checks(pr)
+        return ok({"check_runs": [{"name": "tests", "conclusion": ended and ended.lower(), "check_suite": {"id": 1}}]})
+
+
+@pytest.fixture
+def rest_only(github, monkeypatch):
+    gh = RestOnly()
+    monkeypatch.setattr(subprocess, "run", gh.run)
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__",
+                        {**wait_cli.wait_until.__kwdefaults__, "sleep": gh.sleep, "clock": lambda: gh.now})
+    return gh
+
+
+def test_with_graphql_used_up_they_are_merged_over_rest(rest_only):
+    rest_only.add(1)
+    rest_only.add(2)
+    rest_only.add(3, conclusion="FAILURE")
+    rest_only.add(4, refuses="Repository rule violations found")
+    code, out = merge("1", "2", "3", "4")
+    assert rest_only.did[:3] == [("merge", 1), ("update", 2), ("merge", 2)] and "merged: #1, #2" in out
+    assert code == 1 and "FAILURE (required): tests" in out and "Repository rule violations found" in out
+
+
+def test_the_allowance_running_out_between_the_read_and_the_merge_merges_over_rest(github, monkeypatch):
+    github.add(1)
+    rest = RestOnly()
+    rest.prs, rest.did = github.prs, github.did
+
+    def run(cmd, **kw):
+        used_up = cmd[1:3] == ["pr", "merge"] or "graphql" not in cmd or github.prs[1]["state"] == "MERGED"
+        return (rest if used_up else github).run(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert merge("1")[0] == 0 and github.did == [("merge", 1)]
+
+
+def test_with_graphql_used_up_a_merge_queue_cannot_be_joined_and_it_says_so(rest_only):
+    rest_only.queue_on = True
+    rest_only.add(1)
+    code, out = merge("1")
+    assert code == 4 and "only GraphQL can put a PR in a merge queue" in out and "10:14 UTC" in out and rest_only.did == []
+    rest_only.prs[1]["queued"] = True
+    code, out = merge("1")
+    assert code == 3 and "Queued, not merged yet: #1" in out
+
+
 # --- the rails that judge a `gh pr merge` judge this too ------------------------------------------------------
 
 OWN = "dimagi-internal/trellis"

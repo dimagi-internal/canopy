@@ -77,7 +77,7 @@ it to get past a failure in other work.
 
 **A login your work can do without** (a lookup your skill says to skip when it is unavailable) is named in your
 repo's `config/agent.json`, not in the skill's words alone: `"optional_logins": ["mcp__<server>__salesforce_*",
-"bin/<agent>-salesforce"]`, a tool, a group of tools, or a command's first words. Refused, it is not tried again,
+"bin/<agent>-salesforce"]`, a tool, a group of tools, or a command's first words. A whole server, all of `gog`, and canopy's own commands and tools never count. Refused, it is not tried again,
 the turn goes on, and your report names what is missing. Every other login still ends the turn.
 
 **Expired AWS SSO: fix it yourself.** Run `canopy aws login --profile <p> --reason "<what you need

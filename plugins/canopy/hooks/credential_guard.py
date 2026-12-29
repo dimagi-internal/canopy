@@ -30,8 +30,9 @@ canopy's own (`login_check`). In every other turn the declaration changes nothin
 **A login the agent's work can do without** is named in its repo's `config/agent.json`:
 `"optional_logins": ["mcp__plugin_canopy_canopy-web__salesforce_*", "bin/triage-salesforce", "gog calendar"]`,
 each a tool (a trailing `*` for a group of them) or the first words of a command. When one is refused the turn
-goes on without it, does not try it again, and is told to name what is missing in its report. An entry that would
-cover a whole server, or all of `canopy` or `gog`, counts for nothing: without those an agent has no work to do.
+goes on without it, does not try it again, and is told to name what is missing in its report. Options between a command's
+words do not count (`gog --account a@b calendar list` is `gog calendar`). An entry that is too broad (`_too_broad`: a whole
+server, all of `gog`, or canopy's own login, which every turn needs) counts for nothing, and the abort names it.
 
 What counts as a credential failure is deliberately narrow (CREDENTIAL_FAILURE): the agent's
 OWN login is missing, expired or refused — no credentials, an OAuth grant gone, a 401, a
@@ -425,27 +426,64 @@ def _optional_path(turn_id: str) -> str:
     return os.path.join(LOCK_ROOT, f"{turn_id}.optional.json")
 
 
-#: A group of one server's tools: at least some of the tool's own name before the `*`.
-_TOOL_GROUP = re.compile(r"^mcp__.+__[A-Za-z0-9][\w-]*\*?$")
+#: Tools canopy-web serves with somebody else's login. Every other tool there is canopy itself.
+_OUTSIDE_LOGINS_IN_CANOPY = ("salesforce_",)
+#: `gog`'s options that take the next word as their value (`gog --help`, Flags).
+_GOG_VALUE_OPTIONS = {"-a", "--account", "--home", "--color", "--client", "--access-token", "--quota-project",
+                      "--enable-commands", "--enable-commands-exact", "--disable-commands", "--select"}
 
 
-def optional_logins() -> list[str]:
-    """The logins this session's agent says its work can do without (`config/agent.json`)."""
+def _declared_optional() -> list[str]:
     try:
         with open(os.path.join(os.environ["CLAUDE_PROJECT_DIR"], "config", "agent.json"), encoding="utf-8") as fh:
             named = json.load(fh).get("optional_logins")
     except (KeyError, OSError, ValueError, AttributeError):
         return []
-    named = [e.strip() for e in named if isinstance(e, str)] if isinstance(named, list) else []
-    return [e for e in named if _TOOL_GROUP.match(e) or (
-        not e.startswith("mcp__") and "*" not in e and e and (len(e.split()) > 1 or os.path.basename(e) not in ("canopy", "gog")))]
+    return [e.strip() for e in named if isinstance(e, str) and e.strip()] if isinstance(named, list) else []
+
+
+def _command_words(command: str) -> list[str]:
+    """The program and the words after it, without options or a trailing `...`."""
+    words: list[str] = []
+    rest = iter(command.split())
+    for word in rest:
+        if words and word.startswith("-"):
+            if words[0] == "gog" and word in _GOG_VALUE_OPTIONS:
+                next(rest, None)
+        elif re.search(r"\w", word):
+            words.append(word if words else os.path.basename(word))
+    return words
+
+
+def _too_broad(entry: str) -> bool:
+    """Would this entry let a turn go on without a login the agent's work always needs?"""
+    if entry.startswith("mcp__"):
+        _, server, tool = (entry.split("__", 2) + ["", ""])[:3]
+        if not re.fullmatch(r"[A-Za-z0-9][\w-]*|[A-Za-z0-9]{3}[\w-]*\*", tool):     # a `*` needs a group's name before it
+            return True
+        return "canopy" in server and not tool.startswith(_OUTSIDE_LOGINS_IN_CANOPY)
+    words = _command_words(entry)
+    return "*" in entry or not words or words[0] == "canopy" or words == ["gog"]
+
+
+def optional_logins() -> list[str]:
+    """The logins this session's agent says its work can do without (`config/agent.json`)."""
+    return [e for e in _declared_optional() if not _too_broad(e)]
 
 
 def _is_named(entry: str, tool: str, seg: str) -> bool:
     if tool != "Bash":
         return tool.startswith(entry[:-1]) if entry.endswith("*") else tool == entry
-    want, words = entry.split(), seg.split()
-    return [os.path.basename(want[0]), *want[1:]] == [os.path.basename(words[0]), *words[1:len(want)]]
+    want = _command_words(entry)
+    return bool(want) and want == _command_words(seg)[:len(want)]
+
+
+def _refused_entry(tool: str, command: str) -> str:
+    """What to say of an entry meant for this login that was too broad to count, or ""."""
+    uses = [seg for seg in _segments(command) if _credentialed_segment(seg)] if tool == "Bash" else [""]
+    entry = next((e for e in _declared_optional() if _too_broad(e) and any(_is_named(e, tool, seg) for seg in uses)), "")
+    return (f" (`{entry}` under optional_logins in config/agent.json is too broad to count: name one outside service's tools "
+            "or commands, like `gog calendar`; canopy's own login is never optional)") if entry else ""
 
 
 def _optional(tool: str, command: str) -> list[str]:
@@ -561,6 +599,7 @@ def after_tool(data: dict) -> dict | None:
                                  "optional, so the turn goes on: do not try it again, finish the work without it, and name in "
                                  "your report what is missing because of it. To anyone but your owner say only that the lookup "
                                  "was not available."}}
+    reason += _refused_entry(tool, command)
     filed = run_abort(turn_id, tool, reason)
     write_lock(turn_id, tool, reason)
     if filed:

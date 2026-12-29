@@ -607,8 +607,19 @@ def test_over_rest_a_queued_workflow_and_a_second_page_count(rest_only):
 
 def test_a_merge_is_read_over_rest_too(rest_only):
     pr = rest_only["repos/o/r/pulls/5"]
-    code, out = once("pr", "5", "--merged")         # it may be waiting in line: never "nothing will merge it"
-    assert code == 3 and "may be waiting in the merge queue" in out
+    events = rest_only["repos/o/r/issues/5/events"] = [{"event": "added_to_merge_queue", "created_at": "2026-01-02T10:00:00Z"}]
+    code, out = once("pr", "5", "--merged")         # waiting in line: no branch is made for it yet
+    assert code == 3 and "in the merge queue" in out and "not known" in out
+    events.append({"event": "removed_from_merge_queue", "created_at": "2026-01-02T10:01:00Z"})
+    code, out = once("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out and "dropped it at 2026-01-02T10:01:00Z" in out and "not known" in out
+    del rest_only["repos/o/r/issues/5/events"]      # REST cannot tell: neither is claimed
+    code, out = once("pr", "5", "--merged")
+    assert code == 3 and "could not be read" in out and "whether it is in the merge queue is not known" in out
+    rest_only["repos/o/r/pulls/5"]["draft"] = True
+    code, out = once("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out
+    rest_only["repos/o/r/pulls/5"]["draft"] = False
     rest_only["repos/o/r/git/matching-refs/heads/gh-readonly-queue/main/pr-5-"] = [{"ref": "x"}]
     code, out = once("pr", "5", "--merged")
     assert code == 3 and "in the merge queue" in out and "may be" not in out
@@ -626,6 +637,21 @@ def test_without_a_queue_nothing_merges_an_open_pr_over_rest_either(rest_only):
     rest_only["repos/o/r/rules/branches/main"].pop()
     code, out = once("pr", "5", "--merged")
     assert code == 1 and "nothing will merge it" in out
+
+
+def test_an_open_pr_never_queued_is_not_waiting_over_rest(rest_only):
+    rest_only["repos/o/r/issues/5/events"] = [{"event": "labeled", "created_at": "2026-01-02T10:00:00Z"}]
+    code, out = once("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out and "may be" not in out and "read over REST" in out
+
+
+def test_wake_without_a_repo_needs_no_graphql(rest_only, web):
+    for path in list(rest_only):
+        rest_only[path.replace("repos/o/r", "repos/{owner}/{repo}")] = rest_only[path]
+    rest_only["repos/{owner}/{repo}"] = {"full_name": "o/r", "url": "x"}
+    rest_only["repos/{owner}/{repo}/git/matching-refs/heads/gh-readonly-queue/main/pr-5-"] = [{"ref": "x"}]
+    code, out = wait("pr", "5", "--merged", "--wake")
+    assert code == 3 and "End your turn." in out and web["asked"][0][2]["repo"] == "o/r"
 
 
 def test_a_pr_that_is_not_there_is_unreadable_over_rest(rest_only):
@@ -741,7 +767,7 @@ def test_wake_sets_the_wait_and_says_to_end_the_turn(gh, web):
 
 def test_wake_on_a_deploy_names_its_workflow_and_finds_the_repo(gh, web, monkeypatch):
     monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "run 7: queued"))
-    gh["answers"] = [{"nameWithOwner": "o/r"}]
+    gh["answers"] = [{"full_name": "o/r"}]
     code, _ = wait("deploy", "5", "--wake", "--workflow", "ship.yml")
     assert code == 3 and web["asked"][0][2] == {"repo": "o/r", "number": 5, "until": "deployed",
                                                 "workflow": "ship.yml", "hours": 6}

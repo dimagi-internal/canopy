@@ -8,12 +8,14 @@ GitHub about each, and blocks the stop once when one is open, not a draft and no
 queue. Auto-merge alone is not enough: it waits for checks that may fail after the turn is gone.
 
 A turn that ends by asking a person who is in the conversation whether to merge or publish it, or by
-telling them it waits for their word, is not held (`asked`): they already have what the reminder asks for, and answering the reminder sent
-them the same thing twice. With nobody there, a question reaches nobody, so that is still held.
+telling them it waits for their word, is not held (`pr_words.told`): they already have what the reminder asks for, and
+answering the reminder sent them the same thing twice. With nobody there a question reaches nobody, so that is still held;
+a report that names the person's decision or the board card the PR waits for is not.
 
 Holds a stop at most once per PR: `stop_hook_active` lets the next stop through, and the PRs
 already named are remembered per session, so a later turn in the same session is not held for
-them again. Silent (exit 0) outside a canopy turn, and whenever the transcript or GitHub cannot
+them again. One that passed is remembered with its commit: a later reply about something else is
+not held for it, unless it has new commits. Silent (exit 0) outside a canopy turn, and whenever the transcript or GitHub cannot
 be read.
 """
 import json
@@ -25,6 +27,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from managed_children_guard import current_turn  # noqa: E402
+from pr_words import told  # noqa: E402
 from status_line_guard import last_assistant_text, presence  # noqa: E402
 
 GH_TIMEOUT = 5
@@ -33,18 +36,7 @@ _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
 #: `gh pr create` prints the new PR's address on a line of its own.
 _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s*$", re.M)
 _QUERY = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
-          "{pullRequest(number:$p){state isDraft isInMergeQueue}}}")
-
-#: A question about letting the change out: "Do you want me to put it live?", "Should I merge it?".
-_ASKS_TO_SHIP = re.compile(r"\b(?:merg\w+|live|publish\w*|deploy\w*|releas\w+|ship|pull request|PR)\b[^.!?\n]*\?", re.I)
-#: The same said without a question: "stays open until you say go", "waits for your OK", "say go and I'll merge it".
-_SAY = r"(?:go(?: ahead)?|yes|ok(?:ay)?|the word|merge|ship|publish|deploy|put it live)"
-_WAITS_FOR_THEM = re.compile(
-    r"\bopen on purpose\b"
-    r"|\b(?:once|when|until|after|before|unless) you(?:['’]ve| have)? (?:say|said|tell|told|give|gave|given|approved?|confirm(?:ed)?|agreed?|ok(?:ay)?|are happy|answer(?:ed)?)\b"
-    r"|\b(?:wait(?:s|ing)?|need(?:s|ed)?|hold(?:s|ing)?|held)\b[^.!?\n]{0,40}\byour (?:go(?:-ahead| ahead)?|yes|ok(?:ay)?|approval|word|say-so)\b"
-    r"|\byours to (?:approve|merge|decide)\b"
-    r"|\b(?:say|reply|answer|(?:tell|ask) me to|give me) (?:with )?[\"“'*]*" + _SAY + r"\b", re.I)
+          "{pullRequest(number:$p){state isDraft isInMergeQueue headRefOid}}}")
 
 REASON = (
     "canopy open_pr_guard: this session opened {what} still open and not in the merge queue:\n{rows}\n"
@@ -90,17 +82,18 @@ def opened(lines) -> list:
     return prs
 
 
-def left_open(pr) -> bool:
-    """GitHub says this PR is open, not a draft and not queued. False when it cannot be read."""
+def left_open(pr):
+    """The PR's last commit when GitHub says it is open, not a draft and not queued. None otherwise, or when it cannot be read."""
     owner, repo, number = pr
     try:
         r = subprocess.run(["gh", "api", "graphql", "-f", "query=" + _QUERY, "-f", "o=" + owner,
                             "-f", "n=" + repo, "-F", "p=" + number], stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=GH_TIMEOUT)
         doc = json.loads(r.stdout)["data"]["repository"]["pullRequest"]
-        return doc["state"] == "OPEN" and not doc["isDraft"] and not doc["isInMergeQueue"]
+        waits = doc["state"] == "OPEN" and not doc["isDraft"] and not doc["isInMergeQueue"]
+        return str(doc.get("headRefOid") or "") if waits else None
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 def _seen_path(session_id: str) -> str:
@@ -131,24 +124,31 @@ def name_of(pr) -> str:
     return "%s/%s#%s" % pr
 
 
-def asked(data: dict, sid: str) -> bool:
-    """The person is in the conversation and the closing message asks them whether to let it out, or says it waits for them."""
-    here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"])
-    return bool(here and here.get("present")) and any(
-        rx.search(last_assistant_text(data)) for rx in (_ASKS_TO_SHIP, _WAITS_FOR_THEM))
-
-
 def decide(data: dict):
     sid = str(data.get("session_id") or "")
     path = data.get("transcript_path")
-    if data.get("stop_hook_active") or not path or not current_turn(sid) or asked(data, sid):
+    if data.get("stop_hook_active") or not path or not current_turn(sid):
         return None
     with open(path, encoding="utf-8", errors="replace") as fh:
         prs = opened(fh)
     seen = _seen(sid)
-    # Newest first: an older one was read at an earlier stop.
-    fresh = [pr for pr in reversed(prs) if name_of(pr) not in seen][:MAX_READ]
-    names = [name_of(pr) for pr in fresh if left_open(pr)]
+    # Newest first, and before those that passed at an earlier stop, which are read only for new commits.
+    fresh = [pr for pr in reversed(prs) if name_of(pr) not in seen]
+    passed_once = {s.partition("@")[0] for s in seen if "@" in s}
+    fresh = sorted(fresh, key=lambda pr: name_of(pr) in passed_once)[:MAX_READ]
+    here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"]) or {}
+    text = last_assistant_text(data) if fresh else ""
+    names, passed = [], []
+    for pr in fresh:
+        head = left_open(pr)
+        if head is None or f"{name_of(pr)}@{head}" in seen:
+            continue
+        if told(text, pr, prs, bool(here.get("present"))):
+            passed.append(f"{name_of(pr)}@{head}")
+        else:
+            names.append(name_of(pr))
+    if passed:
+        _remember(sid, passed)
     if not names or not _remember(sid, names):
         return None
     return {"decision": "block", "reason": REASON.format(

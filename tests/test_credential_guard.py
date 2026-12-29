@@ -697,6 +697,12 @@ def test_a_required_login_still_ends_the_turn_beside_an_optional_one(optional, m
     ("bin/triage-salesforce", "bin/triage-salesforce; canopy email inbox", True),       # which one was refused?
     ("gog calendar", "gog calendar list", False),
     ("gog calendar", "gog gmail search x", True),
+    ("gog calendar", "gog --account a@b calendar list", False),
+    ("gog calendar", "gog -a a@b --json --client=c calendar --max 3 list", False),
+    ("gog calendar list", "gog calendar --json list", False),
+    ("gog calendar", "gog --account a@b gmail search calendar", True),
+    ("gog calendar", "gog --json gmail calendar", True),
+    ("bin/triage prod", "bin/triage --verbose --org=x prod", False),
 ])
 def test_an_optional_command_is_matched_by_its_first_words(optional, monkeypatch, capsys, aborts, entry, command, ends):
     optional(entry)
@@ -708,6 +714,14 @@ def test_an_optional_command_is_matched_by_its_first_words(optional, monkeypatch
 
 @pytest.mark.parametrize("entry, call", [
     ("*", _post()), ("mcp__*", _post()), ("mcp__plugin_ace_ace-gdrive__*", _post()), ("canopy", _bash("canopy email inbox")),
+    ("canopy email", _bash("canopy email inbox")), ("canopy ...", _bash("canopy email inbox")),
+    ("canopy agent whoami", _bash("canopy agent whoami")), ("canopy --json email", _bash("canopy --json email inbox")),
+    ("gog --account a@b", _bash("gog --account a@b gmail search x")), ("gog ...", _bash("gog ... x")),
+    ("mcp__plugin_canopy_canopy-web__list_*", _post("mcp__plugin_canopy_canopy-web__list_tasks", "Error: Not authenticated")),
+    ("mcp__plugin_canopy_canopy-web__s*", _post(SALESFORCE, "Error: Not authenticated")),
+    ("mcp__plugin_canopy_canopy-web__list_tasks", _post("mcp__plugin_canopy_canopy-web__list_tasks", "Error: Not authenticated")),
+    ("mcp__plugin_canopy_projects__kb_*", _post("mcp__plugin_canopy_projects__kb_read", "Error: Not authenticated")),
+    ("mcp__plugin_ace_ace-gdrive__d*", _post()),
     ("gog", _bash("gog gmail search x")), ("./gog", _bash("gog gmail search x")), ("", _bash("gog gmail search x")), (7, _post()), (["x"], _post()),
 ])
 def test_everything_an_agent_does_cannot_be_declared_optional(optional, monkeypatch, capsys, aborts, entry, call):
@@ -722,3 +736,9 @@ def test_a_broken_declaration_makes_nothing_optional(optional, tmp_path, monkeyp
         for lock in (tmp_path / "locks").glob("*"):
             lock.unlink()
         assert _run(monkeypatch, capsys, _bash("gog calendar list"))["continue"] is False and len(aborts) == 1
+
+
+def test_a_refused_entry_is_named_where_the_turn_ends(optional, monkeypatch, capsys, aborts):
+    optional("canopy email", "gog calendar")
+    _run(monkeypatch, capsys, _bash("canopy email inbox"))
+    assert "optional_logins" in str(aborts) and "`canopy email`" in str(aborts) and "too broad" in str(aborts)

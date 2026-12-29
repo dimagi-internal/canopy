@@ -3,7 +3,9 @@
 A change to the rails passed this suite, went live, refused a script agents run and hung on four more: only canopy's own
 scripts were tried. CI has no other plugin, so it asks for the record that a machine with them leaves instead."""
 import json
+import re
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -35,6 +37,33 @@ def test_the_sweep_sees_a_refused_script_and_a_slow_one(guard, cache, tmp_path):
     tried, found = sweep_rails.sweep(guard, cache, tmp_path)
     assert tried == 3 and len(found) == 1 and "/bin/land: " in found[0]
     assert len(sweep_rails.sweep(guard, cache, tmp_path, slow=-1)[1]) == 3
+
+
+def test_a_rail_that_hangs_on_a_script_is_stopped_and_the_script_named(cache, tmp_path):
+    class Hangs:
+        """Backtracks for hours on one script, inside one call to the regex engine, as a rail once did."""
+        @staticmethod
+        def run(_repo, call):
+            if "fine.sh" in call["tool_input"]["command"]:
+                try:
+                    re.match(r"(a+)+$", "a" * 60 + "b")
+                except Exception:       # the rails let a script through when one of them breaks
+                    pass
+            return 0, "", ""
+
+    began = time.monotonic()
+    tried, found = sweep_rails.sweep(Hangs, cache, tmp_path, slow=0.3)
+    assert time.monotonic() - began < 10 and tried == 3
+    assert len(found) == 1 and "/bin/fine.sh: " in found[0] and "stopped after 0.3s" in found[0]
+
+
+def test_python_without_a_first_line_is_tried_where_plugins_keep_what_agents_run(cache):
+    plugin = cache / "ace" / "ace"
+    for name in ("1.0/bin/report.py", "1.0/scripts/deep/load.py", "1.0/skills/x/scripts/one.py", "1.0/lib/not_run.py"):
+        (plugin / name).parent.mkdir(parents=True, exist_ok=True)
+        (plugin / name).write_text("print('hello')\n")
+    python = {p.name for p, program in sweep_rails.scripts_of(plugin) if program == "python3"}
+    assert python == {"fine", "report.py", "load.py", "one.py"}
 
 
 def test_these_rails_were_tried_before_they_merge():

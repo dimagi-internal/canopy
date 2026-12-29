@@ -17,9 +17,11 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import signal
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,7 +29,8 @@ PLUGIN = ROOT / "plugins" / "canopy"
 RECORD = ROOT / "tests" / "rails_swept.json"
 RAILS = ("agent-core/gating_guard.py", "agent-core/gating-baseline.json")
 CACHE = Path.home() / ".claude" / "plugins" / "cache"
-#: The hook is stopped long after this; a script that takes more on a quiet machine is one a rail stumbles on.
+#: The hook is stopped long after this; a script that takes more on a quiet machine is one a rail stumbles on. It is
+#: stopped there and named, so one that would take hours does not keep the others from being tried.
 SLOW = 5.0
 #: Fewer scripts than this is not the fleet: a machine with a plugin or two proves little.
 ENOUGH = 100
@@ -54,8 +57,30 @@ def load_guard(plugin: Path = PLUGIN):
     return module
 
 
+class TooSlow(BaseException):
+    """Not an Exception: the rails let a script through when one of them breaks, and would take this for that."""
+
+
+@contextmanager
+def time_limit(seconds: float):
+    """Raise TooSlow in the work after ``seconds``, inside a regex too. No limit where there is no such signal (Windows)."""
+    def stop(*_):
+        raise TooSlow
+    if not hasattr(signal, "setitimer") or seconds <= 0:
+        yield
+        return
+    before = signal.signal(signal.SIGALRM, stop)
+    signal.setitimer(signal.ITIMER_REAL, seconds)
+    try:
+        yield
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, before)
+
+
 def scripts_of(folder: Path):
-    """(script, the program that runs it) for every shell script, and every Python file made to be run."""
+    """(script, the program that runs it) for every shell script, and every Python file made to be run: one that says so on
+    its first line, or is where plugins keep what agents run (`python3 scripts/x.py` needs no first line)."""
     for path in sorted(folder.rglob("*")):
         if {"node_modules", ".git"} & set(path.parts) or path.is_symlink() or not path.is_file():
             continue
@@ -64,7 +89,8 @@ def scripts_of(folder: Path):
         ran_by = first.split()[-1] if first.startswith(b"#!") else b""
         if path.suffix == ".sh" or ran_by.endswith(b"sh"):
             yield path, "bash"
-        elif first.startswith(b"#!") and b"python" in first:
+        elif (b"python" in first if first.startswith(b"#!") else
+              path.suffix == ".py" and {"bin", "scripts"} & set(path.relative_to(folder).parts[:-1])):
             yield path, "python3"
 
 
@@ -82,9 +108,14 @@ def sweep(guard, cache: Path, work: Path, slow: float = SLOW) -> tuple[int, list
                 continue
             tried += 1
             began = time.monotonic()
-            code, _, err = guard.run(str(repo), {
-                "tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": f"{program} '{script}'"},
-                "permission_mode": "bypassPermissions"})
+            try:
+                with time_limit(slow):
+                    code, _, err = guard.run(str(repo), {
+                        "tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": f"{program} '{script}'"},
+                        "permission_mode": "bypassPermissions"})
+            except TooSlow:
+                stopped.append(f"{script.relative_to(cache)}: the rails were still reading it and were stopped after {slow:g}s")
+                continue
             took = time.monotonic() - began
             if code or took > slow:
                 stopped.append(f"{script.relative_to(cache)}: "
