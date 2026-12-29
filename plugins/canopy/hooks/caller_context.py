@@ -473,6 +473,7 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
     lines.extend(contact_lines(env.get("contact"), who.get("via")))
     lines.extend(host_context_lines(env.get("host_context")))
     lines.extend(_fresh_lines(env.get("conversation")))
+    lines.extend(_chat_file_lines(env.get("conversation"), confined_to))
     lines.append(f"Full envelope: {path}; re-read it with the who_is_asking tool "
                  f"(turn_id={tid}) before anything irreversible. Terms: {ACCESS_DOC}")
     return "\n".join(lines)
@@ -631,6 +632,35 @@ def _fresh_lines(conversation) -> list:
             "could not resume your earlier session in it, so you have none of its earlier "
             "messages and canopy cannot supply them. If the person refers to something said "
             "before, say so plainly and ask them to repeat what you need; never guess it."]
+
+
+#: canopy-web's read-mode rule for the search (`apps/agents/read_mode.py::SEARCH_RULE`), and the
+#: command in this plugin's own CLI it allows (`orchestrator/chat_files.py`). Said here, by the
+#: release that has the command, so an older one never tells an agent of a search it lacks.
+SEARCH_RULE = "canopy files search --text *"
+
+
+def _chat_file_lines(conversation, confined_to) -> list:
+    """What a read-mode session may do with files beyond the ones its message names: the files the
+    person sent earlier in this chat, which the runner fetched for this turn
+    (`conversation.earlier_files`), and the search, when the profile allows it."""
+    out = []
+    earlier = conversation.get("earlier_files") if isinstance(conversation, dict) else None
+    if isinstance(earlier, dict):
+        paths = [_clean(p, 400) for p in earlier.get("paths") or [] if isinstance(p, str)][:20]
+        if paths:
+            out.append("- files this person sent earlier in this chat, which you can open with Read if "
+                       "they matter now (the newest ones; older ones are not here): " + ", ".join(paths))
+        gone = earlier.get("not_fetched")
+        if isinstance(gone, int) and not isinstance(gone, bool) and gone > 0:
+            out.append(f"- {gone} file{'' if gone == 1 else 's'} sent earlier in this chat could not be "
+                       "fetched for this turn; if one is needed, say so and ask for it again.")
+    if SEARCH_RULE in ((confined_to or {}).get("bash") or []):
+        out.append("- search: `canopy files search --text 'words to find'` prints the lines holding those "
+                   "words, in any case, from your working directory and any file from this chat that you "
+                   "were given. Plain text only (open a PDF or a picture with Read); it takes "
+                   "nothing else, and no pipe or second command.")
+    return out
 
 
 def _clean(value, limit: int = 200) -> str:
