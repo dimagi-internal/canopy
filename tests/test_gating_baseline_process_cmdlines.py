@@ -308,7 +308,7 @@ def test_reading_it_from_proc_is_blocked(call, cmd):
     # the rest of /proc, and other programs
     "cat /proc/cpuinfo", "cat /proc/cmdline", "cat /proc/12/status", "cat /proc/*/status", "cat /proc/sys/net/core/*",
     "grep -r x /proc/sys", "ls /proc/12/", "ls /proc/12/cmdline", "find /proc/sys -name x", "find . -name cmdline",
-    "docker ps -a", "systemctl status", "docker top x", "w", "htop", "command -v ps", "uv run pytest -k ps",
+    "docker ps -a", "systemctl status nginx", "docker top x", "w", "htop", "command -v ps", "uv run pytest -k ps",
 ])
 def test_counts_plain_columns_and_text_that_names_it_pass(call, cmd):
     assert call(cmd)[0] == 0, cmd

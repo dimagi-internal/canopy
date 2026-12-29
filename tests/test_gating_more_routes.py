@@ -16,7 +16,7 @@ F = "~/.claude/canopy"
 
 
 def _commit(folder, *names):
-    for args in (["init", "-q"], ["add", *names], ["commit", "-qm", "x"]):
+    for args in (["init", "-q"], ["add", *names], ["commit", "-qm", "x"], ["update-ref", "refs/remotes/origin/main", "HEAD"]):
         subprocess.run(["git", "-c", "user.email=a@b", "-c", "user.name=a", *args], cwd=folder, check=True, capture_output=True)
 
 

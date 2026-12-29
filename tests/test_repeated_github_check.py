@@ -131,9 +131,7 @@ SAME_WAIT = [
     "for i in $(seq 8); do gh --repo=o/r pr checks 7; sleep 30; done",
     "for i in $(seq 8); do gh pr view -R o/r 7; sleep 30; done",
     "for i in $(seq 8); do gh pr view https://github.com/o/r/pull/7 --json state; sleep 30; done",
-    "for i in $(seq 8); do gh pr list -R o/r --json number,state; sleep 30; done",
     "for i in $(seq 8); do gh api repos/o/r/pulls/7 --jq .merged; sleep 30; done",
-    "for i in $(seq 8); do gh api -X GET 'repos/o/r/pulls?state=open' --jq '.[].number'; sleep 30; done",
     f'until [ "$({VIEW})" = MERGED ]; do sleep 20; done',
     f'while [ "$({VIEW})" != "MERGED" ]; do sleep 20; done',
     f"while [[ $({VIEW}) == OPEN ]]; do sleep 20; done",
@@ -207,3 +205,67 @@ def test_a_large_transcript_is_quick(ask):
     began = time.monotonic()
     assert ask(LOOP, [LOOP, *noise], every=0.5)[0] == 2
     assert time.monotonic() - began < 3
+
+
+PY_POLL = ("import subprocess, time\nwhile True:\n    out = subprocess.run(['gh', 'pr', 'view', '3696', '--json', 'state'], capture_output=True)\n"
+           "    if b'MERGED' in out.stdout:\n        break\n    time.sleep(20)\n")
+SH_POLL = "#!/bin/bash\nfor i in $(seq 1 10); do\n  gh pr view 3696 --json state\n  sleep 20\ndone\n"
+
+
+@pytest.mark.parametrize("cmd", [
+    "bash poll.sh", "./poll.sh", "cd /tmp; bash {d}/poll.sh | tail -3", "python3 poll.py", "uv run python poll.py", f'python3 -c "{PY_POLL}"',
+    f"python3 - <<'EOF'\n{PY_POLL}EOF",
+])
+def test_a_loop_kept_in_a_script_gets_one_round_too(ask, tmp_path, cmd):
+    (tmp_path / "poll.sh").write_text(SH_POLL)
+    (tmp_path / "poll.py").write_text(PY_POLL)
+    cmd = cmd.replace("{d}", str(tmp_path))
+    assert ask(cmd, [], cwd=str(tmp_path))[0] == 0
+    code, said = ask(cmd, [cmd], cwd=str(tmp_path))
+    assert code == 2 and "canopy wait pr" in said
+
+
+@pytest.mark.parametrize("name, text", [
+    ("poll.sh", "for n in 1 2 3; do gh pr view $n --json state; sleep 5; done\n"), ("poll.sh", "while ! curl -s localhost; do sleep 5; done\ngh pr view 3 --json state\n"),
+    ("poll.py", "import subprocess, time\nfor n in ('1', '2'):\n    subprocess.run(['gh', 'pr', 'view', n, '--json', 'state'])\n    time.sleep(5)\n"),
+    ("poll.py", "import subprocess, time\nwhile not ready():\n    time.sleep(5)\nsubprocess.run(['gh', 'pr', 'view', '3', '--json', 'state'])\n"),
+    ("poll.py", "while broken(\n    gh pr view 3; sleep\n"),
+])
+def test_a_script_that_waits_for_something_else_or_looks_once_at_each_passes(ask, tmp_path, name, text):
+    (tmp_path / name).write_text(text)
+    cmd = f"{'bash' if name.endswith('sh') else 'python3'} {name}"
+    assert ask(cmd, [cmd] * 3, cwd=str(tmp_path))[0] == 0
+
+
+LAND = "#!/bin/bash\nPR=$1\nuntil gh pr view \"$PR\" --json state -q .state | grep -q MERGED; do sleep 20; done\n"
+LAND_PY = "import subprocess, sys, time\nn = sys.argv[1]\nwhile True:\n    subprocess.run(['gh', 'pr', 'view', n, '--json', 'state'])\n    time.sleep(20)\n"
+ROUND = "for i in $(seq 8); do gh pr view 5 --json state; sleep 30; done"
+
+
+@pytest.mark.parametrize("first, second", [
+    ("bash land.sh 5", "bash land.sh 6"), ("./land.sh 5", "./land.sh 6 | tail -3"), ("python3 land.py 5", "python3 land.py 6"),
+    (ROUND, ROUND.replace("5", "6")), (ROUND.replace("5", "5 -R o/a"), ROUND.replace("5", "5 -R o/b")), (ROUND, ROUND.replace("pr", "run")),
+    ("for i in 1 2 3; do gh pr list -R o/r --json number && break; sleep 5; done",) * 2,
+    ("for i in 1 2 3; do out=$(gh pr list --json number) && break || sleep 5; done",) * 2,
+    ("python3 repos.py",) * 2,
+])
+def test_a_second_round_for_other_work_passes(ask, tmp_path, first, second):
+    (tmp_path / "land.sh").write_text(LAND)
+    (tmp_path / "land.py").write_text(LAND_PY)
+    (tmp_path / "repos.py").write_text("import subprocess, time\nfor r in ['a', 'b']:\n    subprocess.run(['gh', 'pr', 'list', '--json', 'number'], cwd=r)\n    time.sleep(2)\n")
+    assert ask(second, [first], cwd=str(tmp_path))[0] == 0
+
+
+@pytest.mark.parametrize("first, second", [
+    ("bash land.sh 5", "bash land.sh 5"), ("bash land.sh 5", "./land.sh 5 | tail -3"), ("python3 land.py 5", "python3 land.py 5 | tail"), ("bash land.sh 5", ROUND),
+    ("until gh pr view $PR --json state | grep -q MERGED; do sleep 20; done",) * 2,
+])
+def test_a_second_round_for_the_same_one_is_refused(ask, tmp_path, first, second):
+    (tmp_path / "land.sh").write_text(LAND)
+    (tmp_path / "land.py").write_text(LAND_PY)
+    code, said = ask(second, [first], cwd=str(tmp_path))
+    assert code == 2 and "canopy wait pr" in said
+
+
+def test_the_same_number_in_another_repository_is_another_one(ask):
+    assert ask(LOOK, [LOOK.replace("o/r", "o/other")] * 9)[0] == 0
