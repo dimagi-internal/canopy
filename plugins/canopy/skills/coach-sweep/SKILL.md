@@ -22,7 +22,8 @@ reports it. Never silence.
 
 1. `canopy coach ledger config [--dry-run]` — read `dry_run` (the flag, `config/coach.json` or
    `CANOPY_COACH_DRY_RUN` can each switch it on; canopy's default is on). Say in the result whether
-   this is a dry run.
+   this is a dry run. `cannot_hand_off` not empty → the result is that one line, and the pass ends here:
+   list nobody and dispatch nobody.
 2. `canopy coach coachees` lists everyone with a live coaching grant to you. Nobody else is ever
    reviewed. **None at all** → the result says so in one line ("nobody has turned coaching on yet;
    the switch is Settings → Account → Who can review your sessions") and ends.
@@ -32,14 +33,15 @@ reports it. Never silence.
    - `adhoc_only` — they chose to be coached only when they ask; never a problem, never nudged;
    - `contacted_this_week` — a note or message went to them inside their gap (7 days, or today for a
      daily person);
+   - `not_a_scheduled_pass` — step 1's `cannot_hand_off`: stop, as there;
    - `backup_unreachable` — this box has no ledger and its backup on canopy-web could not be read;
      put that in the report, because nobody is coached until it can be.
 4. For each person to dispatch, start ONE turn per person: one person per turn is the rule that
    stops one person's sessions bleeding into another's note.
-   `canopy agent dispatch --slug <your slug> --reads-for <email> --handoff --handoff-to <email> --handoff-reason "Coaching on <email>'s own sessions: the note is theirs to read and answer" --prompt "/canopy:coach --person <email>"`
+   `canopy agent dispatch --slug <your slug> --no-task --reads-for <email> --handoff --handoff-to <email> --handoff-reason "Coaching on <email>'s own sessions: the note is theirs to read and answer" --prompt "/canopy:coach --person <email>"`
    (append ` --dry-run` inside the prompt when step 1 said dry run). Do not review anyone in this
    turn. `<your slug>` is your own (`$CANOPY_AGENT`): a coach never dispatches another agent to
-   coach. **A handoff to that person, never `--managed`:** this pass reads no reply, so it does not
+   coach. `--no-task`: a person's coaching never goes on a board others read. **A handoff to that person, never `--managed`:** this pass reads no reply, so it does not
    drive the session; the person it is about does.
 5. End with the run report (for the full picture across people, the owner runs `coach-digest`),
    emails only and counts: enrolled N; dispatched (emails); skipped (email and reason); dry run

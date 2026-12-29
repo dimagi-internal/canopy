@@ -935,3 +935,48 @@ def test_a_failed_clone_reports_gits_reason_not_its_progress_line():
     assert ap.git_error(out) == "fatal: repository 'https://github.com/o/fizzy.git/' not found"
     assert ap.git_error("Cloning into 'x'...\nsomething odd\n") == "something odd"
     assert ap.git_error("") == "(no output)"
+
+
+def _upstream(tmp_path):
+    def git(*a, cwd=None):
+        return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@x.com", *a], cwd=cwd, check=True,
+                              capture_output=True, text=True).stdout
+    up = tmp_path / "up"
+    git("init", "-q", "-b", "main", str(up))
+    for n in ("one", "two", "three"):
+        (up / "f").write_text(n)
+        git("add", "f", cwd=up)
+        git("commit", "-qm", n, cwd=up)
+    return git, up
+
+
+def test_an_agents_clone_has_its_history_so_an_older_version_can_be_read(tmp_path):
+    git, up = _upstream(tmp_path)
+    prep = _prep(tmp_path, subprocess.run)
+    dest = tmp_path / "clone"
+    assert prep.clone_or_pull(f"file://{up}", dest, "") == ""
+    assert git("show", "HEAD~2:f", cwd=dest) == "one"
+
+
+def test_a_clone_made_without_its_history_gets_it_at_the_next_prepare(tmp_path):
+    git, up = _upstream(tmp_path)
+    dest = tmp_path / "clone"
+    git("clone", "-q", "--depth", "1", f"file://{up}", str(dest))
+    prep = _prep(tmp_path, subprocess.run)
+    assert prep.clone_or_pull(f"file://{up}", dest, "") == ""
+    assert git("show", "HEAD~2:f", cwd=dest) == "one"
+    up.rename(tmp_path / "gone")                       # nothing more is fetched once it is whole
+    prep._deepen(dest, "")
+    assert git("rev-parse", "--is-shallow-repository", cwd=dest).strip() == "false"
+
+
+def test_a_clone_that_cannot_be_deepened_is_still_used(tmp_path):
+    git, up = _upstream(tmp_path)
+    dest = tmp_path / "clone"
+    git("clone", "-q", "--depth", "1", f"file://{up}", str(dest))
+
+    def run(argv, **kw):
+        if "--unshallow" in argv:
+            raise subprocess.TimeoutExpired(argv, 1)
+        return subprocess.run(argv, **kw)
+    assert _prep(tmp_path, run).clone_or_pull(f"file://{up}", dest, "") == ""

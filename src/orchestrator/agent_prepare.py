@@ -436,13 +436,26 @@ class RunnerPreparer(Bootstrapper):
         try:
             if (dest / ".git").is_dir():
                 r = self._git(["-C", str(dest), "pull", "--ff-only"], github_token)
+                self._deepen(dest, github_token)
             else:
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 # `--`: a url or dest that starts with `-` is an argument, never an option.
-                r = self._git(["clone", "--depth", "1", "--", url, str(dest)], github_token)
+                # The whole history: an agent compares with older versions of its repo, and a
+                # session's own login may not reach the repo to fetch them later.
+                r = self._git(["clone", "--", url, str(dest)], github_token)
         except (OSError, subprocess.TimeoutExpired) as e:
             return str(e)
         return "" if r.returncode == 0 else git_error(r.stderr or r.stdout, 300)
+
+    def _deepen(self, dest: Path, github_token: str) -> None:
+        """Fetch the rest of the history of a clone that was made without it, once. Best-effort:
+        a clone that stays cut off works as before, and the next prepare tries again."""
+        if not (dest / ".git" / "shallow").is_file():
+            return
+        try:
+            self._git(["-C", str(dest), "fetch", "--unshallow"], github_token)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
 
     def _materialize_live(self, slug: str, dest: Path) -> dict:
         from orchestrator.agent_materialize import materialize
