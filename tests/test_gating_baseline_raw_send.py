@@ -21,6 +21,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = ROOT / "plugins" / "canopy"
 GUARD = PLUGIN_DIR / "agent-core" / "gating_guard.py"
@@ -115,4 +117,4 @@ def test_the_rail_is_linear_on_big_inputs(subject):
     rx = re.compile(_rail()["pattern"])
     started = time.monotonic()
     rx.search(subject)
-    assert time.monotonic() - started < 0.5
+    assert time.monotonic() - started < limit(0.5)

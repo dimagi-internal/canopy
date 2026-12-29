@@ -13,6 +13,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from orchestrator import canopy_web
+from tests._speed import limit
 
 
 class _Server:
@@ -81,7 +82,7 @@ def test_a_silent_server_times_out(server, monkeypatch):
     started = time.monotonic()
     with pytest.raises(canopy_web.CanopyNetworkError):
         canopy_web.urllib_transport("POST", s.url, {}, b"{}")
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < limit(2)
 
 
 def test_a_read_is_retried_once_and_a_write_never(server, monkeypatch):

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
 SETTINGS = "/home/web/www/prod/current/localsettings.py"
 
@@ -233,4 +235,4 @@ def test_a_persons_own_session_is_not_bound_by_the_credential_rails(guard, tmp_p
 def test_these_rails_judge_a_long_call_in_time(guard, text):
     start = time.process_time()
     guard.code_rails_refusal("Bash", {"command": text}, text, "/tmp", True)
-    assert time.process_time() - start < 3
+    assert time.process_time() - start < limit(3)

@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
 loader = importlib.machinery.SourceFileLoader("gating_guard_long", str(PLUGIN / "agent-core" / "gating_guard.py"))
 guard = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
@@ -26,7 +28,7 @@ def test_every_rail_reads_a_long_script_in_time():
     for rule in RULES:
         start = time.process_time()
         guard.matches(rule, "Bash", text)
-        assert time.process_time() - start < 3, rule["pattern"][:120]
+        assert time.process_time() - start < limit(3), rule["pattern"][:120]
 
 
 @pytest.mark.parametrize("pat, whole", [
@@ -49,4 +51,4 @@ def test_what_a_long_call_runs_is_found_in_time(tmp_path, text):
     start = time.process_time()
     guard._scripts_run(text, str(tmp_path), "/a/b.sh")
     guard.matches(folder_rail, "Bash", text)
-    assert time.process_time() - start < 3
+    assert time.process_time() - start < limit(3)

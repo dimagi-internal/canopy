@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from tests.test_sleep_cap_guard import g
+from tests._speed import limit
 
 LOOK = "gh pr view 3696 -R o/r --json state,mergedAt -q .state"
 
@@ -204,7 +205,7 @@ def test_a_large_transcript_is_quick(ask):
     noise = ["cat > x.md <<'E'\n" + "gh pr view 7 sleep do \"text\" " * 200 + "\nE"] * 250
     began = time.monotonic()
     assert ask(LOOP, [LOOP, *noise], every=0.5)[0] == 2
-    assert time.monotonic() - began < 3
+    assert time.monotonic() - began < limit(3)
 
 
 PY_POLL = ("import subprocess, time\nwhile True:\n    out = subprocess.run(['gh', 'pr', 'view', '3696', '--json', 'state'], capture_output=True)\n"

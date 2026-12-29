@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_gating_script_contents import BAD, call  # noqa: F401 — the fixture
+from tests._speed import limit
 
 PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
 F = "~/.claude/canopy"
@@ -88,7 +89,7 @@ def test_a_find_over_a_big_folder_is_quick(call, work):  # noqa: F811
             (work / f"d{d}" / f"{k}.txt").touch()
     start = time.process_time()
     assert call("find . -name none.sh -exec bash {} \\;")[0] == 0
-    assert time.process_time() - start < 3
+    assert time.process_time() - start < limit(3)
 
 
 # ── a Python file that hands the command on ──
@@ -184,7 +185,7 @@ def test_a_long_python_file_is_read_in_time(call, work):  # noqa: F811
         f"def f{k}(a):\n    subprocess.run(['git', 'log', '-n', '{k}', 'some/path'], cwd=a)\n" for k in range(500)))
     start = time.process_time()
     assert call("python3 x.py")[0] == 0
-    assert time.process_time() - start < 3
+    assert time.process_time() - start < limit(3)
 
 
 # ── a program that runs another ──

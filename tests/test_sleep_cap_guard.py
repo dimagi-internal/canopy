@@ -16,6 +16,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 _PATH = Path(__file__).resolve().parents[1] / "plugins/canopy/hooks/sleep_cap_guard.py"
 _SPEC = importlib.util.spec_from_file_location("sleep_cap_guard", _PATH)
 g = importlib.util.module_from_spec(_SPEC)
@@ -164,7 +166,7 @@ def test_an_exponent_bomb_in_arithmetic_returns_at_once():
     start = time.monotonic()
     g.decide("Bash", _bash("sleep $((9**9**9**9))"), env={})
     g.decide("Bash", _bash("sleep $((" + "9*" * 200 + "9))"), env={})
-    assert time.monotonic() - start < 2
+    assert time.monotonic() - start < limit(2)
 
 
 # A refusal stops the WHOLE call: when one statement of a build or a commit + push + PR chain
