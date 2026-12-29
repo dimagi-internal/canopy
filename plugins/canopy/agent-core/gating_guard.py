@@ -1417,7 +1417,7 @@ def _in_time(otherwise):
 
 
 _PY_SECONDS = 2.0
-_PY_TEXT = 2_000       # no longer command or path is put together from a program's pieces
+_PY_TEXT = 2_000       # the longest command or path put together from a program's pieces
 _PY_RUNNERS = frozenset({"os.system", "os.popen", *("subprocess." + name for name in (
     "run", "call", "check_call", "check_output", "Popen", "getoutput", "getstatusoutput"))})
 

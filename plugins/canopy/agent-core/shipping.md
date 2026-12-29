@@ -336,8 +336,9 @@ landed first, so wait for that one instead of requesting another.
 
 
 - **An open `deploy-hold` issue means don't deploy**: say it is held and by which issue, and stop there.
-- **Live means checked, not dispatched.** Once the run is green, read the error logs about 5 minutes
-  later (log group `/ecs/labs-jj-canopy-web`) and confirm the change itself answers (the page, or
+- **Live means checked, not dispatched.** About 5 minutes after the run is green, ask canopy what
+  went wrong since your commit: `list_product_problems` with `product=canopy` and `since_release=<commit>`
+  (no log access needed). Nothing new there, then confirm the change itself answers (the page, or
   `/api/openapi.json` for a new route). A rollback by the post-deploy watch is a failed ship: report it.
 - **Don't ask before deploying.** A change that needed the owner's yes got it before the merge (above).
 

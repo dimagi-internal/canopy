@@ -3,7 +3,7 @@
 A sentence counts only when it is about the PR: it names it (number, link, "the PR"), it speaks of merging or
 deploying, or it follows on from a sentence that names it (its name, then "Shall I go ahead?"). A sentence about
 something else that also waits for the person ("once you have given me access to the drive") does not. Nor does one that
-says what the PR changes ("PR 12 makes the button wait for your approval"): what waits must be the PR itself, read from
+says what the PR changes ("the PR makes the button wait for your approval"): what waits must be the PR itself, read from
 how its clause starts. In doubt the answer is no: a reminder too many costs a message, a forgotten PR costs the change.
 """
 import re
@@ -190,7 +190,7 @@ def _is_the_pr(t: str, start: int) -> bool:
     if _I_WAIT.match(clauses[at]):
         return True
     if re.match(r"(?:is|are) (?:still |now )?(?:waiting|ready|open)\b", clauses[at], _I):
-        return True  # "PR 12 fixes the login and is waiting for your OK"
+        return True  # "the PR fixes the login and is waiting for your OK"
     describes = any(_NAMED_THEN.match(c) for c in clauses)
     return not describes and not _NOW_DOES.match(clauses[at]) and bool(_PR_WAITS.match(clauses[at]))
 
