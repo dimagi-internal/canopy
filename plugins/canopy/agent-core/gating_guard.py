@@ -95,6 +95,13 @@ or this plugin ships it (`script_refusal`). Else a refused command only has to b
 A Python file it runs is judged by the literal commands it hands to `os` or `subprocess` and the literal paths it opens
 (`_python_calls`), never by the words in it. The Monitor tool's `command` is a Bash command.
 
+## Rails that are code
+
+Some rails need what a call RUNS, or facts from the machine, which no pattern over its text holds. Next to each other in
+this file: a recursive delete of the root, a home or a system folder outside a container (`delete_refusal`, everybody's);
+a value of the agent's env file written to another file (`env_to_disk_refusal`) and lines of a server's settings file
+printed (`settings_lines_refusal`), both an agent's only. Text that only mentions one passes.
+
 ## Whose rails: the SESSION's agent
 
 Every agent plugin is installed at user scope, so a gating hook an agent plugin registers
@@ -1341,7 +1348,7 @@ def _python_calls(source, cwd):
     """The tool calls a Python file comes to: (tool, its input) for each literal command it hands to `os` or
     `subprocess`, and for each literal path it opens. Text it only holds, prints or writes is none, and neither is a
     command or a path it puts together as it runs."""
-    if not re.search(r"\b(?:os|subprocess|open|read_text|read_bytes|write_text|write_bytes)\b", source):
+    if not re.search(r"\b(?:os|subprocess|rmtree|open|read_text|read_bytes|write_text|write_bytes)\b", source):
         return []
     import ast                                         # only a call that runs such a file pays for it
     import warnings
@@ -1399,6 +1406,10 @@ def _python_calls(source, cwd):
         method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
         if name in ("open", "io.open"):
             path, mode = path_of(args[0]) if args else None, args[1:2]
+        elif name == "shutil.rmtree":
+            path = path_of(args[0]) if args else None
+            calls += [("Bash", {"command": shlex.join(["rm", "-rf", "--", path])})] if path else []
+            continue
         elif method in ("open", "read_text", "read_bytes", "write_text", "write_bytes"):
             path, mode = path_of(node.func.value), args[:1] if method == "open" else []
         else:
@@ -1426,6 +1437,11 @@ def _installed(path):
     """Is this a file of an installed plugin? An agent's own tools run from there, in no repository: some list processes
     to find a session and print its id only. For Python files alone, which nobody read before."""
     return os.path.realpath(path).startswith(os.path.join(os.path.realpath(os.path.expanduser("~/.claude/plugins/cache")), ""))
+
+
+def _from_a_file(path, why):
+    return (f"BLOCKED: {path} holds a command that is refused, so it is refused from a file as well. Change "
+            f"the script, or use the way named here:\n{why}")
 
 
 def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
@@ -1457,8 +1473,10 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
                      "cwd": cwd, _IN_SCRIPT: (*seen, path)}
             code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
             if code == 2:
-                return (f"BLOCKED: {path} holds a command that is refused, so it is refused from a file as well. Change "
-                        f"the script, or use the way named here:\n{err}")
+                return _from_a_file(path, err)
+        err = _python_refusal(text, cwd, agent) if by == "python" else ""
+        if err:
+            return _from_a_file(path, err + "\n")
     return None
 
 
@@ -1514,6 +1532,11 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             if tool_name in SHELL_TOOLS and len(_statements(subject)) > 1:
                 hint += "\nNone of the commands in this call ran."
             return 2, "", msg.rstrip() + hint + "\n"
+
+    if not payload.get(_IN_SCRIPT) or tool_name in SHELL_TOOLS:     # a file a script opens is not printed by that
+        refusal = deletes_and_secrets_refusal(tool_name, payload.get("tool_input"), subject, cwd, agent)
+        if refusal:
+            return 2, "", refusal + "\n"
 
     if tool_name in SHELL_TOOLS:
         refusal = script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd)
@@ -1864,7 +1887,9 @@ class _Words(list):
     """The words of one simple command, and where it stands in the call."""
     group = ()             # the `(…)` and `$(…)` it is in, outermost first
     source = sink = None   # the commands before and after it in its pipe
-    bodies = ()            # its heredocs
+    outer = None           # the shell command whose text it is in (`bash -c '…'`)
+    inside = False         # is it in a `$(…)`, which takes what it prints?
+    bodies = literal = ()  # its heredocs, and whether the delimiter of each is quoted
     fed = outputs = ()     # the text inside its `<(…)`, and inside each `$(…)` that is a word of its own
 
 
@@ -1912,7 +1937,7 @@ def _scan_commands(text, depth=0, group=()):
         nonlocal words, last, pipe
         end_word()
         if words:
-            words.group, words.source = group, pipe
+            words.group, words.source, words.inside = group, pipe, depth > 0
             if pipe is not None:
                 pipe.sink = words
             last, pipe = words, None
@@ -1970,7 +1995,7 @@ def _scan_commands(text, depth=0, group=()):
         if c == "\n":
             end_cmd()
             i += 1
-            for delim, owner in pending_heredocs:
+            for delim, owner, quoted in pending_heredocs:
                 start, stop = i, n
                 while i < n:
                     j = text.find("\n", i)
@@ -1979,7 +2004,7 @@ def _scan_commands(text, depth=0, group=()):
                     if text[at:j].strip() == delim:
                         stop = at
                         break
-                owner.bodies = (*owner.bodies, text[start:stop])
+                owner.bodies, owner.literal = (*owner.bodies, text[start:stop]), (*owner.literal, quoted)
             pending_heredocs.clear()
             continue
         if c in " \t":
@@ -1990,7 +2015,7 @@ def _scan_commands(text, depth=0, group=()):
         if c == "<" and text.startswith("<<", i) and not text.startswith("<<<", i):
             m = _HEREDOC_HEAD.match(text, i)
             if m:
-                pending_heredocs.append((m.group(3), words))
+                pending_heredocs.append((m.group(3), words, bool(m.group(2))))
                 end_word(); i = m.end(); continue
         if c in "<>" or (c == "&" and text[i + 1:i + 2] == ">"):   # a redirect: `2>&1`, `cat>f`, `&>f`
             if in_word and not "".join(cur).isdigit():
@@ -2355,7 +2380,7 @@ def _shell_call(args):
     return ("file", args[0]) if args and not stdin else ("stdin", "")
 
 
-def _commands_run(text, line, depth=0):
+def _commands_run(text, line, depth=0, outer=None):
     """(words, `_Words`) of each command that runs when `text` does, its wrappers dropped and variables filled in.
     `line`, a `_Line`, stands where the command does. Text handed to a shell (`-c`, stdin, eval) runs too."""
     commands = _scan_commands(text)
@@ -2363,6 +2388,7 @@ def _commands_run(text, line, depth=0):
         line.learn(commands)
     folders = _Folders()
     for words in commands:
+        words.outer = outer
         line.cwd = folders.at(words, line.cwd)
         w = ["$()" if x == _OPAQUE_ARGS else x for x in _strip_wrappers(words)]
         for filled in [f for given in line.with_input(w, words) for f in line.fill(given)] if w else []:
@@ -2456,7 +2482,7 @@ def _command_run(w, words, line, depth):
         texts += [text for text, path in line.substituted(w, words) if text and not path]
     if depth < _SHELL_DEPTH:
         for text in texts:
-            yield from _commands_run(text, line, depth + 1)
+            yield from _commands_run(text, line, depth + 1, words)
             if prog != "eval":
                 line.cwd = here
 
@@ -2484,6 +2510,631 @@ def _only_counted(words):
             return False
         first, stage = False, stage.sink
     return False
+
+
+# ── deletes no one means, and secrets on their way to disk or the transcript ──────────
+#
+# Three rails that read what a call RUNS (`_commands_run`), so text that only mentions such a command is never one.
+# A script's text comes here through `script_refusal`; Python, in a file or typed, through `_python_refusal`.
+
+_SSH_VALUES = frozenset("BbcDEeFIiJLlmOopQRSWw")
+#: Tools that run a command on a server, given as one quoted argument.
+_SERVER_TOOLS = frozenset({"cchq", "commcare-cloud", "ansible"})
+
+
+def _handed_on(w, words, line):
+    """(text, is it for another machine) of each command text that `w` hands on and `_commands_run` does not follow."""
+    prog, args = os.path.basename(w[0]), _redirects(w[1:])[0]
+    if prog == "ssh":
+        while args and args[0].startswith("-"):
+            flag = args.pop(0)
+            if len(flag) == 2 and flag[1] in _SSH_VALUES:
+                del args[:1]
+        if args[1:]:
+            return [(" ".join(args[1:]), True)]
+        return [(text, True) for text, path in line.stdin(w, words) if text and not path] if args else []
+    if prog in _SERVER_TOOLS:
+        return [(a, True) for a in args if " " in a]
+    if prog in ("su", "runuser"):
+        return [(a, False) for flag, a in zip(args, args[1:]) if flag in ("-c", "--command")]
+    return [(args[0], False)] if prog == "trap" and args else []
+
+
+def _all_runs(subject, cwd, remote=False, outer=None, depth=0):
+    """(words, `_Words`, `_Line`, does it run on another machine) of each command `subject` runs."""
+    line = _Line(cwd)
+    for w, words in _commands_run(subject, line, depth, outer):
+        yield w, words, line, remote
+        if depth < _SHELL_DEPTH:
+            for text, away in _handed_on(w, words, line):
+                yield from _all_runs(text, None if away else line.cwd, remote or away, words, depth + 1)
+
+
+def _inline_python(w, words, line):
+    """The program `python -c '…'` or `python - <<EOF` runs, "" when it runs a file or that is not known."""
+    if not _PYTHON.fullmatch(os.path.basename(w[0])):
+        return ""
+    args = _redirects(w[1:])[0]
+    for k, a in enumerate(args):
+        if a == "-c":
+            return args[k + 1] if args[k + 1:] else ""
+        if a == "-":
+            break
+        if not a.startswith("-"):
+            return ""
+    return "\n".join(text for text, path in line.stdin(w, words) if text and not path)
+
+
+# Deletes.
+
+_DELETE_WORDS = re.compile(r"\brm\b|-delete\b|\brmtree\b")
+_SYSTEM_FOLDER = re.compile(
+    r"/(?:(?:bin|boot|dev|etc|home|lib|lib32|lib64|libx32|opt|proc|root|run|sbin|snap|srv|sys|usr|var|System|Library|"
+    r"Applications|Users|Volumes|private|private/etc|private/var|usr/(?:bin|sbin|lib|lib64|libexec|local|share)|var/lib)"
+    r"|(?:home|Users)/[^/]+)?")
+_ALL_OF_IT = re.compile(r"(?:[*?.]|\[[^\]]*\])+")                # `/etc/*`, `~/.[!.]*`: everything in the folder
+_SCRATCH = ("/tmp/", "/var/tmp/", "/var/folders/", "/private/tmp/", "/private/var/folders/")
+_RUNS_PROGRAMS = re.compile(r"\b(?:subprocess|pexpect|pty|claude_agent_sdk|create_subprocess_\w+|os\.(?:system|popen|exec\w+|spawn\w+))\b")
+
+
+def in_container():
+    """Is this session itself inside a container, whose folders are its own?"""
+    return os.path.exists("/.dockerenv") or os.path.exists("/run/.containerenv")
+
+
+def _braces(word):
+    """`word` with its first `{a,b}` written out."""
+    start = word.find("{")
+    end = word.find("}", start)
+    if start < 0 or "," not in word[start:end if end > 0 else start]:
+        return [word]
+    return [word[:start] + one + word[end + 1:] for one in word[start + 1:end].split(",")[:_LOOP_ITEMS]]
+
+
+def _is_system_folder(path, line):
+    """Does `path` name, whole or by `/*`, the root, a home or a system folder?"""
+    path = re.sub(r"\$\{(\w+)\}", r"$\1", path)
+    if "HOME" in line.values:                          # this call has made itself another one
+        path = re.sub(r"^~(?=/|$)", "$HOME", path).replace("$HOME", line.values["HOME"] or "$HOME", 1)
+    path = re.sub(r"\$(?:USER|LOGNAME)\b", "someone", path)
+    if re.fullmatch(r"~[\w-]+/?", path):               # `~name`
+        return True
+    full = line.place(path)
+    if not full or not full.startswith("/"):
+        return False
+    parts = full.strip("/").split("/")
+    while parts and _ALL_OF_IT.fullmatch(parts[-1]):
+        parts.pop()
+    full = "/" + "/".join(parts)
+    if full == os.path.expanduser("~").rstrip("/"):
+        return not full.startswith(_SCRATCH)
+    return bool(_SYSTEM_FOLDER.fullmatch(full))
+
+
+def _find_takes_all(w, line, deletes):
+    """Does this `find` hand on (or `-delete`) all that is under the root, a home or a system folder? One that asks for
+    a name, an age or a size does not."""
+    rest, roots, shallow = collections.deque(_redirects(w)[0][1:]), [], False
+    while rest and rest[0] in ("-H", "-L", "-P"):
+        rest.popleft()
+    while rest and rest[0][:1] not in ("-", "!", "("):
+        roots.append(rest.popleft())
+    while rest:
+        test = rest.popleft()
+        if test in ("-exec", "-execdir", "-ok"):
+            while rest and rest.popleft() not in (";", "+"):
+                pass
+        elif test in ("-mindepth", "-maxdepth", "-type"):
+            shallow = shallow or test == "-maxdepth"
+            if rest:
+                rest.popleft()
+        elif test == "-delete":
+            deletes = deletes or not shallow
+        elif test not in ("-print", "-print0", "-xdev", "-mount", "-depth"):
+            return False
+    return deletes and any(_is_system_folder(root, line) for root in roots)
+
+
+def _removes_folders(w):
+    return bool(w) and os.path.basename(w[0]) == "rm" and any(
+        re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", a) or len(a) > 3 and "--recursive".startswith(a) for a in w[1:])
+
+
+def _delete_found(subject, cwd):
+    """The folder a delete in `subject` would take, "" when none is the root, a home or a system folder."""
+    for w, words, line, _ in _all_runs(subject, cwd):
+        prog = os.path.basename(w[0])
+        if _removes_folders(w):
+            for path in {p for a in _redirects(w[1:])[0] if not a.startswith("-") for p in _braces(a)}:
+                if _is_system_folder(path, line):
+                    return path
+            source = _strip_wrappers(words.source or [])
+            if source and source[0] == "find" and _find_takes_all(source, line, True):
+                return " ".join(source[:2])
+        elif prog == "find" and _find_takes_all(w, line, any(
+                x in ("-exec", "-execdir") and _removes_folders(_strip_wrappers(w[k + 1:k + 9])) for k, x in enumerate(w))):
+            return " ".join(w[:2])
+        source = _inline_python(w, words, line)
+        if source and _DELETE_WORDS.search(source):
+            found = _python_delete(source, line.cwd)
+            if found:
+                return found
+    return ""
+
+
+def _python_delete(source, cwd):
+    """The same for a Python program: a delete it runs, or, when it runs programs, one it holds as a string of its own (a
+    list of commands to try). A sentence that mentions one is not one."""
+    for tool, given in _python_calls(source, cwd):
+        found = _delete_found(given["command"], cwd) if tool == "Bash" else ""
+        if found:
+            return found
+    if not _RUNS_PROGRAMS.search(source):
+        return ""
+    held = {n.value for n in _python_nodes(source) if type(n).__name__ == "Constant" and isinstance(n.value, str)
+            and len(n.value) < 200 and re.match(r"\s*(?:sudo\s+)?(?:/bin/)?(?:rm|find)\s", n.value)}
+    return next(filter(None, (_delete_found(text, cwd) for text in sorted(held))), "")
+
+
+def delete_refusal(subject, cwd):
+    """The deny message for a recursive delete of the root, a home or a system folder; "" otherwise. Outside a container:
+    a command given to `docker run` or `docker exec` is not one this machine runs."""
+    if not _DELETE_WORDS.search(subject) or in_container():
+        return ""
+    return _delete_message(_delete_found(subject, cwd))
+
+
+def _delete_message(path):
+    return path and (
+        f"BLOCKED: this would delete `{path}`: the root, a home or a system folder, which everything else on the machine "
+        "depends on. Name the folder you mean, one level down or more (`rm -rf ~/.cache/x`, `rm -rf ./x`; a folder "
+        "really called `~` is `./~`). To test a check that should stop such a delete, hand the check the command as text, or "
+        "run it on a folder from `mktemp -d`, or in a container (`docker run --rm debian sh -c '…'`): never on a target "
+        "that is lost if the check fails.")
+
+
+# What a command prints, and where it goes.
+
+_PRINTERS = frozenset({
+    "cat", "tac", "nl", "head", "tail", "less", "more", "bat", "batcat", "strings", "grep", "egrep", "fgrep", "zgrep", "rg", "ag",
+    "sed", "awk", "gawk", "mawk", "cut", "diff", "sdiff", "comm", "sort", "uniq", "paste", "column", "fold", "tr", "od", "xxd", "base64", "rev"})
+_TAKES_A_PATTERN = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "sed", "awk", "gawk", "mawk"})
+_SED_NAMES = re.compile(r"s([/|,#])(?: \*?|\\s\*|\[\[:space:\]\]\*)?=\.\*\$?\1[^=&\\]{0,40}\1")
+
+
+def _names_only(plain):
+    """Can this command print only the names of settings, a count, or nothing? `cut -d= -f1`, `sed 's/=.*//'`,
+    `awk -F= '{print $1}'`, `grep -o '^[A-Z_]*'`, `grep -c`, `wc`."""
+    prog, args = os.path.basename(plain[0]), plain[1:]
+    line = " ".join(args)
+    if prog == "wc":
+        return True
+    if prog == "cut":
+        return bool(re.search(r"(?:^| )(?:-[a-zA-Z]*f ?|--fields[= ])1(?: |$)", line)
+                    and re.search(r"(?:^| )(?:-[a-zA-Z]*d ?|--delimiter[= ])[=:]", line))
+    if prog == "sed":
+        return any(_SED_NAMES.search(a) for a in args)
+    if prog in ("awk", "gawk", "mawk"):
+        return bool(re.search(r"(?:^| )-F ?[ \[]*=", line)) and any(
+            re.fullmatch(r"[^{}]*\{ *print \$1 *;? *\}\s*", a) for a in args)
+    if prog.endswith("grep") or prog in ("rg", "ag"):
+        if any(re.match(r"-[^-efmABCd]*[cqlL]|--(?:count|quiet|silent|files-with)", a) for a in args):
+            return True
+        if any(re.match(r"-[^-efmABCd]*o|--only-matching$", a) for a in args):
+            pattern = next((a for a in args if not a.startswith("-")), "")
+            return bool(re.match(r"\^|\(?[A-Z_]{3}", pattern)) and not re.search(r"[.=:]|\\[^b|()]|\[\^", pattern)
+    return prog == "diff" and any(re.match(r"-\w*q|--brief", a) for a in args)
+
+
+def _goes_to(w, words):
+    """Where what `w` prints ends up: (files it is written to, does the transcript show it). Nowhere, when what comes out
+    is names or a count, when a program that is no text filter takes it, or when a `$(…)` does."""
+    files = []
+    plain, redirects = _redirects(w)
+    for _ in range(200):
+        if plain and _names_only(plain):
+            return [], False
+        if plain and os.path.basename(plain[0]) == "tee":
+            files += [a for a in plain[1:] if not a.startswith("-")]
+        out = [target for op, target in redirects if re.match(r"1?>(?!&)|&>", op)]
+        if out:
+            return files + out, False
+        if words.sink is None:
+            if words.inside or words.outer is None:
+                return files, not words.inside
+            words = words.outer                        # `bash -c '…' | cut …`: go on from the shell's own place
+            plain, redirects = [], _redirects(words)[1]
+            continue
+        words = words.sink
+        plain, redirects = _redirects(_strip_wrappers(words))
+        if not plain or os.path.basename(plain[0]) not in _PRINTERS | {"tee"}:
+            return files, False
+    return files, True
+
+
+def _substitutions(w, words):
+    """The commands inside each `$(…)` among the words of `w`: `echo "$(grep …)"`."""
+    bodies = list(words.outputs)
+    for a in w[1:]:
+        at = a.find("$(")
+        while at >= 0:
+            end = _substitution_end(a, at + 2)
+            bodies.append(a[at + 2:end])
+            at = a.find("$(", end)
+    return bodies
+
+
+def _files_read(w, line):
+    """The files a text command reads: its arguments, without the pattern, and its `<`."""
+    plain, redirects = _redirects(w)
+    prog, args = os.path.basename(plain[0]) if plain else "", plain[1:]
+    names = [a for a in args if not a.startswith("-")]
+    if prog in _TAKES_A_PATTERN and not any(re.match(r"-[a-zA-Z]*[ef]$|--(?:regexp|file|expression)\b", a) for a in args):
+        names = names[1:]
+    only = [a.partition("=")[2] for a in args if a.startswith("--include=")]
+    names += [os.path.join(folder, name) for folder in names[:_LOOP_ITEMS] for name in only]
+    return names + [target for op, target in redirects if op in ("<", "0<")]
+
+
+# A value of the agent's env file, on its way to disk.
+
+_ENV_WORDS = re.compile(r"\.env\b|CANOPY_AGENT_ENV_FILE|/run/canopy/")
+_AGENT_ENV = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env$|\$?\{?CANOPY_AGENT_ENV_FILE\}?$|^/run/canopy/.+")
+_KEPT_WITH_IT = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env[\w.-]*$|\$\{?CANOPY_AGENT_ENV_FILE\b|^/run/canopy/|^/dev/")
+_SECRET_VARIABLE = re.compile(r"\w*(?:PASS|SECRET|TOKEN|KEY|CREDENTIAL|_PAT(?![A-Z])|_PWD)\w*")
+_SHOWN_VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?!\w|:?\+)[^}\n]{0,80}\})")
+_FROM_A_COMMAND = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=[\"']?(?:\$\(|`)")
+_ENV_MESSAGE = (
+    "BLOCKED: this reads a value from the agent's env file and writes it to disk, where it outlives the command and other "
+    "programs can read it. Hand the value to the one command that needs it, in that command's environment only:\n"
+    "  canopy cred exec --ref NAME -- <command>\n"
+    "  canopy cred exec --ref NAME -- sh -c 'printf %s \"$NAME\" | <command that reads it on stdin>'\n"
+    "It writes nothing. (A secret shared in this chat: `canopy secret exec`.) Names only may be kept: "
+    "`cut -d= -f1 <env file>`.")
+
+
+def _is_agent_env(path, line):
+    given = os.environ.get("CANOPY_AGENT_ENV_FILE")
+    full = line.place(path) or ""
+    return bool(_AGENT_ENV.search(path) or full and (_AGENT_ENV.search(full) or full == given))
+
+
+def _reads_env(w, line):
+    prog = os.path.basename(w[0])
+    return prog in _PRINTERS and any(_is_agent_env(f, line) for f in _files_read(w, line))
+
+
+def _values_of_env(subject, cwd):
+    """The variables this call fills from the env file: `V=$(grep X <env file>)`."""
+    names = set()
+    for m in itertools.islice(_FROM_A_COMMAND.finditer(subject), 200):
+        tick = subject[m.end() - 1] == "`"
+        end = subject.find("`", m.end()) if tick else _substitution_end(subject, m.end())
+        if _prints_env(subject[m.end():end if end >= 0 else None], cwd):
+            names.add(m[1])
+    return names
+
+
+def _prints_env(body, cwd):
+    """Is a value of the env file what `body`, the inside of a `$(…)`, prints?"""
+    return len(body) < 2_000 and bool(_ENV_WORDS.search(body)) and any(
+        _reads_env(w, line) and _goes_to(w, words)[1] for w, words, line, _ in _all_runs(body, cwd))
+
+
+def env_to_disk_refusal(subject, cwd):
+    """The deny message for a call that puts a value of the agent's env file in another file; "" otherwise. Using the file
+    (`. <env file>; cmd > out`) is not that, nor is changing it."""
+    if not _ENV_WORDS.search(subject):
+        return ""
+    held, sourced = _values_of_env(subject, cwd), False
+    for w, words, line, _ in _all_runs(subject, cwd):
+        plain, redirects = _redirects(w)
+        prog, args = os.path.basename(plain[0]) if plain else "", plain[1:]
+        value = False
+        if prog in ("source", "."):
+            sourced = sourced or any(_is_agent_env(a, line) for a in args[:1])
+        elif prog in ("cp", "install", "rsync", "dd"):
+            names = [a.removeprefix("if=").removeprefix("of=") for a in args if not a.startswith("-")]
+            if len(names) > 1 and any(_is_agent_env(a, line) for a in names[:-1]) and ":" not in names[-1] \
+                    and not _KEPT_WITH_IT.search(line.place(names[-1]) or names[-1]):
+                return _ENV_MESSAGE
+        elif prog in ("echo", "printf", "cat", "tee"):
+            text = [*args, *(t for op, t in redirects if op == "<<<"),
+                    *(body for body, literal in zip(words.bodies, words.literal) if not literal)]
+            shown = {a or b for t in text for a, b in _SHOWN_VARIABLE.findall(t)}
+            value = bool(shown & held) or sourced and any(_SECRET_VARIABLE.fullmatch(name) for name in shown) \
+                or any(_prints_env(body, line.cwd) for body in _substitutions(w, words))
+        value = value or _reads_env(w, line)
+        source = "" if value else _inline_python(w, words, line)
+        if source and _ENV_WORDS.search(source):
+            written, value = _python_flow(source, _AGENT_ENV.search, _KEPT_WITH_IT.search)
+            if written:
+                return _ENV_MESSAGE
+        if value and any(not _KEPT_WITH_IT.search(line.place(f) or f) for f in _goes_to(w, words)[0]):
+            return _ENV_MESSAGE
+    return ""
+
+
+# Lines of a server's settings file, on their way to the transcript.
+
+_SETTINGS_WORDS = re.compile(r"local_?set|settings_local|\.prop|\.env\b", re.I)
+_SETTINGS_NAME = re.compile(
+    r"(?:local_?settings|settings_local)\.py|(?!(?:build|git|gradle|gradle-wrapper|local|log4j2?|logging|messages\w*|"
+    r"sonar-project|version)\.)[\w.-]+\.properties|[\w-]*\.env(?!\.(?:dist|example|sample|template|tpl)$)(?:\.[\w-]+)?")
+_SERVER_FOLDER = re.compile(r"/(?:etc|opt(?!/homebrew)|srv|usr/local|var(?!/(?:folders|tmp)/))/|/home/[^/]+/www/")
+_SETTINGS_MESSAGE = (
+    "BLOCKED: this prints lines of a server's settings file, and a line that names a service often holds its key, which then "
+    "stays in the transcript (a printed key has to be rotated). Names only:\n"
+    "  sudo grep -E '<names>' <file> | cut -s -d= -f1\n"
+    "Is it set: `grep -c '^NAME = .' <file>`. Is it the value you expect: `grep -c '^DEBUG = False' <file>`. How it is meant to "
+    "be set is in the repository that deploys it. To use a value without showing it, keep it inside the command: "
+    "`V=$(sudo grep '^NAME' <file> | cut -d= -f2-); <command that takes $V>`.")
+
+
+def _is_server_settings(path, line, remote):
+    """Is `path` a settings file on a server: under one of a server's own folders, or on the other end of an ssh? Not a
+    template, and not a file its repository holds as committed: that one holds no secret, or is out already."""
+    name = os.path.basename(path.rstrip("/"))
+    if re.search(r"[*?\[]", name):
+        if len(re.findall(r"[a-z]", name)) < 3 or not any(
+                fnmatch.fnmatchcase(one, name) for one in ("localsettings.py", "application.properties", ".env")):
+            return False
+    elif not _SETTINGS_NAME.fullmatch(name):
+        return False
+    if remote:
+        return True
+    full = line.place(path)
+    return bool(full and _SERVER_FOLDER.match(full)) and not (os.path.isfile(full) and _as_committed(full))
+
+
+def _prints_settings(subject, cwd, remote=False, depth=0):
+    for w, words, line, away in _all_runs(subject, cwd):
+        away = away or remote
+        prog = os.path.basename(w[0])
+        if prog in _PRINTERS and not (prog == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in w[1:])) \
+                and any(_is_server_settings(f, line, away) for f in _files_read(w, line)) and _goes_to(w, words)[1]:
+            return True
+        if prog in ("echo", "printf") and depth < 2 and _goes_to(w, words)[1]:
+            if any(_SETTINGS_WORDS.search(b) and _prints_settings(b, line.cwd, away, depth + 1) for b in _substitutions(w, words)):
+                return True
+        if prog == "find" and any(x in ("-exec", "-execdir") and os.path.basename(one) in _PRINTERS and not _names_only(w[k + 1:])
+                                  for k, (x, one) in enumerate(zip(w, w[1:]))) and _goes_to(w, words)[1]:
+            roots = list(itertools.takewhile(lambda a: a[:1] not in ("-", "!", "("), w[1:]))[:_LOOP_ITEMS]
+            if any(x in ("-name", "-iname") and _is_server_settings(os.path.join(root, name), line, away)
+                   for x, name in zip(w, w[1:]) for root in roots):
+                return True
+        source = _inline_python(w, words, line)
+        if source and _SETTINGS_WORDS.search(source) and _goes_to(w, words)[1] and _python_flow(
+                source, lambda text: _is_server_settings(text, line, away), lambda text: False)[1]:
+            return True
+    return False
+
+
+def settings_lines_refusal(subject, cwd):
+    """The deny message for a call that prints lines of a server's settings file; "" otherwise."""
+    return _SETTINGS_MESSAGE if _SETTINGS_WORDS.search(subject) and _prints_settings(subject, cwd) else ""
+
+
+# What a Python program does with what it read.
+
+_PASSES_ON = frozenset({"str", "dict", "list", "tuple", "set", "sorted", "next", "iter", "reversed", "bytes", "repr", "filter", "map",
+                        "zip", "enumerate", "max", "min", "json.dumps", "shlex.split", "shlex.quote", "base64.b64encode",
+                        *("re." + name for name in ("search", "match", "fullmatch", "findall", "finditer", "split", "sub"))})
+_TELLS_NO_VALUE = frozenset({"keys", "startswith", "endswith", "find", "index", "count", "exists", "isdigit", "close", "fileno"})
+
+
+def _python_nodes(source):
+    import ast
+    import warnings
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            return list(ast.walk(ast.parse(source)))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+
+
+def _python_flow(source, is_source, is_kept):
+    """(written, printed): does this program write to a file, or print, a VALUE of a file whose path `is_source` accepts?
+    Values are followed through assignments, loops, its own functions and text operations, never through a call to
+    anything else: what a server answers is not the token it was asked with. A file `is_kept` accepts may be written."""
+    import ast
+    nodes = _python_nodes(source)
+    paths, values, maps, pairs, returns, handles = set(), set(), set(), set(), set(), {}
+    functions = {n.name: n for n in nodes if isinstance(n, ast.FunctionDef)}
+
+    def constants(node):
+        if isinstance(node, ast.Constant):
+            return [node.value] if isinstance(node.value, str) else []
+        return [text for child in ast.iter_child_nodes(node) for text in constants(child)]
+
+    def dotted(node):
+        if isinstance(node, ast.Attribute):
+            base = dotted(node.value)
+            return base and f"{base}.{node.attr}"
+        return node.id if isinstance(node, ast.Name) else ""
+
+    def spelled(node):
+        return re.sub(r"/{2,}", "/", "/".join(constants(node)))
+
+    def names(node):
+        return {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+
+    def is_path(node):
+        return bool(names(node) & paths or is_source(spelled(node)))
+
+    def opened(call):
+        """(path, does it write) of `open(p, …)`, `p.open(…)`, `os.open(p, …)`; None for another call."""
+        if not isinstance(call, ast.Call):
+            return None
+        name, args = dotted(call.func), call.args
+        if name in ("open", "io.open", "os.open") and args:
+            path, mode = args[0], args[1:2]
+        elif isinstance(call.func, ast.Attribute) and call.func.attr == "open" and name != "os.open":
+            path, mode = call.func.value, args[:1]
+        elif name == "os.fdopen" or name.endswith(("TemporaryFile", "mkstemp")):
+            return call, True
+        else:
+            return None
+        mode = mode + [k.value for k in call.keywords if k.arg == "mode"]
+        return path, any(re.search("[wax+]", str(m.value)) if isinstance(m, ast.Constant) else
+                         re.search("O_WRONLY|O_RDWR", ast.dump(m)) for m in mode)
+
+    def splits(node):
+        return isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in ("split", "partition") \
+            and any(isinstance(a, ast.Constant) and a.value in ("=", ":", b"=") for a in node.args)
+
+    def value(node):
+        """Is `node` a value of the file, or holds one?"""
+        if isinstance(node, ast.Name):
+            return node.id in values
+        if isinstance(node, ast.Subscript):
+            first = isinstance(node.slice, ast.Constant) and node.slice.value == 0
+            if first and (splits(node.value) or isinstance(node.value, ast.Name) and node.value.id in pairs):
+                return False
+            return value(node.value)
+        if isinstance(node, (ast.Attribute, ast.Starred, ast.FormattedValue, ast.NamedExpr)):
+            return value(node.value)
+        if isinstance(node, (ast.BinOp, ast.BoolOp, ast.JoinedStr, ast.List, ast.Tuple, ast.Set, ast.Dict)):
+            return any(value(child) for child in ast.iter_child_nodes(node))
+        if isinstance(node, ast.IfExp):
+            return value(node.body) or value(node.orelse)
+        if isinstance(node, (ast.ListComp, ast.SetComp, ast.GeneratorExp)):
+            return value(node.elt)
+        if isinstance(node, ast.DictComp):
+            return value(node.key) or value(node.value)
+        if not isinstance(node, ast.Call):
+            return False
+        there = opened(node)
+        if there:
+            return not there[1] and is_path(there[0])
+        name = dotted(node.func)
+        if name in _PASSES_ON:
+            return any(value(a) and not (isinstance(a, ast.Name) and a.id in maps and name not in ("dict", "json.dumps", "str"))
+                       for a in node.args)
+        if name in functions:
+            return name in returns
+        if name.endswith("dotenv_values"):
+            return any(is_path(a) for a in node.args)
+        if isinstance(node.func, ast.Attribute):
+            method, on = node.func.attr, node.func.value
+            if method in ("read_text", "read_bytes"):
+                return is_path(on)
+            if method in _TELLS_NO_VALUE:
+                return False
+            return value(on) or method in ("join", "format") and any(value(a) for a in node.args)
+        return False
+
+    def bind(target, given, looped=False):
+        """`target = given`, or `for target in given`."""
+        named = looped and isinstance(given, ast.Name) and given.id in maps
+        if looped and isinstance(given, (ast.GeneratorExp, ast.ListComp)):
+            given = given.elt
+        if isinstance(target, ast.Name):
+            made = dotted(given.func) if isinstance(given, ast.Call) else ""
+            if not looped and isinstance(given, (ast.Dict, ast.DictComp)) or made == "dict" or made.endswith("dotenv_values"):
+                maps.add(target.id)
+            if splits(given):
+                pairs.add(target.id)
+            there = opened(given)
+            if there and there[1]:
+                handles[target.id] = there[0]
+            elif not looped and not there and not value(given) and is_path(given):
+                paths.add(target.id)
+        if named or not value(given):
+            return
+        targets = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
+        items = isinstance(given, ast.Call) and isinstance(given.func, ast.Attribute) and given.func.attr == "items"
+        if len(targets) > 1 and (splits(given) or items):
+            targets = targets[1:]                      # `name, value = line.split("=")`
+        for t in targets:
+            while isinstance(t, (ast.Subscript, ast.Attribute, ast.Starred)):
+                t = t.value
+            values.update(names(t))
+
+    for _ in range(6):                                 # a value set further down reaches a loop's earlier lines
+        before = len(values) + len(paths) + len(returns) + len(handles) + len(maps)
+        for n in nodes:
+            if isinstance(n, ast.Assign):
+                for target in n.targets:
+                    bind(target, n.value)
+            elif isinstance(n, (ast.AnnAssign, ast.AugAssign, ast.NamedExpr)) and n.value is not None:
+                bind(n.target, n.value)
+            elif isinstance(n, (ast.For, ast.comprehension)):
+                bind(n.target, n.iter, looped=True)
+            elif isinstance(n, ast.withitem) and n.optional_vars is not None:
+                bind(n.optional_vars, n.context_expr)
+            elif isinstance(n, ast.Call):
+                called = functions.get(dotted(n.func))
+                for param, given in zip(called.args.args, n.args) if called else ():
+                    bind(ast.Name(id=param.arg, ctx=ast.Store()), given)
+                if isinstance(n.func, ast.Attribute) and n.func.attr in ("append", "add", "update", "extend") \
+                        and isinstance(n.func.value, ast.Name) and any(value(a) for a in n.args):
+                    values.add(n.func.value.id)
+        for name, function in functions.items():
+            if name not in returns and any(isinstance(n, (ast.Return, ast.Yield)) and n.value is not None and value(n.value)
+                                           for n in ast.walk(function)):
+                returns.add(name)
+        if before == len(values) + len(paths) + len(returns) + len(handles) + len(maps):
+            break
+
+    def to_file(target):
+        """Is `target` a file that must not hold a value?"""
+        path = handles.get(target.id) if isinstance(target, ast.Name) else (opened(target) or (None, False))[0]
+        return path is not None and not (names(path) & paths or is_kept(spelled(path)))
+
+    written = printed = False
+    for n in nodes:
+        if not isinstance(n, ast.Call):
+            continue
+        name, args = dotted(n.func), n.args
+        method = n.func.attr if isinstance(n.func, ast.Attribute) else ""
+        if name in ("shutil.copy", "shutil.copy2", "shutil.copyfile") and len(args) > 1:
+            written = written or is_path(args[0]) and not (names(args[1]) & paths or is_kept(spelled(args[1])))
+        elif not any(value(a) for a in args):
+            continue
+        elif name in ("print", "pprint", "pprint.pprint"):
+            into = next((k.value for k in n.keywords if k.arg == "file"), None)
+            written = written or into is not None and to_file(into)
+            printed = printed or into is None or dotted(into).startswith("sys.std")
+        elif name in ("sys.stdout.write", "sys.stderr.write", "sys.stdout.buffer.write"):
+            printed = True
+        elif method in ("write_text", "write_bytes"):
+            written = written or not (is_path(n.func.value) or is_kept(spelled(n.func.value)))
+        elif name in ("json.dump", "pickle.dump", "yaml.dump", "yaml.safe_dump") and len(args) > 1:
+            written = written or value(args[0]) and to_file(args[1])
+        elif name == "os.write":
+            written = written or to_file(args[0])
+        elif method in ("write", "writelines"):
+            written = written or to_file(n.func.value)
+    return written, printed
+
+
+def _python_refusal(source, cwd, agent):
+    """The same three rails for a Python file a call runs."""
+    line = _Line(cwd)
+    if _DELETE_WORDS.search(source) and not in_container():
+        found = _python_delete(source, cwd)
+        if found:
+            return _delete_message(found)
+    if agent and _ENV_WORDS.search(source) and _python_flow(source, _AGENT_ENV.search, _KEPT_WITH_IT.search)[0]:
+        return _ENV_MESSAGE
+    if agent and _SETTINGS_WORDS.search(source) and _python_flow(
+            source, lambda text: _is_server_settings(text, line, False), lambda text: False)[1]:
+        return _SETTINGS_MESSAGE
+    return ""
+
+
+def deletes_and_secrets_refusal(tool_name, tool_input, subject, cwd, agent):
+    """The three rails above, for one call; "" when none of them applies. The secret ones are for an agent's session."""
+    try:
+        if tool_name in SHELL_TOOLS:
+            return delete_refusal(subject, cwd) or agent and (
+                env_to_disk_refusal(subject, cwd) or settings_lines_refusal(subject, cwd)) or ""
+        shows = tool_name == "Read" or tool_name == "Grep" and (tool_input or {}).get("output_mode") == "content"
+        return _SETTINGS_MESSAGE if agent and shows and _is_server_settings(subject, _Line(cwd), False) else ""
+    except (RecursionError, ValueError, IndexError):   # nested past reading: the other rails still read it
+        return ""
 
 
 def _git_run(args, cwd, timeout=4):
