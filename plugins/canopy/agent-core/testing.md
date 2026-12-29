@@ -20,7 +20,8 @@ suite (`project_skill`). This file is only what our repos agree on.
 
 - **Blocking**: behaviour, access, contracts, migrations, type checks, undefined names.
 - **Advisory** (`@pytest.mark.advisory`, `*.advisory.test.ts`): wording, docs, comment history, counts
-  that only shrink. They run on the PR as warnings and never turn it red.
+  that only shrink. They run on the PR as warnings and never turn it red;
+  a run on main keeps one issue (`advisory-checks`) saying which fail there.
 - **A flaky test is a bug**, fixed at its cause: frozen clocks, no shared state, no fixed sleeps. Never
   retried or skipped green, except behind a tracked issue.
 

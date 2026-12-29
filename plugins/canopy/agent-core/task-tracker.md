@@ -64,7 +64,8 @@ canopy CLI (`canopy agent --help`: `add`, `set`, `tasks`, `actions`, `applied`, 
   in the next action does not reach their page, and neither does `--assigned`. On an existing
   card: `canopy agent set --slug <slug> --task-id <T> --waiting-on-email <their email> --ask "<the
   one thing they should answer>"` (`--ask-kind review` when you want a yes; `--waiting-on-email ""`
-  clears it once they have moved). canopy-web refuses a wait that asks nothing: if you cannot write
+  clears it once they have moved; an ask that is answered elsewhere or out of date is yours to take back,
+  `--withdraw-ask "<why>"`, never something to ask them to dismiss). canopy-web refuses a wait that asks nothing: if you cannot write
   the question, it is not their move. Write the ask or next action for
   someone who has not seen the task: what it is, why they'd care, exactly what to do, and what
   happens if they do nothing.

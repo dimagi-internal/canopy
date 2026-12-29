@@ -67,7 +67,7 @@ def failed_tests(log):
 
 
 def job_log(repo, job_id):
-    """A job's log, or "" when GitHub no longer keeps it."""
+    """A job's log, or "" when GitHub has deleted it."""
     got = subprocess.run(["gh", "api", f"repos/{repo}/actions/jobs/{job_id}/logs", "--allow-escape-sequences"],
                          capture_output=True, text=True, errors="replace")
     return got.stdout if got.returncode == 0 else ""

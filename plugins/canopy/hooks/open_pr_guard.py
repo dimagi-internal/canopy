@@ -7,13 +7,16 @@ state read. This Stop hook reads the session's transcript for the PRs `gh pr cre
 GitHub about each, and blocks the stop once when one is open, not a draft and not in the merge
 queue. Auto-merge alone is not enough: it waits for checks that may fail after the turn is gone.
 
-A turn that ends by asking a person who is in the conversation whether to merge or publish it is
-not held (`asked`): they already have what the reminder asks for, and answering the reminder sent
-them the same thing twice. With nobody there, a question reaches nobody, so that is still held.
+A turn that ends by asking a person who is in the conversation whether to merge or publish it, or by
+telling them it waits for their word, is not held (`pr_words.told`): they already have what the reminder asks for, and
+answering the reminder sent them the same thing twice. With nobody there a question reaches nobody, so that is still held;
+a report that names the person's decision or the board card the PR waits for is not.
 
 Holds a stop at most once per PR: `stop_hook_active` lets the next stop through, and the PRs
 already named are remembered per session, so a later turn in the same session is not held for
-them again. Silent (exit 0) outside a canopy turn, and whenever the transcript or GitHub cannot
+them again. One that passed is remembered with its commit and with how much people had written by then:
+a later reply about something else is not held for it. That ends with new commits, with an answer about the PR
+(the "yes" that nobody acted on), and with a closing message that says the work is done. Silent (exit 0) outside a canopy turn, and whenever the transcript or GitHub cannot
 be read.
 """
 import json
@@ -25,6 +28,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from managed_children_guard import current_turn  # noqa: E402
+from pr_words import answers, claims_done, told  # noqa: E402
 from status_line_guard import last_assistant_text, presence  # noqa: E402
 
 GH_TIMEOUT = 5
@@ -33,10 +37,7 @@ _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
 #: `gh pr create` prints the new PR's address on a line of its own.
 _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s*$", re.M)
 _QUERY = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
-          "{pullRequest(number:$p){state isDraft isInMergeQueue}}}")
-
-#: A question about letting the change out: "Do you want me to put it live?", "Should I merge PR 7?".
-_ASKS_TO_SHIP = re.compile(r"\b(?:merg\w+|live|publish\w*|deploy\w*|releas\w+|ship|pull request|PR)\b[^.!?\n]*\?", re.I)
+          "{pullRequest(number:$p){state isDraft isInMergeQueue headRefOid}}}")
 
 REASON = (
     "canopy open_pr_guard: this session opened {what} still open and not in the merge queue:\n{rows}\n"
@@ -82,17 +83,43 @@ def opened(lines) -> list:
     return prs
 
 
-def left_open(pr) -> bool:
-    """GitHub says this PR is open, not a draft and not queued. False when it cannot be read."""
+def written(lines) -> list:
+    """What people wrote in this transcript, in order: prompts, and messages sent while the agent worked."""
+    said = []
+    for line in lines:
+        if '"user"' not in line and "queued_command" not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or any(rec.get(k) for k in ("isMeta", "isCompactSummary", "isSidechain")):
+            continue
+        sent = rec.get("attachment")
+        if isinstance(sent, dict) and sent.get("type") == "queued_command":
+            content = sent.get("prompt") if sent.get("commandMode") in (None, "prompt") else None
+        elif rec.get("type") == "user" and not any(b.get("type") == "tool_result" for b in _blocks(rec)):
+            content = (rec.get("message") or {}).get("content")
+        else:
+            continue
+        text = _text(content).strip()
+        if text and not text.startswith(("<task-notification", "<system-reminder")):
+            said.append(text)
+    return said
+
+
+def left_open(pr):
+    """The PR's last commit when GitHub says it is open, not a draft and not queued. None otherwise, or when it cannot be read."""
     owner, repo, number = pr
     try:
         r = subprocess.run(["gh", "api", "graphql", "-f", "query=" + _QUERY, "-f", "o=" + owner,
                             "-f", "n=" + repo, "-F", "p=" + number], stdin=subprocess.DEVNULL,
                            capture_output=True, text=True, timeout=GH_TIMEOUT)
         doc = json.loads(r.stdout)["data"]["repository"]["pullRequest"]
-        return doc["state"] == "OPEN" and not doc["isDraft"] and not doc["isInMergeQueue"]
+        waits = doc["state"] == "OPEN" and not doc["isDraft"] and not doc["isInMergeQueue"]
+        return str(doc.get("headRefOid") or "") if waits else None
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
-        return False
+        return None
 
 
 def _seen_path(session_id: str) -> str:
@@ -100,12 +127,13 @@ def _seen_path(session_id: str) -> str:
     return os.path.join(tempfile.gettempdir(), "canopy-open-pr", safe)
 
 
-def _seen(session_id: str) -> set:
+def _seen(session_id: str) -> list:
+    """What earlier stops wrote, oldest first: a PR's name when it was held, name@commit@messages when it passed."""
     try:
         with open(_seen_path(session_id), encoding="utf-8") as fh:
-            return set(fh.read().split())
+            return fh.read().split()
     except OSError:
-        return set()
+        return []
 
 
 def _remember(session_id: str, names) -> bool:
@@ -123,23 +151,39 @@ def name_of(pr) -> str:
     return "%s/%s#%s" % pr
 
 
-def asked(data: dict, sid: str) -> bool:
-    """The person is in the conversation and the closing message asks them whether to let it out."""
-    here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"])
-    return bool(here and here.get("present")) and bool(_ASKS_TO_SHIP.search(last_assistant_text(data)))
-
-
 def decide(data: dict):
     sid = str(data.get("session_id") or "")
     path = data.get("transcript_path")
-    if data.get("stop_hook_active") or not path or not current_turn(sid) or asked(data, sid):
+    if data.get("stop_hook_active") or not path or not current_turn(sid):
         return None
     with open(path, encoding="utf-8", errors="replace") as fh:
-        prs = opened(fh)
+        lines = fh.readlines()
+    prs = opened(lines)
     seen = _seen(sid)
-    # Newest first: an older one was read at an earlier stop.
-    fresh = [pr for pr in reversed(prs) if name_of(pr) not in seen][:MAX_READ]
-    names = [name_of(pr) for pr in fresh if left_open(pr)]
+    fresh = [pr for pr in reversed(prs) if name_of(pr) not in seen]
+    text = last_assistant_text(data) if fresh else ""
+    people = written(lines) if fresh else []
+    # The commit of each PR whose pass still stands: nobody has answered about it since, and nothing is called done.
+    stands = {}
+    for name, head, count in (s.split("@") for s in seen if s.count("@") == 2):
+        stands[name] = (head, int(count))
+    stands = {name_of(pr): stands[name_of(pr)][0] for pr in fresh if name_of(pr) in stands
+              and not claims_done(text, pr, prs)
+              and not any(answers(said, pr, prs) for said in people[stands[name_of(pr)][1]:])}
+    # Newest first, and before those whose pass stands, which are read only for new commits.
+    fresh = sorted(fresh, key=lambda pr: name_of(pr) in stands)[:MAX_READ]
+    here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"]) or {}
+    names, passed = [], []
+    for pr in fresh:
+        head = left_open(pr)
+        if head is None or stands.get(name_of(pr)) == head:
+            continue
+        if told(text, pr, prs, bool(here.get("present"))):
+            passed.append(f"{name_of(pr)}@{head}@{len(people)}")
+        else:
+            names.append(name_of(pr))
+    if passed:
+        _remember(sid, passed)
     if not names or not _remember(sid, names):
         return None
     return {"decision": "block", "reason": REASON.format(

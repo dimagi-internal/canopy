@@ -40,6 +40,7 @@ Commands::
                                               connection MCP servers; prints {config, disallowed, servers}
     canopy cred salesforce-token …            = connection-token salesforce …
     canopy cred whoami [--json]               who this session is, and why
+    canopy cred revoke-current                end the canopy token this session holds (it leaked), and only that one
 
 Exit codes (stable — agent-identity MCP servers shell out to `check`):
     0 allowed · 1 error (resolve failed) · 2 usage (no agent named or detectable)
@@ -1677,6 +1678,73 @@ def sync_cmd(agent, ttl):
         # why its turns run on the last good file.
         click.echo(f"[canopy cred] {slug}: {e}", err=True)
         raise SystemExit(1)
+
+
+#: What a held token is called, by how canopy-web labels the ones it issues for something.
+_ISSUED_FOR = (("(turn-scoped)", "this turn's own login (turn-scoped)"),
+               ("(session-scoped)", "this session's own login (session-scoped)"),
+               ("(signed by its device key)", "this machine's login for the agent (12 hours)"))
+#: Tokens that are not on anyone's list of tokens, and what ends each.
+_NOT_LISTED = {"cct_": "this conversation's caller token: it ends with the conversation",
+               "cact_": "permission to act as a person: `canopy act-as stop` ends it",
+               "crt_": "this runner's own token: it ends within the hour"}
+
+
+@cred_group.command("revoke-current")
+def revoke_current_cmd():
+    """Your canopy token leaked: end it now, whichever kind it is. No other token is touched.
+
+    It ends the token in this session's $CANOPY_WEB_PAT, else the one its canopy commands act with, checks that
+    it is dead, and says which kind it was. It makes no new one: a turn or session whose own login
+    this was has no canopy access after it, so do it last if you still have something to save there."""
+    import uuid
+
+    kept = "nothing was revoked"
+    held = os.environ.get("CANOPY_WEB_PAT", "").strip()
+    try:
+        acting = canopy_web.resolve_token(None)
+    except RuntimeError as e:
+        if not held or held == canopy_web._operator_token():
+            raise CredError(f"{kept}: {e}") from None
+        acting = held
+    from orchestrator import private_runner_session
+
+    if not held or private_runner_session.in_local_turn():      # a local turn acts as its person, whatever the env holds
+        held = acting
+    for prefix, what in _NOT_LISTED.items():
+        if held.startswith(prefix):
+            raise CredError(f"{kept}: what this session holds is {what}")
+    base = canopy_web.resolve_base_url(None)
+    # canopy-web lists each token with the client that last used it. A name used once, on this request alone, is how the
+    # list says which of them this one is: a label or a time could be another token's too.
+    once = f"canopy-revoke-current/{uuid.uuid4().hex}"
+
+    def ask(method: str, path: str):
+        return canopy_web.urllib_transport(method, base + path, {
+            **canopy_web.provenance_headers(), "User-Agent": once, "Authorization": f"Bearer {held}"}, None)
+
+    try:
+        status, text = ask("GET", "/api/tokens/")
+        if status == 401:
+            click.echo("canopy-web already refuses this token (401): there is nothing to revoke")
+            return
+        rows = json.loads(text) if status == 200 else []
+        mine = [row for row in rows if row.get("last_used_client") == once]
+        if len(mine) != 1:
+            raise CredError(f"{kept}: canopy-web did not say which token this is (HTTP {status}{': ' + text[:200] if status != 200 else ''})")
+        [row] = mine
+        kind = next((words for ending, words in _ISSUED_FOR if str(row["label"]).endswith(ending)),
+                    "a stored, long-lived login (a PAT), so everything else that uses it is cut off too")
+        status, text = ask("DELETE", f"/api/tokens/{row['id']}/")
+        after, _ = ask("GET", canopy_web.ME_PATH)
+    except (OSError, ValueError) as e:
+        raise CredError(f"could not finish, so take the token as still working and run this again: {e}") from None
+    if after != 401:
+        raise CredError(f"the token still works (HTTP {after}): canopy-web answered the revocation with {status} {text[:200]}")
+    click.echo(f"revoked: token {row['id']}, \"{row['label']}\". It was {kind}.\ncanopy-web now refuses it (401).")
+    if acting != held:
+        click.echo("This session's canopy commands act with another login, which was not touched. If that one leaked as "
+                   "well: env -u CANOPY_WEB_PAT canopy cred revoke-current")
 
 
 @cred_group.command("exec", context_settings={"ignore_unknown_options": True,

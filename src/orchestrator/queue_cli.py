@@ -208,7 +208,7 @@ _MAY_MERGE = {"CLEAN", "HAS_HOOKS"}
 
 
 def _read(number: int, repo: str) -> dict:
-    pr = wait_cli._pull_request(_MERGE_QUERY, number, repo)
+    pr = wait_cli._pull_request(_MERGE_QUERY, number, repo, rest=True)
     if not pr:
         raise Unreadable(f"PR #{number} not found")
     return pr
@@ -222,12 +222,27 @@ def _into_queue(number: int, repo: str, pr: dict) -> tuple[str, str]:
     verdict, text = wait_cli.read_checks(number, repo)
     if verdict == BAD:
         return STOPPED, text
+    if pr.get("over_rest"):
+        known = "it is not in the merge queue" if pr["isInMergeQueue"] is False else "whether it is in the merge queue is not known"
+        raise Unreadable(f"#{number}: {known}, and only GraphQL can put a PR in a merge queue. Run this again after the reset "
+                         f"({pr['over_rest']})")
     dropped = next(iter((pr.get("timelineItems") or {}).get("nodes") or []), None)
     if dropped and dropped["createdAt"] > pr["commits"]["nodes"][-1]["commit"]["committedDate"]:
         return STOPPED, f"{wait_cli._ejection(pr)}\nnothing was pushed since. Read why, then: gh pr merge {number} --auto"
     said = _gh("pr", "merge", str(number), "--auto", "--match-head-commit", pr["headRefOid"],
                *(["--repo", repo] if repo else []))
     return (STOPPED, f"GitHub did not queue it: {said}") if said else (QUEUED, "")
+
+
+def _squash(number: int, repo: str, head: str, over_rest: bool) -> str:
+    """Squash-merge the PR as commit ``head``; "" when it worked, else what GitHub said. `gh pr merge` is GraphQL, so with
+    that allowance used up it is the REST merge, which is bound to the same commit and the same rules."""
+    if not over_rest:
+        said = _gh("pr", "merge", str(number), "--squash", "--match-head-commit", head, *(["--repo", repo] if repo else []))
+        if not wait_cli._is_rate_limit(said):
+            return said
+    return _gh("api", "-X", "PUT", f"repos/{repo or '{owner}/{repo}'}/pulls/{number}/merge", "-f", "merge_method=squash",
+               "-f", f"sha={head}")
 
 
 def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
@@ -265,7 +280,7 @@ def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
             tried.add(("state", head))
             return WAITING, f"its checks passed; GitHub calls it {state}"
         return STOPPED, f"its checks passed, but GitHub calls it {state}: a review or another rule of {base} is not met"
-    said = _gh("pr", "merge", str(number), "--squash", "--match-head-commit", head, *(["--repo", repo] if repo else []))
+    said = _squash(number, repo, head, bool(pr.get("over_rest")))
     if _read(number, repo)["state"] == "MERGED":        # an error can still have merged it
         return MERGED, ""
     return (STOPPED, f"GitHub did not merge it: {said}") if said else (WAITING, "merge asked for")

@@ -30,6 +30,7 @@ ALLOWED_MISSING = R.ALLOWED_MISSING
 # here with a reason in the PR.
 UNRESOLVED_CEILING = {
     "src/orchestrator/act_as_cli.py": 1,
+    "src/orchestrator/cli_guesses.py": 1,      # `canopy api <address>`: the caller names the route
     "src/orchestrator/connections/access.py": 7,
     "src/orchestrator/connections/keep.py": 2,
     "src/orchestrator/cred_resolve.py": 1,

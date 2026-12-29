@@ -154,7 +154,11 @@ a file another agent or person can read. Do not weigh the odds that anyone saw i
 can only shorten the old one's life, so it is never a decision that needs a human; waiting for one
 is the failure.
 
-- **Your canopy token (`CANOPY_WEB_PAT`)** — rotate it yourself, on a machine that runs you (your
+- **The canopy token this session holds** (an env dump, a printed header): `canopy cred revoke-current`. It
+  ends exactly that token at once, says whether it was your turn's, your session's or your stored login, and
+  checks it is dead. It makes no new one, so your canopy access may end with it: save what must be saved first
+  only if that takes seconds. If it was a turn's or session's login, you are done: nothing else needs rotating.
+- **Your stored canopy login (`CANOPY_WEB_PAT` in your vault)** — rotate it yourself, on a machine that runs you (your
   runner, in a turn): `canopy agent rotate-own-login --reason "<where it went>"`. canopy-web locks
   the new token to that machine and the command stores it as your `CANOPY_WEB_PAT` under your vault
   key (the `rotate_own_pat` tool cannot store it: it answers `cli_required` and changes nothing).

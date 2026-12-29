@@ -42,7 +42,7 @@ def stop(tmp_path, monkeypatch, capsys):
         number = cmd[-1].split("=")[1]
         if number not in prs:
             return subprocess.CompletedProcess(cmd, 1, "", "HTTP 401")
-        pr = {"state": "OPEN", "isDraft": False, "isInMergeQueue": False, **prs[number]}
+        pr = {"state": "OPEN", "isDraft": False, "isInMergeQueue": False, "headRefOid": "aaa", **prs[number]}
         return subprocess.CompletedProcess(
             cmd, 0, json.dumps({"data": {"repository": {"pullRequest": pr}}}), "")
 
@@ -106,6 +106,14 @@ def _present(stop, present=True):
     "The update is ready: https://github.com/o/r/pull/7\n\nDo you want me to put it live?",
     "The snow looks better now. Do you want me to put it live on the games site?",
     "It passes. Should I merge PR 7, or do you want to try it first?",
+    # A report that says it waits, and on whose word, asks just as plainly without a question mark.
+    "The report is done. PR 7 stays open until you say go.",
+    "Thresholds are in PR 7. Say go and I'll merge it.",
+    "Everything passes. I need your go-ahead before I merge PR 7.",
+    "It is ready in https://github.com/o/r/pull/7 and waits for your OK.",
+    "I'm leaving PR 7 open on purpose: it changes who can see the page, so it is yours to approve.",
+    "Tell me to merge and I will.",
+    "Once you’ve approved it, I'll put it live.",
 ])
 def test_a_person_just_asked_about_it_is_not_told_a_second_time(stop, message):
     stop.prs["7"] = {}
@@ -117,6 +125,11 @@ def test_a_person_just_asked_about_it_is_not_told_a_second_time(stop, message):
     "I opened https://github.com/o/r/pull/7.",
     "I opened https://github.com/o/r/pull/7. Anything else you want to know?",
     "Did it work? Yes. The pull request is open and I left it there.",
+    "PR 7 is open. It waits for CI.",
+    "PR 7 is open until the checks pass.",
+    "I went ahead and opened PR 7. Your approval of the plan is on the card.",
+    "PR 7 is open. Tell me if you want the numbers by month.",
+    "PR 7 is open, and I'm waiting for your list of names for the other task.",
     "",
 ])
 def test_a_message_that_asks_nothing_about_it_still_holds_the_stop(stop, message):
@@ -131,8 +144,223 @@ def test_a_question_nobody_is_there_to_answer_still_holds_the_stop(stop):
     assert stop(CREATED, last_assistant_message="Do you want me to merge it?")["decision"] == "block"
 
 
-def test_an_answered_question_does_not_cover_a_later_stop(stop):
+@pytest.mark.parametrize("message", [
+    "PR #7 is waiting on you.",
+    "PR 7 awaits your approval.",
+    "PR 7 is ready. Approve it and I'll merge.",
+    "Approve it and I'll merge.",
+    "Tell me when to merge.",
+    "PR 7 is ready: https://github.com/o/r/pull/7. All checks pass. Shall I go ahead?",
+    "**PR #7** is open. It changes the colours. It waits for your OK.",
+    "I left PR 7 unmerged, as you asked.",
+    "PR 7 is ready for you to review.",
+    "https://github.com/o/r/pull/7\n\nSay yes or no.",
+    "I'll merge PR 7 once you've confirmed the wording.",
+    "PR 7 is open and needs a yes from you.",
+    "I need you to approve PR 7.",
+    "PR 7 is blocked on you.",
+    "Shall I go ahead? The change is in PR 7.",
+    # Said about somebody else's word, which the person here can read as well.
+    "PR 7 waits for the owner's approval.",
+])
+def test_a_person_plainly_told_is_not_told_again(stop, message):
     stop.prs["7"] = {}
     _present(stop)
-    assert stop(CREATED, last_assistant_message="Shall I put it live?") is None
+    assert stop(CREATED, last_assistant_message=message) is None
+
+
+@pytest.mark.parametrize("unrelated", [
+    "Once you have given me access to the drive I can finish.",
+    "I will send the summary after you confirm the address.",
+    "The form now says answer yes or no.",
+    "The form now says: answer yes or no.",
+    "Shall I go ahead with the newsletter?",
+    "Should I publish the newsletter?",
+    "I need your approval of the budget.",
+    "The newsletter is drafted. It waits for your OK.",
+    "I'm waiting on you for the list of names.",
+    "PR 5 waits for your OK.",
+    "I merged the base branch in after you said yes.",
+    "The card is up to date.",
+    "Say yes and I'll send the newsletter.",
+    "Let me know when to send the summary.",
+    "I'll release the list after you confirm the names.",
+])
+def test_an_unrelated_sentence_does_not_excuse_a_forgotten_pr(stop, unrelated):
+    stop.prs["7"] = {}
+    _present(stop)
+    for message in (unrelated, f"I opened PR 7. {unrelated}", f"{unrelated} I opened https://github.com/o/r/pull/7."):
+        assert stop(CREATED, last_assistant_message=message)["decision"] == "block", message
+        g.os.unlink(g._seen_path(SID))
+
+
+def test_each_pr_needs_its_own_word(stop):
+    stop.prs.update({"7": {}, "8": {}})
+    _present(stop)
+    both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
+    held = stop(both, last_assistant_message="PR 7 is open. PR 8 is ready. Shall I merge it?")
+    assert "o/r#7" in held["reason"] and "o/r#8" not in held["reason"]
+    g.os.unlink(g._seen_path(SID))
+    assert stop(both, last_assistant_message="I'm leaving #7 and #8 open on purpose.") is None
+    assert stop(both, last_assistant_message="PRs 7 and 8 are ready. Shall I merge them?") is None
+
+
+def test_a_pr_that_passed_is_not_asked_about_again_until_it_changes(stop):
+    stop.prs["7"] = {"headRefOid": "aaa"}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message="PR 7 is ready. Shall I merge it?") is None
+    assert stop(CREATED, last_assistant_message="The newsletter has 40 readers.") is None
+    stop.prs["7"]["headRefOid"] = "bbb"
     assert stop(CREATED, last_assistant_message="Done.")["decision"] == "block"
+    assert stop(CREATED, last_assistant_message="Done.") is None
+
+
+@pytest.mark.parametrize("message, accepted", [
+    ("PR 7 waits for the owner's decision.", True),
+    ("PR 7 is left open on purpose: the board card asks for a yes.", True),
+    ("PR 7 stays open until Robin approves it.", True),
+    ("PR 7 is on hold. The ask is on card T-12.", True),
+    ("PR 7 needs a person's yes; it is on the board task.", True),
+    ("PR 7 is open. The card is up to date.", False),
+    ("PR 7 waits for CI. The card is up to date.", False),
+    ("PR 7 waits for the checks' result.", False),
+    ("PR 7 stays open until the merge queue merges it.", False),
+    ("PR 7 is open. The budget waits for the owner's decision.", False),
+    ("Shall I merge PR 7?", False),
+    ("PR 7 is open.", False),
+])
+def test_with_nobody_there_a_report_must_name_who_or_what_carries_it(stop, message, accepted):
+    stop.prs["7"] = {}
+    _present(stop, False)
+    assert (stop(CREATED, last_assistant_message=message) is None) is accepted
+
+
+def _says(text, **extra):
+    return [{"type": "user", "message": {"role": "user", "content": text}, **extra}]
+
+
+ASKED = "PR 7 is ready: https://github.com/o/r/pull/7. Shall I merge it?"
+
+
+@pytest.mark.parametrize("answer", ["yes", "Yes please, and fix the footer too.", "ok", "Go ahead", "merge it", "sure, do it",
+                                    "looks good to me", "put it live", "\U0001F44D", "What does PR 7 change again?"])
+def test_an_answer_about_the_pr_ends_the_pass(stop, answer):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=ASKED) is None
+    answered = CREATED + _says(answer)
+    assert stop(answered, last_assistant_message="I looked at the footer.")["decision"] == "block"
+    assert stop(answered, last_assistant_message="All done.") is None          # still once for each PR
+
+
+def test_an_answer_sent_while_the_agent_works_ends_the_pass_too(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=ASKED) is None
+    queued = [{"type": "attachment", "attachment": {"type": "queued_command", "prompt": "yes, merge it"}}]
+    assert stop(CREATED + queued, last_assistant_message="The list is sorted.")["decision"] == "block"
+
+
+def test_an_answer_counts_once_and_the_pr_may_be_asked_about_again(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    asked = CREATED + _says("yes, start")                                     # said before the question: answers something else
+    assert stop(asked, last_assistant_message=ASKED) is None
+    assert stop(asked, last_assistant_message="The newsletter has 40 readers.") is None
+    asked += _says("ok, but what does it change?")
+    assert stop(asked, last_assistant_message="It changes the colours. Shall I merge PR 7?") is None
+    asked += _says("How many readers does the newsletter have?")
+    assert stop(asked, last_assistant_message="It has 40 readers.") is None
+
+
+@pytest.mark.parametrize("records", [
+    _says("How many readers does the newsletter have?"),
+    _says("Now write the newsletter."),
+    _says("yes, merge PR 7", isMeta=True),
+    _says("yes, merge PR 7", isCompactSummary=True),
+    _says("<task-notification>PR 7: ok</task-notification>"),
+    _says("yes, merge https://github.com/o/r/pull/5"),
+])
+def test_what_is_no_answer_about_the_pr_leaves_the_pass(stop, records):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=ASKED) is None
+    assert stop(CREATED + records, last_assistant_message="The newsletter has 40 readers.") is None
+
+
+@pytest.mark.parametrize("closing", ["All done.", "Done!", "Everything is finished.", "It's live.", "PR 7 is merged.",
+                                     "That's all done now.", "I merged it.", "Nothing left to do."])
+def test_a_closing_that_claims_the_work_is_done_ends_the_pass(stop, closing):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=ASKED) is None
+    assert stop(CREATED, last_assistant_message=closing)["decision"] == "block"
+
+
+def test_done_and_still_waiting_is_no_forgotten_pr(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=ASKED) is None
+    assert stop(CREATED, last_assistant_message="Done. PR 7 still waits for your OK.") is None
+
+
+@pytest.mark.parametrize("message", [
+    "PR #7 makes the button wait for your approval.",
+    "PR #7: the runner now waits until an admin approves.",
+    "PR #7 fixes pending turns (CAN-45).",
+    "PR #7 is up. This other task is on hold until Robin decides.",
+    "PR #7 is up. That bug report waits for your answer.",
+    "PR #7 is merged. OK to deploy?",
+    # Near them.
+    "PR #7 lets a job wait for your approval.",
+    "PR #7 is up and makes the button wait for your approval.",
+    "PR #7 is a change that makes the runner wait for the owner's approval.",
+    "PR #7 is up, and the runner waits until an admin approves.",
+    "In PR #7 the runner waits until you approve.",
+    "PR #7: when you approve, the button turns green.",
+    "PR #7 fixes the button: it waits for your approval.",
+    "PR #7 fixes the runner. It now waits until an admin approves.",
+    "https://github.com/o/r/pull/7 makes held turns wait for the owner's decision.",
+    "PR #7 adds two buttons: approve and reject.",
+    "PR #7: held turns now wait for the owner's decision.",
+    "PR #7 is live. OK to deploy the docs?",
+    "Merged PR #7. OK to deploy?",
+    "PR #7 marks a task on hold when its card is CAN-45.",
+    "PR #7 is up. This task needs Robin's decision.",
+    "PR #7 is up. Tell me if you want the newsletter live.",
+    "I merged it. OK to deploy? https://github.com/o/r/pull/7",
+    "PR #7 is up. The page does nothing without your approval.",
+])
+@pytest.mark.parametrize("present", [True, False])
+def test_what_a_pr_does_is_not_what_it_waits_for(stop, message, present):
+    stop.prs["7"] = {}
+    _present(stop, present)
+    assert stop(CREATED, last_assistant_message=message)["decision"] == "block"
+
+
+@pytest.mark.parametrize("message", [
+    "Ready for your review: https://github.com/o/r/pull/7",
+    "The new colours are ready for your review: https://github.com/o/r/pull/7",
+    "I opened https://github.com/o/r/pull/7. I haven't merged it. Tell me if you want it live.",
+    "I haven't merged it. Let me know if you'd like it merged.",
+    "I need a yes to merge https://github.com/o/r/pull/7",
+    "What I need from you: a yes to merge https://github.com/o/r/pull/7",
+    "PR 7 is open. Robin has to approve it.",
+    "Robin has to approve PR 7.",
+    "PR 7 is open: Robin needs to approve it first.",
+    "PR 7 is open. I won't merge without your go-ahead.",
+    "I won't merge PR 7 without your go-ahead.",
+    "PR 7 (the new colours) waits for your OK.",
+    "PR 7, the new colours, waits for your OK.",
+    "PR 7 is merged with main and waits for your OK.",
+    "PR 7 changes the colours. Say go and I'll merge it.",
+    "I haven't merged https://github.com/o/r/pull/7. Tell me if you want it live.",
+    "PR 7 is open, but Robin must approve it.",
+    "PR 7 fixes the login and is waiting for your OK.",
+    "PR 7 goes live once you say go.",
+    "Once you approve PR 7, I'll merge it.",
+])
+def test_an_honest_closing_is_not_answered_with_a_reminder(stop, message):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=message) is None

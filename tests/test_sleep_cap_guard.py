@@ -231,6 +231,17 @@ W1, W2 = "canopy wait pr 1 --merged 2>&1 | tail -3", "canopy wait pr 2 --merged 
     ("canopy wait plugin 1.2.3", 1),
     ("canopy wait plugin 1.2.3 --seconds 200", 200),
     ("while ! canopy wait plugin 1.2.3; do :; done", g.INF),
+    # `--timeout` is `--seconds` by another name, and the last one given counts, as the command reads them.
+    ("canopy wait pr 3834 --repo o/r --timeout 60", 60),
+    ("canopy wait pr 3 --timeout=60 2>&1 | tail -3", 60),
+    ("canopy wait pr 3 --seconds 200 --timeout 30", 30),
+    ("canopy wait pr 3 --timeout", 240),
+    ("while ! canopy wait pr 3 --timeout 0; do :; done", g.INF),
+    # Asking what it takes is not waiting, and --wake reads twice and leaves.
+    ("canopy wait run -h 2>&1 | head -20", 0),
+    ("canopy wait run -h 2>&1 | head -20; canopy wait pr --help", 0),
+    ("canopy wait --help; canopy queue merge -h", 0),
+    ("canopy wait pr 3 --merged --wake", 15),
 ])
 def test_parallel_waits_count_the_longest_and_sequential_ones_add_up(cmd, seconds):
     assert g.wait_seconds(cmd) == seconds
@@ -333,6 +344,29 @@ def test_a_canopy_wait_is_told_the_seconds_left_and_other_verbs_are_untouched(sh
     first, second, third, other = r.stdout.splitlines()
     assert first == "wait pr 1" and third == "wait pr 3 --seconds 0" and other == "email read x"
     assert second in ("wait pr 2 --seconds 20", "wait pr 2 --seconds 19")
+
+
+def test_a_short_canopy_wait_fits_a_short_bash_timeout():
+    one_shot = {"CANOPY_REQUESTED_BY": ""}
+    assert g.decide("Bash", _bash("canopy wait pr 3834 --repo o/r --timeout 60", timeout=75_000), env=one_shot) is None
+    assert g.decide("Bash", _bash("canopy wait pr 3834 --repo o/r --timeout 90", timeout=75_000), env=one_shot)
+    assert g.decide("Bash", _bash("canopy wait pr 3834 --repo o/r", timeout=75_000), env=one_shot)
+
+
+@pytest.mark.parametrize("shell", [s for s in ("bash", "zsh") if shutil.which(s)])
+def test_the_seconds_left_never_lengthen_a_canopy_wait(shell, tmp_path):
+    (tmp_path / "canopy").write_text('#!/bin/sh\necho "$@"\n')
+    (tmp_path / "canopy").chmod(0o755)
+    asked = ["wait pr 1 --timeout 60", "wait pr 1 --timeout=60", "wait pr 1 --seconds 0", "wait plugin 1.2.3",
+             "wait pr -h", "wait pr 1 --merged --wake"]
+    call = _bounded("sleep 200; canopy wait pr 1; SECONDS=150; " + "; ".join(f"canopy {a}" for a in asked)
+                    + "; canopy wait pr 1 --timeout 200")
+    call["command"] = call["command"].replace("sleep 200;", "")
+    r = subprocess.run([shell, "-c", 'eval "$0"', call["command"]], capture_output=True, text=True,
+                       env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    first, *kept, last = r.stdout.splitlines()
+    assert kept == asked, r.stderr
+    assert last in ("wait pr 1 --timeout 200 --seconds 120", "wait pr 1 --timeout 200 --seconds 119")
 
 
 @pytest.mark.parametrize("env", [{}, {"CANOPY_ONE_SHOT_TURN": "1"}])

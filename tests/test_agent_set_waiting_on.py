@@ -74,3 +74,45 @@ def test_the_ask_goes_with_the_wait(monkeypatch):
     assert result.exit_code == 0, result.output
     assert c.patched == [("T9", {"waiting_on_email": "jj@example.org", "ask_body": "Send it today?",
                                  "ask_kind": "review"})]
+
+
+class CardClient(RecordingClient):
+    """A client whose card already has an ask."""
+    card = {"ext_id": "T9", "ask_kind": "review", "ask_body": "Deploy it?", "ask_open": True, "notes": "Built."}
+
+    def get_task(self, task_id):
+        return dict(self.card)
+
+
+def _on_card(monkeypatch, *args, **card):
+    c = CardClient()
+    c.card = {**CardClient.card, **card}
+    monkeypatch.setattr(agent_cli, "_client", lambda slug: c)
+    return c, CliRunner().invoke(agent, ["set", "--slug", "hal", "--task-id", "T9", *args])
+
+
+def test_an_outdated_ask_is_withdrawn_with_its_reason(monkeypatch):
+    c, result = _on_card(monkeypatch, "--withdraw-ask", "already deployed on Monday")
+    assert result.exit_code == 0, result.output
+    assert c.patched == [("T9", {"ask_kind": "", "waiting_on_email": "",
+                                 "notes": 'Built.\n\nAsk withdrawn ("Deploy it?"): already deployed on Monday'})]
+
+
+def test_withdrawing_goes_with_other_changes_to_the_card(monkeypatch):
+    c, result = _on_card(monkeypatch, "--withdraw-ask", "it shipped", "--status", "done", "--append-notes", "Live.")
+    assert result.exit_code == 0, result.output
+    [(_, sent)] = c.patched
+    assert sent["status"] == "done" and sent["ask_kind"] == ""
+    assert sent["notes"] == 'Built.\n\nAsk withdrawn ("Deploy it?"): it shipped\n\nLive.'
+
+
+def test_a_withdrawal_that_makes_no_sense_writes_nothing(monkeypatch):
+    for args, card in [(["--withdraw-ask", " "], {}), (["--withdraw-ask", "x", "--ask", "y"], {}),
+                       (["--withdraw-ask", "x", "--ask-kind", "review"], {}),
+                       (["--withdraw-ask", "x", "--waiting-on-email", "a@example.org"], {}),
+                       (["--withdraw-ask", "x", "--notes", "all new"], {}),
+                       (["--withdraw-ask", "x"], {"ask_open": False})]:
+        c, result = _on_card(monkeypatch, *args, **card)
+        assert result.exit_code != 0 and c.patched == [], args
+    assert "no open ask" in result.output
+
