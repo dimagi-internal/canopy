@@ -916,9 +916,9 @@ def also_open_lines(turn: dict | None) -> list[str]:
 
 # A board card named in a brief: the agent's own number (T27, "card 27"), or a key (DIM-142), also in a link to it.
 # Only what the board then says is an open card counts, so this may match too much: being asked costs one flag.
-_CARD_RX = re.compile(r"(?<![\w.-])(?:T-?(\d{1,9})|([A-Z][A-Z0-9]{1,9}-\d{1,9})"
-                      r"|(?:task|card|ticket)s?(?:\s+(?:number|no\.?))?\s*[:#]?\s*[#T]?(\d{1,9}))(?![\w-]|[/.]\w)",
-                      re.IGNORECASE)
+_CARD_RX = re.compile(r"(?<![\w.-])(?:T-?(?P<t>\d{1,9})"
+                      r"|(?:task|card|ticket)s?(?:\s+(?:number|no\.?|id))?[\s:#-]*(?P<said>\d{1,9})"
+                      r"|(?P<key>[A-Z][A-Z0-9]{1,9}-\d{1,9}))(?![\w-]|[/.]\w)", re.IGNORECASE)
 #: The most names looked up on the board for one brief.
 CARDS_LOOKED_UP = 20
 #: A card in one of these is finished: naming it is a mention.
@@ -930,7 +930,7 @@ LAUNCHED_HOURS = 2
 
 
 def _card_name(m: re.Match) -> str:
-    return m[2].upper() if m[2] else f"T{m[1] or m[3]}"
+    return m["key"].upper() if m["key"] else f"T{m['t'] or m['said']}"
 
 
 def cards_named(text: str) -> list[str]:
@@ -946,13 +946,14 @@ def is_card_of(card: dict, slug: str) -> bool:
 
 def said_of_another(name: str, text: str, others) -> bool:
     """Whether `text` says right beside every mention of the number `name` that it is one of the agents `others`':
-    "eva's T27", "eva's open T27", "Eva: T27", "T27 is on eva's board". Anything looser is asked about. A key is one
+    "eva's T27", "eva's open T27", "T27 is on eva's board". Anything looser is asked about. A key is one
     card wherever it is named."""
     if not others or not re.fullmatch(r"T\d+", name):
         return False
     who = "(?:" + "|".join(re.escape(o) for o in others) + ")"
-    before = re.compile(rf"\b{who}(?:['\u2019]s\s+(?:\w+\s+){{0,2}}|:\s*|/tasks/)$", re.IGNORECASE)
-    after = re.compile(rf"\s+(?:is\s+|belongs\s+)?(?:on|from|to)\s+(?:the\s+)?{who}\b", re.IGNORECASE)
+    before = re.compile(rf"\b{who}(?:['\u2019]s\s+(?:\w+\s+){{0,2}}|/tasks/)$", re.IGNORECASE)
+    after = re.compile(rf"\s+(?:is\s+)?(?:on\s+(?:the\s+)?{who}(?:['\u2019]s)?\s+board|belongs\s+to\s+{who})\b",
+                       re.IGNORECASE)
     found = [m for m in _CARD_RX.finditer(text or "") if _card_name(m) == name]
     return bool(found) and all(before.search(text[:m.start()]) or after.match(text[m.end():]) for m in found)
 

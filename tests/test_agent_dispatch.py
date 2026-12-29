@@ -1607,7 +1607,8 @@ def _send(*args):
                                    "#T27 please", "Finish card 27", "Finish task #27", "Do hal/T27",
                                    "Finish Jonathan's T27", "it's T27 on hal's board",
                                    "eva's T27 is hers. Finish T27", "https://x.test/w/acme/tasks/T27", "https://x.test/tasks/T27/",
-                                   "Finish T27 using eva's notes", "From Eva: finish T27", "ticket 27", "card number 27",
+                                   "Finish T27 using eva's notes", "From Eva: finish T27", "From Eva: T27 is next",
+                                   "Eva: T27", "Finish T27 from Eva", "task-27", "task id 27", "ticket 27", "card number 27",
                                    "card: 27", "cards 27 and 28", "T-27"])
 @pytest.mark.parametrize("board", [["--title", "Send it"], ["--no-task"]])
 def test_a_brief_naming_an_open_card_is_asked_which_card_it_is_work_on(monkeypatch, brief, board):
@@ -1627,7 +1628,7 @@ def test_saying_which_card_or_that_it_is_only_a_mention_sends_it(monkeypatch):
 
 @pytest.mark.parametrize("brief", ["After T27 (done), do this", "See eva's T27", "T27 on eva's board waits",
                                    "Connect Coach's T27", "see x.test/agents/eva/tasks/T27", "T27 belongs to eva",
-                                   "T27 on the eva board", "T27 is on eva's board", "eva's open T27", "Eva: T27",
+                                   "T27 on the eva board", "T27 is on eva's board", "eva's open T27",
                                    "See eva's EVA-9",
                                    "Save it as UTF-8 on a t3.medium", "https://x.test/T27/a", "Nothing named"])
 def test_what_names_no_open_card_of_that_agent_is_not_asked_about(monkeypatch, brief):
