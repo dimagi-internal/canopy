@@ -615,10 +615,11 @@ _OWN_CARD = (
 
 
 def turn_was_refused(error: Exception) -> bool:
-    """Did canopy-web answer that it will not make the turn (a 4xx)? After a 5xx or no answer at all
-    the turn may exist, so its card must stay."""
+    """Did canopy-web answer that it will not make the turn (a 4xx; a 409 is a key held by other work, and
+    a repeat of this dispatch gets its turn back instead)? After a 5xx, a 408 or no answer at all the
+    turn may exist, so its card must stay."""
     m = re.search(r"^POST \S+ -> (\d{3}):", str(error))
-    return bool(m) and m.group(1).startswith("4") and m.group(1) not in ("408", "409", "429")
+    return bool(m) and m.group(1).startswith("4") and m.group(1) != "408"
 
 
 def titled_prompt(title: str, prompt: str) -> str:

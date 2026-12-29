@@ -134,13 +134,14 @@ def cannot_hand_off() -> str:
     who = env.get("who") or {}
     unattended = env.get("unattended")
     if unattended is None:
-        unattended = who.get("kind") == "agent" or (who.get("kind") == "system" and not (who.get("user") or {}).get("email"))
-    if unattended:
+        kind, person = who.get("kind"), (who.get("user") or {}).get("email")
+        unattended = kind == "agent" or (kind == "system" and not person)
+    if unattended and asker(env)[0] == "privileged":  # the ledger's own rule for a pass (`may_read`)
         return ""
-    behind = "a schedule somebody set up" if who.get("kind") == "system" else "somebody"
-    return (f"this pass was started by {behind}, and canopy-web lets a pass hand people off only when nobody stands "
-            "behind it, so nobody was handed off. Running it again, or from another schedule, gives the same answer; "
-            "`/canopy:coach --person <email>`, asked by that person, coaches them")
+    behind = "a schedule somebody set up" if who.get("kind") == "system" else "somebody or another agent"
+    return (f"this pass was started by {behind}, and canopy-web lets a pass hand people off only when it is its "
+            "agent's own, with nobody behind it, so nobody was handed off. Running it again, or from another "
+            "schedule, gives the same answer; `/canopy:coach --person <email>`, asked by that person, coaches them")
 
 
 def whoami() -> dict:

@@ -1531,7 +1531,7 @@ def _dispatch_answering(monkeypatch, status, *args, patch_status=200):
     return r, [c for c in calls if c[0] == "PATCH"]
 
 
-@pytest.mark.parametrize("status", [403, 422])
+@pytest.mark.parametrize("status", [403, 422, 409, 429])
 def test_a_refused_turn_declines_the_card_it_made(monkeypatch, status):
     r, patches = _dispatch_answering(monkeypatch, status, "--title", "Fix it")
     assert r.exit_code != 0 and str(status) in r.output and "T1 was declined" in r.output
@@ -1540,7 +1540,7 @@ def test_a_refused_turn_declines_the_card_it_made(monkeypatch, status):
     assert body["status"] == "declined" and body["next_action"] == "" and "refused" in body["review"]
 
 
-@pytest.mark.parametrize("status", [500, 502, 408, 429, None])
+@pytest.mark.parametrize("status", [500, 502, 408, None])
 def test_a_turn_that_may_exist_keeps_its_card(monkeypatch, status):
     r, patches = _dispatch_answering(monkeypatch, status, "--title", "Fix it")
     assert r.exit_code != 0 and patches == []
