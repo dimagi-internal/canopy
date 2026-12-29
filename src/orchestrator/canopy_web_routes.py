@@ -50,11 +50,7 @@ _OWNERSHIP_2 = (
         "child-session ownership phase 2 (`canopy sessions reap | reaper | settle | settle-state | "
         "nudge-handoffs | doctor | smoke`), built in canopy-web alongside this CLI; refresh the "
         "vendored schema once it deploys and drop this entry")
-ALLOWED_MISSING: dict = {
-    ("POST", "/api/me/act-as-requests/{}/collect"):
-        "collecting an act-as token; `canopy act-as` calls it only when that "
-        "server says `token_ready`. Refresh the vendored schema once it deploys and drop this entry",
-}
+ALLOWED_MISSING: dict = {}
 
 _NOT_PATH_BUILDERS = frozenset({"quote", "quote_plus", "urlencode", "str", "int", "get", "dumps"})
 
