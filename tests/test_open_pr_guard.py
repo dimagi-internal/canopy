@@ -436,6 +436,12 @@ def test_a_report_that_lists_what_it_needs_has_asked(stop, message):
     "PR #7 is up. The newsletter is drafted.\n\nWhat I need from you:\n- your OK to publish it",
     'PR #7 is up.\n\nWhat I need from you:\n- "go" to merge #12',
     'PR #7 is up.\n\nWhat I need from you:\n- "go" for the newsletter',
+    # The go already came, or is not what this line asks for.
+    "PR #7 is up.\n- your go for #7 is in, so I'll merge it as soon as CI is green.",
+    'PR #7 is up.\n- "Go" for #7 received, merging when CI passes.',
+    "PR #7 is up.\n- Your review for #7: done",
+    'PR #7 is up.\n- "yes" for #7 is no longer needed',
+    "PR #7 is up. Tests for the newsletter pass; waiting for your OK.",
     "PR #7 fixes the button, which is waiting for your approval.",
 ])
 def test_a_list_of_something_else_still_holds_the_stop(stop, message):
@@ -463,3 +469,11 @@ def test_what_is_said_of_one_pr_in_a_list_is_not_said_of_the_one_before(stop):
     assert stop(both, last_assistant_message=each) is None
     links = "Two PRs wait for your go:\n- https://github.com/o/r/pull/7\n- https://github.com/o/r/pull/8"
     assert stop(both, last_assistant_message=links) is None
+
+
+def test_a_go_for_one_pr_leaves_the_other_one_in_its_line_forgotten(stop):
+    stop.prs.update({"7": {}, "8": {}})
+    _present(stop)
+    both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
+    held = stop(both, last_assistant_message='What I need from you:\n- "go" to merge #7; I am still fixing #8.')
+    assert "o/r#8" in held["reason"]
