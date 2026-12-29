@@ -130,4 +130,62 @@ def test_a_long_command_is_read_in_time(call):
     began = time.process_time()
     call(f"find {' '.join([f'~/{P}/x'] * 30)} | xargs ls " + "/a/b" * 800)
     call("cat > out.txt <<'EOF'\n" + f"see ~/{P}/x and a/b/c;\n" * 1000 + "EOF\nmake")
+    call("cp -r " + f"~/{P}/x/y " * 100 + "z")
+    call("node -e \"" + f"a('/home/x/{P}x');" * 200 + "\"")
     assert time.process_time() - began < limit(3)
+
+
+@pytest.mark.parametrize("cmd", [
+    f"cp -r ~/{P} /tmp/x", f"cp -a /home/ada/{P}/ /tmp/x/", f"cp -r ~/{P}/-home-ada-work-x /tmp/x", f"cp -r ~/{P}/* /tmp/x",
+    f"rsync -a $HOME/{P}/ /tmp/x", f'cp -r "$HOME/{P}" "$T"', "cp -r ~/.claude /tmp/x", f"cd /tmp && cp -r ~/{P} .",
+    f"tar czf /tmp/x.tgz ~/{P}", f"tar -czf /tmp/x.tgz -C ~/{P} .", "tar czf /tmp/x.tgz -C ~/.claude projects",
+    f"tar -c ~/{P} | gzip > x.gz", "tar czf /tmp/x.tgz ~/.claude", f"tar --create -f x.tar ~/{P}", f"zip -r /tmp/x.zip ~/{P}",
+    f"perl -ne 'print' ~/{P}/*/*.jsonl", f"perl -lne 'print if /x/' /home/ada/{P}/-home-ada-work-x/*.jsonl",
+    f"node -e \"const fs=require('fs');for(const d of fs.readdirSync('/home/ada/{P}'))fs.readFileSync(d)\"",
+    f"node -e \"const r=require('os').homedir()+'/{P}';for(const d of fs.readdirSync(r))fs.readFileSync(r+d)\"",
+    f"node -e \"require('fs').cpSync('/home/ada/{P}','/tmp/x',{{recursive:true}})\"",
+])
+def test_a_copy_of_all_of_them_and_other_programs_that_read_through_them_are_refused(call, cmd):
+    code, err = call(cmd)
+    assert code == 2, cmd
+    assert "list_messages" in err or "canopy-web" in err
+
+
+@pytest.mark.parametrize("source", [
+    f"import os, shutil\nshutil.copytree(os.path.expanduser('~/{P}'), '/tmp/x')\n",
+    f"import os\nr = os.path.expanduser('~/{P}')\nfor d in os.listdir(r):\n    for f in os.listdir(os.path.join(r, d)):\n        open(os.path.join(r, d, f)).read()\n",
+    f"from pathlib import Path\nfor d in (Path.home() / '.claude' / 'projects').iterdir():\n    for f in d.iterdir():\n        f.read_text()\n",
+    f"import os\nfor e in os.scandir('/home/ada/{P}/-home-x'):\n    open(e.path)\n",
+])
+def test_a_program_that_copies_or_lists_and_reads_them_is_refused(call, source):
+    assert call(f"python3 - <<'EOF'\n{source}EOF")[0] == 2, source
+
+
+def test_the_search_tool_told_to_look_in_them_by_its_glob_is_refused(call):
+    assert call({"path": "/home/ada/.claude", "glob": "projects/*/*.jsonl", "pattern": "x"}, "Grep")[0] == 2
+    assert call({"path": "/home/ada/.claude", "glob": "plugins/**/*.md", "pattern": "x"}, "Grep")[0] == 0
+    assert call({"path": "/home/ada/work", "glob": "projects/*.py", "pattern": "x"}, "Grep")[0] == 0
+
+
+@pytest.mark.parametrize("cmd", [
+    f"cp notes.md ~/{P}/-home-ada-work-x/memory/", f"cp -r memory ~/{P}/-home-ada-work-x", f"cp -r a ~/{P}/-home-x 2>/dev/null",
+    f"cp -r ~/{P}/-home-ada-work-x/memory /tmp/x", f"cp -r ~/{P}/-home-ada-work-x/{SID}/subagents /tmp/x",
+    f"tar xzf notes.tgz -C ~/{P}/-home-ada-work-x", f"tar -xf notes.tar -C ~/{P}", "tar czf /tmp/p.tgz -C ~/.claude plugins",
+    "cp -r ~/.claude/plugins/cache/canopy /tmp/x", "tar czf x.tgz ~/.claude/plugins", "cp settings.json ~/.claude/",
+    f"cp -r x ~/{P} && ls", f"tar tzf ~/x.tgz", "cp -r ~/work/projects /tmp/x",
+    f"node -e \"console.log(require('fs').readdirSync('/home/ada/{P}').length)\"",
+    f"node -e \"require('fs').readFileSync('/home/ada/{P}/-home-x/memory/MEMORY.md')\"", "node build.js --out projects",
+    f"perl -pi -e 's/a/b/' ~/{P}/-home-x/memory/a.md", f"git commit -m 'cp -r ~/{P} /tmp is refused'",
+])
+def test_copies_into_the_folder_and_of_something_else_pass(call, cmd):
+    assert call(cmd) == (0, ""), cmd
+
+
+@pytest.mark.parametrize("source", [
+    f"import os\nprint(len(os.listdir(os.path.expanduser('~/{P}'))))\n",
+    f"import os\nn = os.listdir(os.path.expanduser('~/{P}'))\nopen('out.txt', 'w').write(str(n))\n",
+    f"import os\nd = os.path.expanduser('~/{P}/-home-x/memory')\nfor f in os.listdir(d):\n    print(open(os.path.join(d, f)).read())\n",
+    "import os, shutil\nshutil.copytree('a', 'b')\nfor f in os.listdir('a'):\n    open(f)\n",
+])
+def test_a_program_that_only_lists_them_or_reads_notes_passes(call, source):
+    assert call(f"python3 - <<'EOF'\n{source}EOF") == (0, ""), source
