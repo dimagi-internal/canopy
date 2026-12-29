@@ -26,7 +26,10 @@ chat, and has no chat secrets to reach.
 to the device keys of the machine running the chat; this command fetches it
 sealed and opens it with this machine's own ECDH key (the one `canopy vault`
 uses). A secret sealed to another machine — the chat moved runners after it
-was shared — cannot be opened here; the person shares it again.
+was shared — cannot be opened here; the person shares it again. A turn that runs as
+its agent's own user cannot reach the machine's key: there the machine's broker
+(canopy-web `runner/ec2/aws_broker.py`, `open_chat_secret`) opens this chat's
+secrets for it, and no other's.
 
 The value goes to exactly one child process and never to this process's output:
 the child's stdout and stderr are relayed with every occurrence of the value
@@ -53,6 +56,9 @@ MASK = "***"
 SESSION_ENV = "CLAUDE_CODE_SESSION_ID"
 KEY_ENV = "CANOPY_CHAT_KEY"
 KEY_HEADER = "X-Canopy-Chat-Key"
+BROKER_SOCKET = "/run/canopy-aws/sock"
+SHARE_AGAIN = ("The chat has probably moved to another runner since it was shared. Ask the person to share it "
+               "again from the chat's Secrets menu.")
 KEY_ROOT = pathlib.Path.home() / ".canopy" / "chat"
 _SUFFIX = re.compile(r"-[0-9a-z]+$")
 _SAFE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
@@ -148,6 +154,23 @@ def fetch_value(key: str, name: str, *, call=None, ecdh=None) -> str:
     return open_sealed(sealed, name=name, binding=str(body.get("binding_id") or ""), ecdh=ecdh)
 
 
+def _open_by_broker(sealed: str, name: str, why: object) -> str:
+    """The value from the machine's broker, for a session that cannot use the machine's key (`why`)."""
+    from orchestrator import aws_sealed, device_key
+
+    refused = ""
+    if device_key.ecdh_broker_path():
+        out = aws_sealed.ask_broker({"op": "open_chat_secret", "name": name, "value_zk": sealed}, BROKER_SOCKET)
+        if isinstance(out.get("value"), str) and out["value"]:
+            return out["value"]
+        if "not sealed to this machine" in str(out.get("error")):
+            raise click.ClickException(f"{name} was sealed to another machine, not this one. {SHARE_AGAIN}")
+        refused = f". The machine's broker did not open it either: {out.get('error') or 'an empty answer'}"
+    raise click.ClickException(
+        f"{name} is sealed to the machine running this chat, and this session cannot open it: {why}{refused}. "
+        "Sharing it again on this machine will not help.")
+
+
 def open_sealed(sealed: str, *, name: str, binding: str, ecdh=None) -> str:
     """Open a chat secret sealed to this machine's ECDH key, or say plainly why not."""
     from orchestrator import cred_resolve
@@ -158,8 +181,7 @@ def open_sealed(sealed: str, *, name: str, binding: str, ecdh=None) -> str:
     try:
         ecdh, rsa = cred_resolve._reader_keys(ecdh)
     except cred_resolve.ZkUnlockError as exc:
-        raise click.ClickException(f"{name} is sealed to the machine running this chat, and "
-                                   f"this machine cannot open it: {exc}") from None
+        return _open_by_broker(sealed, name, exc)
     kids = [zk.reader_kid(k) for k in (ecdh, rsa) if k is not None]
     try:
         # zks1 or zk-v3's zks3: an entry for one of this machine's keys (ECDH or RSA).
@@ -169,9 +191,7 @@ def open_sealed(sealed: str, *, name: str, binding: str, ecdh=None) -> str:
             raise zk.ZkError(f"{name}: not sealed to this machine")
     except zk.ZkError:
         raise click.ClickException(
-            f"{name} was sealed to another machine, not this one — the chat has probably moved "
-            "to another runner since it was shared. Ask the person to share it again from the "
-            "chat's Secrets menu.") from None
+            f"{name} was sealed to another machine, not this one. {SHARE_AGAIN}") from None
     try:
         return cred_resolve.open_sealed_for_device(sealed, agent_id=binding, name=name, ecdh=ecdh, rsa=rsa)
     except cred_resolve.ZkUnlockError:
@@ -232,7 +252,7 @@ def list_cmd() -> None:
         click.echo("No secrets shared with this chat.")
         return
     for r in rows:
-        used = "used" if r.get("last_used_at") else "not used yet"
+        used = "fetched" if r.get("last_used_at") else "not used yet"
         click.echo(f"{r['name']}\t{used}\texpires {r.get('expires_at', '?')}")
 
 
