@@ -27,6 +27,12 @@ class CanopyError(RuntimeError):
     """A non-2xx response from canopy-web."""
 
 
+def said(text: str) -> str:
+    """What a refusal shows of canopy-web's answer: all of its own words, which say what to do next, but only the start of
+    anything else (a proxy's page)."""
+    return text[:3000 if text.lstrip().startswith("{") else 400]
+
+
 class CanopyNetworkError(urllib.error.URLError):
     """No response from canopy-web at all: refused, reset or timed out. A URLError (so an
     OSError), which is what every existing caller already catches for "unreachable"."""
@@ -751,7 +757,7 @@ def call(method: str, path: str, body=None, *,
                                       workspace=workspace, transport=transport,
                                       parse=lambda t: json.loads(t) if t.strip() else {})
     if not (200 <= status < 300):
-        raise CanopyError(f"{method} {path} -> {status}: {text[:400]}")
+        raise CanopyError(f"{method} {path} -> {status}: {said(text)}")
     return json.loads(text) if text.strip() else {}
 
 
@@ -788,7 +794,7 @@ def call_with_caller_token(method: str, path: str, body=None, *, token: str,
     data = json.dumps(body).encode("utf-8") if body is not None else None
     status, text = transport(method, base + path, headers, data)
     if not (200 <= status < 300):
-        raise CanopyError(f"{method} {path} -> {status}: {text[:400]}")
+        raise CanopyError(f"{method} {path} -> {status}: {said(text)}")
     return json.loads(text) if text.strip() else {}
 
 
@@ -845,7 +851,7 @@ def call_text(method: str, path: str, *,
                                       workspace=workspace, transport=transport,
                                       parse=None)
     if not (200 <= status < 300):
-        raise CanopyError(f"{method} {path} -> {status}: {text[:400]}")
+        raise CanopyError(f"{method} {path} -> {status}: {said(text)}")
     return text
 
 
@@ -1067,7 +1073,7 @@ def _my_workspaces(*, base: str, token: str, transport: "Transport") -> dict:
     status, text = transport("GET", base + WORKSPACES_PATH,
                              {**provenance_headers(), "Authorization": f"Bearer {token}"}, None)
     if not (200 <= status < 300):
-        raise CanopyError(f"GET {WORKSPACES_PATH} -> {status}: {text[:400]}")
+        raise CanopyError(f"GET {WORKSPACES_PATH} -> {status}: {said(text)}")
     data = json.loads(text) if text.strip() else []
     if isinstance(data, dict):
         data = data.get("items") or data.get("result") or data.get("results") or []
@@ -1196,7 +1202,7 @@ def _read_within_home_tree(method: str, path: str, refusal: str, send, *, base: 
         pinned = pinned_api_path(path, explicit)
         status, text = send(pinned)
         if not (200 <= status < 300):
-            raise CanopyError(f"{method} {pinned} -> {status}: {text[:400]}")
+            raise CanopyError(f"{method} {pinned} -> {status}: {said(text)}")
         return parse(text) if parse is not None else text
     info = _home_tree_info(home, base=base, token=token, transport=transport)
     tree, pins = info["tree"], info["pins"]
@@ -1213,7 +1219,7 @@ def _read_within_home_tree(method: str, path: str, refusal: str, send, *, base: 
         pinned = pinned_api_path(path, ws)
         status, text = send(pinned)
         if not (200 <= status < 300):
-            raise CanopyError(f"{method} {pinned} -> {status}: {text[:400]}")
+            raise CanopyError(f"{method} {pinned} -> {status}: {said(text)}")
         results.append(parse(text) if parse is not None else text)
     if len(results) == 1:
         return results[0]

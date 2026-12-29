@@ -575,11 +575,14 @@ def parse_action(text: str) -> dict:
 
 def request_role(role: str, reason: str, minutes: int, agent: str, call: Optional[Callable] = None,
                  delivery: str = "auto", socket_path: str = AWS_BROKER_SOCKET, actions: tuple = (),
-                 long_running: bool = False) -> dict:
+                 long_running: bool = False, stack_has_role: bool = False, advise_first: bool = False) -> dict:
     """File a request for a fenced role (`POST /api/agents/<slug>/aws-role-requests`); the request's card.
 
     `actions`: the only AWS calls the keys may make, each `service:Action` or `service:Action=<ARN>`; none asks for the
     whole role. canopy-web refuses one the role can never take, before a person is asked.
+
+    `stack_has_role`: the CloudFormation stack to change has its own service role. `advise_first`: refuse, asking nobody,
+    when the named calls usually need something not listed. A canopy-web that predates these is asked without them.
 
     `long_running`: one step of the work runs past an hour, so each set of keys may last up to 2 hours. The approver
     reads it. Sealed delivery only: AWS ends keys canopy-web makes itself after an hour.
@@ -604,8 +607,16 @@ def request_role(role: str, reason: str, minutes: int, agent: str, call: Optiona
     def ask(how: str) -> dict:
         body = {"role": role, "reason": reason, "minutes": minutes, **({"long_running": True} if long_running else {}),
                 **({"actions": [parse_action(a) for a in actions]} if actions else {})}
-        return call("POST", f"/api/agents/{agent}/aws-role-requests", body if how == "custodial" else
-                    {**body, "delivery": how})
+        if how != "custodial":
+            body["delivery"] = how
+        newer = {**({"stack_has_role": True} if stack_has_role else {}), **({"advise_first": True} if advise_first else {})}
+        try:
+            return call("POST", f"/api/agents/{agent}/aws-role-requests", {**body, **newer})
+        except canopy_web.CanopyError as exc:
+            # A canopy-web that predates a field refuses the whole request, and has nothing to say about it.
+            if not newer or "-> 422" not in str(exc) or "extra_forbidden" not in str(exc):
+                raise
+            return call("POST", f"/api/agents/{agent}/aws-role-requests", body)
 
     closed = "" if delivery == "custodial" else aws_sealed.cannot_open_here(role, agent, socket_path)
     if closed and delivery == "sealed":
@@ -615,6 +626,8 @@ def request_role(role: str, reason: str, minutes: int, agent: str, call: Optiona
             try:
                 return ask("custodial")
             except canopy_web.CanopyError as exc:
+                if "sealed" not in str(exc):
+                    raise
                 raise click.ClickException(
                     f"not asked: AWS role {role} comes only sealed here ({exc}), and {closed}. "
                     "Ask from a session on another machine.") from None
@@ -665,16 +678,23 @@ def describe_request(card: dict) -> str:
                    "before anybody is asked.")
 @click.option("--whole-role", is_flag=True,
               help="Instead of --action: keys that can do everything the role can. The approver is told nothing limits them.")
+@click.option("--stack-has-role", is_flag=True,
+              help="The CloudFormation stack you will change has its own service role. Without one CloudFormation changes "
+                   "everything in the stack with your keys, so name those actions too.")
+@click.option("--as-listed", is_flag=True,
+              help="Ask with exactly these actions, though canopy said the calls usually need more.")
 def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str, long_running: bool, actions: tuple,
-                whole_role: bool):
+                whole_role: bool, stack_has_role: bool, as_listed: bool):
     """Ask a person to let this agent take a fenced AWS role; prints the approval page.
 
-    Name every AWS call the work makes with --action: the keys can make only those."""
+    Name every AWS call the work makes with --action: the keys can make only those. When they usually need something
+    you did not list (iam:PassRole, a KMS key), nobody is asked: add it, or repeat with --as-listed."""
     if bool(actions) == whole_role:
         raise click.UsageError("name each AWS action you will call with --action (the keys are limited to them), or say "
                                "--whole-role; one or the other")
     agent = agent or canopy_web.agent_context_slug()
-    card = request_role(role, reason, minutes, agent, delivery=delivery, actions=actions, long_running=long_running)
+    card = request_role(role, reason, minutes, agent, delivery=delivery, actions=actions, long_running=long_running,
+                        stack_has_role=stack_has_role, advise_first=bool(actions) and not as_listed)
     if card.get("role_never"):
         click.echo(f"{role} can never: " + "; ".join(card["role_never"]) + ". If the work needs one of these, withdraw "
                    f"this: `canopy aws end {card.get('id')}`.")

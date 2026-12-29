@@ -459,3 +459,47 @@ def test_keys_of_a_named_grant_are_that_grants_or_none(tmp_path, answered):
             go()
     assert asked[-1] == {"role": "labs-readwrite", "grant": 7}
     assert "ASIASTANDING" in kept.read_text()
+
+
+ASK = ["request", "--role", "labs-readwrite", "--reason", "restore", "--agent", "hal"]
+
+
+def test_what_a_call_usually_needs_is_said_before_anybody_is_asked(monkeypatch):
+    sent = []
+    long = "nobody was asked: often needed too, and not listed: " + "x" * 900 + " iam:PassRole. Ask again with --as-listed"
+
+    def web(m, p, body=None, **k):
+        sent.append(body)
+        if body.get("advise_first"):
+            raise aws_cli.canopy_web.CanopyError(f"{m} {p} -> 422: "
+                                                 + aws_cli.canopy_web.said(json.dumps({"detail": long, "error": "also_needs"})))
+        return CARD
+    monkeypatch.setattr(aws_cli.canopy_web, "call", web)
+    r = CliRunner().invoke(aws_cli.aws_group, [*ASK, "--action", "ecs:RunTask"])
+    assert r.exit_code != 0 and "iam:PassRole" in r.output and "--as-listed" in r.output and len(sent) == 1
+    r = CliRunner().invoke(aws_cli.aws_group, [*ASK, "--action", "ecs:RunTask", "--as-listed"])
+    assert r.exit_code == 0 and "advise_first" not in sent[-1]
+    CliRunner().invoke(aws_cli.aws_group, [*ASK, "--whole-role"])
+    assert "advise_first" not in sent[-1]
+
+
+def test_a_canopy_web_that_predates_the_new_fields_is_asked_without_them(monkeypatch):
+    """Its own words for a field it does not know."""
+    sent = []
+
+    def web(m, p, body=None, **k):
+        sent.append(body)
+        if extra := [each for each in body if each in ("stack_has_role", "advise_first")]:
+            raise aws_cli.canopy_web.CanopyError(f"{m} {p} -> 422: " + json.dumps({"detail": [
+                {"type": "extra_forbidden", "loc": ["body", "payload", each]} for each in extra]}))
+        return CARD
+    monkeypatch.setattr(aws_cli.canopy_web, "call", web)
+    r = CliRunner().invoke(aws_cli.aws_group, [*ASK, "--action", "cloudformation:UpdateStack=labs-web", "--stack-has-role"])
+    assert r.exit_code == 0 and "approvals/41" in r.output, r.output
+    assert sent[0]["stack_has_role"] is True and len(sent) == 2
+    assert sent[1]["actions"] == [{"action": "cloudformation:UpdateStack", "on": "labs-web"}]
+
+
+def test_a_refusal_is_shown_whole_and_a_proxys_page_is_not():
+    assert len(aws_cli.canopy_web.said('{"detail": "' + "x" * 1500)) > 1500
+    assert len(aws_cli.canopy_web.said("<html>" + "x" * 1500)) == 400
