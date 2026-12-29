@@ -2356,6 +2356,11 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
 @click.option("--task", "task_ext_id", default=None,
               help="Attach to an EXISTING board task instead of creating one.")
 @click.option("--no-task", is_flag=True, help="Dispatch without touching the board.")
+@click.option("--only-mentions", is_flag=True,
+              help="The open cards the brief names are only mentioned: this is not work on one of them. Without "
+                   "this or --task, a brief naming an open card of that agent is refused, asking which it is.")
+@click.option("--alongside", is_flag=True,
+              help="With --task: start a second session on a card that already has one going.")
 @click.option("--links", default="", help='Evidence for the task: "label|url, label2|url2".')
 @click.option("--next-action", default="",
               help="The single concrete next step, verb-first. Max 300 chars — over-length "
@@ -2406,7 +2411,7 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
                    "its brief says so instead of 'NOT human approval'. Anything else is a 403.")
 @ownership_options
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
-def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links,
+def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_mentions, alongside, links,
                    next_action, idempotency_key, runner_ref, queue_if_not_ready, turn_mode,
                    acts_as, on_behalf_of, reads_for, approved, managed, handoff, handoff_reason,
                    handoff_to, as_json):
@@ -2467,6 +2472,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         local_agent_slug,
         no_approval_note,
         also_open_lines,
+        cards_named,
+        which_card_refusal,
         reply_hint,
         resolve_runner,
         summarize_turn,
@@ -2495,6 +2502,13 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     task_links += github_links_in(prompt, task_links)
     if queue_if_not_ready and not runner_ref.strip():
         raise click.UsageError("--queue-if-not-ready only applies with --runner")
+    if only_mentions and task_ext_id:
+        raise click.UsageError("--task says which card this is work on; leave out --only-mentions")
+    if alongside and not task_ext_id:
+        raise click.UsageError("--alongside only applies with --task")
+    if not task_ext_id and not only_mentions:
+        if named := _open_cards(slug, cards_named(f"{title}\n{prompt}", slug)):
+            raise click.ClickException(which_card_refusal(slug, named))
     try:  # before the board: a turn with no person to act for must not leave a card
         behalf = on_behalf_headers(on_behalf_of)
     except RuntimeError as e:
@@ -2531,6 +2545,9 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     key = idempotency_key or derive_idempotency_key(
         slug, title, day, runner_id=str(pinned["id"]) if pinned else "",
         mode=(turn_mode or "") + (f"+as-{acts_as}" if acts_as else ""), prompt=prompt, approved=approved)
+
+    if task_ext_id and not alongside:
+        _refuse_if_card_is_worked(slug, task_ext_id, thread_key=key)
 
     task_key = ""  # its name anywhere on canopy (DIM-142); the T number is the agent's own
     client, made_card, answered = None, False, False
@@ -2659,6 +2676,45 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     if summary.get("id"):
         click.echo(reply_hint(summary["id"]))
     _note_local_use(slug, canopy_web)
+
+
+def _open_cards(slug: str, names: list[str]) -> list[dict]:
+    """Which of `names` are open cards on `slug`'s board. One canopy-web cannot show is not asked about: the dispatch
+    itself says what is wrong with the agent or the login."""
+    from orchestrator.agent_dispatch import CARD_CLOSED
+
+    out, seen = [], set()
+    for name in names:
+        try:
+            card = _client(slug).get_task(name)
+        except (CanopyError, RuntimeError, OSError):
+            continue
+        if not isinstance(card, dict) or not card.get("ext_id") or card.get("status") in CARD_CLOSED:
+            continue
+        if (same := card.get("key") or card["ext_id"]) not in seen:
+            seen.add(same)
+            out.append({**card, "named": name})
+    return out
+
+
+def _refuse_if_card_is_worked(slug: str, ref: str, *, thread_key: str) -> None:
+    """Stop a dispatch onto a card that already has a dispatched turn going. What cannot be read stops nothing."""
+    from orchestrator import canopy_web
+    from orchestrator.agent_dispatch import TURN_OPEN, TURNS_PATH, already_on_card_refusal, turns_on_card
+    from orchestrator.provenance import resolve_parent
+
+    try:
+        card = _client(slug).get_task(ref)
+    except (CanopyError, RuntimeError, OSError):
+        card = {}
+    card = {**(card if isinstance(card, dict) else {}), "named": ref}
+    try:
+        rows = canopy_web.call("GET", f"{TURNS_PATH}?agent={slug}&status={','.join(TURN_OPEN)}&limit=200") or []
+    except (CanopyError, RuntimeError, OSError):
+        return
+    rows = rows if isinstance(rows, list) else rows.get("items") or []
+    if going := turns_on_card(rows, card, thread_key=thread_key, mine=resolve_parent().get("turn_id") or ""):
+        raise click.ClickException(already_on_card_refusal(slug, ref, going))
 
 
 def _decline_unsent_card(client, ext_id: str, key: str) -> str:

@@ -914,6 +914,64 @@ def also_open_lines(turn: dict | None) -> list[str]:
     return out
 
 
+# A board card named in a brief: the agent's own number (T27), or a key (DIM-142). Only what the board then says is an
+# open card counts, so this may match too much. A number said of another agent's board is left out by its owner's name.
+_CARD_RX = re.compile(r"(?<![\w/.#-])(T\d{1,9}|[A-Z][A-Z0-9]{1,9}-\d{1,9})(?![\w-]|\.\w)", re.IGNORECASE)
+_OWNER_BEFORE = re.compile(r"([\w-]+)['\u2019]s\s+(?:board\s+)?(?:card\s+|task\s+)?$", re.IGNORECASE)
+_OWNER_AFTER = re.compile(r"\s*(?:\([^)\n]*\)\s*)?(?:on|from|of|in)\s+([\w-]+)['\u2019]s\s+board\b", re.IGNORECASE)
+#: The most names looked up on the board for one brief.
+CARDS_LOOKED_UP = 8
+#: A card in one of these is finished: naming it is a mention.
+CARD_CLOSED = {"done", "declined", "canceled", "cancelled", "archived", "duplicate"}
+#: A turn in one of these has not ended.
+TURN_OPEN = ("queued", "claimed", "running", "needs_human")
+
+
+def cards_named(text: str, slug: str) -> list[str]:
+    """What may be cards of `slug` in `text`, upper case, in order, each once."""
+    out: list[str] = []
+    for m in _CARD_RX.finditer(text or ""):
+        name = m[1].upper()
+        owner = _OWNER_BEFORE.search(text[:m.start()]) or _OWNER_AFTER.match(text[m.end():])
+        if name[1:].isdigit() and owner and owner[1].lower() != slug.lower():
+            continue
+        if name not in out:
+            out.append(name)
+    return out[:CARDS_LOOKED_UP]
+
+
+def which_card_refusal(slug: str, cards: list[dict]) -> str:
+    """Said when a brief names open cards of `slug` and the dispatch does not say whether it is work on one."""
+    lines = [f"  {c['named']}: {c.get('title') or ''} ({c.get('status') or 'open'})" for c in cards]
+    return (f"this brief names {'an open card' if len(cards) == 1 else 'open cards'} on {slug}'s board:\n"
+            + "\n".join(lines)
+            + f"\nIf this is work on one of them, say which: --task {cards[0]['named']} (no second card is made, and "
+              "canopy can tell you when somebody is already on it). If the brief only mentions it: --only-mentions. "
+              "Nothing was dispatched.")
+
+
+def turns_on_card(rows, card: dict, *, thread_key: str, mine: str = "") -> list[dict]:
+    """The turns of `rows` still going that were dispatched onto `card`, but not this same dispatch sent again
+    (`thread_key`) nor the turn that is dispatching (`mine`)."""
+    names = {str(card.get(k)).upper() for k in ("ext_id", "key", "named") if card.get(k)}
+    out = []
+    for r in rows or []:
+        ref = r.get("origin_ref") or {}
+        if (r.get("status") in TURN_OPEN and str(ref.get("task_ext_id") or "").upper() in names
+                and ref.get("thread_key") != thread_key and str(r.get("id")) != mine):
+            out.append(r)
+    return out
+
+
+def already_on_card_refusal(slug: str, card: str, turns: list[dict]) -> str:
+    """Said when `card` already has a dispatched turn going, so a second one is a decision and not an accident."""
+    lines = [f"  turn {t.get('id')} ({t.get('status')}, since {str(t.get('created_at') or '')[:16]})  "
+             f"reply there: canopy agent reply {t.get('id')} --prompt \"...\"" for t in turns[:3]]
+    return (f"{slug} is already working on {card}:\n" + "\n".join(lines)
+            + "\nSend your brief there. For a second session on the same card all the same: --alongside. "
+              "Nothing was dispatched.")
+
+
 _AGENT_NOT_FOUND = re.compile(r"\b404\b.*\bagent '[^']*' not found|\bagent '[^']*' not found.*\b404\b",
                               re.IGNORECASE | re.DOTALL)
 
