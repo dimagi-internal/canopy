@@ -3,6 +3,24 @@
 > Detail for the turn procedure, [`turn.md`](turn.md), which holds every step in order. Read it when the work is done, before the closing summary.
 > A step or section named here and not found here is in `turn.md` or the file it names for that step.
 
+## Step 3 — Skill-development self-check (every turn, explicitly)
+Answer out loud and report:
+1. **Did I create or improve a skill this turn?** Name it.
+2. **Did I hand-repeat a multi-step pattern that SHOULD be a skill?** If so, build it now (or say why
+   it is genuinely one-off).
+3. **Did friction this turn suggest a fix to my own skills?** (A stale checklist step, a wrong command
+   in a SKILL.md, a missing rail, a gap in the stack.) Fix it where it lives, this turn.
+   **Fleet-process fixes go to canopy's `agent-core/` (a PR); agent-local fixes go in
+   your own repo.**
+4. **Did a human give behavioral feedback this turn — "always X", "next time Y", "you should have
+   Z"?** If it changes how a task a skill governs should be done, it goes in **that skill's
+   procedure** THIS turn; **a memory note is NOT a substitute** (memory is passive recall, a skill
+   edit is enforcement). Name the skill you edited. Park it in memory only if no skill owns the
+   behavior, and say why.
+5. **Did I EXPRESS that evolution to the people I'm replying to, with exact links?** If a skill
+   changed and the reply goes to internal stakeholders, surface it in the reply (the "Show the team
+   how you evolved" rule in `turn-reply.md`). Skip it for external comms.
+
 ## Step 4 — Close the turn
 Give the human ONE concise combined summary, distilled in chat, never an internal markdown file.
 **Lead with what you DID** (link PRs / artifacts / threads); then per counterpart: proposed action,
@@ -17,7 +35,7 @@ tests trustworthy"): they have been elsewhere since and may not remember which c
 checklist lines (skill self-check, `projects:`, `people:`, the duplicate-session and re-read checks,
 what the pre-send review caught) go after everything else as one short block, or are left to the
 filed close (`<slug>-close`) when that carries them. **This holds for unattended turns too** (the
-owner reads later, cold). When any open task waits on the owner (Step 2.9 item 1), the summary opens
+owner reads later, cold). When any open task waits on the owner (`turn-board.md` item 1), the summary opens
 with a **Needs you:** line naming each, and what goes wrong if they leave it.
 **Test:** could they stop after the first paragraph and know what happened and what is theirs?
 
@@ -50,7 +68,8 @@ only proposed is described in words, never shown as one to type.
 ### The status line
 **End an UNATTENDED turn with an explicit status line, the last thing you say.** Never end
 ambiguously. **With the person present (see "Presence") there is no status line** (the Stop hook
-enforces it). "Complete" is a claim: write it only when nothing you said you would do is still
+enforces it: `hooks/status_line_guard.py` blocks a stop that carries "Session complete" / "Session paused" while
+presence is PRESENT). "Complete" is a claim: write it only when nothing you said you would do is still
 undone; work inside your authority that you have not done is not "open on the board", so do it
 before the line or name it as undone. **An incident-style turn (an alarm, a page) does not type the
 line:** `canopy closeout record` computes it (`orchestrator/closeout.py` defines the facts) and
@@ -183,3 +202,16 @@ merge state** (`MERGED` / `OPEN` / `CLOSED`, from `gh pr view <n> --json state`)
 action; "auto-merge armed" / "checks running" / "PR queued" is not a close. `plugins/canopy/hooks/open_pr_guard.py`
 holds the stop once for a PR you opened that is still open, not a draft and not in the merge queue,
 unless canopy waits for it (`canopy wait pr … --wake`).
+
+## Related skills
+- `<slug>:agent-turn-review` — YOUR wrapper, by full name; gates every outbound reply. Invoke the
+  wrapper, never the fleet `canopy:agent-turn-review` directly.
+- `shipping` — the ship loop (`agent-core/shipping.md` via your stub).
+- `task-tracker` — durable multi-turn state (`agent-core/task-tracker.md` via your stub); drain the
+  actions people took on your tasks at turn start, package advanced tasks at close.
+- `deliverables` — the fleet filing standard for Drive deliverables (`agent-core/deliverables.md`);
+  your `gdoc-writer` stub implements it.
+- `handoff` — taking a project over from another agent (`agent-core/handoff.md`): `canopy agent
+  handoff` finds the source sessions and opens the project; read them before acting.
+- canopy plugin (installed alongside every agent) — `create-agent`, `agent-publish`, `improve` and
+  the fleet self-improvement loop. Use them.

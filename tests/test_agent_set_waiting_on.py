@@ -1,6 +1,6 @@
 """`canopy agent set --waiting-on-email` puts a card on a person's "Waiting on you" page.
 
-turn.md Step 2.9 and task-tracker.md tell every agent to "set waiting_on_email" on a card
+turn-board.md and task-tracker.md tell every agent to "set waiting_on_email" on a card
 whose next step is a person's, because a name in the next action (or `--assigned`) reaches
 nobody's page. `agent set` had no way to do it, so an agent either dropped to the MCP
 PATCH or, more often, left the ask in text where the owner never saw it.
