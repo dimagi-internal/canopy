@@ -17,7 +17,7 @@ canopy CLI (`canopy agent --help`: `add`, `set`, `tasks`, `actions`, `applied`, 
 - **Key** — every task also has a workspace key (`DIM-142`, the `key` field), its name in
   canopy-web's UI and in links (`/w/<ws>/tasks/<KEY>`). Your `T<N>` still names it on your
   board; either works wherever a task ref is taken. Read one card with `canopy agent task <ref>`,
-  not the whole board (`canopy agent tasks`).
+  and a whole board with `canopy agent tasks --slug <slug> --open --brief` (a line per card).
 - **Status** — `suggested` (you proposed it; a human validates) → `todo` (accepted, next up)
   or `backlog` (accepted, not now) → `in_progress` → `done` / `declined`. A person moves your
   suggestion to `todo`/`backlog` when they accept it without starting it: treat `todo` as

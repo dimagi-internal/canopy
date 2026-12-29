@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import uuid
 from datetime import date
@@ -1150,6 +1151,80 @@ def _short_row(task: dict) -> dict:
     return row
 
 
+#: The most a tool shows of a command's output; what is longer is put in a file and only its start is seen.
+_ONE_ANSWER = 30_000
+
+
+def _brief_line(task: dict) -> str:
+    """One card in one line: its key, where it stands, who it waits for, and what it is."""
+    words = lambda text, most: (lambda t: t if len(t) <= most else t[:most - 1] + "…")(" ".join(str(text or "").split()))  # noqa: E731
+    marks = [task.get("status") or "?"]
+    marks += [f"waits for {task['waiting_on_email']}"] if task.get("waiting_on_email") else []
+    marks += ["asks"] if task.get("ask_open") else []
+    marks += [f"due {task['due']}"] if task.get("due") else []
+    marks += [f"snoozed until {str(task['snoozed_until'])[:10]}"] if task.get("snoozed_until") else []
+    marks += [f"stale: {task['stale_reason']}"] if task.get("stale_reason") else []
+    key, alias = task.get("key") or "", task.get("ext_id") or ""
+    name = f"{key} ({words(alias, 12)})" if key and alias and alias != key else key or alias
+    return f"{name} [{', '.join(marks)}] {words(task.get('title'), 70)}"
+
+
+def _short_card(task: dict) -> dict:
+    """One card that fits one answer: of a long one, the end of its notes and the newest of its history, and of
+    whatever else is long, the start."""
+    size = lambda v: len(json.dumps(v))  # noqa: E731
+    if size(task) <= _ONE_ANSWER:
+        return task
+    card = {k: v for k, v in task.items() if v not in (None, "", [], {}) or k in _ROW_ALWAYS}
+    for field in ("events", "actions", "subtasks"):         # each repeats the card's own words
+        if isinstance(card.get(field), list):
+            card[field] = _cut_text(card[field], 200)
+    cut = set()
+    while size(card) > _ONE_ANSWER - 2_000:                  # `shortened` itself
+        field = max(card, key=lambda k: size(card[k]))
+        value, newest_last = card[field], field in ("notes", "events")
+        cut.add(field)
+        if isinstance(value, str):
+            card[field] = value[len(value) // 2:] if newest_last else value[:len(value) // 2]
+        elif isinstance(value, list) and len(value) > 1:
+            card[field] = value[len(value) // 2:] if newest_last else value[:(len(value) + 1) // 2]
+        elif (short := _cut_text(value, 200)) != value:
+            card[field] = short
+        else:
+            card[field] = f"[{len(value)} not shown]" if isinstance(value, (list, dict)) else None
+    left = []
+    for field in sorted(cut):
+        whole, now, end = task[field], card[field], "last" if field in ("notes", "events") else "first"
+        if isinstance(whole, str):
+            card[field] = f"…{now}" if end == "last" else f"{now}…"
+            left.append(f"`{field}` has only its {end} {len(now)} of {len(whole)} characters")
+        else:
+            left.append(f"`{field}` has only its {end} {len(now)} of {len(whole)}" if isinstance(now, list)
+                        else f"`{field}` is not shown")
+    return {"shortened": f"This card is {size(task)} characters, more than one answer shows: "
+                         f"{'; '.join(left) or 'long text in its history is cut'}. All of it: --full, into a file "
+                         "or a filter. Never write cut text back.", **card}
+
+
+def _cut_text(value, most: int):
+    """`value` with every text inside it cut to its first `most` characters, and what is empty in it left out."""
+    if isinstance(value, str):
+        return value if len(value) <= most else value[:most] + "…"
+    if isinstance(value, list):
+        return [_cut_text(v, most) for v in value]
+    if isinstance(value, dict):
+        return {k: _cut_text(v, most) for k, v in value.items() if v not in (None, "", [], {})}
+    return value
+
+
+def _into_a_pipe() -> bool:
+    """Is what we print read by another program? Then a word on stderr would spoil its JSON under `2>&1 |`."""
+    try:
+        return stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode)
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
 @agent.command("tasks")
 @click.option("--slug", required=True)
 @click.option("--open", "open_only", is_flag=True,
@@ -1163,9 +1238,13 @@ def _short_row(task: dict) -> dict:
                    "Re-check each against live state before trusting what it says.")
 @click.option("--full", is_flag=True,
               help="Every field of every card, notes whole. For ONE card use `canopy agent task <key>`.")
-@click.option("--json", "--json-output", "_as_json", is_flag=True, help="Accepted; the output is always JSON.")
-def agent_tasks(slug, open_only, statuses, stale, full, _as_json):
+@click.option("--brief", is_flag=True,
+              help="To read a board: one line per card (key, status, who it waits for, due, title), not JSON.")
+@click.option("--json", "--json-output", "_as_json", is_flag=True, help="Accepted; the output is JSON unless --brief.")
+def agent_tasks(slug, open_only, statuses, stale, full, brief, _as_json):
     """List the agent's board tasks (JSON) — e.g. to compute the next ext_id.
+
+    To READ a board, `--open --brief`: a line per card, so even a board of 200 cards fits one answer.
 
     Unfiltered by default, because computing the next ext_id needs the FULL set including
     resolved tasks. Pass `--open` for the turn-start board drain, which wants the opposite:
@@ -1177,6 +1256,8 @@ def agent_tasks(slug, open_only, statuses, stale, full, _as_json):
     """
     if open_only and statuses:
         raise click.ClickException("--open and --status are alternatives; pass one or the other.")
+    if brief and (full or _as_json):
+        raise click.ClickException("--brief is a line per card; it goes with neither --full nor --json.")
     wanted = set(OPEN_TASK_STATUSES) if open_only else {
         normalize_task_status(s) for s in statuses
     }
@@ -1186,7 +1267,17 @@ def agent_tasks(slug, open_only, statuses, stale, full, _as_json):
             tasks = [t for t in tasks if normalize_task_status(t.get("status")) in wanted]
         if stale:
             tasks = [t for t in tasks if t.get("stale_reason")]
-        _emit(tasks if full else [_short_row(t) for t in tasks])
+        if brief:
+            text = "\n".join(map(_brief_line, tasks))
+            fewer = " This list is more than one answer shows: --open or --status lists fewer." if len(text) > _ONE_ANSWER else ""
+            click.echo(f"{len(tasks)} cards. One whole: canopy agent task <key>.{fewer}\n{text}")
+            return
+        rows = tasks if full else [_short_row(t) for t in tasks]
+        if (size := len(json.dumps(rows))) > _ONE_ANSWER and not _into_a_pipe():
+            # First, so that it is seen when the rest is cut. On stderr: the JSON stays whole for a filter.
+            click.echo(f"{len(rows)} cards, {size // 1000} KB: more than one answer shows. To read the board: "
+                       "add --brief (a line per card). For fields, pipe this to jq.", err=True)
+        _emit(rows)
     except (CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
 
@@ -1196,9 +1287,13 @@ def agent_tasks(slug, open_only, statuses, stale, full, _as_json):
 @click.option("--task-id", default="", help="The same as REF, spelled as `agent set` spells it.")
 @click.option("--slug", default="", help="The agent whose board a T<N> is on (default: this "
                                          "session's agent). A key (CON-351) needs none.")
+@click.option("--full", is_flag=True, help="All of a long card: every note and its whole history.")
 @click.option("--json", "--json-output", "_as_json", is_flag=True, help="Accepted; the output is always JSON.")
-def agent_task(ref, task_id, slug, _as_json):
-    """Read ONE task (JSON) by its key (CON-351) or its ext_id (T7). Also: `agent get`."""
+def agent_task(ref, task_id, slug, full, _as_json):
+    """Read ONE task (JSON) by its key (CON-351) or its ext_id (T7). Also: `agent get`.
+
+    A card too long for one answer comes with the end of its notes and the newest of its history, and
+    `shortened` says what is left out; --full gives all of it."""
     from orchestrator import canopy_web
 
     ref, task_id = ref.strip(), task_id.strip()
@@ -1212,8 +1307,8 @@ def agent_task(ref, task_id, slug, _as_json):
     if not by_key and not slug:
         raise click.UsageError(f"{ref} is numbered per agent: pass --slug, or the task's key (CON-351).")
     try:
-        _emit(canopy_web.call("GET", f"/api/tasks/{ref.upper()}/") if by_key
-              else _client(slug).get_task(ref))
+        card = canopy_web.call("GET", f"/api/tasks/{ref.upper()}/") if by_key else _client(slug).get_task(ref)
+        _emit(card if full else _short_card(card))
     except (CanopyError, RuntimeError) as e:
         if "-> 404" in str(e):
             raise click.ClickException(

@@ -338,6 +338,84 @@ def test_agent_tasks_full_prints_the_whole_card(fake_http):
     assert _board_of(fake_http, _LONG_CARD, "--full") == _LONG_CARD
 
 
+def _big_board(fake_http, n=202):
+    _, responses = fake_http
+    board = [{**_LONG_CARD, "key": f"CON-{i}", "ext_id": f"connect-{i}", "title": "A title of some length " * 5,
+              "waiting_on_email": "someone@example.com", "due": "2027-01-04"} for i in range(n)]
+    responses[("GET", "agents/echo/tasks/")] = (200, json.dumps(board))
+    return board
+
+
+def test_a_board_of_two_hundred_cards_is_read_in_one_answer(fake_http):
+    """It was 238 KB for 202 open cards, so the agent saw the first 2 KB of a file."""
+    board = _big_board(fake_http)
+    r = CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo", "--open", "--brief"])
+    assert r.exit_code == 0, r.output
+    lines = r.output.splitlines()
+    assert len(r.output) < 40_000 and [line.split()[0] for line in lines[1:]] == [c["key"] for c in board]
+    assert "in_progress, waits for someone@example.com, due 2027-01-04" in lines[1]
+
+
+def test_a_board_too_long_for_one_answer_says_how_to_read_it_and_stays_whole_json(fake_http):
+    board = _big_board(fake_http)
+    r = CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo", "--open"])
+    assert "--brief" in r.stderr and len(json.loads(r.stdout)) == len(board)
+    _big_board(fake_http, 3)
+    assert CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo"]).stderr == ""
+
+
+@pytest.mark.parametrize("other", ["--full", "--json"])
+def test_brief_goes_with_no_other_form(fake_http, other):
+    _big_board(fake_http, 1)
+    r = CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo", "--brief", other])
+    assert r.exit_code != 0 and "--brief" in r.output
+
+
+def _one_card(fake_http, card, *args):
+    _, responses = fake_http
+    responses[("GET", "agents/echo/tasks/T1/")] = (200, json.dumps(card))
+    r = CliRunner().invoke(main, ["agent", "task", "T1", "--slug", "echo", *args])
+    assert r.exit_code == 0, r.output
+    return json.loads(r.output)
+
+
+def test_one_long_card_fits_one_answer_and_full_gives_all_of_it(fake_http):
+    """A card a reminder adds to every day was 76 KB: notes, and a history that repeats each next step."""
+    card = {**_LONG_CARD, "notes": "old. " * 5000 + "newest note", "plan": "p" * 9000,
+            "events": [{"id": i, "old": "o" * 900, "new": "n" * 900, "comment": ""} for i in range(60)],
+            "actions": [{"id": i, "comment": "c" * 1900} for i in range(7, 0, -1)]}
+    got = _one_card(fake_http, card)
+    assert len(json.dumps(got)) < 30_000 and got["title"] == card["title"]
+    assert got["notes"].endswith("newest note") and f"of {len(card['notes'])} characters" in got["shortened"]
+    assert got["events"][-1]["id"] == 59 and got["actions"][0]["id"] == 7
+    assert "--full" in got["shortened"]
+    assert _one_card(fake_http, card, "--full") == card
+
+
+@pytest.mark.parametrize("fields", [
+    {"ask_body": "a" * 60_000}, {"next_action": "n" * 60_000}, {"on_approve": [{"prompt": "x" * 90_000}]},
+    {"links": [{"label": f"PR {i}", "url": "https://example.com/" + "u" * 90} for i in range(300)]},
+    {"labels": [f"label-{i}" for i in range(3000)]}, {"notes": "\u6f22" * 20_000}, {"notes": None, "plan": "p" * 60_000},
+    {"status_names": {f"k{i}": "v" * 100 for i in range(900)}}])
+def test_a_card_long_for_any_other_reason_fits_too_and_says_what_was_cut(fake_http, fields):
+    got = _one_card(fake_http, {**_LONG_CARD, **fields})
+    assert len(json.dumps(got)) < 30_000 and got["title"] == _LONG_CARD["title"]
+    [cut] = [k for k in fields if fields[k]]
+    assert f"`{cut}`" in got["shortened"]
+
+
+def test_the_word_on_a_long_board_stays_out_of_a_pipe(fake_http, monkeypatch):
+    """`canopy agent tasks ... 2>&1 | jq` must still read JSON."""
+    from orchestrator import agent_cli
+    monkeypatch.setattr(agent_cli, "_into_a_pipe", lambda: True)
+    _big_board(fake_http)
+    assert CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo"]).stderr == ""
+
+
+def test_a_card_that_fits_is_printed_as_it_is(fake_http):
+    assert _one_card(fake_http, _LONG_CARD) == _LONG_CARD
+
+
 def test_agent_set_answers_with_the_short_row(fake_http):
     """Six updates printed 59 KB: each one answered with the card's whole history."""
     _, responses = fake_http
