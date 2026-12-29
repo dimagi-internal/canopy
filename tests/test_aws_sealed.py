@@ -230,6 +230,18 @@ def test_a_grant_waiting_for_its_approver_says_so():
         aws_sealed.fetch("labs-readwrite", "ace", call)
 
 
+def test_keys_that_ran_out_say_when_and_not_that_they_never_came():
+    said = ("grant 5's keys ran out at 14:02 UTC; the grant itself lasts until 17:00 UTC, so ask its approver to open "
+            "the request's page and press 'Make new keys'")
+
+    def call(method, path, body):
+        raise canopy_web.CanopyError(f'{method} {path} -> 409: {{"detail": "{said}", "error": "session_pending"}}')
+
+    with pytest.raises(click.ClickException) as refused:
+        aws_sealed.fetch("labs-readwrite", "ace", call)
+    assert said in refused.value.message and "has not handed over" not in refused.value.message
+
+
 def test_sts_refusals_and_a_shorter_role_maximum():
     with pytest.raises(aws_sealed.StsError, match="AccessDenied"):
         aws_sealed.parse_assume_role("<ErrorResponse><Error><Code>AccessDenied</Code><Message>no</Message>"

@@ -191,6 +191,20 @@ def test_request_posts_the_role_reason_and_minutes():
         aws_cli.request_role("labs-readwrite", "why", 60, "", call=_no_call)
 
 
+def test_long_running_work_is_said_and_only_asked_for_sealed(monkeypatch):
+    from orchestrator import aws_sealed
+
+    monkeypatch.setattr(aws_sealed, "cannot_open_here", lambda *a: "")
+    seen = []
+    call = lambda method, path, body: seen.append(body) or {"id": 1}  # noqa: E731
+    aws_cli.request_role("labs-readwrite", "restore a snapshot", 120, "hal", call=call, long_running=True)
+    aws_cli.request_role("labs-readwrite", "restart a service", 60, "hal", call=call)
+    assert (seen[0]["long_running"], seen[0]["delivery"]) == (True, "sealed")
+    assert "long_running" not in seen[1]
+    with pytest.raises(click.UsageError):
+        aws_cli.request_role("labs-readwrite", "why", 120, "hal", call=call, delivery="custodial", long_running=True)
+
+
 def test_request_command_prints_the_approval_page(monkeypatch):
     from click.testing import CliRunner
 
