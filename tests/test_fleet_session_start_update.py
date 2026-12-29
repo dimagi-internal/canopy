@@ -894,6 +894,24 @@ def test_refresh_cli_logs_and_exits_nonzero_on_error(tmp_path, monkeypatch, caps
     assert "not installed from this clone" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("cli,installs", [
+    ("current", True), ("refreshed 0.2.10→0.2.11", True), ("no canopy CLI", True), ("off", True),
+    ("reinstall failed: no space", False), ("behind, and no uv to reinstall it", False)])
+def test_refreshing_canopy_brings_its_cli_first_or_leaves_both(tmp_path, monkeypatch, capsys, cli, installs):
+    """The plugin's skills name the CLI's options: a plugin ahead of its CLI names ones that do not exist."""
+    order = []
+    monkeypatch.setattr(flu, "LOG_FILE", tmp_path / "log")
+    monkeypatch.setattr(flu, "refresh_cli", lambda clone: order.append("cli") or cli)
+    monkeypatch.setattr(flu, "refresh_plugin", lambda name, clone, wait=0: order.append("plugin") or {
+        "name": name, "status": "up-to-date", "old_ver": "1", "new_ver": "1", "old_sha": "", "new_sha": "", "error": ""})
+    assert flu._refresh_from_argv(["--refresh", "canopy", "--clone", str(tmp_path)]) == (0 if installs else 1)
+    assert order == (["cli", "plugin"] if installs else ["cli"])
+    assert installs or cli in capsys.readouterr().out
+    order.clear()
+    flu._refresh_from_argv(["--refresh", "ace", "--clone", str(tmp_path)])
+    assert order == ["plugin"]
+
+
 @pytest.mark.skipif(not shutil.which("git"), reason="needs git")
 def test_refresh_never_installs_a_clone_the_plugin_was_not_installed_from(tmp_path, monkeypatch):
     clone, _old, old_sha = _refresh_box(tmp_path, monkeypatch)
