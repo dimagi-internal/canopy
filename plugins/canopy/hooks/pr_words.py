@@ -10,12 +10,14 @@ import re
 
 _I = re.I
 _REF = re.compile(r"github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)"
-                  r"|\b(?:PRs?|pull requests?)\s*((?:(?:,|and|&|or|/)?\s*#?\d+\b)+)|#(\d+)\b", _I)
+                  r"|\b(?:PRs?|pull requests?)\s*((?:\s*(?:,|and\b|&|or\b|/)?\s*#?\d+\b)+)|#(\d+)\b", _I)
 _GENERIC = re.compile(r"\b(?:PRs?|pull requests?)\b", _I)
 _PLURAL = re.compile(r"\b(?:both|them|they|these|all|each|PRs|pull requests)\b", _I)
+_ONE_OF_THEM = re.compile(r"\b(?:it|this|that)\b", _I)
 _PRONOUN = re.compile(r"(?:it|this|that|they|these|both|each|which)\b", _I)
 #: Between a PR's name and "Shall I go ahead?" there is often a word on its checks.
-_ITS_CHECKS = re.compile(r"\b(?:checks?|tests?|CI|green|conflicts?)\b", _I)
+_ITS_CHECKS = re.compile(r"\b(?:checks?|tests?|CI|green|conflicts?)\b"
+                         r"|(?:\b(?:nothing|not)|n't)\b[^.!?]{0,20}\b(?:live|merged|deployed|out)\b", _I)
 _ONLY_A_POINTER = re.compile(r"(?:https?|here|link|PRs?|pull requests?|[\W_\d])*", _I)
 
 #: Letting a change out. "Publish", "release" and "ship" are said of other things too, so there the object counts.
@@ -39,6 +41,8 @@ _WAITS_FOR_YOU = re.compile(
     r"|(?:'ve| have) (?:said|told|given|approved|confirmed|agreed|ok(?:ay)?ed|decided|answered|reviewed|merged|signed off|had a look)"
     r"|'re (?:happy|ready|ok(?:ay)?))\b"
     r"|\b(?:wait(?:s|ing)?|need(?:s|ed)?|hold(?:s|ing)?|held|await(?:s|ing)?|pending|requires?)\b[^.!?]{0,40}\byour (?:[\w-]+ )?" + _YES + r"\b"
+    r"|\b(?:I'd|I would|we'd) (?:like|want) your (?:[\w-]+ )?" + _YES + r"\b"
+    r"|\bif (?:that|it|this|everything|all of (?:this|that)) (?:looks|sounds|is|works) (?:good|right|fine|ok(?:ay)?)(?: (?:to|for|with) you)?\b"
     r"|\bwait(?:s|ing)? (?:on|for) you\b(?! (?:for|to (?!" + _VERDICT + r")))"
     r"|\b(?:(?:ready|there|open) for|needs?|(?:wait(?:s|ing)?|blocked) (?:on|for)) you to " + _VERDICT + r"\b"
     r"|\bready for your " + _YES + r"\b|\bwithout your (?:[\w-]+ )?" + _YES + r"\b|\ba (?:yes|go(?:-ahead)?|ok(?:ay)?) to (?:merge|deploy|publish|ship)\b"
@@ -56,13 +60,17 @@ _TELLS_YOU = re.compile(
     r"|(?:tell me|let me know) (?:when|if|whether|once) you(?:'d like| want| would like) (?:it|this|that|them|both) (?:to (?:be|go) )?"
     r"(?:live|merged|out|deployed|published|shipped)\b"
     r"|let me know (?:when|if|whether|once) (?:to|I (?:should|can|may)|you(?:'re| are) (?:ok(?:ay)?|happy))\b"
+    r"|(?:tell me|let me know) (?:when|if|whether|once) you(?:'d like| want| would like) me to "
+    r"(?:merge|deploy|publish|ship|release|put it live|go ahead|proceed)\b"
     r"|(?:approve|confirm|review and (?:approve|merge))\b)", _I)
 _QUOTES_SOMETHING = re.compile(r"\b(?:says?|reads?|asks?|shows?)\W*$", _I)
 _END = r"\s*(?:[.,;:!?)]|$|and I(?:'ll| will) (?:do it|do that|go ahead|proceed|continue)\b)"
 #: Says it without naming anything, so it can only be about what was just named; with an object it is about that.
 _BARE = re.compile(
-    r"\b(?:(?:shall|should|may|can) I|(?:do|would) you (?:want|like) me to)"
-    r" (?:go ahead|proceed|do it|do that|continue)(?: with (?:it|this|that|them))?\s*(?:[,.?]|$)"
+    r"\b(?:(?:shall|should|may|can) I|(?:want|like) me to)"
+    r" (?:go ahead|proceed|do it|do that|continue)(?: with (?:it|this|that|them|both|all of them))?\s*(?:[,.?]|$)"
+    r"|^(?:(?:do|would) you )?(?:want|like) me to\s*\?"
+    r"|^(?:do|can|may) I (?:have|get) your (?:[\w-]+ )?" + _YES + r"\s*(?:\?|to (?:merge|deploy|publish|ship)\b)"
     r"|^(?:ok(?:ay)?|good|ready) to (?:go ahead|proceed)\s*\?"
     r"|^(?:(?:I'm|I am|I|we|still|now|only)\s+)*(?:need|wait(?:ing)? (?:for|on)|await(?:ing)?|pending) your (?:[\w-]+ )?" + _YES + _END +
     r"|^(?:(?:I'm|I am|now)\s+)?(?:waiting (?:on|for)|over to) you" + _END +
@@ -101,7 +109,7 @@ _STATE = (r"(?:(?:still|now|also|only|just|deliberately|therefore)\s+)*(?:"
           r"|in your hands|over to|up to|your call|yours)\b)")
 _ITS_SUBJECT = (r"(?:\u00a7|it|they|both|each|(?:this|that)(?: one)?|these|those|(?:the|this|my) (?:change|fix|update|branch|merge|deploy))")
 _PR_WAITS = re.compile(r"\W*(?:(?:" + _ITS_SUBJECT + r"\s*)?" + _STATE + r"|(?:all I need is )?(?:a|your) (?:yes|go|ok)|over to you|you\b)", _I)
-_I_WAIT = re.compile(r"\W*(?:(?:then|please|still|now)\s+)*(?:I|we)(?:'m|'ll| am| are| will| won't| need| wait| await| can| can't| cannot| did(?:n't| not)"
+_I_WAIT = re.compile(r"\W*(?:(?:then|please|still|now)\s+)*(?:I|we)(?:'m|'ll|'d (?:like|want)| would (?:like|want)| am| are| will| won't| need| wait| await| can| can't| cannot| did(?:n't| not)"
                      r"| do(?:n't| not)| have(?:n't| not| left| kept)|'ve (?:not|left|kept)| left| kept| merge)\b", _I)
 _CONDITION = re.compile(r"\W*(?:once|when|until|unless|if|after|before)\b", _I)
 #: Between the start of a clause and what waits, these bring in something else that does the waiting.
@@ -160,12 +168,16 @@ class _Message:
         return pr in nearest
 
     def follows(self, i: int, pr) -> bool:
-        """The sentence stands right beside one that names this PR."""
+        """The sentence stands right beside one that names this PR, or a list of PRs with this one in it."""
         if self.names[i]:
             return pr in self.names[i]
         for j in range(i - 1, -1, -1):
             if self.names[j] or _GENERIC.search(self.said[j]):
-                return self.is_named(j, pr) or (bool(_PLURAL.search(self.said[i])) and self.may_mean(i, pr))
+                if self.is_named(j, pr) or (_PLURAL.search(self.said[i]) and self.may_mean(i, pr)):
+                    return True
+                if not self.names[j] or None in self.names[j] or _ONE_OF_THEM.search(self.said[i]):
+                    return False
+                continue  # "PR 7: colours", "PR 8: roles", then "Shall I go ahead?" asks about both
             if not (_PRONOUN.match(self.said[j]) or _ITS_CHECKS.search(self.said[j])):
                 return False
         # Nothing before it: the PR may come right after ("Shall I go ahead? The change is in ...").
