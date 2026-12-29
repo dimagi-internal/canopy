@@ -180,22 +180,31 @@ def cannot_open_here(role: str, agent: str, socket_path: str) -> str:
             f"a grant for it ({out.get('error') or 'no answer'})")
 
 
-def needs_approval(role: str, agent: str) -> click.ClickException:
+def check_grant(role: str, asked: Optional[int], doc: dict) -> None:
+    """Keys of another grant than the one asked for are not used: a canopy-web that predates `grant` ignores it."""
+    if asked is not None and doc.get("grant") != asked:
+        raise click.ClickException(f"canopy-web did not give the keys of grant #{asked} for AWS role {role}"
+                                   + (f" but of #{doc['grant']}" if doc.get("grant") else "") + "; none were used.")
+
+
+def needs_approval(role: str, agent: str, grant: Optional[int] = None) -> click.ClickException:
+    which = f"live grant #{grant}" if grant is not None else "live grant"
     return click.ClickException(
-        f"AWS role {role} needs a person's approval, and {agent} holds no live grant for it in this conversation "
+        f"AWS role {role} needs a person's approval, and {agent} holds no {which} for it in this conversation "
         "(a grant answers only the conversation that asked). "
-        f'Ask: canopy aws request --role {role} --action <service:Action=on what> --reason "<why, now>"')
+        f'Ask: canopy aws request --role {role} --action <service:Action=ARN> --reason "<why, now>"')
 
 
 def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/canopy-aws/sock", opener: Callable[[str, str, str], str] = _open_on_this_machine,
-          sts_assume: Callable[[dict, dict], dict] = assume_role) -> Optional[dict]:
+          sts_assume: Callable[[dict, dict], dict] = assume_role, grant: Optional[int] = None) -> Optional[dict]:
     """credential_process JSON from this agent's sealed source for `role`, or None when there is none. Keys made
     from the agent's own standing key carry `grant: None`; an approved grant's session does not (`aws_credentials`
-    keeps only the former)."""
+    keeps only the former). `grant`: only that grant's keys."""
     from orchestrator import canopy_web
 
     try:
-        doc = call("POST", f"/api/agents/{agent}/aws-credentials/sealed", {"role": role})
+        doc = call("POST", f"/api/agents/{agent}/aws-credentials/sealed",
+                   {"role": role, **({"grant": grant} if grant is not None else {})})
     except canopy_web.CanopyError as exc:
         text = str(exc)
         if "no_sealed_source" in text or "-> 404" in text or "-> 405" in text:
@@ -209,10 +218,11 @@ def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/can
                 f"{agent}'s grant for {role} is approved, but the approver's browser has not handed over its keys "
                 "yet. They do as they approve; ask them to open the request's page ('Make new keys').") from None
         if "approval_required" in text:
-            raise needs_approval(role, agent) from None
+            raise needs_approval(role, agent, grant) from None
         raise click.ClickException(f"canopy-web refused sealed AWS credentials for {role}: {exc}") from None
     if not isinstance(doc, dict) or doc.get("kind") not in ("key", "session"):
         return None
+    check_grant(role, grant, doc)
     from orchestrator import cred_resolve
 
     try:

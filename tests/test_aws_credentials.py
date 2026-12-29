@@ -229,7 +229,7 @@ def test_a_request_names_the_actions_it_is_for(monkeypatch):
     assert sent[-1]["actions"] == [{"action": "ssm:SendCommand", "on": "labs-jj-web"}, {"action": "ecs:UpdateService"}]
     assert "can never: read or write IAM" in r.output
     n = len(sent)
-    for wrong in ([], ["--action", "look at the logs"], ["--action", "ssm:*"]):
+    for wrong in ([], ["--action", "look at the logs"], ["--action", "ssm:*"], ["--whole-role", "--action", "s3:GetObject"]):
         assert CliRunner().invoke(aws_cli.aws_group, [*ask, *wrong]).exit_code != 0
     assert len(sent) == n
 
@@ -426,3 +426,36 @@ def test_an_unmarked_file_goes_when_this_conversation_holds_no_grant(tmp_path):
     with pytest.raises(click.ClickException, match="this conversation"):
         aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path, call=refuse)
     assert not old.exists()
+
+
+# ── keys limited to the actions a request names ──────────────────────────────────────────────
+
+
+def test_the_request_says_what_its_keys_can_do(monkeypatch):
+    sent = []
+    limits = [{"action": "ssm:SendCommand", "says": "ssm:SendCommand, only on i-0abc"}]
+    monkeypatch.setattr(aws_cli.canopy_web, "call", lambda m, p, b=None, **k: sent.append(b) or dict(
+        CARD, limits=limits, keys_can="AWS refuses every other call. Make a new request."))
+    ask = ["request", "--role", "labs-readwrite", "--reason", "restore", "--agent", "hal"]
+    r = CliRunner().invoke(aws_cli.aws_group, [*ask, "--action", "ssm:SendCommand=i-0abc"])
+    assert r.exit_code == 0 and "only on i-0abc" in r.output and "AWS refuses every other call" in r.output
+    r = CliRunner().invoke(aws_cli.aws_group, [*ask, "--whole-role"])
+    assert r.exit_code == 0 and "actions" not in sent[-1]
+    assert "only ssm:SendCommand" in aws_cli.describe_request(dict(CARD, limits=limits))
+
+
+@pytest.mark.parametrize("answered", [7, None, 8])
+def test_keys_of_a_named_grant_are_that_grants_or_none(tmp_path, answered):
+    """A canopy-web that predates `grant` would hand out another grant's keys."""
+    kept = tmp_path / "eva--labs-readwrite.json"
+    kept.write_text(json.dumps(dict(GOOD, Standing=True, AccessKeyId="ASIASTANDING")))
+    asked = []
+    call = _unsealed(lambda m, p, body: asked.append(body) or dict(GOOD, grant=answered))
+    go = lambda: aws_cli.aws_credentials("labs-readwrite", "eva", cache_dir=tmp_path, call=call, grant=7)  # noqa: E731
+    if answered == 7:
+        assert go()["AccessKeyId"] == GOOD["AccessKeyId"]
+    else:
+        with pytest.raises(click.ClickException, match="did not give the keys of grant #7"):
+            go()
+    assert asked[-1] == {"role": "labs-readwrite", "grant": 7}
+    assert "ASIASTANDING" in kept.read_text()

@@ -380,19 +380,25 @@ def _process_json(doc: dict) -> dict:
     return out
 
 
-def from_canopy_web(role: str, agent: str, call: Callable = canopy_web.call) -> dict:
+def from_canopy_web(role: str, agent: str, call: Callable = canopy_web.call, grant: Optional[int] = None) -> dict:
     if not agent:
         raise click.ClickException(
             "no agent: canopy vends AWS roles to an agent (run inside an agent's session, "
             "or pass --agent <slug>)")
     try:
-        return call("POST", f"/api/agents/{agent}/aws-credentials", {"role": role})
+        doc = call("POST", f"/api/agents/{agent}/aws-credentials",
+                   {"role": role, **({"grant": grant} if grant is not None else {})})
     except canopy_web.CanopyError as exc:
         if "approval_required" in str(exc):
             from orchestrator import aws_sealed
 
-            raise aws_sealed.needs_approval(role, agent) from None
+            raise aws_sealed.needs_approval(role, agent, grant) from None
         raise click.ClickException(f"canopy-web refused AWS role {role} for {agent}: {exc}")
+    if grant is not None:
+        from orchestrator import aws_sealed
+
+        aws_sealed.check_grant(role, grant, doc)
+    return doc
 
 
 def _with_fallbacks(role: str, ask: Callable[[str], Optional[dict]]) -> Optional[dict]:
@@ -464,8 +470,9 @@ def from_broker(role: str, agent: str, socket_path: str, call: Callable = canopy
 
 
 def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCKET, cache_dir: Optional[Path] = None,
-                    now: Optional[float] = None, call: Callable = canopy_web.call) -> dict:
+                    now: Optional[float] = None, call: Callable = canopy_web.call, grant: Optional[int] = None) -> dict:
     """credential_process JSON for `role` as `agent`: cached, else this machine's broker, else canopy-web.
+    `grant`: only that approved request's keys, from canopy-web.
 
     Only a STANDING role's keys are cached: a source says so (the box broker vends nothing else; a sealed role key;
     canopy-web's `grant: null`), and a source that does not say is not taken as standing."""
@@ -474,6 +481,12 @@ def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCK
     now = time.time() if now is None else now
     cache_dir = cache_dir or AWS_CREDENTIALS_CACHE
     cached_path = cache_dir / f"{agent or 'unknown'}--{role}.json"
+    if grant is not None:
+        from orchestrator import aws_sealed
+
+        # Never a standing role's keys, and never kept.
+        doc = aws_sealed.fetch(role, agent, call, socket_path=socket_path, grant=grant) if agent else None
+        return _process_json(doc if doc is not None else from_canopy_web(role, agent, call=call, grant=grant))
     try:
         cached = json.loads(cached_path.read_text(encoding="utf-8"))
         if cached.get("Standing") is not True:
@@ -503,15 +516,19 @@ def aws_credentials(role: str, agent: str, *, socket_path: str = AWS_BROKER_SOCK
 @aws_group.command("credentials")
 @click.option("--role", required=True, help="The named role: labs-read, labs-readwrite or labs-config.")
 @click.option("--agent", "--slug", "agent", default="", help="Which agent is asking. Default: this session's agent.")
-def credentials_cmd(role: str, agent: str):
+@click.option("--grant", type=int, default=None, envvar="CANOPY_AWS_GRANT",
+              help="Only this request's keys (its number in `canopy aws requests`), when you hold several for one role. "
+                   "Default: the whole-role grant if you hold one, else the one approved last.")
+def credentials_cmd(role: str, agent: str, grant: Optional[int]):
     """credential_process JSON for a named role (for the AWS CLI, not people).
 
     Put it in a profile with `canopy aws profile --role labs-read`, then use
     `aws ... --profile labs-read` (once a person approved `canopy aws request`, unless
-    the agent is standing for the role).
+    the agent is standing for the role). Holding two grants for one role:
+    `CANOPY_AWS_GRANT=<number> aws ... --profile <role>` uses that one.
     Run directly, it prints live AWS keys."""
     agent = agent or canopy_web.agent_context_slug()
-    click.echo(json.dumps(aws_credentials(role, agent)))
+    click.echo(json.dumps(aws_credentials(role, agent, grant=grant)))
 
 
 def profile_block(role: str) -> str:
@@ -548,11 +565,11 @@ def profile_cmd(role: str):
 
 
 def parse_action(text: str) -> dict:
-    """`ssm:SendCommand=labs-jj-web` as canopy-web takes it."""
+    """`ecs:UpdateService=<ARN>` as canopy-web takes it."""
     action, _, on = text.strip().partition("=")
     if not re.fullmatch(r"[A-Za-z0-9-]+:[A-Za-z0-9]+", action):
         raise click.UsageError(f"--action {text!r}: one AWS action by its exact name, and what on when you know it, "
-                               "e.g. --action ecs:UpdateService=labs-jj-web")
+                               "e.g. --action ec2:StopInstances=i-0abc1234def567890")
     return {"action": action, **({"on": on.strip()} if on.strip() else {})}
 
 
@@ -561,8 +578,8 @@ def request_role(role: str, reason: str, minutes: int, agent: str, call: Optiona
                  long_running: bool = False) -> dict:
     """File a request for a fenced role (`POST /api/agents/<slug>/aws-role-requests`); the request's card.
 
-    `actions`: what it is for, each `service:Action` or `service:Action=<on what>`. canopy-web refuses one the role
-    can never take, before a person is asked.
+    `actions`: the only AWS calls the keys may make, each `service:Action` or `service:Action=<ARN>`; none asks for the
+    whole role. canopy-web refuses one the role can never take, before a person is asked.
 
     `long_running`: one step of the work runs past an hour, so each set of keys may last up to 2 hours. The approver
     reads it. Sealed delivery only: AWS ends keys canopy-web makes itself after an hour.
@@ -622,6 +639,8 @@ def describe_request(card: dict) -> str:
         line += f" — approve: {card['approval_url']}"
     elif status == "approved" and card.get("expires_at"):
         line += f" — until {card['expires_at']} (approved by {card.get('approved_by') or '?'})"
+    if card.get("limits"):
+        line += " — only " + ", ".join(dict.fromkeys(each["action"] for each in card["limits"]))
     reason = card.get("reason") or ""
     return line + (f" — {reason}" if reason else "")
 
@@ -638,15 +657,31 @@ def describe_request(card: dict) -> str:
 @click.option("--long-running", is_flag=True,
               help="Only when ONE step of the work runs past an hour (a restore, a large deploy): each set of keys then "
                    "lasts up to 2 hours instead of 1. The approver sees it. Ask with --minutes to match.")
-@click.option("--action", "actions", multiple=True, required=True, metavar="SERVICE:ACTION[=ON]",
-              help="An AWS action you will call, and what on, e.g. ssm:SendCommand=labs-jj-web. Repeat for each. One the role can never take is refused before anybody is asked.")
-def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str, long_running: bool, actions: tuple):
-    """Ask a person to let this agent take a fenced AWS role; prints the approval page."""
+@click.option("--action", "actions", multiple=True, metavar="SERVICE:ACTION[=ARN]",
+              help="An AWS action you will call, and the ARN (or EC2 instance id) it is for, e.g. "
+                   "ec2:StopInstances=i-0abc1234def567890. Repeat for each, reads included: the keys can make ONLY these "
+                   "calls, and AWS refuses the rest until a new request is approved. Give several ARNs with commas. A name "
+                   "instead of an ARN limits the action but not what it is used on. One the role can never take is refused "
+                   "before anybody is asked.")
+@click.option("--whole-role", is_flag=True,
+              help="Instead of --action: keys that can do everything the role can. The approver is told nothing limits them.")
+def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str, long_running: bool, actions: tuple,
+                whole_role: bool):
+    """Ask a person to let this agent take a fenced AWS role; prints the approval page.
+
+    Name every AWS call the work makes with --action: the keys can make only those."""
+    if bool(actions) == whole_role:
+        raise click.UsageError("name each AWS action you will call with --action (the keys are limited to them), or say "
+                               "--whole-role; one or the other")
     agent = agent or canopy_web.agent_context_slug()
     card = request_role(role, reason, minutes, agent, delivery=delivery, actions=actions, long_running=long_running)
     if card.get("role_never"):
         click.echo(f"{role} can never: " + "; ".join(card["role_never"]) + ". If the work needs one of these, withdraw "
                    f"this: `canopy aws end {card.get('id')}`.")
+    for limit in card.get("limits") or []:
+        click.echo(f"  - {limit.get('says')}")
+    if card.get("keys_can"):
+        click.echo(card["keys_can"])
     click.echo(f"aws/{role}: requested for {agent} (#{card.get('id')}, {card.get('status')}), {card.get('minutes')} minutes once approved. "
                f"An owner of {agent}'s workspace approves it with a passkey at:\n  {card.get('approval_url', '')}\n"
                f"Once approved: `canopy aws profile --role {role}` (once per machine), then "
