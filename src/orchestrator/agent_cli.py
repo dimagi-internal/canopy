@@ -2437,6 +2437,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         build_turn_payload,
         check_runner_pin,
         titled_prompt,
+        check_approved,
         turn_was_refused,
         derive_idempotency_key,
         pin_verdict,
@@ -2461,6 +2462,10 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     # Validate the card's fields before dispatching: a rejected board write after the
     # runner was triggered would leave a live turn with no task to find.
     title = check_task_field("title", title)
+    try:
+        check_approved(approved)
+    except DispatchError as e:
+        raise click.ClickException(str(e))
     if no_task:  # no board card to name the session: the title rides the brief's first line
         prompt = titled_prompt(title, prompt)
     next_action = check_task_field("next_action", next_action or DISPATCH_NEXT_ACTION)
@@ -2548,8 +2553,9 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
             raise DispatchError(f"canopy-web did not record --reads-for {reads_for} on turn "
                                 f"{(turn or {}).get('id')}, so it is not scoped to them. Stop the "
                                 "turn; this server does not know the field yet.")
-    except DispatchError as e:
-        raise click.ClickException(str(e))
+    except DispatchError as e:  # raised here before the turn was sent: its card has no work behind it
+        unsent = "\n" + _decline_unsent_card(client, task_ext_id, task_key) if made_card and not answered else ""
+        raise click.ClickException(f"{e}{unsent}")
     except (CanopyError, RuntimeError) as e:
         hint = unreachable_agent_hint(slug, e)
         if made_card and not answered and turn_was_refused(e):
@@ -2638,7 +2644,7 @@ def _decline_unsent_card(client, ext_id: str, key: str) -> str:
     name = f"{key} ({ext_id})" if key else ext_id
     try:
         client.patch_task(ext_id, status="declined", next_action="",
-                          review="Declined by canopy agent dispatch: canopy-web refused the turn, so nothing was sent.")
+                          review="Declined by canopy agent dispatch: the turn was refused, so nothing was sent.")
     except (CanopyError, RuntimeError, OSError) as e:
         return f"Nothing was dispatched, but its board card {name} is still open: decline it ({str(e)[:160]})."
     return f"Nothing was dispatched, and its board card {name} was declined."

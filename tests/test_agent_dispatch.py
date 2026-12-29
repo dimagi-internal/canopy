@@ -1556,3 +1556,16 @@ def test_a_refused_turn_leaves_a_card_it_did_not_make_alone(monkeypatch):
 def test_a_card_that_cannot_be_declined_is_named(monkeypatch):
     r, _ = _dispatch_answering(monkeypatch, 403, "--title", "Fix it", patch_status=500)
     assert r.exit_code != 0 and "card T1 is still open" in r.output
+
+
+def test_a_brief_refused_here_leaves_no_card(monkeypatch):
+    r, patches = _dispatch_answering(monkeypatch, 201, "--title", "Fix it", "--approved", "x" * 301)
+    assert r.exit_code != 0 and "max 300" in r.output and patches == []
+
+
+def test_what_is_refused_here_after_the_card_declines_it(monkeypatch):
+    def refuse(*_a, **_k):
+        raise DispatchError("not this turn")
+    monkeypatch.setattr("orchestrator.agent_dispatch.build_turn_payload", refuse)
+    r, patches = _dispatch_answering(monkeypatch, 201, "--title", "Fix it")
+    assert r.exit_code != 0 and "not this turn" in r.output and "T1 was declined" in r.output and len(patches) == 1

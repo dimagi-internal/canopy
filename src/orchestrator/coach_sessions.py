@@ -127,12 +127,20 @@ def asker(env: dict) -> "tuple[str, str]":
 
 def cannot_hand_off() -> str:
     """Why this turn's coaching pass can hand nobody to a turn of their own, or "". canopy-web lets a
-    turn be scoped to one person (`--reads-for`) only from one nobody asked for, so a pass a person or
-    another agent started would be refused at every dispatch."""
-    if (envelope().get("who") or {}).get("kind") == "system":
+    turn be scoped to one person (`--reads-for`) only from one nobody stands behind, so any other
+    pass would be refused at every dispatch. The envelope's `unattended` says which it is; one from a
+    canopy-web without it is read as `turn_asker` reads the turn: its schedule's creator is behind it."""
+    env = envelope()
+    who = env.get("who") or {}
+    unattended = env.get("unattended")
+    if unattended is None:
+        unattended = who.get("kind") == "agent" or (who.get("kind") == "system" and not (who.get("user") or {}).get("email"))
+    if unattended:
         return ""
-    return ("this pass was asked for, and canopy-web lets it hand people off only when its schedule starts it: "
-            "run it from the agent's /canopy:coach schedule (Triggers on canopy-web)")
+    behind = "a schedule somebody set up" if who.get("kind") == "system" else "somebody"
+    return (f"this pass was started by {behind}, and canopy-web lets a pass hand people off only when nobody stands "
+            "behind it, so nobody was handed off. Running it again, or from another schedule, gives the same answer; "
+            "`/canopy:coach --person <email>`, asked by that person, coaches them")
 
 
 def whoami() -> dict:

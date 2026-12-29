@@ -448,10 +448,8 @@ def build_turn_payload(slug: str, *, prompt: str = "", idempotency_key: str,
     if (runner_id or "").strip():
         payload["runner_id"] = runner_id.strip()
     # The person's yes, carried (TurnIn.approved). Omitted when unset.
-    scope = " ".join((approved or "").split())
+    scope = check_approved(approved)
     if scope:
-        if len(scope) > 300:
-            raise DispatchError(f"--approved is {len(scope)} chars; max 300")
         payload["approved"] = scope
     # A requested mode (TurnIn.turn_mode, §6). Omitted when unset so the rules decide.
     mode = (turn_mode or "").strip().lower()
@@ -871,6 +869,14 @@ def reply_send_path(ref: str, call) -> str:
     raise DispatchError(
         f"turn {uid} ({status or 'unknown status'}) has no recorded canopy session. If you have "
         f"the session's canopy-web link, pass that instead.")
+
+
+def check_approved(approved: "str | None") -> str:
+    """The `--approved` words on one line, or a DispatchError when canopy-web would not take them."""
+    scope = " ".join((approved or "").split())
+    if len(scope) > 300:
+        raise DispatchError(f"--approved is {len(scope)} chars; max 300")
+    return scope
 
 
 def no_approval_note(*, approved: str, turn_mode: str | None) -> str:
