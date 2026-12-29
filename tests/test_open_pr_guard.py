@@ -160,6 +160,8 @@ def test_a_question_nobody_is_there_to_answer_still_holds_the_stop(stop):
     "I need you to approve PR 7.",
     "PR 7 is blocked on you.",
     "Shall I go ahead? The change is in PR 7.",
+    "PR 7 (thresholds only) is ready: https://github.com/o/r/pull/7. Do you want me to go ahead?",
+    "PR 7 is ready. All checks pass. Would you like me to proceed?",
     # Said about somebody else's word, which the person here can read as well.
     "PR 7 waits for the owner's approval.",
 ])
@@ -175,6 +177,7 @@ def test_a_person_plainly_told_is_not_told_again(stop, message):
     "The form now says answer yes or no.",
     "The form now says: answer yes or no.",
     "Shall I go ahead with the newsletter?",
+    "Do you want me to go ahead with the newsletter?",
     "Should I publish the newsletter?",
     "I need your approval of the budget.",
     "The newsletter is drafted. It waits for your OK.",

@@ -61,7 +61,8 @@ _QUOTES_SOMETHING = re.compile(r"\b(?:says?|reads?|asks?|shows?)\W*$", _I)
 _END = r"\s*(?:[.,;:!?)]|$|and I(?:'ll| will) (?:do it|do that|go ahead|proceed|continue)\b)"
 #: Says it without naming anything, so it can only be about what was just named; with an object it is about that.
 _BARE = re.compile(
-    r"\b(?:shall|should|may|can) I (?:go ahead|proceed|do it|do that|continue)(?: with (?:it|this|that|them))?\s*(?:[,.?]|$)"
+    r"\b(?:(?:shall|should|may|can) I|(?:do|would) you (?:want|like) me to)"
+    r" (?:go ahead|proceed|do it|do that|continue)(?: with (?:it|this|that|them))?\s*(?:[,.?]|$)"
     r"|^(?:ok(?:ay)?|good|ready) to (?:go ahead|proceed)\s*\?"
     r"|^(?:(?:I'm|I am|I|we|still|now|only)\s+)*(?:need|wait(?:ing)? (?:for|on)|await(?:ing)?|pending) your (?:[\w-]+ )?" + _YES + _END +
     r"|^(?:(?:I'm|I am|now)\s+)?(?:waiting (?:on|for)|over to) you" + _END +
