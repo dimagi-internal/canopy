@@ -1310,3 +1310,179 @@ def test_state_check_names_the_folder_and_the_setting_when_downloading_is_off(tm
 def test_state_check_skips_what_other_checks_own(tmp_path, monkeypatch):
     r = _state_check(tmp_path, monkeypatch, lambda *a, **k: pytest.fail("no call"), gog_ok=False)
     assert r.ok and r.detail.startswith("skipped")
+
+
+# --------------------------------------------------------------------------------------
+# the agent's own scripts, connected tools, coaching
+# --------------------------------------------------------------------------------------
+
+def _bin_script(repo, name, body):
+    path = repo / "bin" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(f"#!/bin/sh\n{body}\n")
+    path.chmod(0o755)
+
+
+def _rows(tmp_path, repo, facts=None, **kw):
+    results, ok = _doctor(tmp_path, repo, facts or _facts(), **kw)
+    return {r.name: r for r in results}, ok
+
+
+def test_an_agents_own_script_that_fails_is_a_problem_naming_its_exit_code(tmp_path):
+    repo = _agent_repo(tmp_path, agent_json_extra={"smoke": [
+        {"name": "Weekly report", "run": ["bin/report", "--dry-run"]}, {"run": ["bin/fine"]}]})
+    _bin_script(repo, "report", 'echo "asked with $1"; echo "no sign-in for the sheet" >&2; exit 3')
+    _bin_script(repo, "fine", "exit 0")
+    rows, ok = _rows(tmp_path, repo, smoke=True)
+    bad = rows["Own script: Weekly report"]
+    assert ok and bad.level == "problem"
+    assert "exited 3" in bad.detail and "no sign-in for the sheet" not in bad.detail
+    assert rows["Own script: bin/fine"].level == "ok"
+
+
+def test_scripts_run_only_when_asked_for(tmp_path):
+    repo = _agent_repo(tmp_path, agent_json_extra={"smoke": [{"run": ["bin/mark"]}]})
+    _bin_script(repo, "mark", "touch ran")
+    _rows(tmp_path, repo)
+    assert not (repo / "ran").exists()
+
+
+@pytest.mark.parametrize("entry,says", [
+    ({"run": ["/bin/sh", "-c", "touch ran"]}, "agent's repo"),
+    ({"run": ["../outside"]}, "agent's repo"),
+    ({"run": ["bin/not-there"]}, "agent's repo"),
+    ({"run": "bin/x --dry-run"}, '"run": ['),
+    ("bin/x", '"run": ['),
+    ({"run": ["bin/slow"], "timeout": 1}, "did not finish"),
+    ({"run": ["bin/plain"]}, "could not start"),
+])
+def test_an_entry_that_cannot_run_says_why(tmp_path, entry, says):
+    from orchestrator.agent_doctor import check_smoke
+    repo = _agent_repo(tmp_path, agent_json_extra={"smoke": [entry]})
+    _bin_script(repo, "slow", "exec sleep 5")
+    (repo / "bin" / "plain").write_text("not executable")
+    (repo.parent / "outside").write_text("#!/bin/sh\n")
+    [row] = check_smoke(repo)
+    assert row.level == "problem" and says in row.detail
+    assert not (repo / "ran").exists()
+
+
+def _smoke_rows(tmp_path, *entries, **scripts):
+    from orchestrator.agent_doctor import check_smoke
+    repo = _agent_repo(tmp_path, agent_json_extra={"smoke": list(entries)})
+    for name, body in scripts.items():
+        _bin_script(repo, name, body)
+    return repo, check_smoke(repo)
+
+
+def test_what_a_script_printed_stays_on_this_machine(tmp_path):
+    secret = "ghp_" + "a1B2" * 9
+    _, rows = _smoke_rows(
+        tmp_path, {"run": ["bin/plain"]}, {"run": ["bin/py"]}, {"run": ["bin/arg", secret], "name": f"With {secret}"},
+        plain=f'echo "not allowed: {secret}" >&2; exit 2', arg="exit 4",
+        py=f"cat >&2 <<'EOF'\nTraceback (most recent call last):\n  File \"x\"\ngoogle.auth.RefreshError: {secret}\nEOF\nexit 1")
+    assert secret not in str([r.to_dict() for r in rows])
+    assert [("exited 2" in rows[0].detail), ("exited 1 (RefreshError)" in rows[1].detail),
+            ("exited 4" in rows[2].detail)] == [True] * 3
+
+
+@pytest.mark.parametrize("arg", ["--send", "--apply", "--publish", "--delete", "--fix", "--FIX", "--send=yes",
+                                 "x --delete"])
+def test_a_command_that_plainly_writes_is_not_run(tmp_path, arg):
+    repo, [row] = _smoke_rows(tmp_path, {"run": ["bin/mark", arg]}, mark="touch ran")
+    assert row.level == "problem" and "was not run" in row.detail and not (repo / "ran").exists()
+
+
+def test_a_command_declared_twice_runs_once(tmp_path):
+    repo, rows = _smoke_rows(tmp_path, {"run": ["bin/mark"]}, {"run": ["bin/mark"], "name": "Again"},
+                             mark="echo x >> ran")
+    assert len(rows) == 1 and (repo / "ran").read_text() == "x\n"
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_with_fix_each_script_still_runs_once(tmp_path, monkeypatch, fails):
+    from orchestrator import agent_doctor
+    from orchestrator.cli import main
+    repo = _agent_repo(tmp_path, agent_json_extra={"smoke": [{"run": ["bin/mark"]}]})
+    _bin_script(repo, "mark", "echo x >> ran" + ("; exit 1" if fails else ""))
+    monkeypatch.setattr(agent_doctor, "heal_agent", lambda path, results: [("something", True, "fixed")])
+    monkeypatch.setattr(agent_doctor, "facts_for", lambda slug, **kw: _facts())
+    out = CliRunner().invoke(main, ["agent", "doctor", "--repo", str(repo), "--fix", "--json-output"])
+    assert (repo / "ran").read_text() == "x\n", out.output
+    assert "Own script: bin/mark" in out.output
+
+
+def test_at_the_timeout_what_the_script_started_ends_too(tmp_path):
+    import time
+    repo, [row] = _smoke_rows(tmp_path, {"run": ["bin/slow"], "timeout": 1},
+                              slow="(sleep 2; touch late) &\nsleep 20")
+    assert "did not finish in 1s" in row.detail
+    time.sleep(2)
+    assert not (repo / "late").exists()
+
+
+@pytest.mark.parametrize("timeout", ["soon", float("nan"), float("inf"), 10**400, [5], {"s": 1}, True, None, -3])
+def test_a_timeout_that_is_no_number_does_not_stop_the_check(tmp_path, timeout):
+    _, [row] = _smoke_rows(tmp_path, {"run": ["bin/fine"], "timeout": timeout}, fine="exit 0")
+    assert row.level == "ok"
+
+
+WRITES = {"plugin_canopy_canopy-web": ["salesforce_create_record", "salesforce_delete_record"]}
+
+
+@pytest.mark.parametrize("deny,named", [
+    ([], []),
+    ([{"tool": "Bash", "pattern": "salesforce", "message": "m"}], []),
+    ([{"pattern": "salesforce", "message": "m"}], []),            # about any call, so about none
+    ([{"tool_pattern": "__salesforce_delete_", "message": "m"}], ["salesforce_delete_record"]),
+    ([{"tool_pattern": "__salesforce_", "message": "m"}], ["salesforce_create_record", "salesforce_delete_record"]),
+])
+def test_a_connected_tool_that_writes_and_no_rail_names_is_said_as_advice(tmp_path, deny, named):
+    repo = _agent_repo(tmp_path)
+    (repo / "config" / "gating.json").write_text(json.dumps({"deny": deny, "approve": []}))
+    rows, ok = _rows(tmp_path, repo, _facts(write_tools=WRITES, said_for_check=True))
+    row = rows["Connected tools that change things"]
+    bare = [t for t in WRITES["plugin_canopy_canopy-web"] if t not in named]
+    assert ok and row.level == ("advice" if bare else "ok")
+    assert [t for t in WRITES["plugin_canopy_canopy-web"] if t in row.detail] == bare
+
+
+def test_an_agent_with_no_such_tool_or_an_older_canopy_has_no_such_row(tmp_path):
+    repo = _agent_repo(tmp_path)
+    for facts in (_facts(write_tools={}, said_for_check=True), _facts()):
+        rows, _ = _rows(tmp_path, repo, facts)
+        assert "Connected tools that change things" not in rows and "Coaching" not in rows
+
+
+@pytest.mark.parametrize("waiting,schedule,settings,level,says", [
+    (True, "", None, "problem", "no config/coach.json"),
+    (True, "", {}, "problem", "dry_run"),
+    (True, "", {"dry_run": True}, "problem", "dry_run"),
+    (True, "no schedule runs it", {"dry_run": False}, "problem", "no schedule runs it"),
+    (True, "", {"dry_run": False}, "ok", "notes go out"),
+    (False, "no schedule runs it", None, "ok", "nobody has opted in"),
+])
+def test_people_who_opted_in_to_a_coach_that_sends_nothing(tmp_path, waiting, schedule, settings, level, says):
+    repo = _agent_repo(tmp_path)
+    if settings is not None:
+        (repo / "config" / "coach.json").write_text(json.dumps(settings))
+    rows, ok = _rows(tmp_path, repo, _facts(
+        write_tools={}, said_for_check=True, coaching={"people_waiting": waiting, "schedule_problem": schedule}))
+    assert ok and rows["Coaching"].level == level and says in rows["Coaching"].detail
+
+
+def test_what_a_checks_prompt_leaves_out_is_asked_of_canopy(tmp_path):
+    """The prompt's facts are written for whoever reads the chat; these two are the agent's own."""
+    class Web:
+        def __init__(self, cfg):
+            pass
+
+        def facts(self):
+            return {"code_host": "github", "write_tools": WRITES,
+                    "coaching": {"people_waiting": True, "schedule_problem": "no schedule runs it"}}
+
+        def __getattr__(self, name):
+            return getattr(_client_factory()({}), name)
+    rows, _ = _rows(tmp_path, _agent_repo(tmp_path), _facts(code_host="canopy"), client_factory=Web)
+    assert rows["Coaching"].level == "problem" and rows["Connected tools that change things"].level == "advice"
+    assert "kept by canopy" in rows["What it is made of"].detail   # the prompt's own answer stands

@@ -59,6 +59,23 @@ So an agent repo names **no secret and no vault**:
   (see § No agent ships a `runtime.yaml` below).
 - **`config/agent.json`** keeps identity (mailbox, `gog_client`) — facts, not secrets.
 
+## Your own scripts are checked too: `"smoke"`
+
+A service that answers does not prove your script works: the script finds its own sign-in and
+files. List in `config/agent.json` the commands that show it, each one that changes nothing:
+
+```json
+"smoke": [{"name": "Weekly report", "run": ["bin/weekly-report", "--dry-run"], "timeout": 60}]
+```
+
+`canopy agent doctor`, and so every readiness check, runs each once from the repo's root. `run`
+starts with a file of the repo and there is no shell. A command with an argument that plainly
+writes (`--send`, `--apply`, `--publish`, `--delete`, `--fix` and the like) is not run, and is
+reported. One that fails is a problem to fix; it never makes the agent count as unable to run.
+The report says its exit code and the type of exception, never what it printed, which may hold
+a secret: run it yourself to read that. At its timeout (60 seconds unless given, 300 at most)
+it is ended with everything it started.
+
 ## The gog client — never type one
 
 Every raw `gog` call names the mailbox (`-a <mailbox>`) and takes its client from

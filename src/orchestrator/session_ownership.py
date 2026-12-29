@@ -312,11 +312,22 @@ def children_cmd(turn_id, current, ownership, as_json):
 
 @click.command("close")
 @click.argument("session_ref")
-def close_cmd(session_ref):
-    """Close a session for good (a child you managed, once you have its result)."""
+@click.option("--even-if-in-use", is_flag=True,
+              help="Close it although it is working or a person wrote in it lately: only when its "
+                   "person asked for this very session to end.")
+def close_cmd(session_ref, even_if_in_use):
+    """Close a session for good (a child you managed, once you have its result).
+
+    canopy-web refuses an agent a session somebody is using, unless the agent manages it."""
     sid = _session_id(session_ref)
-    out = _call("POST", f"{SESSIONS_PATH}{quote(sid)}/close") or {}
+    out = _call("POST", f"{SESSIONS_PATH}{quote(sid)}/close"
+                        + ("?even_if_in_use=true" if even_if_in_use else "")) or {}
     if not out.get("ok") and out.get("reason") != "already_closed":
+        if out.get("reason") == "in_use":
+            raise click.ClickException(
+                f"canopy-web did not close {sid}: somebody is using it (it is working now, or a person wrote "
+                "in it in the last hours). Leave it out of a clean-up. If its person asked for exactly this "
+                f"session to end: canopy sessions close {sid} --even-if-in-use")
         raise click.ClickException(f"canopy-web did not close {sid}: "
                                    f"{out.get('reason') or 'no reason given'}")
     remember_closed(current_turn_id(), sid)
