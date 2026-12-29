@@ -58,7 +58,8 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   its work to the end and, when finished, reports the outcome to the conversation it came from
   (`report_back_to_parent` with its turn_id and a `kind`: `blocked` the moment it needs a decision,
   rather than asking a person on its own page; `decided`, `progress`, `final`). You read its result and
-  **close it** (`canopy sessions close <id>`), or hand it off if it turns out to need a person. People see it collapsed under your
+  **close it** (`canopy sessions close <id>`), or hand it off if it turns out to need a person. One in a workspace you
+  are not in closes by itself: leave it, and don't ask the person to close it. People see it collapsed under your
   session. canopy tells your conversation, as a turn there, when a child you manage asks a question
   (answer it with `answer_menu`, or put it to the person), when a person answers it, and when a child
   turn ends with no report; your envelope's `managed_children` says where each one stands. Huddle rounds and thread messages are managed by the conductor. **Background work

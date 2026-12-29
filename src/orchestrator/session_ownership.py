@@ -329,7 +329,7 @@ def close_cmd(session_ref, even_if_in_use):
                 "in it in the last hours). Leave it out of a clean-up. If its person asked for exactly this "
                 f"session to end: canopy sessions close {sid} --even-if-in-use")
         raise click.ClickException(f"canopy-web did not close {sid}: "
-                                   f"{out.get('reason') or 'no reason given'}")
+                                   f"{out.get('detail') or out.get('reason') or 'no reason given'}")
     remember_closed(current_turn_id(), sid)
     if out.get("closing"):
         click.echo(f"Closing {sid}: relayed to its runner, which deletes it on its next report.")

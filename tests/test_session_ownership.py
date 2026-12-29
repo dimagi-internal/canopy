@@ -250,6 +250,14 @@ def test_a_session_somebody_is_using_is_refused_with_what_to_pass(monkeypatch):
     assert calls[-1][1].endswith("/close?take_reports=true&even_if_in_use=true")
 
 
+def test_a_refused_close_says_why_in_canopy_webs_words(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {("POST", "/close?take_reports=true"): (200, {
+        "ok": False, "closing": False, "reason": "out_of_reach", "detail": "canopy closes it once its work is done."})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code == 1 and "canopy closes it once its work is done." in r.output
+
+
 def test_close_posts_and_remembers_it_for_the_guard(monkeypatch):
     calls = []
     monkeypatch.setattr(so, "current_turn_id", lambda: TURN)

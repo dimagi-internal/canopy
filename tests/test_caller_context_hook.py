@@ -1043,6 +1043,24 @@ def test_the_managing_conversation_sees_where_each_child_stands(tmp_path):
     assert "- managing" not in cc.summarize({**ENV, "managed_children": None}, str(tmp_path / "f"), TID)
 
 
+def test_a_child_the_agent_cannot_open_is_never_one_to_close(tmp_path):
+    note = "That session is in a workspace you are not in. Do not try to close it, and do not ask the person to."
+    far = {"session_id": "c1", "title": "Mail", "state": "finished", "note": note}
+    near = {"session_id": "c2", "title": "Targeting", "state": "finished"}
+    do = "You manage these. Close one as soon as its work is finished (close_session)."
+
+    def line(*children):
+        env = {**ENV, "managed_children": {"children": list(children), "do": do}}
+        text = cc.summarize(env, str(tmp_path / "env.json"), TID)
+        return next(ln for ln in text.splitlines() if ln.startswith("- managing"))
+
+    alone = line(far)
+    assert note in alone and "— close it" not in alone and "Close one" not in alone
+    both = line(far, near)
+    assert "Mail (c1) — finished (reported) [not in your reach]" in both and note in both
+    assert "Targeting (c2) — finished (reported) — close it" in both and "Close one" in both
+
+
 def test_a_carried_approval_is_stated_with_its_scope(tmp_path):
     env = {**ENV, "dispatch_approval": {"approved_by": "jj@x.org", "parent_turn": "t1",
                                         "scope": "build and deploy the labs fixes"}}

@@ -549,11 +549,12 @@ def _managed_child_lines(block, tid: str) -> list:
             "are not reports, and a turn that ends without one is told to that conversation."]
 
 
+_CLOSE_IT = " — close it"
 #: How canopy-web's `managed_children` states read to the managing agent.
 _CHILD_STATE = {
     "waiting_on_a_decision": "WAITING ON A DECISION",
     "working": "working",
-    "finished": "finished (reported) — close it",
+    "finished": f"finished (reported){_CLOSE_IT}",
     "reported": "idle after an update",
     "silent": "idle with NO report",
     "needs_judgment": "flagged for a decision",
@@ -566,18 +567,24 @@ def _managed_children_lines(block) -> list:
     children = block.get("children") if isinstance(block, dict) else None
     if not isinstance(children, list) or not children:
         return []
-    rows = []
+    rows, far, near = [], "", False
     for c in children[:10]:
         if not isinstance(c, dict):
             continue
+        # A `note`: one this agent cannot open (canopy-web `out_of_reach`), so never "close it".
+        note = _clean(c.get("note"), 700)
+        far, near = far or note, near or not note
         state = _CHILD_STATE.get(str(c.get("state") or ""), _clean(c.get("state"), 40))
+        if note:
+            state = f"{state.removesuffix(_CLOSE_IT)} [not in your reach]"
         ask = f": \u201c{_clean(c.get('question'), 200)}\u201d" if c.get("question") else ""
         rows.append(f"{_clean(c.get('title'), 80) or _clean(c.get('session_id'), 40)} "
                     f"({_clean(c.get('session_id'), 40)}) — {state}{ask}")
     if not rows:
         return []
     return [f"- managing {len(rows)} session(s): " + "; ".join(rows) + ". "
-            + _clean(block.get("do"), 400)]
+            + " ".join(filter(None, [_clean(block.get("do"), 400) if near else "",
+                                     f"Of one marked [not in your reach]: {far}" if far else ""]))]
 
 
 def _dispatch_approval_lines(block) -> list:
