@@ -67,7 +67,7 @@ def test_a_python_program_that_sweeps_saved_sessions_is_refused(call, source, ho
     f"find ~/{P} -name '*.jsonl' -exec grep brain {{}} +", f"cd /tmp && tail -n 5 ~/{P}/*/*.jsonl",
     f"cd ~/{P} && cat */*.jsonl", f"ls -t ~/{P}/*/*.jsonl | head -5 | xargs cat", f"grep brain $(find ~/{P} -name '*.jsonl')",
     f"find ~/{P} -name '*.jsonl' | while read f; do jq . \"$f\"; done", f"jq '\n.type\n' ~/{P}/*/*.jsonl",
-    f"find ~/{P} -name '*.jsonl' \\\n  | xargs grep brain", f"grep x ~/{P}/*/*.jsonl 2>/dev/null",
+    f"find ~/{P} -name '*.jsonl' \\\n  | xargs grep brain", f"grep x ~/{P}/*/*.jsonl 2>/dev/null", f"rg -g '*.jsonl' x ~/{P}",
 ])
 def test_a_shell_command_that_sweeps_them_is_refused(call, cmd):
     code, err = call(cmd)
@@ -91,6 +91,13 @@ def test_the_search_tool_over_them_is_refused(call):
     f"tail -3 ~/{P}/*/{SID}.jsonl", f"cd ~/{P}/-home-ada-work-x/{SID}/subagents && cat *.jsonl",
     f"for d in ~/{P}/*; do du -sh $d; done", f"for f in ~/{P}/*/*.jsonl; do stat -c %s $f; done",
     f"find ~/{P} -path '*/memory/*.md' | xargs grep -l x", f"grep -r x ~/{P} --include='*.md'",
+    f"cd ~/{P}/-home-x && tail -2 {SID}/subagents/agent-*.jsonl", f"find ~/{P} -name '{SID}.jsonl' | xargs tail -3",
+    f"find ~/{P} -name '{SID}.jsonl' -exec tail -3 {{}} +", f"tail $(find ~/{P} -name '{SID}.jsonl')", f"rg -g '*.md' x ~/{P}",
+    f"find ~/{P} -name '*.jsonl' | while read f; do stat -c %s \"$f\"; done | sort -n",
+    # Another statement of the same call is not about them.
+    f"cd ~/{P} && ls | head\ncd ~/repo\ncat data/*.jsonl", f"(cd ~/{P} && ls | wc -l); cat corpus/*.jsonl",
+    f"ls ~/{P} && ls a.jsonl | xargs cat", f"ls ~/{P}/*/*.jsonl | xargs du -c && tail -3 log.txt",
+    f"for f in ~/{P}/*/*.jsonl; do stat -c %s $f; done\nfor f in *.py; do head -1 $f; done",
     # Text about the folder.
     f"grep -rn 'reads ~/{P}/ and' docs", f"rg -n 'under ~/{P}' .", f"grep -e x -e ~/{P} f.md",
     f"grep -rn '{P}' src docs", f"grep -rn '~/{P}/*/*.jsonl' docs", f"git commit -m 'no script reads ~/{P}/*/*.jsonl'",
