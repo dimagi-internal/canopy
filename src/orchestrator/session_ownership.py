@@ -320,8 +320,8 @@ def close_cmd(session_ref, even_if_in_use):
 
     canopy-web refuses an agent a session somebody is using, unless the agent manages it."""
     sid = _session_id(session_ref)
-    out = _call("POST", f"{SESSIONS_PATH}{quote(sid)}/close"
-                        + ("?even_if_in_use=true" if even_if_in_use else "")) or {}
+    out = _call("POST", f"{SESSIONS_PATH}{quote(sid)}/close?take_reports=true"
+                        + ("&even_if_in_use=true" if even_if_in_use else "")) or {}
     if not out.get("ok") and out.get("reason") != "already_closed":
         if out.get("reason") == "in_use":
             raise click.ClickException(
