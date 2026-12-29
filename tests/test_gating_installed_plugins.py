@@ -3,6 +3,7 @@
 A change to the rails passed this suite, went live, refused a script agents run and hung on four more: only canopy's own
 scripts were tried. CI has no other plugin, so it asks for the record that a machine with them leaves instead."""
 import json
+import os
 import re
 import sys
 import time
@@ -114,3 +115,21 @@ def test_a_clean_sweep_of_enough_scripts_is_what_records_them(cache, tmp_path, m
 def test_the_rails_let_installed_plugins_scripts_run(guard, tmp_path):
     _, found = sweep_rails.sweep(guard, sweep_rails.CACHE, tmp_path)
     assert not found, "\n".join(found)
+
+
+@pytest.mark.parametrize("before", [None, "/some/other/plugin"])
+def test_a_sweep_leaves_the_environment_as_it_was(cache, tmp_path, monkeypatch, before):
+    """A folder left in CANOPY_PLUGIN_DIR reached every later test, and every process they start."""
+    monkeypatch.setattr(sweep_rails, "CACHE", cache)
+    monkeypatch.setattr(sweep_rails, "RECORD", tmp_path / "swept.json")
+    monkeypatch.setenv("CANOPY_PLUGIN_DIR", before or "")
+    if before is None:
+        monkeypatch.delenv("CANOPY_PLUGIN_DIR")
+    during = []
+    swept = sweep_rails.sweep
+    monkeypatch.setattr(sweep_rails, "sweep", lambda *a: during.append(os.environ.get("CANOPY_PLUGIN_DIR")) or swept(*a))
+    sweep_rails.load_guard()
+    assert os.environ.get("CANOPY_PLUGIN_DIR") == before
+    assert sweep_rails.main([]) == 1
+    assert during == [str(sweep_rails.PLUGIN)]                              # another plugin's rails are not the ones tried
+    assert os.environ.get("CANOPY_PLUGIN_DIR") == before

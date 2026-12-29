@@ -14,8 +14,9 @@ a report that names the person's decision or the board card the PR waits for is 
 
 Holds a stop at most once per PR: `stop_hook_active` lets the next stop through, and the PRs
 already named are remembered per session, so a later turn in the same session is not held for
-them again. One that passed is remembered with its commit: a later reply about something else is
-not held for it, unless it has new commits. Silent (exit 0) outside a canopy turn, and whenever the transcript or GitHub cannot
+them again. One that passed is remembered with its commit and with how much people had written by then:
+a later reply about something else is not held for it. That ends with new commits, with an answer about the PR
+(the "yes" that nobody acted on), and with a closing message that says the work is done. Silent (exit 0) outside a canopy turn, and whenever the transcript or GitHub cannot
 be read.
 """
 import json
@@ -27,7 +28,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from managed_children_guard import current_turn  # noqa: E402
-from pr_words import told  # noqa: E402
+from pr_words import answers, claims_done, told  # noqa: E402
 from status_line_guard import last_assistant_text, presence  # noqa: E402
 
 GH_TIMEOUT = 5
@@ -82,6 +83,31 @@ def opened(lines) -> list:
     return prs
 
 
+def written(lines) -> list:
+    """What people wrote in this transcript, in order: prompts, and messages sent while the agent worked."""
+    said = []
+    for line in lines:
+        if '"user"' not in line and "queued_command" not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or any(rec.get(k) for k in ("isMeta", "isCompactSummary", "isSidechain")):
+            continue
+        sent = rec.get("attachment")
+        if isinstance(sent, dict) and sent.get("type") == "queued_command":
+            content = sent.get("prompt") if sent.get("commandMode") in (None, "prompt") else None
+        elif rec.get("type") == "user" and not any(b.get("type") == "tool_result" for b in _blocks(rec)):
+            content = (rec.get("message") or {}).get("content")
+        else:
+            continue
+        text = _text(content).strip()
+        if text and not text.startswith(("<task-notification", "<system-reminder")):
+            said.append(text)
+    return said
+
+
 def left_open(pr):
     """The PR's last commit when GitHub says it is open, not a draft and not queued. None otherwise, or when it cannot be read."""
     owner, repo, number = pr
@@ -101,12 +127,13 @@ def _seen_path(session_id: str) -> str:
     return os.path.join(tempfile.gettempdir(), "canopy-open-pr", safe)
 
 
-def _seen(session_id: str) -> set:
+def _seen(session_id: str) -> list:
+    """What earlier stops wrote, oldest first: a PR's name when it was held, name@commit@messages when it passed."""
     try:
         with open(_seen_path(session_id), encoding="utf-8") as fh:
-            return set(fh.read().split())
+            return fh.read().split()
     except OSError:
-        return set()
+        return []
 
 
 def _remember(session_id: str, names) -> bool:
@@ -130,21 +157,29 @@ def decide(data: dict):
     if data.get("stop_hook_active") or not path or not current_turn(sid):
         return None
     with open(path, encoding="utf-8", errors="replace") as fh:
-        prs = opened(fh)
+        lines = fh.readlines()
+    prs = opened(lines)
     seen = _seen(sid)
-    # Newest first, and before those that passed at an earlier stop, which are read only for new commits.
     fresh = [pr for pr in reversed(prs) if name_of(pr) not in seen]
-    passed_once = {s.partition("@")[0] for s in seen if "@" in s}
-    fresh = sorted(fresh, key=lambda pr: name_of(pr) in passed_once)[:MAX_READ]
-    here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"]) or {}
     text = last_assistant_text(data) if fresh else ""
+    people = written(lines) if fresh else []
+    # The commit of each PR whose pass still stands: nobody has answered about it since, and nothing is called done.
+    stands = {}
+    for name, head, count in (s.split("@") for s in seen if s.count("@") == 2):
+        stands[name] = (head, int(count))
+    stands = {name_of(pr): stands[name_of(pr)][0] for pr in fresh if name_of(pr) in stands
+              and not claims_done(text, pr, prs)
+              and not any(answers(said, pr, prs) for said in people[stands[name_of(pr)][1]:])}
+    # Newest first, and before those whose pass stands, which are read only for new commits.
+    fresh = sorted(fresh, key=lambda pr: name_of(pr) in stands)[:MAX_READ]
+    here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"]) or {}
     names, passed = [], []
     for pr in fresh:
         head = left_open(pr)
-        if head is None or f"{name_of(pr)}@{head}" in seen:
+        if head is None or stands.get(name_of(pr)) == head:
             continue
         if told(text, pr, prs, bool(here.get("present"))):
-            passed.append(f"{name_of(pr)}@{head}")
+            passed.append(f"{name_of(pr)}@{head}@{len(people)}")
         else:
             names.append(name_of(pr))
     if passed:

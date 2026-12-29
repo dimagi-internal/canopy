@@ -49,12 +49,25 @@ def fingerprint(plugin: Path = PLUGIN) -> str:
 
 
 def load_guard(plugin: Path = PLUGIN):
-    """This checkout's rails; `CANOPY_PLUGIN_DIR` is where they look for their baseline."""
-    os.environ["CANOPY_PLUGIN_DIR"] = str(plugin)
+    """This checkout's rails. They look for their baseline in `CANOPY_PLUGIN_DIR` when it is set (`looking_in`)."""
     loader = importlib.machinery.SourceFileLoader("gating_guard_sweep", str(plugin / "agent-core" / "gating_guard.py"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(module)
     return module
+
+
+@contextmanager
+def looking_in(plugin: Path):
+    """The rails read ``plugin``'s baseline in here, and the environment is as it was after."""
+    before = os.environ.get("CANOPY_PLUGIN_DIR")
+    os.environ["CANOPY_PLUGIN_DIR"] = str(plugin)
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["CANOPY_PLUGIN_DIR"]
+        else:
+            os.environ["CANOPY_PLUGIN_DIR"] = before
 
 
 class TooSlow(BaseException):
@@ -144,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
         print(why or "these rails were tried")
         return 1 if why else 0
     before = fingerprint()
-    with tempfile.TemporaryDirectory() as work:
+    with tempfile.TemporaryDirectory() as work, looking_in(PLUGIN):
         tried, stopped = sweep(load_guard(), CACHE, Path(work))
     if stopped:
         print("\n".join(stopped))
