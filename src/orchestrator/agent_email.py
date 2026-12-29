@@ -2722,8 +2722,10 @@ def _identity_from_opts(repo: str | None, agent: str | None,
     review receipt needs only the slug), so an SES-only agent is not refused for lacking
     a Google account it does not need there."""
     if account:  # fully explicit identity — no repo needed, but warn on identity bleed
+        # No --client: declared as `canopy email client` declares a bare mailbox, and settled below
+        # by the same rule as without --account. Never a client named after the agent.
         explicit = EmailIdentity(slug=agent or account.split("@")[0],
-                                 account=account, client=client or agent or account.split("@")[0])
+                                 account=account, client=client or DEFAULT_CLIENT)
         try:
             repo_dir = Path(repo) if repo else (find_agent_repo(agent) if agent else Path.cwd())
             explicit.repo = repo_dir
@@ -2737,6 +2739,10 @@ def _identity_from_opts(repo: str | None, agent: str | None,
                 "shared, is the fleet's one hard rule — make sure this cross-identity send "
                 "is deliberate.\n"
             )
+        elif resolved and not client:
+            explicit.client = resolved.client
+        if gog and not client:
+            _use_the_client_held_here(explicit)
         return explicit
     repo_dir = Path(repo) if repo else (find_agent_repo(agent) if agent else Path.cwd())
     ident = resolve_email_identity(repo_dir)
@@ -2750,10 +2756,24 @@ def _identity_from_opts(repo: str | None, agent: str | None,
     # per-machine, so an un-migrated box is pinned to a pair with no credentials and dies on
     # `No auth for gmail <mailbox>` with a working token sitting beside it. Only the client
     # moves — never the account.
+    _use_the_client_held_here(ident)
+    return ident
+
+
+def _use_the_client_held_here(ident: EmailIdentity) -> None:
+    """Move `ident` to the client this machine holds its mailbox's token under, saying so."""
     rec = reconcile_client(ident, runner=subprocess.run, apply=True)
     if rec.changed:
         sys.stderr.write(f"NOTE: {rec.note}\n")
-    return ident
+
+
+def _is_own_address(repo: str | None, agent: str | None, account: str) -> bool:
+    """Is `account` one of the addresses of the agent whose repo this is?"""
+    try:
+        repo_dir = Path(repo) if repo else (find_agent_repo(agent) if agent else Path.cwd())
+        return account.strip().lower() in resolve_email_identity(repo_dir).addresses
+    except AgentEmailError:
+        return False
 
 
 # --------------------------------------------------------------------------------------
@@ -4084,6 +4104,8 @@ def email_client(repo, agent, account, client, as_json):
 @_with_identity_options
 def email_preflight(repo, agent, account, client):
     """Check the agent's gog Gmail auth is alive; print the exact remediation if not."""
+    if account and not client and _is_own_address(repo, agent, account):
+        account = None  # naming the agent's own address asks the same question as naming none
     try:
         hosted = _hosted_identity(repo, agent, account)
         ident = hosted or _identity_from_opts(repo, agent, account, client)

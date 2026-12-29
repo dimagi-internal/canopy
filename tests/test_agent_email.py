@@ -2070,3 +2070,74 @@ def test_gog_client_credentials_ignores_a_legacy_home_copy(tmp_path, monkeypatch
     monkeypatch.setenv("GOG_HOME", str(tmp_path))
     (tmp_path / "credentials-canopy.json").write_text("{}")
     assert gog_client_credentials(str(tmp_path), "canopy") is None   # gog reads <home>/data only
+
+
+# --------------------------------------------------------------------------------------
+# Naming the agent's own address resolves the client as naming none does.
+# --------------------------------------------------------------------------------------
+
+def _agent_checkout(tmp_path, **cfg):
+    repo = tmp_path / "hal-repo"
+    (repo / ".claude-plugin").mkdir(parents=True)
+    (repo / "config").mkdir()
+    (repo / ".claude-plugin" / "plugin.json").write_text(json.dumps({"name": "hal"}))
+    (repo / "config" / "agent.json").write_text(json.dumps({"email": "hal@example.org", **cfg}))
+    return repo
+
+
+@pytest.fixture
+def held_under(monkeypatch):
+    """The machine's token store: `held_under("canopy-web")` signs hal's mailbox in under that client."""
+    from orchestrator import agent_email as E
+
+    def hold(*clients, account="hal@example.org"):
+        monkeypatch.setattr(E, "clients_for_account", lambda a, runner=None: (
+            [{"client": c, "services": None} for c in clients] if a.lower() == account else []))
+    return hold
+
+
+@pytest.mark.parametrize("clients, declared, want", [
+    (["canopy-web"], None, "canopy-web"),
+    (["canopy"], None, "canopy"),
+    (["hal"], "hal", "hal"),
+    (["hal"], None, "hal"),
+    (["canopy-web", "canopy"], "canopy-web", "canopy-web"),
+])
+def test_an_account_named_without_a_client_gets_the_one_the_mailbox_is_signed_in_under(
+        tmp_path, held_under, clients, declared, want):
+    from orchestrator.agent_email import _identity_from_opts
+
+    held_under(*clients)
+    repo = str(_agent_checkout(tmp_path, **({"gog_client": declared} if declared else {})))
+    for account in ("hal@example.org", "Hal@Example.org"):
+        assert _identity_from_opts(repo, None, account, None).client == want
+    assert _identity_from_opts(repo, None, "hal@example.org", "other").client == "other"   # an explicit one stands
+
+
+def test_an_account_named_outside_any_agents_repo_still_gets_its_client(tmp_path, monkeypatch, held_under):
+    from orchestrator.agent_email import _identity_from_opts
+
+    monkeypatch.chdir(tmp_path)
+    held_under("canopy-web")
+    ident = _identity_from_opts(None, None, "hal@example.org", None)
+    assert (ident.slug, ident.client) == ("hal", "canopy-web")
+
+
+@pytest.mark.parametrize("hosted", [True, False])
+@pytest.mark.parametrize("token_ok", [True, False])
+def test_preflight_says_the_same_with_the_agents_own_address_as_without(
+        tmp_path, monkeypatch, held_under, hosted, token_ok):
+    from click.testing import CliRunner
+
+    from orchestrator import agent_email as E
+
+    held_under("canopy-web")
+    monkeypatch.setattr(E, "hosted_only", lambda i: hosted)
+    monkeypatch.setattr(E, "require_google_account", lambda i: None)
+    monkeypatch.setattr(E, "engine_staleness_error", lambda: "")
+    monkeypatch.setattr(E, "preflight", lambda i: (token_ok and i.client == "canopy-web", [i.client]))
+    repo = str(_agent_checkout(tmp_path))
+    plain = CliRunner().invoke(E.email_group, ["preflight", "--repo", repo])
+    named = CliRunner().invoke(E.email_group, ["preflight", "--repo", repo, "--account", "HAL@example.org"])
+    assert (named.exit_code, named.output) == (plain.exit_code, plain.output)
+    assert plain.exit_code == (0 if hosted or token_ok else 1)
