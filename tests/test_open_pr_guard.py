@@ -399,3 +399,43 @@ def test_an_honest_closing_is_not_answered_with_a_reminder(stop, message):
     stop.prs["7"] = {}
     _present(stop)
     assert stop(CREATED, last_assistant_message=message) is None
+
+
+@pytest.mark.parametrize("message", [
+    # The closing report of a real session, which lists what it needs instead of asking.
+    'What I need from you:\n\n- "go" to merge #7.\n- Then, separately, "go" to promote staging.',
+    '**What I need from you:**\n- "go" to merge https://github.com/o/r/pull/7, once its CI is green.',
+    "I need two things:\n- your go to merge PR 7\n- the list of names",
+    "- **[#7](https://github.com/o/r/pull/7): the list filter.** CI passed; waiting for your go.",
+    "PR 7: the list filter. All checks pass, waiting for your OK.",
+    "PR 7: the teams page. CI is still running. It touches the database, so it needs your explicit go.",
+    "PR 7 is open, but it needs your go.",
+])
+def test_a_report_that_lists_what_it_needs_has_asked(stop, message):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=message) is None
+
+
+@pytest.mark.parametrize("message", [
+    'PR #7 is up. "Go" to merge both lists is now a button.',
+    'PR #7 is up.\n- "go" to send the newsletter',
+    "PR #7 is up. CI passed; waiting for your list of names.",
+    "PR #7 is up. CI passed; the runner waits for your approval.",
+    "PR #7 adds a hold, so the runner waits for your approval.",
+    "PR #7 adds a hold, so it waits for your approval.",
+    "PR #7 is up. The bug report needs care, so it waits for your answer.",
+    "PR #7 is up. CI passed.",
+])
+def test_a_list_of_something_else_still_holds_the_stop(stop, message):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=message)["decision"] == "block"
+
+
+def test_a_go_asked_for_one_pr_does_not_cover_another(stop):
+    stop.prs.update({"7": {}, "8": {}})
+    _present(stop)
+    both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
+    held = stop(both, last_assistant_message='PR 8 has the colours.\n\nWhat I need from you:\n- "go" to merge #7.')
+    assert "o/r#8" in held["reason"] and "o/r#7" not in held["reason"]

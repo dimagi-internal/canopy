@@ -18,6 +18,8 @@ _PRONOUN = re.compile(r"(?:it|this|that|they|these|both|each|which)\b", _I)
 #: Between a PR's name and "Shall I go ahead?" there is often a word on its checks.
 _ITS_CHECKS = re.compile(r"\b(?:checks?|tests?|CI|green|conflicts?)\b"
                          r"|(?:\b(?:nothing|not)|n't)\b[^.!?]{0,20}\b(?:live|merged|deployed|out)\b", _I)
+#: "CI passed; waiting for your go": what comes after the checks stands on its own.
+_CHECKS_FIRST = re.compile(r"^(?:(?:all|the|its)\s+)*(?:CI|checks?|tests?)\b[^.;,!?]{0,30}[;,]\s+(?:(?:and|so|but|now)\s+)*", _I)
 _ONLY_A_POINTER = re.compile(r"(?:https?|here|link|PRs?|pull requests?|[\W_\d])*", _I)
 
 #: Letting a change out. "Publish", "release" and "ship" are said of other things too, so there the object counts.
@@ -63,7 +65,10 @@ _TELLS_YOU = re.compile(
     r"|let me know (?:when|if|whether|once) (?:to|I (?:should|can|may)|you(?:'re| are) (?:ok(?:ay)?|happy))\b"
     r"|(?:tell me|let me know) (?:when|if|whether|once) you(?:'d like| want| would like) me to "
     r"(?:merge|deploy|publish|ship|release|put it live|go ahead|proceed)\b"
-    r"|(?:approve|confirm|review and (?:approve|merge))\b)", _I)
+    r"|(?:approve|confirm|review and (?:approve|merge))\b)"
+    # What a list of needs holds: '"go" to merge #7'.
+    r"|^(?:[\"'](?:go(?:[- ]ahead)?|yes|ok(?:ay)?)[\"']|your (?:[\w-]+ )?" + _YES + r") to (?:merge|deploy|publish|ship|release)"
+    r"(?=\s+(?:it|this|that|them|these|(?:the )?(?:PRs?|pull requests?)|\[?#\d+|https?:\S+)(?:\W|$)|\s*(?:[,.;:!]|$))", _I)
 _QUOTES_SOMETHING = re.compile(r"\b(?:says?|reads?|asks?|shows?)\W*$", _I)
 _END = r"\s*(?:[.,;:!?)]|$|and I(?:'ll| will) (?:do it|do that|go ahead|proceed|continue)\b)"
 #: Says it without naming anything, so it can only be about what was just named; with an object it is about that.
@@ -103,7 +108,7 @@ _SOMEBODY_MUST = re.compile(r"(?:^|[:;,] |\b(?:and|but|so|because) )(?!(?:It|Thi
 
 #: A PR's name, link or "the PR", written as one sign so that a clause can be read by how it starts.
 _ANY_NAME = re.compile(r"(?:https?://)?(?:" + _REF.pattern + r")(?:/\S*)?|\b(?:(?:the|this|that|my) )?(?:PRs?|pull requests?)\b", _I)
-_CLAUSE = re.compile(r"[,;:]\s+|\s[-\u2013\u2014]+\s|\u2014|[()\"]\s*|\s+(?:and|but|so|because)\s+(?!on\b|that\b)", _I)
+_CLAUSE = re.compile(r"[,;:]\s+(?:(?:and|but|so|because)\s+(?!on\b|that\b))?|\s[-\u2013\u2014]+\s|\u2014|[()\"]\s*|\s+(?:and|but|so|because)\s+(?!on\b|that\b)", _I)
 #: What is said of a PR that waits, not of one that changes something.
 _STATE = (r"(?:(?:still|now|also|only|just|deliberately|therefore)\s+)*(?:"
           r"(?:is|are|was|were|'s|'re|isn't|aren't)\b(?! (?:(?:now|just|mostly|all) )?(?:an?|the|about|what|where|how|why|for|meant)\b)"
@@ -232,6 +237,7 @@ def _asks_you(m: _Message, i: int, pr) -> bool:
     if m.is_named(i, pr) or (_SHIP.search(s) and m.may_mean(i, pr)):
         if _waits_for_you(s) or _tells(s) or (s.rstrip("\"') ").endswith("?") and _ASKS.search(s)):
             return True
+    s = _CHECKS_FIRST.sub("", s)
     return bool(_BARE.search(s) or (_PRONOUN.match(s) and _waits_for_you(s))) and m.follows(i, pr)
 
 
