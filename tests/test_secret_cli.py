@@ -202,3 +202,51 @@ def test_a_machine_with_no_ecdh_key_says_so(served, monkeypatch):
 def test_a_canopy_web_from_before_sealing_still_hands_the_value(served):
     """Rollout: this CLI ships first, so it must still work against the old server."""
     assert secret_cli.fetch_value(KEY, "GH_TOKEN", call=_serving({"name": "GH_TOKEN", "value": VALUE})) == VALUE
+
+
+# ---- a turn run as its agent's own user: the machine's key is hidden, its broker opens the value ----
+
+@pytest.fixture()
+def isolated(served, monkeypatch):
+    """The key's socket is out of reach; the broker answers with what a test puts in `reply`."""
+    from orchestrator import aws_sealed
+
+    seen = {"reply": {"value": VALUE}, "asked": []}
+
+    def no_key(*a, **k):
+        raise device_key.DeviceKeyError("the ECDH broker at /run/canopy-kms/sock did not answer (Permission denied)")
+
+    monkeypatch.setattr(device_key, "load_ecdh", no_key)
+    monkeypatch.setenv(device_key.ECDH_BROKER_ENV, "/run/canopy-kms/sock")
+    monkeypatch.setattr(aws_sealed, "ask_broker",
+                        lambda req, path: seen["asked"].append((req, path)) or seen["reply"])
+    return seen
+
+
+def test_an_isolated_turn_uses_the_secret_through_the_broker(isolated, capfd):
+    code, out, err = _run(capfd, "GH_TOKEN", "--", sys.executable, "-c",
+                          "import os; print('token=' + os.environ['GH_TOKEN'])")
+    assert (code, out.strip()) == (0, "token=***") and VALUE not in out + err
+    [(req, path)] = isolated["asked"]
+    assert (req["op"], req["name"], path) == ("open_chat_secret", "GH_TOKEN", "/run/canopy-aws/sock")
+    assert req["value_zk"].startswith("zks1:")
+
+
+def test_a_broker_that_refuses_is_said_with_both_reasons(isolated):
+    isolated["reply"] = {"error": "this turn drives no chat", "refused": True}
+    r = CliRunner().invoke(secret_cli.secret_group, ["exec", "GH_TOKEN", "--", "true"])
+    assert r.exit_code != 0
+    for said in ("Permission denied", "this turn drives no chat", "will not help"):
+        assert said in r.output
+
+
+def test_a_machine_with_no_key_broker_is_not_asked(isolated, monkeypatch):
+    monkeypatch.delenv(device_key.ECDH_BROKER_ENV)
+    r = CliRunner().invoke(secret_cli.secret_group, ["exec", "GH_TOKEN", "--", "true"])
+    assert r.exit_code != 0 and isolated["asked"] == []
+
+
+def test_a_secret_sealed_to_the_chats_old_machine_asks_for_it_again(isolated):
+    isolated["reply"] = {"error": "the secret could not be opened: it is not sealed to this machine: …"}
+    r = CliRunner().invoke(secret_cli.secret_group, ["exec", "GH_TOKEN", "--", "true"])
+    assert "share it again" in r.output and "will not help" not in r.output
