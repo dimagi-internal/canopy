@@ -2507,7 +2507,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
     if alongside and not task_ext_id:
         raise click.UsageError("--alongside only applies with --task")
     if not task_ext_id and not only_mentions:
-        if named := _open_cards(slug, cards_named(f"{title}\n{prompt}", slug)):
+        said = "\n".join((title, prompt, next_action, links))
+        if named := _open_cards(slug, cards_named(said), said):
             raise click.ClickException(which_card_refusal(slug, named))
     try:  # before the board: a turn with no person to act for must not leave a card
         behalf = on_behalf_headers(on_behalf_of)
@@ -2678,10 +2679,10 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
     _note_local_use(slug, canopy_web)
 
 
-def _open_cards(slug: str, names: list[str]) -> list[dict]:
-    """Which of `names` are open cards on `slug`'s board. One canopy-web cannot show is not asked about: the dispatch
+def _open_cards(slug: str, names: list[str], text: str) -> list[dict]:
+    """Which of `names`, found in `text`, are open cards on `slug`'s board. One canopy-web cannot show is not asked about: the dispatch
     itself says what is wrong with the agent or the login."""
-    from orchestrator.agent_dispatch import CARD_CLOSED
+    from orchestrator.agent_dispatch import CARD_CLOSED, is_card_of, said_of_another
 
     out, seen = [], set()
     for name in names:
@@ -2691,10 +2692,27 @@ def _open_cards(slug: str, names: list[str]) -> list[dict]:
             continue
         if not isinstance(card, dict) or not card.get("ext_id") or card.get("status") in CARD_CLOSED:
             continue
+        if not is_card_of(card, slug):
+            continue
         if (same := card.get("key") or card["ext_id"]) not in seen:
             seen.add(same)
             out.append({**card, "named": name})
+    if out:  # only now is it worth asking who else there is
+        others = _other_agents(slug)
+        out = [c for c in out if not said_of_another(c["named"], text, slug, others)]
     return out
+
+
+def _other_agents(slug: str) -> list[str]:
+    """The slugs of the other agents this login can see; [] when they can't be read."""
+    from orchestrator import canopy_web
+
+    try:
+        rows = canopy_web.call("GET", "/api/agents/") or []
+    except (CanopyError, RuntimeError, OSError):
+        return []
+    rows = rows if isinstance(rows, list) else rows.get("items") or []
+    return [r["slug"] for r in rows if isinstance(r, dict) and r.get("slug") and r["slug"] != slug]
 
 
 def _refuse_if_card_is_worked(slug: str, ref: str, *, thread_key: str) -> None:

@@ -914,30 +914,39 @@ def also_open_lines(turn: dict | None) -> list[str]:
     return out
 
 
-# A board card named in a brief: the agent's own number (T27), or a key (DIM-142). Only what the board then says is an
-# open card counts, so this may match too much. A number said of another agent's board is left out by its owner's name.
-_CARD_RX = re.compile(r"(?<![\w/.#-])(T\d{1,9}|[A-Z][A-Z0-9]{1,9}-\d{1,9})(?![\w-]|\.\w)", re.IGNORECASE)
-_OWNER_BEFORE = re.compile(r"([\w-]+)['\u2019]s\s+(?:board\s+)?(?:card\s+|task\s+)?$", re.IGNORECASE)
-_OWNER_AFTER = re.compile(r"\s*(?:\([^)\n]*\)\s*)?(?:on|from|of|in)\s+([\w-]+)['\u2019]s\s+board\b", re.IGNORECASE)
+# A board card named in a brief: the agent's own number (T27, "card 27"), or a key (DIM-142), also in a link to it.
+# Only what the board then says is an open card counts, so this may match too much.
+_CARD_RX = re.compile(r"(?<![\w.-])(?:(T\d{1,9}|[A-Z][A-Z0-9]{1,9}-\d{1,9})|(?:task|card)\s+#?(\d{1,9}))(?![\w/-]|\.\w)",
+                      re.IGNORECASE)
 #: The most names looked up on the board for one brief.
-CARDS_LOOKED_UP = 8
+CARDS_LOOKED_UP = 20
 #: A card in one of these is finished: naming it is a mention.
 CARD_CLOSED = {"done", "declined", "canceled", "cancelled", "archived", "duplicate"}
 #: A turn in one of these has not ended.
 TURN_OPEN = ("queued", "claimed", "running", "needs_human")
 
 
-def cards_named(text: str, slug: str) -> list[str]:
-    """What may be cards of `slug` in `text`, upper case, in order, each once."""
-    out: list[str] = []
-    for m in _CARD_RX.finditer(text or ""):
-        name = m[1].upper()
-        owner = _OWNER_BEFORE.search(text[:m.start()]) or _OWNER_AFTER.match(text[m.end():])
-        if name[1:].isdigit() and owner and owner[1].lower() != slug.lower():
-            continue
-        if name not in out:
-            out.append(name)
-    return out[:CARDS_LOOKED_UP]
+def cards_named(text: str) -> list[str]:
+    """What may be cards in `text`, upper case, in order, each once."""
+    names = (m[1].upper() if m[1] else f"T{m[2]}" for m in _CARD_RX.finditer(text or ""))
+    return list(dict.fromkeys(names))[:CARDS_LOOKED_UP]
+
+
+def is_card_of(card: dict, slug: str) -> bool:
+    """Whether `card` is on `slug`'s board: canopy-web finds a key (DIM-142) from any agent's address."""
+    whose = [card.get(k) for k in ("agent_slug", "assigned", "created_by_agent_slug") if card.get(k)]
+    return not whose or slug in whose
+
+
+def said_of_another(name: str, text: str, slug: str, others) -> bool:
+    """Whether every sentence of `text` with the number `name` says it is another agent's (`others`): "eva's T27",
+    "T27 is on eva's board", "Eva: T27". A key is one card wherever it is named."""
+    if not re.fullmatch(r"T\d+", name):
+        return False
+    owner = re.compile(r"\b(" + "|".join(re.escape(o) for o in others) + r")(?:['\u2019]s\b|:)", re.IGNORECASE)
+    own = re.compile(rf"\b{re.escape(slug)}(?:['\u2019]s\b|:)", re.IGNORECASE)
+    holding = [s for s in re.split(r"(?<=[.!?;])\s+|\n+", text or "") if name in cards_named(s)]
+    return bool(others and holding) and all(owner.search(s) and not own.search(s) for s in holding)
 
 
 def which_card_refusal(slug: str, cards: list[dict]) -> str:
@@ -957,7 +966,8 @@ def turns_on_card(rows, card: dict, *, thread_key: str, mine: str = "") -> list[
     out = []
     for r in rows or []:
         ref = r.get("origin_ref") or {}
-        if (r.get("status") in TURN_OPEN and str(ref.get("task_ext_id") or "").upper() in names
+        held = {str(x).upper() for x in (ref.get("task_ext_id"), r.get("raised_from_task_ext_id")) if x}
+        if (r.get("status") in TURN_OPEN and held & names
                 and ref.get("thread_key") != thread_key and str(r.get("id")) != mine):
             out.append(r)
     return out

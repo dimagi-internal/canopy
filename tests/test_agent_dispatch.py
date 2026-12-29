@@ -1581,12 +1581,17 @@ def _board(monkeypatch, cards, turns=()):
     def transport(method, url, headers, data):
         if method == "GET" and "/tasks/" in url:
             name = url.rstrip("/").rsplit("/", 1)[1]
+            if name == "EVA-9":  # canopy-web finds a key from any agent's address
+                return 200, json.dumps({"ext_id": "T9", "key": name, "status": "todo", "agent_slug": "eva",
+                                        "assigned": "eva", "created_by_agent_slug": "eva"})
             if name in cards:
                 return 200, json.dumps({"ext_id": name, "key": f"ACM-{name[1:]}", "title": "Send the test error",
                                         "status": cards[name]})
             return 404, json.dumps({"detail": f"task '{name}' not found"})
         if method == "GET" and "/harness/turns/" in url:
             return 200, json.dumps(list(turns))
+        if method == "GET" and url.endswith("/api/agents/"):
+            return 200, json.dumps([{"slug": "hal"}, {"slug": "eva"}])
         return ok(method, url, headers, data)
     _patch(monkeypatch, transport)
     monkeypatch.delenv("CANOPY_TURN_ID", raising=False)
@@ -1598,7 +1603,10 @@ def _send(*args):
 
 
 @pytest.mark.parametrize("brief", ["Finish T27: send the test error.", "finish t27", "Close T27 on hal's board",
-                                   "hal's T27 is the card", "Do it.\n\nCard: T27"])
+                                   "hal's T27 is the card", "Do it.\n\nCard: T27",
+                                   "#T27 please", "Finish card 27", "Finish task #27", "Do hal/T27",
+                                   "Finish Jonathan's T27", "it's T27 on hal's board",
+                                   "eva's T27 is hers. Finish T27", "https://x.test/w/acme/tasks/T27"])
 @pytest.mark.parametrize("board", [["--title", "Send it"], ["--no-task"]])
 def test_a_brief_naming_an_open_card_is_asked_which_card_it_is_work_on(monkeypatch, brief, board):
     calls = _board(monkeypatch, {"T27": "in_progress"})
@@ -1616,12 +1624,25 @@ def test_saying_which_card_or_that_it_is_only_a_mention_sends_it(monkeypatch):
 
 
 @pytest.mark.parametrize("brief", ["After T27 (done), do this", "See eva's T27", "T27 on eva's board waits",
+                                   "eva's T27 and T3", "T27 is on eva's board", "eva's open T27", "Eva: T27",
+                                   "See eva's EVA-9",
                                    "Save it as UTF-8 on a t3.medium", "https://x.test/T27/a", "Nothing named"])
 def test_what_names_no_open_card_of_that_agent_is_not_asked_about(monkeypatch, brief):
     _board(monkeypatch, {"T27": "done"} if "done" in brief else
-           {"T27": "in_progress"} if "eva" in brief or "http" in brief else {})
+           {"T27": "in_progress"} if "eva" in brief.lower() or "http" in brief else {})
     r = _send("--title", "New work", "--prompt", brief)
     assert r.exit_code == 0, r.output
+
+
+@pytest.mark.parametrize("extra", [["--next-action", "Finish T27"], ["--links", "card|https://x.test/tasks/T27"]])
+def test_a_card_named_beside_the_brief_is_asked_about_too(monkeypatch, extra):
+    _board(monkeypatch, {"T27": "in_progress"})
+    assert "--task T27" in _send("--title", "Send it", "--prompt", "Do it", *extra).output
+
+
+def test_a_card_being_worked_through_its_own_approval_counts_as_being_worked(monkeypatch):
+    _board(monkeypatch, {"T27": "in_progress"}, [{**_going(), "raised_from_task_ext_id": "T27"}])
+    assert "already working on T27" in _send("--task", "T27", "--prompt", "x").output
 
 
 def _going(**ref):
