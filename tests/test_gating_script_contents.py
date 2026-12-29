@@ -82,6 +82,7 @@ def test_a_repositorys_committed_script_runs_and_an_edited_one_is_read(call):
     git("init", "-q")
     git("add", "p.sh")
     git("commit", "-qm", "x")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")      # a remote has it
     assert call("bash p.sh")[0] == 0
     p.write_text(BAD + "echo more\n")
     assert call("bash p.sh")[0] == 2
@@ -171,6 +172,7 @@ def test_a_copy_of_a_committed_script_runs(call):
     git("init", "-q")
     git("add", "p.sh")
     git("commit", "-qm", "x")
+    git("update-ref", "refs/remotes/origin/main", "HEAD")      # a remote has it
     for cmd in ("bash < p.sh", "cat p.sh | bash", "cp p.sh /tmp/q.sh && bash /tmp/q.sh", "for f in *.sh; do bash $f; done"):
         assert call(cmd)[0] == 0, cmd
 

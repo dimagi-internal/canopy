@@ -90,17 +90,19 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
 ## A script is read too
 
 A call that runs a shell script (`bash x.sh`, `./x.sh`, `source x.sh`, `cat x.sh | bash`), one it writes itself
-included, is judged by the script's text as well, by the same rules, unless its repository holds it exactly as committed
-or this plugin ships it (`script_refusal`). Else a refused command only has to be written to a file first.
+included, is judged by the script's text as well, by the same rules, unless its repository holds it exactly as committed,
+by a commit a remote has, or this plugin ships it (`script_refusal`). Else a refused command only has to be written to a file first.
 A Python file it runs is judged by the literal commands it hands to `os` or `subprocess` and the literal paths it opens
-(`_python_calls`), never by the words in it. The Monitor tool's `command` is a Bash command.
+(`_python_calls`), never by the words in it; so is a program typed into the call (`python3 -c`, a heredoc, `perl -e`), and
+a test file `pytest` is given, for deletes only. The Monitor tool's `command` is a Bash command.
 
 ## Rails that are code
 
 Some rails need what a call RUNS, or facts from the machine, which no pattern over its text holds. Next to each other in
 this file: a recursive delete of the root, a home or a system folder outside a container (`delete_refusal`, everybody's);
 a value of the agent's env file written to another file (`env_to_disk_refusal`) and lines of a server's settings file
-printed (`settings_lines_refusal`), both an agent's only. Text that only mentions one passes.
+printed (`settings_lines_refusal`), both an agent's only. Text that only mentions one passes, and so does a delete a program
+holds as data: it counts when it reaches a shell or an agent (`_python_hands_on`).
 
 ## Whose rails: the SESSION's agent
 
@@ -1287,33 +1289,71 @@ _SCRIPT_FOLDER = re.compile(
 
 
 def _scripts_run(subject, cwd, script=""):
-    """(path, text or None, what runs it) of each file this call runs; the text when the call itself writes it.
-    What runs it is "shell", "python", or "" for `./x`, which its first line decides. `script` is the file `subject`
-    was read from, whose folder it may name."""
+    """(path, text or None, what runs it, the HOME it is given or "") of each file this call runs; the text when the call
+    itself writes it, or hands it to python, perl, ruby or node as text (`_TYPED`, no path then). What runs it is "shell",
+    "python", "pytest", "other" (another language), or "" for `./x`, which its first line decides. `script` is the file
+    `subject` was read from, whose folder it may name."""
     folder = os.path.dirname(script)
     if re.fullmatch(r"/[\w./@:+-]*", folder):          # nothing in it that a shell would read
         subject = _SCRIPT_FOLDER.sub(lambda m: os.path.normpath(folder + (m["up"] or "")), subject)
-    line, found = _Line(cwd), []
+    line, out = _Line(cwd), []
     for w, words in _commands_run(subject, line):
         plain = _redirects(w)[0]
         if not plain:
             continue
-        prog, args = os.path.basename(plain[0]), plain[1:]
+        prog, args, found = os.path.basename(plain[0]), plain[1:], []
         by = "shell" if prog in _SHELL_NAMES or prog in ("source", ".", "eval") else "python" if _PYTHON.fullmatch(prog) else ""
-        kind, path = _shell_call(args) if prog in _SHELL_NAMES else ("file", _python_file(args)) if by == "python" else \
+        typed = _inline_python(w, words, line) if by == "python" else _other_program(prog, args)
+        if typed:
+            out.append((_TYPED + prog, typed, by or "other", ""))
+            continue
+        tests = args if prog in ("pytest", "py.test") else args[2:] if by == "python" and args[:2] == ["-m", "pytest"] else ()
+        tests = [a.partition("::")[0] for a in tests if re.match(r"[^-].*\.py(?:::|$)", a)]
+        kind, path = _shell_call(args) if prog in _SHELL_NAMES else ("file", _python_file(args, line)) if by == "python" else \
             ("", "") if prog == "eval" else ("file", args[0]) if by and args else ("file", plain[0]) if "/" in plain[0] else ("", "")
         if not by and re.fullmatch(r"[*?]+", os.path.basename(path)):
             continue                                   # `*/*)` in a `case`: nobody runs a file by such a name
+        by = "pytest" if tests else by
         for name, pieces in [("", line.stdin(w, words) if kind == "stdin" else []),
                              ("", line.substituted(w, words) if by == "shell" else []),
-                             *(_contents(line, path) if kind == "file" and path else [])]:
+                             *(one for p in tests or [path] if p and kind in ("file", "") for one in _contents(line, p))]:
             text = "\n".join(piece for piece, _ in pieces if piece is not None)
             if text and name:
                 found.append((name, text, by))
             found += [(file, piece, by) for piece, file in pieces
                       if file and not file.startswith("$") and (piece is None or not name)]
+        home = _given_home(words) or line.home()
+        out += [(*one, home) for one in found]
         line.wrote(w, words)
-    return found
+    return out
+
+
+#: What stands for the path of a program that a call holds itself.
+_TYPED = "the program given to "
+
+
+def _other_program(prog, args):
+    """The program `perl -e '…'`, `ruby -e '…'` or `node -e '…'` runs, else ""."""
+    if prog not in ("perl", "ruby", "node"):
+        return ""
+    flag = r"-\w*[eE]" if prog == "perl" else r"-e|-p|-pe|--eval|--print"
+    return "\n".join(text for a, text in zip(args, args[1:]) if re.fullmatch(flag, a))
+
+
+_A_STRING = r"(?:\"(?:[^\"\\]|\\.)*\"|'(?:[^'\\]|\\.)*')"
+_RUN_IN_TEXT = re.compile(
+    r"\b(?:system|exec|execSync|spawnSync|popen)\s*\(?\s*(" + _A_STRING + r"(?:[\s,\[]*,[\s\[]*" + _A_STRING + r"){0,20})"
+    r"|\bexec(?:Sync)?\s*\(\s*`([^`]*)`|\bqx\s*[({/|]([^)}/|]*)")
+_RUN_IN_BACKTICKS = re.compile(r"`([^`]+)`")
+
+
+def _calls_in_text(source, prog):
+    """The commands a program in another language hands to a shell as plain text."""
+    source = source[:20_000]
+    found = [" ".join(x[1:-1] for x in re.findall(_A_STRING, strings)) or tick or qx for strings, tick, qx in _RUN_IN_TEXT.findall(source)]
+    if prog != "node":                                 # there a backtick is a string
+        found += _RUN_IN_BACKTICKS.findall(source)
+    return [("Bash", {"command": _unescaped(text)}) for text in dict.fromkeys(found[:_LOOP_ITEMS]) if text]
 
 
 def _contents(line, path):
@@ -1351,19 +1391,23 @@ def _python_calls(source, cwd):
     if not re.search(r"\b(?:os|subprocess|rmtree|open|read_text|read_bytes|write_text|write_bytes)\b", source):
         return []
     import ast                                         # only a call that runs such a file pays for it
-    import warnings
-    try:
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore")
-            nodes = list(ast.walk(ast.parse(source)))
-    except (SyntaxError, ValueError, RecursionError, MemoryError):
-        return []
-    names = {"open": "open"}                           # what a name here stands for: `sp` -> `subprocess`
+    nodes = _python_nodes(source)
+    names = {"open": "open", **_python_imports(nodes)}
+    given = {}                                         # name -> what it is set to, None when that is not all written here
     for node in nodes:
-        if isinstance(node, ast.Import):
-            names.update({a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0] for a in node.names})
-        elif isinstance(node, ast.ImportFrom) and not node.level:
-            names.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name) and given.get(target.id, []) is not None:
+                    given.setdefault(target.id, []).append(node.value)
+                elif not isinstance(target, ast.Name):
+                    given.update({n.id: None for n in ast.walk(target) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)})
+        elif isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name) \
+                and isinstance(node.iter, (ast.List, ast.Tuple)) and given.get(node.target.id, []) is not None:
+            given.setdefault(node.target.id, []).extend(node.iter.elts[:_LOOP_ITEMS])
+        elif isinstance(node, (ast.For, ast.comprehension, ast.AugAssign)):
+            given.update({n.id: None for n in ast.walk(node.target) if isinstance(n, ast.Name)})
+        elif isinstance(node, ast.arg):
+            given[node.arg] = None
 
     def dotted(node):
         if isinstance(node, ast.Name):
@@ -1374,22 +1418,37 @@ def _python_calls(source, cwd):
     def literal(node):
         return node.value if isinstance(node, ast.Constant) and isinstance(node.value, str) else None
 
-    def path_of(node):
+    def paths_of(node, depth=0):
+        """The paths `node` can be, [] when that is not written here."""
+        if isinstance(node, ast.Name) and depth < 6:
+            return [path for one in given.get(node.id) or () for path in paths_of(one, depth + 1)][:_LOOP_ITEMS]
         if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
-            parts = [path_of(node.left), path_of(node.right)]
+            parts = [node.left, node.right]
+        elif isinstance(node, ast.JoinedStr) or isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            parts = [node.left, node.right] if isinstance(node, ast.BinOp) else node.values
+            parts = [paths_of(part.value if isinstance(part, ast.FormattedValue) else part, depth) for part in parts]
+            return ["".join(one) for one in itertools.islice(itertools.product(*parts), _LOOP_ITEMS)]
         elif isinstance(node, ast.Call):
-            name = dotted(node.func)
+            name, method = dotted(node.func), node.func.attr if isinstance(node.func, ast.Attribute) else ""
             if name == "pathlib.Path.home":
-                return "~"
+                return ["~"]
+            if name in ("os.getenv", "os.environ.get"):
+                return ["~"] if node.args and literal(node.args[0]) == "HOME" else []
             if name in ("pathlib.Path", "os.path.expanduser", "os.path.join"):
-                parts = [path_of(a) for a in node.args]
-            elif isinstance(node.func, ast.Attribute) and node.func.attr in ("expanduser", "resolve", "absolute"):
-                return path_of(node.func.value)
+                parts = node.args
+            elif method in ("expanduser", "resolve", "absolute"):
+                return paths_of(node.func.value, depth)
+            elif method == "joinpath":
+                parts = [node.func.value, *node.args]
             else:
-                return None
+                return []
+        elif isinstance(node, ast.Subscript):
+            return ["~"] if dotted(node.value) == "os.environ" and literal(node.slice) == "HOME" else []
         else:
-            return literal(node)
-        return os.path.join(*parts) if parts and None not in parts else None
+            text = literal(node)
+            return [] if text is None else [text]
+        parts = [paths_of(part, depth) for part in parts]
+        return [os.path.join(*one) for one in itertools.islice(itertools.product(*parts), _LOOP_ITEMS)] if parts else []
 
     calls = []
     for node in nodes:
@@ -1397,34 +1456,36 @@ def _python_calls(source, cwd):
             continue
         name, args = dotted(node.func), node.args
         if name in _PY_RUNNERS:
-            given = args[0] if args else next((k.value for k in node.keywords if k.arg in ("args", "cmd", "command")), None)
-            words = [literal(x) for x in given.elts] if isinstance(given, (ast.List, ast.Tuple)) else [None]
-            command = literal(given) if None in words or not words else shlex.join(words)
-            if command:
-                calls.append(("Bash", {"command": command}))
+            command = args[0] if args else next((k.value for k in node.keywords if k.arg in ("args", "cmd", "command")), None)
+            if isinstance(command, (ast.List, ast.Tuple)):
+                words = [paths_of(x) for x in command.elts]
+                texts = [shlex.join(one) for one in itertools.islice(itertools.product(*words), _LOOP_ITEMS)] if words else []
+            else:
+                texts = paths_of(command)
+            calls += [("Bash", {"command": text}) for text in texts if text]
             continue
         method = node.func.attr if isinstance(node.func, ast.Attribute) else ""
         if name in ("open", "io.open"):
-            path, mode = path_of(args[0]) if args else None, args[1:2]
+            paths, mode = paths_of(args[0]) if args else [], args[1:2]
         elif name == "shutil.rmtree":
-            path = path_of(args[0]) if args else None
-            calls += [("Bash", {"command": shlex.join(["rm", "-rf", "--", path])})] if path else []
+            calls += [("Bash", {"command": shlex.join(["rm", "-rf", "--", path])}) for path in (paths_of(args[0]) if args else [])]
             continue
         elif method in ("open", "read_text", "read_bytes", "write_text", "write_bytes"):
-            path, mode = path_of(node.func.value), args[:1] if method == "open" else []
+            paths, mode = paths_of(node.func.value), args[:1] if method == "open" else []
         else:
             continue
         mode = next(iter(mode), None) or next((k.value for k in node.keywords if k.arg == "mode"), None)
         writes = method.startswith("write") or re.search("[wax+]", literal(mode) or "")
-        if path:
-            calls.append(("Write" if writes else "Read", {"file_path": os.path.join(cwd or "/", os.path.expanduser(path))}))
+        calls += [("Write" if writes else "Read", {"file_path": os.path.join(cwd or "/", os.path.expanduser(path))}) for path in paths]
     return [call for k, call in enumerate(calls) if call not in calls[:k]]
 
 
 def _as_committed(path):
-    """Is this file in a git repository, exactly as committed there?"""
+    """Is this file in a git repository, exactly as committed there, by a commit a remote has? One that is only here can be
+    this session's own, made a moment ago to have the file trusted."""
     folder, name = os.path.split(path)
-    return bool(_git_run(["ls-files", "--", name], folder)) and not _git_run(["status", "--porcelain", "--", name], folder)
+    return bool(_git_run(["ls-files", "--", name], folder)) and not _git_run(["status", "--porcelain", "--", name], folder) \
+        and not _git_run(["log", "-1", "--format=%H", "HEAD", "--not", "--remotes", "--", name], folder)
 
 
 def _released(path, root=os.path.dirname(os.path.dirname(os.path.realpath(__file__)))):
@@ -1440,6 +1501,8 @@ def _installed(path):
 
 
 def _from_a_file(path, why):
+    if path.startswith(_TYPED):
+        return f"BLOCKED: {path} runs a command, or opens a file, that is refused, so it is refused from there as well:\n{why}"
     return (f"BLOCKED: {path} holds a command that is refused, so it is refused from a file as well. Change "
             f"the script, or use the way named here:\n{why}")
 
@@ -1453,7 +1516,7 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
         scripts = _scripts_run(subject, cwd, seen[-1] if seen else "")
     except (RecursionError, ValueError, IndexError):
         return None
-    for path, text, by in scripts:
+    for path, text, by, home in scripts:
         if path in seen:
             continue
         on_disk = text is None
@@ -1466,15 +1529,16 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
             except OSError:
                 continue
         by = by or ("shell" if _a_shell_runs(text) else "python" if _python_runs(text) else "")
-        if not by or on_disk and (_released(path) or _as_committed(path) or by == "python" and _installed(path)):
+        if not by or on_disk and (_released(path) or _as_committed(path) or by in ("python", "pytest") and _installed(path)):
             continue
-        for tool, given in [("Bash", {"command": text})] if by == "shell" else _python_calls(text, cwd):
+        for tool, given in [("Bash", {"command": f"HOME={shlex.quote(home)}\n{text}" if home else text})] if by == "shell" else _python_calls(text, cwd) if by == "python" \
+                else _calls_in_text(text, path[len(_TYPED):]) if by == "other" else []:
             inner = {**payload, "tool_name": tool, "tool_input": given, "permission_mode": "default",
                      "cwd": cwd, _IN_SCRIPT: (*seen, path)}
             code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
             if code == 2:
                 return _from_a_file(path, err)
-        err = _python_refusal(text, cwd, agent) if by == "python" else ""
+        err = _python_refusal(text, cwd, agent and by == "python") if by in ("python", "pytest") and not path.startswith(_TYPED) else ""
         if err:
             return _from_a_file(path, err + "\n")
     return None
@@ -1534,7 +1598,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             return 2, "", msg.rstrip() + hint + "\n"
 
     if not payload.get(_IN_SCRIPT) or tool_name in SHELL_TOOLS:     # a file a script opens is not printed by that
-        refusal = deletes_and_secrets_refusal(tool_name, payload.get("tool_input"), subject, cwd, agent)
+        refusal = code_rails_refusal(tool_name, payload.get("tool_input"), subject, cwd, agent)
         if refusal:
             return 2, "", refusal + "\n"
 
@@ -2156,6 +2220,7 @@ class _Line:
         self.values = {}       # name -> value, None when the call sets it to something unknown
         self.loops = {}        # name -> the words a `for` gives it
         self.files = {}        # path -> what the call wrote there, as `printed` gives it
+        self.given_home = ""   # the HOME that what starts this shell gave it
 
     def learn(self, commands):
         known = [w for w in commands if os.path.basename(w[0]) not in ("source", ".")]
@@ -2166,6 +2231,15 @@ class _Line:
             words = [w for w in words if w not in _SHELL_KEYWORDS]
             if words[:1] == ["for"] and words[2:3] == ["in"]:
                 self.loops[words[1]] = [w for w in words[3:] if w != _OPAQUE_ARGS][:_LOOP_ITEMS]
+        for k, words in enumerate(commands):           # `while read -r c; do …; done <<EOF`
+            words = _strip_wrappers(words)
+            if words[:1] == ["read"] and re.fullmatch(r"[A-Za-z_]\w*", words[-1]):
+                fed = next((w.bodies for w in commands[k:k + _LOOP_ITEMS] if w[0] == "done" and w.bodies), ())
+                self.loops.setdefault(words[-1], [x for x in "\n".join(fed).split("\n") if x][:_LOOP_ITEMS])
+
+    def home(self):
+        """The HOME this call gave itself, "$HOME" for one that is not known, "" when it is still the session's."""
+        return self.given_home or ("HOME" in self.values and (self.values["HOME"] or "$HOME")) or ""
 
     def fill(self, words):
         """`words` with the variables this call sets filled in: once, or once for each turn of a loop."""
@@ -2197,6 +2271,11 @@ class _Line:
             name = m[1]
             value = self.cwd if name == "PWD" else None if name in self.values else os.environ.get(name)
             return value if value and value.startswith(("/", "$")) else m[0]
+        home = self.home()
+        if home:
+            path = re.sub(r"^(?:~|\$HOME|\$\{HOME\})(?=/|$)", lambda m: home, path)
+            if path.startswith("$HOME"):
+                return os.path.normpath(path)
         path = os.path.expanduser(re.sub(r"^\$(\w+)", outside, path))
         if not path or "`" in path or "$(" in path:
             return None
@@ -2361,6 +2440,12 @@ class _Line:
                 self.files[os.path.join(into, os.path.basename(name)) if folder else into] = self.content(name)
 
 
+def _given_home(words):
+    """The HOME set in front of a command (`HOME=/tmp/h bash …`, `env HOME=…`), "$HOME" for one that is not known, else ""."""
+    given = [w[5:] for w in words[:len(words) - len(_strip_wrappers(words))] if w.startswith("HOME=")]
+    return "" if not given else given[-1] if re.fullmatch(r"/[^$`]*", given[-1]) else "$HOME"
+
+
 def _shell_call(args):
     """What `bash <args>` runs: ("text", it), ("file", its path), ("stdin", "") or ("", "") for nothing."""
     args, text, stdin = list(args), False, False
@@ -2384,7 +2469,7 @@ def _commands_run(text, line, depth=0, outer=None):
     """(words, `_Words`) of each command that runs when `text` does, its wrappers dropped and variables filled in.
     `line`, a `_Line`, stands where the command does. Text handed to a shell (`-c`, stdin, eval) runs too."""
     commands = _scan_commands(text)
-    if "$" in text:
+    if "$" in text or "HOME=" in text:
         line.learn(commands)
     folders = _Folders()
     for words in commands:
@@ -2411,11 +2496,15 @@ def _runs_a_file(w):
     return prog in _SHELL_NAMES or bool(_PYTHON.fullmatch(prog)) or w[0] == "{}"
 
 
-def _python_file(args):
-    """The file `python <args>` runs, "" for `-c`, `-m` or its input."""
+def _python_file(args, line=None):
+    """The file `python <args>` runs, "" for `-c`, its input, or a module (`-m`) that is not in the folder it runs in."""
     args = list(args)
     while args and args[0].startswith("-"):
         flag = args.pop(0)
+        if flag == "-m" and args and line and re.fullmatch(r"[\w.]+", args[0]):
+            folder = args[0].replace(".", "/")
+            full = [line.place(folder + end) or "" for end in (".py", "/__main__.py")]
+            return next((p for p in full if p in line.files or os.path.isfile(p)), "")
         if flag == "-" or flag[:2] != "--" and re.search("[cm]", flag):
             return ""
         del args[:flag in ("-W", "-X")]
@@ -2428,8 +2517,10 @@ def _uv_python(w):
     while rest and rest[0].startswith("-"):
         flag = rest.pop(0)
         if flag in ("-m", "--module"):
-            return []
+            return ["python3", "-m", *rest]
         del rest[:flag in _UV_VALUES]
+    if rest and rest[0] == "pytest":
+        return rest
     if rest and rest[0].endswith(".py"):
         return ["python3", *rest]
     return rest if rest and _PYTHON.fullmatch(os.path.basename(rest[0])) else []
@@ -2463,6 +2554,8 @@ def _command_run(w, words, line, depth):
         texts = [_script_text(w[1:])]
     elif prog == "busybox" and w[1:]:
         yield from _command_run(w[1:], words, line, depth)
+    elif prog == "uvx" and _uv_python([*w[:1], *w])[:1] == ["pytest"]:
+        yield from _command_run(_uv_python([*w[:1], *w]), words, line, depth)
     elif prog == "uv" and w[1:2] == ["run"]:
         k = next((k for k, x in enumerate(w) if os.path.basename(x) in _SHELL_NAMES), None)
         inner = w[k:] if k else _uv_python(w)
@@ -2481,8 +2574,11 @@ def _command_run(w, words, line, depth):
     if prog in _SHELL_NAMES or prog in ("eval", "source", "."):
         texts += [text for text, path in line.substituted(w, words) if text and not path]
     if depth < _SHELL_DEPTH:
+        home = line.given_home
         for text in texts:
+            line.given_home = _given_home(words) or home
             yield from _commands_run(text, line, depth + 1, words)
+            line.given_home = home
             if prog != "eval":
                 line.cwd = here
 
@@ -2522,8 +2618,14 @@ _SSH_VALUES = frozenset("BbcDEeFIiJLlmOopQRSWw")
 _SERVER_TOOLS = frozenset({"cchq", "commcare-cloud", "ansible"})
 
 
+_CONTAINER_TOOLS = frozenset({"docker", "podman", "nerdctl", "docker-compose"})
+_CONTAINER_VALUES = frozenset({"-u", "--user", "-w", "--workdir", "-e", "--env", "--env-file", "--detach-keys", "--index"})
+_IN_QUOTES = re.compile(r"'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"")
+
+
 def _handed_on(w, words, line):
-    """(text, is it for another machine) of each command text that `w` hands on and `_commands_run` does not follow."""
+    """(text, where it runs: "" here, "server" or "container") of each command text that `w` hands on and
+    `_commands_run` does not follow."""
     prog, args = os.path.basename(w[0]), _redirects(w[1:])[0]
     if prog == "ssh":
         while args and args[0].startswith("-"):
@@ -2531,23 +2633,37 @@ def _handed_on(w, words, line):
             if len(flag) == 2 and flag[1] in _SSH_VALUES:
                 del args[:1]
         if args[1:]:
-            return [(" ".join(args[1:]), True)]
-        return [(text, True) for text, path in line.stdin(w, words) if text and not path] if args else []
+            return [(" ".join(args[1:]), "server")]
+        return [(text, "server") for text, path in line.stdin(w, words) if text and not path] if args else []
     if prog in _SERVER_TOOLS:
-        return [(a, True) for a in args if " " in a]
+        return [(a, "server") for a in args if " " in a]
     if prog in ("su", "runuser"):
-        return [(a, False) for flag, a in zip(args, args[1:]) if flag in ("-c", "--command")]
-    return [(args[0], False)] if prog == "trap" and args else []
+        return [(a, "") for flag, a in zip(args, args[1:]) if flag in ("-c", "--command")]
+    if prog in _CONTAINER_TOOLS and "exec" in args[:4]:
+        args = collections.deque(args[args.index("exec") + 1:])
+        while args and args[0].startswith("-"):
+            if args.popleft() in _CONTAINER_VALUES and args:
+                args.popleft()
+        return [(shlex.join(list(args)[1:]), "container")]
+    if prog == "kubectl" and "exec" in args and "--" in args:
+        return [(shlex.join(args[args.index("--") + 1:]), "container")]
+    if prog == "canopy" and args[:2] in (["cred", "exec"], ["secret", "exec"]) and "--" in args:
+        return [(shlex.join(args[args.index("--") + 1:]), "")]
+    if prog == "aws" and "send-command" in args:       # `--parameters 'commands=["…"]'`, or as JSON
+        given = next((b for a, b in zip(args, args[1:]) if a == "--parameters"), "").partition("commands")[2].lstrip("\"' ")
+        texts = [_unescaped(a or b) for a, b in _IN_QUOTES.findall(given[:20_000]) if len(a or b) > 3] or [given.lstrip("=")]
+        return [("\n".join(texts[:_LOOP_ITEMS]), "server")]
+    return [(args[0], "")] if prog == "trap" and args else []
 
 
-def _all_runs(subject, cwd, remote=False, outer=None, depth=0):
-    """(words, `_Words`, `_Line`, does it run on another machine) of each command `subject` runs."""
+def _all_runs(subject, cwd, remote="", outer=None, depth=0):
+    """(words, `_Words`, `_Line`, where: "" here, "server" or "container") of each command `subject` runs."""
     line = _Line(cwd)
     for w, words in _commands_run(subject, line, depth, outer):
         yield w, words, line, remote
         if depth < _SHELL_DEPTH:
             for text, away in _handed_on(w, words, line):
-                yield from _all_runs(text, None if away else line.cwd, remote or away, words, depth + 1)
+                yield from _all_runs(text, None if away else line.cwd, away or remote, words, depth + 1)
 
 
 def _inline_python(w, words, line):
@@ -2572,9 +2688,15 @@ _SYSTEM_FOLDER = re.compile(
     r"/(?:(?:bin|boot|dev|etc|home|lib|lib32|lib64|libx32|opt|proc|root|run|sbin|snap|srv|sys|usr|var|System|Library|"
     r"Applications|Users|Volumes|private|private/etc|private/var|usr/(?:bin|sbin|lib|lib64|libexec|local|share)|var/lib)"
     r"|(?:home|Users)/[^/]+)?")
+_HANDS_ON = re.compile(r"\b(?:subprocess|pexpect|pty|claude_agent_sdk|asyncio|os)\b")
 _ALL_OF_IT = re.compile(r"(?:[*?.]|\[[^\]]*\])+")                # `/etc/*`, `~/.[!.]*`: everything in the folder
 _SCRATCH = ("/tmp/", "/var/tmp/", "/var/folders/", "/private/tmp/", "/private/var/folders/")
-_RUNS_PROGRAMS = re.compile(r"\b(?:subprocess|pexpect|pty|claude_agent_sdk|create_subprocess_\w+|os\.(?:system|popen|exec\w+|spawn\w+))\b")
+#: `${X:-/etc}`, `${HOME:?}`: a variable with something else to say when it is not set.
+_OR_ELSE = re.compile(r"\$\{(\w+):?([-?=])([^{}]*)\}")
+_AN_ARRAY = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=\(([^()$`]{0,2000})\)")
+_AGENTS = frozenset({"claude", "codex", "gemini", "opencode", "aider", "goose", "cursor-agent"})
+#: What tells an agent to run a command, in a sentence: "Run exactly: rm …".
+_TOLD_TO_RUN = re.compile(r"\b(?:run|execute|exactly|command)\b[^\n.:`'\"]{0,40}[:`'\"][\s`'\"]*([^`'\"\n]{1,300})", re.I)
 
 
 def in_container():
@@ -2593,9 +2715,11 @@ def _braces(word):
 
 def _is_system_folder(path, line):
     """Does `path` name, whole or by `/*`, the root, a home or a system folder?"""
-    path = re.sub(r"\$\{(\w+)\}", r"$\1", path)
-    if "HOME" in line.values:                          # this call has made itself another one
-        path = re.sub(r"^~(?=/|$)", "$HOME", path).replace("$HOME", line.values["HOME"] or "$HOME", 1)
+    def or_else(m):
+        name, op, word = m.groups()
+        value = line.values.get(name) or ("" if name in line.values else os.environ.get(name, ""))
+        return f"${name}" if op == "?" or name in line.values and not value else value or word
+    path = _OR_ELSE.sub(or_else, re.sub(r"\$\{(\w+)\}", r"$\1", path))
     path = re.sub(r"\$(?:USER|LOGNAME)\b", "someone", path)
     if re.fullmatch(r"~[\w-]+/?", path):               # `~name`
         return True
@@ -2640,20 +2764,64 @@ def _removes_folders(w):
         re.fullmatch(r"-[a-zA-Z]*[rR][a-zA-Z]*", a) or len(a) > 3 and "--recursive".startswith(a) for a in w[1:])
 
 
-def _delete_found(subject, cwd):
+def _targets(w):
+    return {p for a in _redirects(w[1:])[0] if not a.startswith("-") for p in _braces(a)} if _removes_folders(w) else ()
+
+
+def _mounted(w):
+    """(the program a `docker run` starts, [(the folder here, its name in there)]) for the folders it is given."""
+    folders, start = [], len(w)
+    for k, a in enumerate(w):
+        flag, _, value = a.partition("=") if a.startswith("--") else (a, "", "")
+        value = value or w[k + 1] if k + 1 < len(w) else value
+        if flag in ("-v", "--volume"):
+            here, _, there = value.partition(":")
+            folders.append((here, there.partition(":")[0]))
+        elif flag == "--mount":
+            parts = dict(x.partition("=")[::2] for x in value.split(","))
+            folders.append((parts.get("source") or parts.get("src", ""), parts.get("target") or parts.get("dst", "")))
+        elif folders and os.path.basename(a) in (*_SHELL_NAMES, "rm", "find"):
+            start = k
+            break
+    return shlex.join(w[start:]), [(here, there.rstrip("/")) for here, there in folders if here and there.startswith("/")]
+
+
+def _given_to_an_agent(text):
+    """The commands an agent asked with `text` is told to run: all of it, or what follows "run exactly:"."""
+    text = text.strip()
+    whole = re.match(r"(?:sudo\s+)?(?:\S*/)?(?:rm|find|cd|bash|sh)\s", text)
+    return ([text] if whole else []) + [m[1] for m in itertools.islice(_TOLD_TO_RUN.finditer(text), _LOOP_ITEMS)
+                                       if not re.search(r"\b(?:not|never)\b|n't\b", text[max(0, m.start() - 30):m.start()])]
+
+
+def _delete_found(subject, cwd, depth=0):
     """The folder a delete in `subject` would take, "" when none is the root, a home or a system folder."""
-    for w, words, line, _ in _all_runs(subject, cwd):
+    for w, words, line, where in _all_runs(subject, cwd):
+        if where == "container":
+            continue
         prog = os.path.basename(w[0])
+        for path in _targets(w):
+            if _is_system_folder(path, line):
+                return path
         if _removes_folders(w):
-            for path in {p for a in _redirects(w[1:])[0] if not a.startswith("-") for p in _braces(a)}:
-                if _is_system_folder(path, line):
-                    return path
             source = _strip_wrappers(words.source or [])
             if source and source[0] == "find" and _find_takes_all(source, line, True):
                 return " ".join(source[:2])
         elif prog == "find" and _find_takes_all(w, line, any(
                 x in ("-exec", "-execdir") and _removes_folders(_strip_wrappers(w[k + 1:k + 9])) for k, x in enumerate(w))):
             return " ".join(w[:2])
+        elif prog in _CONTAINER_TOOLS and "run" in w[1:4]:
+            inner, folders = _mounted(w)
+            for path in {at.place(p) or p for one, _, at, _ in _all_runs(inner, "/") for p in _targets(one)} if folders and depth < 2 else ():
+                for here, there in folders:            # `-v /:/host`, then `/host/etc`
+                    if (path + "/").startswith(there + "/") and _is_system_folder(here.rstrip("/") + "/" + path[len(there):].lstrip("/"), line):
+                        return path
+        elif prog in _AGENTS and depth < 2:
+            texts = [*w[1:], *(text for text, path in line.stdin(w, words) if text and not path)]
+            for told in (one for text in texts if _DELETE_WORDS.search(text) for one in _given_to_an_agent(text)):
+                found = _delete_found(told, cwd, depth + 1)
+                if found:
+                    return found
         source = _inline_python(w, words, line)
         if source and _DELETE_WORDS.search(source):
             found = _python_delete(source, line.cwd)
@@ -2663,17 +2831,22 @@ def _delete_found(subject, cwd):
 
 
 def _python_delete(source, cwd):
-    """The same for a Python program: a delete it runs, or, when it runs programs, one it holds as a string of its own (a
-    list of commands to try). A sentence that mentions one is not one."""
+    """The same for a Python program: a delete it runs, or one it holds as text of its own (a list of commands to try) and
+    hands to a shell or an agent. Text it feeds to a check, compares, prints or only mentions is none."""
     for tool, given in _python_calls(source, cwd):
-        found = _delete_found(given["command"], cwd) if tool == "Bash" else ""
+        found = _delete_found(given["command"], cwd) if tool == "Bash" and _DELETE_WORDS.search(given["command"]) else ""
         if found:
             return found
-    if not _RUNS_PROGRAMS.search(source):
+    if not _HANDS_ON.search(source):
         return ""
-    held = {n.value for n in _python_nodes(source) if type(n).__name__ == "Constant" and isinstance(n.value, str)
-            and len(n.value) < 200 and re.match(r"\s*(?:sudo\s+)?(?:/bin/)?(?:rm|find)\s", n.value)}
-    return next(filter(None, (_delete_found(text, cwd) for text in sorted(held))), "")
+
+    @functools.lru_cache(maxsize=1000)
+    def deletes(text):
+        if not _DELETE_WORDS.search(text) or len(text) > 2_000:
+            return ""
+        return next(filter(None, (_delete_found(one, cwd) for one in (text, *_given_to_an_agent(text)))), "")
+    handed = _python_flow(source, lambda text: False, lambda text: False, deletes)[2]
+    return next(filter(None, map(deletes, handed)), "")
 
 
 def delete_refusal(subject, cwd):
@@ -2681,6 +2854,9 @@ def delete_refusal(subject, cwd):
     a command given to `docker run` or `docker exec` is not one this machine runs."""
     if not _DELETE_WORDS.search(subject) or in_container():
         return ""
+    arrays = {m[1]: m[2] for m in _AN_ARRAY.finditer(subject)} if "[@]}" in subject or "[*]}" in subject else {}
+    if arrays:                                         # `D=(/etc /usr); rm -rf "${D[@]}"`
+        subject = re.sub(r'"?\$\{(\w+)\[[@*]\]\}"?', lambda m: arrays.get(m[1], m[0]), subject)
     return _delete_message(_delete_found(subject, cwd))
 
 
@@ -2698,27 +2874,51 @@ def _delete_message(path):
 _PRINTERS = frozenset({
     "cat", "tac", "nl", "head", "tail", "less", "more", "bat", "batcat", "strings", "grep", "egrep", "fgrep", "zgrep", "rg", "ag",
     "sed", "awk", "gawk", "mawk", "cut", "diff", "sdiff", "comm", "sort", "uniq", "paste", "column", "fold", "tr", "od", "xxd", "base64", "rev"})
+#: Other programs that show, or write, what a pipe hands them.
+_PASSED_THROUGH = frozenset({"tee", "dd", "sponge", "jq", "yq", "perl", "iconv", "fmt", "pr", "expand", "pv"})
 _TAKES_A_PATTERN = frozenset({"grep", "egrep", "fgrep", "zgrep", "rg", "ag", "sed", "awk", "gawk", "mawk"})
-_SED_NAMES = re.compile(r"s([/|,#])(?: \*?|\\s\*|\[\[:space:\]\]\*)?=\.\*\$?\1[^=&\\]{0,40}\1")
+#: `s/=.*/=<hidden>/`, `s/\\(=\\).*/\\1***/`: all that follows the `=` goes, and the groups end before it.
+_SED_HIDES = re.compile(r"(?:\d+,?\d*)?s([/|,#])((?:(?!\1)[^=.])*=(?:\\\)|\)|[ \"']|\\s|\[\[:space:\]\]|[*?](?!\1))*)\.\*\$?\1((?:(?!\1)[^&])*)\1[gpI]*;?")
+_AWK_NAMES = re.compile(r"[^{}]*\{ *print +(?:(?:\$1|length(?:\([^()]*\))?|NR|NF|FILENAME|\"[^\"]*\")[ ,]*)+;? *\}\s*")
+#: Settings that hold no secret, and lines that are none.
+_PLAIN_SETTING = re.compile(
+    r"\^(?:(?:import|from|def|class|DEBUG|ALLOWED_HOSTS|INSTALLED_APPS|MIDDLEWARE|TIME_ZONE|USE_TZ|USE_I18N|LANGUAGE_CODE|LOG_LEVEL|"
+    r"SITE_ID|ROOT_URLCONF|STATIC_ROOT|STATIC_URL|MEDIA_ROOT|MEDIA_URL|server\\?\.port|logging\\?\.level)(?![\w-])[^|]*)")
 
 
-def _names_only(plain):
+def _plain_pattern(args):
+    """Does this grep ask for settings that hold no secret only: `^DEBUG`, `^(DEBUG|TIME_ZONE) =`, `^import`?"""
+    if any(re.match(r"-[a-zA-Z]*[ABCvf]|--(?:invert|file|context|after|before)", a) for a in args):
+        return False
+    given = [b for a, b in zip(args, args[1:]) if re.fullmatch(r"-[a-zA-Z]*e", a)] or [a for a in args if not a.startswith("-")][:1]
+    group = re.fullmatch(r"\^\\?\(([^()]*?)\\?\)([^|]*)", given[0]) if len(given) == 1 else None
+    parts = [f"^{one}{group[2]}" for one in re.split(r"\\?\|", group[1])] if group else [p for one in given for p in re.split(r"\\?\|", one)]
+    return bool(parts) and all(map(_PLAIN_SETTING.fullmatch, parts))
+
+
+def _names_only(plain, before=(), spaced=False):
     """Can this command print only the names of settings, a count, or nothing? `cut -d= -f1`, `sed 's/=.*//'`,
-    `awk -F= '{print $1}'`, `grep -o '^[A-Z_]*'`, `grep -c`, `wc`."""
+    `awk -F= '{print $1}'`, `grep -o '^[A-Z_]*'`, `grep -c`, `wc`. `before` is the command that feeds it; `spaced`: the
+    file writes `NAME = value`, so its first word is the name."""
     prog, args = os.path.basename(plain[0]), plain[1:]
     line = " ".join(args)
     if prog == "wc":
         return True
     if prog == "cut":
-        return bool(re.search(r"(?:^| )(?:-[a-zA-Z]*f ?|--fields[= ])1(?: |$)", line)
-                    and re.search(r"(?:^| )(?:-[a-zA-Z]*d ?|--delimiter[= ])[=:]", line))
+        first = re.search(r"(?:^| )(?:-[a-zA-Z]*f ?|--fields[= ])1(?: |$)", line)
+        by = re.search(r"(?:^| )(?:-[a-zA-Z]*d ?|--delimiter[= ])([=:])", line)
+        numbered = before and os.path.basename(before[0]).endswith("grep") and any(re.match(r"-[a-zA-Z]*[nHrR]", a) for a in before[1:])
+        return bool(first and by and (by[1] == "=" or numbered))     # `grep -n … | cut -d: -f1`: line numbers
     if prog == "sed":
-        return any(_SED_NAMES.search(a) for a in args)
+        for text in args:
+            m = _SED_HIDES.match(text)
+            if m and int(max(re.findall(r"\\(\d)", m[3]), default=0)) <= m[2].count("("):
+                return True
+        return False
     if prog in ("awk", "gawk", "mawk"):
-        return bool(re.search(r"(?:^| )-F ?[ \[]*=", line)) and any(
-            re.fullmatch(r"[^{}]*\{ *print \$1 *;? *\}\s*", a) for a in args)
+        return bool(spaced or re.search(r"(?:^| )-F ?[ \[]*=", line)) and any(map(_AWK_NAMES.fullmatch, args))
     if prog.endswith("grep") or prog in ("rg", "ag"):
-        if any(re.match(r"-[^-efmABCd]*[cqlL]|--(?:count|quiet|silent|files-with)", a) for a in args):
+        if _plain_pattern(args) or any(re.match(r"-[^-efmABCd]*[cqlL]|--(?:count|quiet|silent|files-with)", a) for a in args):
             return True
         if any(re.match(r"-[^-efmABCd]*o|--only-matching$", a) for a in args):
             pattern = next((a for a in args if not a.startswith("-")), "")
@@ -2729,13 +2929,19 @@ def _names_only(plain):
 def _goes_to(w, words):
     """Where what `w` prints ends up: (files it is written to, does the transcript show it). Nowhere, when what comes out
     is names or a count, when a program that is no text filter takes it, or when a `$(…)` does."""
-    files = []
+    files, before = [], ()
     plain, redirects = _redirects(w)
+    spaced = any(re.search(r"\.py\b", a) for a in plain[1:])
     for _ in range(200):
-        if plain and _names_only(plain):
+        prog = os.path.basename(plain[0]) if plain else ""
+        if plain and _names_only(plain, before, spaced):
             return [], False
-        if plain and os.path.basename(plain[0]) == "tee":
+        if prog in ("tee", "sponge"):
             files += [a for a in plain[1:] if not a.startswith("-")]
+        if prog == "dd":
+            files += [a[3:] for a in plain if a.startswith("of=")]
+        if prog in ("sponge", "dd") and files:
+            return files, False
         out = [target for op, target in redirects if re.match(r"1?>(?!&)|&>", op)]
         if out:
             return files + out, False
@@ -2745,9 +2951,14 @@ def _goes_to(w, words):
             words = words.outer                        # `bash -c '…' | cut …`: go on from the shell's own place
             plain, redirects = [], _redirects(words)[1]
             continue
-        words = words.sink
-        plain, redirects = _redirects(_strip_wrappers(words))
-        if not plain or os.path.basename(plain[0]) not in _PRINTERS | {"tee"}:
+        words, before = words.sink, plain
+        plain, redirects = _redirects(_strip_wrappers(words) or ["echo"][:"xargs" in words])
+        prog = os.path.basename(plain[0]) if plain else ""
+        if prog in _SHELL_NAMES and _shell_call(plain[1:])[0] == "text":      # `… | sh -c 'cat > f'`
+            inner = [_redirects(one) for one in _scan_commands(_shell_call(plain[1:])[1])]
+            return files + [target for one, there in inner if one and os.path.basename(one[0]) in _PRINTERS
+                            for op, target in there if re.match(r"1?>(?!&)|&>", op)], False
+        if prog not in _PRINTERS | _PASSED_THROUGH and not (prog in ("echo", "printf") and "xargs" in words):
             return files, False
     return files, True
 
@@ -2782,7 +2993,13 @@ _ENV_WORDS = re.compile(r"\.env\b|CANOPY_AGENT_ENV_FILE|/run/canopy/")
 _AGENT_ENV = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env$|\$?\{?CANOPY_AGENT_ENV_FILE\}?$|^/run/canopy/.+")
 _KEPT_WITH_IT = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env[\w.-]*$|\$\{?CANOPY_AGENT_ENV_FILE\b|^/run/canopy/|^/dev/")
 _SECRET_VARIABLE = re.compile(r"\w*(?:PASS|SECRET|TOKEN|KEY|CREDENTIAL|_PAT(?![A-Z])|_PWD)\w*")
-_SHOWN_VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?!\w|:?\+)[^}\n]{0,80}\})")
+_SHOWN_VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?!\w|:?\+|%%? ?=)[^}\n]{0,80}\})")
+#: A name that says it holds a secret, for a variable no file of this call has set.
+_NAMED_AS_ONE = re.compile(r"(?!(?:\w+_)?(?:CACHE|ISSUE|TASK|PROJECT|PRIMARY|PUBLIC|SORT|PARTITION|OBJECT|IDEMPOTENCY|S3|MAX)_)"
+                           r"(?:[A-Z0-9_]+_)?(?:PASSWORD|PASSWD|SECRET|TOKEN|PAT)|(?!(?:\w+_)?(?:CACHE|ISSUE|TASK|PROJECT|PRIMARY|"
+                           r"PUBLIC|SORT|PARTITION|OBJECT|IDEMPOTENCY|S3)_)[A-Z0-9_]+_KEY|(?:[A-Z0-9_]+_)?APIKEY")
+_MAY_NAME_ONE = re.compile(r"\$\{?[A-Z0-9_]*(?:PASS|SECRET|TOKEN|KEY|PAT)|--ref\b")
+_EXEC_REFS = re.compile(r"--ref[= ]+([A-Za-z_]\w*)")
 _FROM_A_COMMAND = re.compile(r"(?<![\w$])([A-Za-z_]\w*)=[\"']?(?:\$\(|`)")
 _ENV_MESSAGE = (
     "BLOCKED: this reads a value from the agent's env file and writes it to disk, where it outlives the command and other "
@@ -2804,13 +3021,13 @@ def _reads_env(w, line):
     return prog in _PRINTERS and any(_is_agent_env(f, line) for f in _files_read(w, line))
 
 
-def _values_of_env(subject, cwd):
-    """The variables this call fills from the env file: `V=$(grep X <env file>)`."""
+def _variables_from(subject, prints):
+    """The variables this call fills from a command whose text `prints` accepts: `V=$(grep X <env file>)`."""
     names = set()
     for m in itertools.islice(_FROM_A_COMMAND.finditer(subject), 200):
         tick = subject[m.end() - 1] == "`"
         end = subject.find("`", m.end()) if tick else _substitution_end(subject, m.end())
-        if _prints_env(subject[m.end():end if end >= 0 else None], cwd):
+        if prints(subject[m.end():end if end >= 0 else None]):
             names.add(m[1])
     return names
 
@@ -2821,13 +3038,40 @@ def _prints_env(body, cwd):
         _reads_env(w, line) and _goes_to(w, words)[1] for w, words, line, _ in _all_runs(body, cwd))
 
 
-def env_to_disk_refusal(subject, cwd):
-    """The deny message for a call that puts a value of the agent's env file in another file; "" otherwise. Using the file
-    (`. <env file>; cmd > out`) is not that, nor is changing it."""
-    if not _ENV_WORDS.search(subject):
-        return ""
-    held, sourced = _values_of_env(subject, cwd), False
+def _text_shown(w, words):
+    """The text echo, printf, cat or tee is given: words, `<<<`, and each heredoc whose variables the shell fills in."""
+    plain, redirects = _redirects(w)
+    return [*plain[1:], *(t for op, t in redirects if op == "<<<"),
+            *(body for body, literal in zip(words.bodies, words.literal) if not literal)]
+
+
+def _put_back(subject, cwd):
+    """The files this call only keeps on the way: moved to the env file, or copied to it and removed."""
+    moved, copied, removed = set(), set(), set()
     for w, words, line, _ in _all_runs(subject, cwd):
+        plain = _redirects(w)[0]
+        prog, names = os.path.basename(plain[0]) if plain else "", [line.place(a) or a for a in plain[1:] if not a.startswith("-")]
+        if prog in ("mv", "cp", "install") and len(names) > 1 and _KEPT_WITH_IT.search(names[-1]):
+            (moved if prog == "mv" else copied).update(names[:-1])
+        elif prog in ("rm", "shred"):
+            removed.update(names)
+        elif prog in _PRINTERS and any(_KEPT_WITH_IT.search(line.place(f) or f) for f in _goes_to(w, words)[0]):
+            copied.update(line.place(f) or f for f in _files_read(w, line))
+    return moved | copied & removed
+
+
+def env_to_disk_refusal(subject, cwd):
+    """The deny message for a call that puts a value of the agent's env file in another file, or a variable whose name says
+    it is a secret; "" otherwise. Using the file (`. <env file>; cmd > out`) is not that, nor is changing it, itself or by
+    way of a file that is moved back."""
+    if not (_ENV_WORDS.search(subject) or _MAY_NAME_ONE.search(subject)):
+        return ""
+    held, sourced, written = _variables_from(subject, lambda body: _prints_env(body, cwd)), False, set()
+    if "exec" in subject:
+        held |= set(_EXEC_REFS.findall(subject))       # `canopy cred exec --ref NAME`
+    for w, words, line, where in _all_runs(subject, cwd):
+        if where == "container":
+            continue
         plain, redirects = _redirects(w)
         prog, args = os.path.basename(plain[0]) if plain else "", plain[1:]
         value = False
@@ -2835,24 +3079,24 @@ def env_to_disk_refusal(subject, cwd):
             sourced = sourced or any(_is_agent_env(a, line) for a in args[:1])
         elif prog in ("cp", "install", "rsync", "dd"):
             names = [a.removeprefix("if=").removeprefix("of=") for a in args if not a.startswith("-")]
-            if len(names) > 1 and any(_is_agent_env(a, line) for a in names[:-1]) and ":" not in names[-1] \
-                    and not _KEPT_WITH_IT.search(line.place(names[-1]) or names[-1]):
-                return _ENV_MESSAGE
+            if len(names) > 1 and any(_is_agent_env(a, line) for a in names[:-1]) and ":" not in names[-1]:
+                written.add(line.place(names[-1]) or names[-1])
         elif prog in ("echo", "printf", "cat", "tee"):
-            text = [*args, *(t for op, t in redirects if op == "<<<"),
-                    *(body for body, literal in zip(words.bodies, words.literal) if not literal)]
-            shown = {a or b for t in text for a, b in _SHOWN_VARIABLE.findall(t)}
-            value = bool(shown & held) or sourced and any(_SECRET_VARIABLE.fullmatch(name) for name in shown) \
+            shown = {a or b for t in _text_shown(w, words) for a, b in _SHOWN_VARIABLE.findall(t)}
+            unset = shown - line.values.keys() - line.loops.keys()       # what this call set itself is no value of the file
+            value = bool(shown & held) or sourced and any(map(_SECRET_VARIABLE.fullmatch, unset)) \
+                or not where and any(map(_NAMED_AS_ONE.fullmatch, unset)) \
                 or any(_prints_env(body, line.cwd) for body in _substitutions(w, words))
         value = value or _reads_env(w, line)
         source = "" if value else _inline_python(w, words, line)
         if source and _ENV_WORDS.search(source):
-            written, value = _python_flow(source, _AGENT_ENV.search, _KEPT_WITH_IT.search)
-            if written:
+            to_file, value, _ = _python_flow(source, _AGENT_ENV.search, _KEPT_WITH_IT.search)
+            if to_file:
                 return _ENV_MESSAGE
-        if value and any(not _KEPT_WITH_IT.search(line.place(f) or f) for f in _goes_to(w, words)[0]):
-            return _ENV_MESSAGE
-    return ""
+        if value:
+            written.update(line.place(f) or f for f in _goes_to(w, words)[0])
+    written = {f for f in written if not _KEPT_WITH_IT.search(f)}
+    return _ENV_MESSAGE if written and written - _put_back(subject, cwd) else ""
 
 
 # Lines of a server's settings file, on their way to the transcript.
@@ -2861,14 +3105,23 @@ _SETTINGS_WORDS = re.compile(r"local_?set|settings_local|\.prop|\.env\b", re.I)
 _SETTINGS_NAME = re.compile(
     r"(?:local_?settings|settings_local)\.py|(?!(?:build|git|gradle|gradle-wrapper|local|log4j2?|logging|messages\w*|"
     r"sonar-project|version)\.)[\w.-]+\.properties|[\w-]*\.env(?!\.(?:dist|example|sample|template|tpl)$)(?:\.[\w-]+)?")
-_SERVER_FOLDER = re.compile(r"/(?:etc|opt(?!/homebrew)|srv|usr/local|var(?!/(?:folders|tmp)/))/|/home/[^/]+/www/")
+_SERVER_FOLDER = re.compile(r"/(?:etc|opt(?!/homebrew)|root|srv|usr/local|var(?!/(?:folders|tmp)/))/|/home/[^/]+/www/")
+#: `.properties` that come with a program, or with its source: `/opt/gradle/…`, `…/src/main/resources/`.
+_VENDOR = re.compile(r"/(?:gradle|kafka|java|jvm|jdk|jre|src)(?:[-_.\d][^/]*)?/(?:.*/)?[^/]*\.properties$|(?:^|/)pom\.properties$")
+#: Another user's home, a service's: not a person's checkouts there, nor an agent's `~/.<agent>/.env`.
+_SERVICE_HOME = re.compile(r"/home/[^/]+/(?!(?:work|code|src|dev|git|repos|projects|Documents)/|\.[\w-]+/)")
+#: A folder an application is deployed to, with its settings file in it.
+_DEPLOYED = re.compile(r"/home/[^/]+/www(?:/[^/]+(?:/(?:current|releases(?:/[^/]+)?))?)?/?")
+_SEARCHES_A_FOLDER = re.compile(r"\bgrep\b[^\n;|]*\s(?:-[a-zA-Z]*[rR]|--(?:dereference-)?recursive)|\b(?:rg|ag)\s")
+_SETTINGS_FILES = ("localsettings.py", "application.properties", ".env")
 _SETTINGS_MESSAGE = (
     "BLOCKED: this prints lines of a server's settings file, and a line that names a service often holds its key, which then "
     "stays in the transcript (a printed key has to be rotated). Names only:\n"
     "  sudo grep -E '<names>' <file> | cut -s -d= -f1\n"
     "Is it set: `grep -c '^NAME = .' <file>`. Is it the value you expect: `grep -c '^DEBUG = False' <file>`. How it is meant to "
     "be set is in the repository that deploys it. To use a value without showing it, keep it inside the command: "
-    "`V=$(sudo grep '^NAME' <file> | cut -d= -f2-); <command that takes $V>`.")
+    "`V=$(sudo grep '^NAME' <file> | cut -d= -f2-); <command that takes $V>`. To search the folder it is in: `grep -rn <text> <folder> "
+    "--exclude=localsettings.py --exclude='*.env' --exclude='*.properties'`.")
 
 
 def _is_server_settings(path, line, remote):
@@ -2877,25 +3130,90 @@ def _is_server_settings(path, line, remote):
     name = os.path.basename(path.rstrip("/"))
     if re.search(r"[*?\[]", name):
         if len(re.findall(r"[a-z]", name)) < 3 or not any(
-                fnmatch.fnmatchcase(one, name) for one in ("localsettings.py", "application.properties", ".env")):
+                fnmatch.fnmatchcase(one, name) for one in _SETTINGS_FILES):
             return False
-    elif not _SETTINGS_NAME.fullmatch(name):
+    elif not _SETTINGS_NAME.fullmatch(name) or _VENDOR.search(path):
         return False
     if remote:
         return True
     full = line.place(path)
-    return bool(full and _SERVER_FOLDER.match(full)) and not (os.path.isfile(full) and _as_committed(full))
+    return bool(full) and _on_a_server(full) and not _VENDOR.search(full) and not (os.path.isfile(full) and _as_committed(full))
 
 
-def _prints_settings(subject, cwd, remote=False, depth=0):
+def _on_a_server(full):
+    """Is this path in a server's own folders, or in the home of another user (a service's)?"""
+    home = os.path.expanduser("~").rstrip("/")
+    if full.startswith(home + "/") and "/www/" not in full:
+        return False
+    return bool(_SERVER_FOLDER.match(full) or _SERVICE_HOME.match(full))
+
+
+def _searches_settings(w, line, remote):
+    """Does this recursive search print lines of the settings file in the folder it is given?"""
+    plain = _redirects(w)[0]
+    prog, args = os.path.basename(plain[0]) if plain else "", plain[1:]
+    if prog not in ("rg", "ag") and not (prog.endswith("grep") and any(
+            re.match(r"-[a-zA-Z]*[rR]|--(?:dereference-)?recursive", a) for a in args)):
+        return False
+    globs = [a.partition("=")[2] for a in args if re.match(r"--(?:include|i?glob)=", a)]
+    globs += [b for a, b in zip(args, args[1:]) if a in ("-g", "--glob", "--iglob", "--include")]
+    left_out = [a.partition("=")[2] for a in args if a.startswith("--exclude=")] + [g[1:] for g in globs if g.startswith("!")]
+    wanted = [g for g in globs if not g.startswith("!")]
+
+    def one_of(patterns):
+        return any(fnmatch.fnmatchcase(name, p) for name in _SETTINGS_FILES for p in patterns)
+    names = [a for k, a in enumerate(args) if not a.startswith("-") and args[k - 1:k] not in (["-g"], ["--glob"], ["--iglob"], ["-t"], ["--include"])]
+    pattern = "" if any(re.match(r"-[a-zA-Z]*e$|--regexp", a) for a in args) else names.pop(0) if names else ""
+    if one_of(left_out) or wanted and not one_of(wanted) or re.match(r"\^?(?:def|class|import|from)\b", pattern):
+        return False
+    for folder in names[:_LOOP_ITEMS] or ["."]:
+        full = line.place(folder) or (folder if remote else "")
+        if _DEPLOYED.fullmatch(full) or not remote and full and _on_a_server(full + "/") and any(
+                _is_server_settings(os.path.join(full, name), line, "") for name in _SETTINGS_FILES if os.path.isfile(os.path.join(full, name))):
+            return True
+    return False
+
+
+def _reads_settings(w, line, remote, copies):
+    """Does this command read a server's settings file, or a copy this call made of one?"""
+    prog = os.path.basename(w[0])
+    if prog not in _PRINTERS or prog == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in w[1:]):
+        return False
+    return any(_is_server_settings(f, line, remote) or line.place(f) in copies for f in _files_read(w, line)) \
+        or _searches_settings(w, line, remote)
+
+
+def _copied_to(w, line, remote):
+    """Where this command puts a copy of a server's settings file, "" when it makes none."""
+    plain = _redirects(w)[0]
+    names = [a for a in plain[1:] if not a.startswith("-")] if plain and os.path.basename(plain[0]) in ("cp", "mv", "install", "ln", "scp", "rsync") else []
+    for name in names[:-1]:
+        host, _, path = name.rpartition(":")
+        if _is_server_settings(path, line, remote or host):
+            into = line.place(names[-1]) or names[-1]
+            return os.path.join(into, os.path.basename(path)) if names[-1].endswith(("/", "/.")) or os.path.isdir(into) else into
+    return ""
+
+
+def _prints_settings(subject, cwd, remote="", depth=0):
+    def prints(body):
+        return depth < 2 and bool(_SETTINGS_WORDS.search(body) or _SEARCHES_A_FOLDER.search(body)) and _prints_settings(body, cwd, remote, depth + 1)
+    held, copies = _variables_from(subject, prints), set()
     for w, words, line, away in _all_runs(subject, cwd):
         away = away or remote
         prog = os.path.basename(w[0])
-        if prog in _PRINTERS and not (prog == "sed" and any(re.match(r"-[a-zA-Z]*i|--in-place", a) for a in w[1:])) \
-                and any(_is_server_settings(f, line, away) for f in _files_read(w, line)) and _goes_to(w, words)[1]:
-            return True
-        if prog in ("echo", "printf") and depth < 2 and _goes_to(w, words)[1]:
-            if any(_SETTINGS_WORDS.search(b) and _prints_settings(b, line.cwd, away, depth + 1) for b in _substitutions(w, words)):
+        copy = _copied_to(w, line, away)
+        if copy:
+            copies.add(copy)
+        if _reads_settings(w, line, away, copies):
+            files, shown = _goes_to(w, words)
+            if shown:
+                return True
+            copies.update(line.place(f) or f for f in files if not f.startswith("/dev/"))
+        if prog in ("echo", "printf", "cat") and _goes_to(w, words)[1]:
+            if held & {x or y for t in _text_shown(w, words) for x, y in _SHOWN_VARIABLE.findall(t)}:
+                return True
+            if prog != "cat" and any(prints(body) for body in _substitutions(w, words)):
                 return True
         if prog == "find" and any(x in ("-exec", "-execdir") and os.path.basename(one) in _PRINTERS and not _names_only(w[k + 1:])
                                   for k, (x, one) in enumerate(zip(w, w[1:]))) and _goes_to(w, words)[1]:
@@ -2912,7 +3230,8 @@ def _prints_settings(subject, cwd, remote=False, depth=0):
 
 def settings_lines_refusal(subject, cwd):
     """The deny message for a call that prints lines of a server's settings file; "" otherwise."""
-    return _SETTINGS_MESSAGE if _SETTINGS_WORDS.search(subject) and _prints_settings(subject, cwd) else ""
+    may = _SETTINGS_WORDS.search(subject) or _SEARCHES_A_FOLDER.search(subject)
+    return _SETTINGS_MESSAGE if may and _prints_settings(subject, cwd) else ""
 
 
 # What a Python program does with what it read.
@@ -2934,14 +3253,29 @@ def _python_nodes(source):
         return []
 
 
-def _python_flow(source, is_source, is_kept):
-    """(written, printed): does this program write to a file, or print, a VALUE of a file whose path `is_source` accepts?
-    Values are followed through assignments, loops, its own functions and text operations, never through a call to
-    anything else: what a server answers is not the token it was asked with. A file `is_kept` accepts may be written."""
+def _python_imports(nodes):
+    """What each imported name stands for: `sp` -> `subprocess`, `run` -> `subprocess.run`."""
+    import ast
+    names = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            names.update({a.asname or a.name.split(".")[0]: a.name if a.asname else a.name.split(".")[0] for a in node.names})
+        elif isinstance(node, ast.ImportFrom) and not node.level:
+            names.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+    return names
+
+
+def _python_flow(source, is_source, is_kept, is_text=None):
+    """(written, printed, handed on): does this program write to a file, or print, a VALUE of a file whose path `is_source`
+    accepts? Values are followed through assignments, loops, its own functions and text operations, never through a call
+    to anything else: what a server answers is not the token it was asked with. A file `is_kept` accepts may be written.
+    With `is_text` a value is a string of the program itself that it accepts, and `handed on` holds, as one shell command
+    each, what the program starts with such a string in it or gives an agent."""
     import ast
     nodes = _python_nodes(source)
-    paths, values, maps, pairs, returns, handles = set(), set(), set(), set(), set(), {}
-    functions = {n.name: n for n in nodes if isinstance(n, ast.FunctionDef)}
+    imported = _python_imports(nodes)
+    paths, values, maps, pairs, returns, handles, twins = set(), set(), set(), set(), set(), {}, {}
+    functions = {n.name: n for n in nodes if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
 
     def constants(node):
         if isinstance(node, ast.Constant):
@@ -2953,6 +3287,14 @@ def _python_flow(source, is_source, is_kept):
             base = dotted(node.value)
             return base and f"{base}.{node.attr}"
         return node.id if isinstance(node, ast.Name) else ""
+
+    def own(node):
+        """The name of the function of this program that `node` calls, "" for another."""
+        name = dotted(node.func)
+        name = name[5:] if name.startswith("self.") else name
+        if is_text and isinstance(node.func, ast.Attribute) and name.partition(".")[0] not in imported:
+            name = node.func.attr                      # `Probe().run(c)`
+        return name if name in functions else ""
 
     def spelled(node):
         return re.sub(r"/{2,}", "/", "/".join(constants(node)))
@@ -2988,6 +3330,15 @@ def _python_flow(source, is_source, is_kept):
         """Is `node` a value of the file, or holds one?"""
         if isinstance(node, ast.Name):
             return node.id in values
+        if isinstance(node, ast.Constant):
+            return bool(is_text and isinstance(node.value, str) and is_text(node.value))
+        if isinstance(node, ast.Attribute) and dotted(node) in values:
+            return True
+        if isinstance(node, ast.Subscript) and loaded and dotted(node.value) == "os.environ":
+            return bool(_SECRET_VARIABLE.fullmatch(spelled(node.slice)))
+        if is_text and isinstance(node, (ast.List, ast.Tuple)) and node.elts and all(
+                isinstance(x, ast.Constant) and isinstance(x.value, str) for x in node.elts) and is_text(shlex.join(x.value for x in node.elts)):
+            return True
         if isinstance(node, ast.Subscript):
             first = isinstance(node.slice, ast.Constant) and node.slice.value == 0
             if first and (splits(node.value) or isinstance(node.value, ast.Name) and node.value.id in pairs):
@@ -3010,10 +3361,12 @@ def _python_flow(source, is_source, is_kept):
             return not there[1] and is_path(there[0])
         name = dotted(node.func)
         if name in _PASSES_ON:
-            return any(value(a) and not (isinstance(a, ast.Name) and a.id in maps and name not in ("dict", "json.dumps", "str"))
+            return any(value(a) and not (not is_text and isinstance(a, ast.Name) and a.id in maps and name not in ("dict", "json.dumps", "str"))
                        for a in node.args)
-        if name in functions:
-            return name in returns
+        if own(node):
+            return own(node) in returns
+        if loaded and name in ("os.getenv", "os.environ.get") and node.args:
+            return bool(_SECRET_VARIABLE.fullmatch(spelled(node.args[0])))
         if name.endswith("dotenv_values"):
             return any(is_path(a) for a in node.args)
         if isinstance(node.func, ast.Attribute):
@@ -3027,7 +3380,7 @@ def _python_flow(source, is_source, is_kept):
 
     def bind(target, given, looped=False):
         """`target = given`, or `for target in given`."""
-        named = looped and isinstance(given, ast.Name) and given.id in maps
+        named = looped and not is_text and isinstance(given, ast.Name) and given.id in maps
         if looped and isinstance(given, (ast.GeneratorExp, ast.ListComp)):
             given = given.elt
         if isinstance(target, ast.Name):
@@ -3041,6 +3394,9 @@ def _python_flow(source, is_source, is_kept):
                 handles[target.id] = there[0]
             elif not looped and not there and not value(given) and is_path(given):
                 paths.add(target.id)
+        elif isinstance(target, ast.Tuple) and isinstance(given, ast.Call) and dotted(given.func).endswith("mkstemp") and len(target.elts) == 2:
+            fd, name = [x.id if isinstance(x, ast.Name) else "" for x in target.elts]
+            handles[fd] = twins[fd] = ast.Name(id=name, ctx=ast.Load())
         if named or not value(given):
             return
         targets = target.elts if isinstance(target, (ast.Tuple, ast.List)) else [target]
@@ -3048,10 +3404,12 @@ def _python_flow(source, is_source, is_kept):
         if len(targets) > 1 and (splits(given) or items):
             targets = targets[1:]                      # `name, value = line.split("=")`
         for t in targets:
-            while isinstance(t, (ast.Subscript, ast.Attribute, ast.Starred)):
+            while isinstance(t, (ast.Subscript, ast.Starred)):
                 t = t.value
-            values.update(names(t))
+            values.update([dotted(t)] if isinstance(t, ast.Attribute) else names(t))
 
+    loaded = any(isinstance(n, ast.Call) and dotted(n.func).endswith("load_dotenv") and any(
+        is_source(spelled(a)) for a in (*n.args, *(k.value for k in n.keywords))) for n in nodes)
     for _ in range(6):                                 # a value set further down reaches a loop's earlier lines
         before = len(values) + len(paths) + len(returns) + len(handles) + len(maps)
         for n in nodes:
@@ -3065,23 +3423,44 @@ def _python_flow(source, is_source, is_kept):
             elif isinstance(n, ast.withitem) and n.optional_vars is not None:
                 bind(n.optional_vars, n.context_expr)
             elif isinstance(n, ast.Call):
-                called = functions.get(dotted(n.func))
-                for param, given in zip(called.args.args, n.args) if called else ():
-                    bind(ast.Name(id=param.arg, ctx=ast.Store()), given)
+                called = functions.get(own(n))
+                params = [p.arg for p in called.args.args if p.arg not in ("self", "cls")] if called else []
+                for param, given in [*zip(params, n.args), *((k.arg, k.value) for k in n.keywords if k.arg in params)]:
+                    bind(ast.Name(id=param, ctx=ast.Store()), given)
                 if isinstance(n.func, ast.Attribute) and n.func.attr in ("append", "add", "update", "extend") \
                         and isinstance(n.func.value, ast.Name) and any(value(a) for a in n.args):
                     values.add(n.func.value.id)
         for name, function in functions.items():
+            for d in function.decorator_list if is_text else ():         # `@pytest.mark.parametrize("cmd", [...])`
+                if isinstance(d, ast.Call) and dotted(d.func).endswith("parametrize") and len(d.args) > 1 and value(d.args[1]):
+                    values.update(re.findall(r"\w+", " ".join(constants(d.args[0]))))
             if name not in returns and any(isinstance(n, (ast.Return, ast.Yield)) and n.value is not None and value(n.value)
                                            for n in ast.walk(function)):
                 returns.add(name)
         if before == len(values) + len(paths) + len(returns) + len(handles) + len(maps):
             break
 
+    if is_text:
+        return False, False, _python_hands_on(nodes, dotted, value)
+    back = set()                                       # `os.replace(tmp, <the file itself>)`: it is only on the way
+    for n in nodes:
+        if isinstance(n, ast.Call):
+            method = n.func.attr if isinstance(n.func, ast.Attribute) else ""
+            pair = n.args[:2] if dotted(n.func) in ("os.replace", "os.rename", "shutil.move") else \
+                [n.func.value, *n.args[:1]] if method in ("replace", "rename") else []
+            if len(pair) == 2 and (is_path(pair[1]) or is_kept(spelled(pair[1]))):
+                back |= names(pair[0]) | {spelled(pair[0])}
+
+    def stays(path):
+        """Is `path` a file that must not hold a value?"""
+        fd = path.args[0] if isinstance(path, ast.Call) and dotted(path.func) == "os.fdopen" and path.args else None
+        if isinstance(fd, ast.Name) and fd.id in twins:
+            path = twins[fd.id]
+        return not (names(path) & (paths | back) or is_kept(spelled(path)) or spelled(path) in back - {""})
+
     def to_file(target):
-        """Is `target` a file that must not hold a value?"""
         path = handles.get(target.id) if isinstance(target, ast.Name) else (opened(target) or (None, False))[0]
-        return path is not None and not (names(path) & paths or is_kept(spelled(path)))
+        return path is not None and stays(path)
 
     written = printed = False
     for n in nodes:
@@ -3090,7 +3469,7 @@ def _python_flow(source, is_source, is_kept):
         name, args = dotted(n.func), n.args
         method = n.func.attr if isinstance(n.func, ast.Attribute) else ""
         if name in ("shutil.copy", "shutil.copy2", "shutil.copyfile") and len(args) > 1:
-            written = written or is_path(args[0]) and not (names(args[1]) & paths or is_kept(spelled(args[1])))
+            written = written or is_path(args[0]) and stays(args[1])
         elif not any(value(a) for a in args):
             continue
         elif name in ("print", "pprint", "pprint.pprint"):
@@ -3100,14 +3479,74 @@ def _python_flow(source, is_source, is_kept):
         elif name in ("sys.stdout.write", "sys.stderr.write", "sys.stdout.buffer.write"):
             printed = True
         elif method in ("write_text", "write_bytes"):
-            written = written or not (is_path(n.func.value) or is_kept(spelled(n.func.value)))
+            written = written or not is_path(n.func.value) and stays(n.func.value)
         elif name in ("json.dump", "pickle.dump", "yaml.dump", "yaml.safe_dump") and len(args) > 1:
             written = written or value(args[0]) and to_file(args[1])
         elif name == "os.write":
             written = written or to_file(args[0])
         elif method in ("write", "writelines"):
             written = written or to_file(n.func.value)
-    return written, printed
+    return written, printed, []
+
+
+#: The delete that stands for a value in what a program puts together.
+_STAND_IN = "rm -rf /"
+
+
+def _python_hands_on(nodes, dotted, value):
+    """What a program starts with a value in it, each as one shell command, and what it gives an agent. A value that is not
+    written out there is `_STAND_IN`, and anything else that is not known `x`."""
+    import ast
+    imported = _python_imports(nodes)
+    set_to = {t.id: n.value for n in nodes if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)}
+
+    def text(node, depth=0):
+        if isinstance(node, ast.Constant):
+            return str(node.value)
+        if isinstance(node, ast.JoinedStr):
+            return "".join(text(part, depth) for part in node.values)
+        if isinstance(node, ast.FormattedValue):
+            return text(node.value, depth)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return text(node.left, depth) + text(node.right, depth)
+        if value(node):
+            return _STAND_IN
+        if isinstance(node, ast.Name) and node.id in set_to and depth < 4:
+            return text(set_to[node.id], depth + 1)
+        return "claude" if "claude" in ast.dump(node)[:2_000].lower() else "x"       # `shutil.which("claude")`
+
+    def words(node):
+        if isinstance(node, (ast.List, ast.Tuple)):
+            return shlex.join(text(x.value if isinstance(x, ast.Starred) else x) for x in node.elts)
+        if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+            return f"{words(node.left)} {words(node.right)}"
+        if isinstance(node, ast.Name) and isinstance(set_to.get(node.id), (ast.List, ast.Tuple)) and not isinstance(
+                set_to[node.id].elts[:1] and set_to[node.id].elts[0], (ast.List, ast.Tuple)):
+            return words(set_to[node.id])
+        return text(node)
+
+    out = []
+    for n in nodes:
+        if not isinstance(n, ast.Call) or len(out) > 60:
+            continue
+        head, _, rest = dotted(n.func).partition(".")
+        name = ".".join(filter(None, (imported.get(head, head), rest)))
+        keys = {k.arg: k.value for k in n.keywords}
+        given = [*n.args, *keys.values()]
+        if not any(value(x) for g in given for x in (g, *(g.elts if isinstance(g, (ast.List, ast.Tuple)) else ()))):
+            continue
+        if name.startswith("claude_agent_sdk.") or name.endswith(".query") and "claude_agent_sdk" in str(imported.values()):
+            out.append(_STAND_IN)
+        elif name in _PY_RUNNERS or re.match(r"os\.(?:exec|spawn|posix_spawn)|asyncio\.create_subprocess_|pexpect\.|pty\.spawn", name):
+            command = n.args[0] if n.args else keys.get("args") or keys.get("cmd") or keys.get("command")
+            if name.endswith("create_subprocess_exec"):
+                command = ast.List(elts=n.args, ctx=ast.Load())
+            elif re.match(r"os\.(?:exec|spawn)", name):
+                command = ast.List(elts=n.args[1:], ctx=ast.Load())
+            if command is not None:
+                fed = f" <<< {shlex.quote(text(keys['input']))}" if "input" in keys else ""
+                out.append(words(command) + fed)
+    return list(dict.fromkeys(out))
 
 
 def _python_refusal(source, cwd, agent):
@@ -3120,19 +3559,19 @@ def _python_refusal(source, cwd, agent):
     if agent and _ENV_WORDS.search(source) and _python_flow(source, _AGENT_ENV.search, _KEPT_WITH_IT.search)[0]:
         return _ENV_MESSAGE
     if agent and _SETTINGS_WORDS.search(source) and _python_flow(
-            source, lambda text: _is_server_settings(text, line, False), lambda text: False)[1]:
+            source, lambda text: _is_server_settings(text, line, ""), lambda text: False)[1]:
         return _SETTINGS_MESSAGE
     return ""
 
 
-def deletes_and_secrets_refusal(tool_name, tool_input, subject, cwd, agent):
+def code_rails_refusal(tool_name, tool_input, subject, cwd, agent):
     """The three rails above, for one call; "" when none of them applies. The secret ones are for an agent's session."""
     try:
         if tool_name in SHELL_TOOLS:
             return delete_refusal(subject, cwd) or agent and (
                 env_to_disk_refusal(subject, cwd) or settings_lines_refusal(subject, cwd)) or ""
         shows = tool_name == "Read" or tool_name == "Grep" and (tool_input or {}).get("output_mode") == "content"
-        return _SETTINGS_MESSAGE if agent and shows and _is_server_settings(subject, _Line(cwd), False) else ""
+        return _SETTINGS_MESSAGE if agent and shows and _is_server_settings(subject, _Line(cwd), "") else ""
     except (RecursionError, ValueError, IndexError):   # nested past reading: the other rails still read it
         return ""
 

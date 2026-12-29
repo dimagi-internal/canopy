@@ -67,7 +67,7 @@ Many short looks are a wait too (`repeated_check`): the same pull request or run
 every session on the account shares. The next such call is refused and pointed at `canopy wait`. Counted
 from the session transcript, only for a call that does nothing but look, and from the last `canopy wait` on.
 A wait written by hand (`hand_poll`: a loop that sleeps between looks, or a long sleep and a look) gets one
-round. A helper agent is judged on its own transcript (`_own_transcript`).
+round, also when the loop is in a script file the call runs or in Python (`_kept_poll`). A helper agent is judged on its own transcript (`_own_transcript`).
 
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
@@ -880,9 +880,61 @@ def _repeated_looks(loop: list, cmd: str) -> set:
     return {which for which, words in _looks(text, cmd) if not chosen(words)}
 
 
-def hand_poll(cmd: str):
+_RUNS_A_FILE = re.compile(r"(?:^|[;&|(\n]|\buv run)\s*(?:(?P<by>\S*/?(?:bash|sh|zsh|python3?))\s+(?:-[a-zA-Z]*\s+)*(?P<file>[^\s;&|()<>'\"$-][^\s;&|()<>'\"$]*)"
+                          r"|(?P<path>[\w.~-]*/[^\s;&|()<>'\"$]*))")
+_PYTHON_TEXT = re.compile(r"\bpython[\d.]*\s+(?:-c\s+(?:\"(?P<a>(?:[^\"\\]|\\.)*)\"|'(?P<b>[^']*)')|(?:-\s*)?<<-?\s*(['\"]?)(?P<end>\w+)\3[^\n]*\n(?P<c>.*?)\n\s*(?P=end)\b)", re.S)
+
+
+def _python_poll(code: str) -> set:
+    """What a Python program looks at again each time round a loop that sleeps."""
+    if "sleep" not in code or not re.search(r"\bgh\b", code):
+        return set()
+    import ast
+    seen = set()
+    for loop in ast.walk(ast.parse(code)):
+        if not isinstance(loop, (ast.While, ast.For)):
+            continue
+        calls = [n.func for n in ast.walk(loop) if isinstance(n, ast.Call)]
+        if not any(getattr(f, "attr", getattr(f, "id", "")) == "sleep" for f in calls):
+            continue
+        body = " ; ".join(ast.get_source_segment(code, st) or "" for st in loop.body)
+        text = re.sub(r"[\"'\[\],()\s]+", " ", body)
+        names = {n.id for n in ast.walk(loop.target) if isinstance(n, ast.Name)} if isinstance(loop, ast.For) else set()
+        text = re.sub(rf"\b({'|'.join(names)})\b", r"$\1", text) if names else text
+        seen |= {which for which, words in _looks(text, text) if not names & set(re.findall(r"\w+", f"{which[1]} {words}"))}
+    return seen
+
+
+def _kept_poll(cmd: str, cwd: str):
+    """`hand_poll` for a loop this command does not show: in a script file it runs, or in Python."""
+    for m in _PYTHON_TEXT.finditer(cmd):
+        if seen := _python_poll(re.sub(r'\\(["$`\\])', r"\1", m["a"]) if m["a"] else m["b"] or m["c"] or ""):
+            return True, seen
+    for m in _RUNS_A_FILE.finditer(_HEREDOC.sub(" ", cmd)):
+        path = os.path.join(cwd or "", os.path.expanduser(m["file"] or m["path"]))
+        if not os.path.isabs(path) or not os.path.isfile(path) or os.path.getsize(path) > 200_000:
+            continue
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            text = fh.read()
+        if "python" in (m["by"] or text.split("\n", 1)[0]):
+            seen = _python_poll(text)
+            found = (True, seen) if seen else None
+        else:
+            found = hand_poll(text)
+        if found:
+            return found
+    return None
+
+
+def hand_poll(cmd: str, cwd=None):
     """None, or (is it a loop, what it looks at) for a wait on a pull request or run written by hand: a loop that
-    sleeps between looks, or a long sleep with a look and nothing else."""
+    sleeps between looks, or a long sleep with a look and nothing else. With `cwd`, the folder the call runs in, a
+    loop in a script it runs or in Python is one too."""
+    if cwd is not None:
+        try:
+            return hand_poll(cmd) or _kept_poll(cmd, cwd)
+        except Exception:  # noqa: BLE001 — unparseable or unreadable: fail open
+            return None
     if not re.search(r"\bgh\s", cmd) or "sleep" not in cmd or re.search(r"\bcanopy\s+wait\b", cmd):
         return None
     try:
@@ -906,13 +958,13 @@ def hand_poll(cmd: str):
         return None
 
 
-def _polled_again(cmd: str, poll: tuple, earlier: list) -> str:
+def _polled_again(cmd: str, poll: tuple, earlier: list, cwd: str = "") -> str:
     """The refusal for a second round of a hand-made poll with no `canopy wait` since the first, or "". Any two
     loops are two rounds; a sleep and a look is one only of a wait for the same pull request or run."""
     for past in reversed(earlier):
         if re.search(r"\bcanopy\s+wait\b", past):
             return ""
-        if (before := hand_poll(past)) and (before[0] and poll[0] or before[1] & poll[1]):
+        if (before := hand_poll(past, cwd)) and (before[0] and poll[0] or before[1] & poll[1]):
             break
     else:
         return ""
@@ -930,12 +982,13 @@ def repeated_check(data: dict, now=None):
     path = _own_transcript(data)
     if data.get("tool_name") != "Bash" or not path or cap_seconds() is None:
         return None
-    looked, by_hand = status_checks(cmd), hand_poll(cmd)
+    cwd = data.get("cwd") or ""
+    looked, by_hand = status_checks(cmd), hand_poll(cmd, cwd)
     if not looked and not by_hand:
         return None
     now = now or datetime.now(timezone.utc)
     earlier = _recent_commands(path, now - timedelta(seconds=REPEAT_WINDOW_S), str(data.get("tool_use_id") or ""))
-    if by_hand and (again := _polled_again(cmd, by_hand, earlier)):
+    if by_hand and (again := _polled_again(cmd, by_hand, earlier, cwd)):
         return again
     if not looked:
         return None

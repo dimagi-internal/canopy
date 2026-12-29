@@ -172,7 +172,7 @@ def test_using_the_env_file_and_reading_its_names_pass(call, cmd):
     f"cat {SETTINGS} | grep KEY", f"grep KEY {SETTINGS} | head -3", f"F={SETTINGS}; grep KEY $F", f"sudo bash -c 'grep KEY {SETTINGS}'",
     f"cd {SETTINGS[:-17]} && grep KEY localsettings.py", f"awk '/KEY/' {SETTINGS}", f"grep KEY < {SETTINGS}", f"grep -o 'KEY.*' {SETTINGS}",
     "grep -rn KEY /home/web/www/prod/current --include=localsettings.py", "grep KEY /home/web/www/*/current/localsettings.py", f"grep KEY {SETTINGS} | sudo tee /tmp/x",
-    "sudo cat /opt/app/config/application.properties", "grep auth /etc/kafka/server.properties", "grep KEY /opt/app/.env", "cat /srv/app/.env.production",
+    "sudo cat /opt/app/config/application.properties", "grep auth /etc/myapp/server.properties", "grep KEY /opt/app/.env", "cat /srv/app/.env.production",
     "find /home/web/www -name localsettings.py -exec grep KEY {} +", f"ssh box 'cat {SETTINGS}' | grep KEY",
     "ssh box 'sudo grep KEY localsettings.py'", "ssh -i k box grep KEY /home/web/app/localsettings.py", "ssh box <<'EOF'\ncat app/application.properties\nEOF",
     f"cchq production run-shell-command web 'grep KEY {SETTINGS}'", f"echo \"$(grep KEY {SETTINGS})\"", f"diff {SETTINGS} /tmp/old.py",
@@ -211,7 +211,8 @@ def test_a_settings_file_its_repository_holds_as_committed_can_be_read(call, gua
     f = call.work / "localsettings.py"
     f.write_text("KEY = 1\n")
     assert call(f"cat {f}")[0] == 2
-    for a in (["init", "-q"], ["add", "."], ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x"]):
+    for a in (["init", "-q"], ["add", "."], ["-c", "user.email=a@b", "-c", "user.name=a", "commit", "-qm", "x"],
+              ["update-ref", "refs/remotes/origin/main", "HEAD"]):
         subprocess.run(["git", *a], cwd=call.work, check=True, capture_output=True)
     assert call(f"cat {f}")[0] == 0
 
@@ -231,5 +232,5 @@ def test_a_persons_own_session_is_not_bound_by_the_credential_rails(guard, tmp_p
 ], ids=range(12))
 def test_these_rails_judge_a_long_call_in_time(guard, text):
     start = time.process_time()
-    guard.deletes_and_secrets_refusal("Bash", {"command": text}, text, "/tmp", True)
+    guard.code_rails_refusal("Bash", {"command": text}, text, "/tmp", True)
     assert time.process_time() - start < 3

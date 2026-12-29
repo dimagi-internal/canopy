@@ -207,3 +207,33 @@ def test_a_large_transcript_is_quick(ask):
     began = time.monotonic()
     assert ask(LOOP, [LOOP, *noise], every=0.5)[0] == 2
     assert time.monotonic() - began < 3
+
+
+PY_POLL = ("import subprocess, time\nwhile True:\n    out = subprocess.run(['gh', 'pr', 'view', '3696', '--json', 'state'], capture_output=True)\n"
+           "    if b'MERGED' in out.stdout:\n        break\n    time.sleep(20)\n")
+SH_POLL = "#!/bin/bash\nfor i in $(seq 1 10); do\n  gh pr view 3696 --json state\n  sleep 20\ndone\n"
+
+
+@pytest.mark.parametrize("cmd", [
+    "bash poll.sh", "./poll.sh", "cd /tmp; bash {d}/poll.sh | tail -3", "python3 poll.py", "uv run python poll.py", f'python3 -c "{PY_POLL}"',
+    f"python3 - <<'EOF'\n{PY_POLL}EOF",
+])
+def test_a_loop_kept_in_a_script_gets_one_round_too(ask, tmp_path, cmd):
+    (tmp_path / "poll.sh").write_text(SH_POLL)
+    (tmp_path / "poll.py").write_text(PY_POLL)
+    cmd = cmd.replace("{d}", str(tmp_path))
+    assert ask(cmd, [], cwd=str(tmp_path))[0] == 0
+    code, said = ask(cmd, [cmd], cwd=str(tmp_path))
+    assert code == 2 and "canopy wait pr" in said
+
+
+@pytest.mark.parametrize("name, text", [
+    ("poll.sh", "for n in 1 2 3; do gh pr view $n --json state; sleep 5; done\n"), ("poll.sh", "while ! curl -s localhost; do sleep 5; done\ngh pr view 3 --json state\n"),
+    ("poll.py", "import subprocess, time\nfor n in ('1', '2'):\n    subprocess.run(['gh', 'pr', 'view', n, '--json', 'state'])\n    time.sleep(5)\n"),
+    ("poll.py", "import subprocess, time\nwhile not ready():\n    time.sleep(5)\nsubprocess.run(['gh', 'pr', 'view', '3', '--json', 'state'])\n"),
+    ("poll.py", "while broken(\n    gh pr view 3; sleep\n"),
+])
+def test_a_script_that_waits_for_something_else_or_looks_once_at_each_passes(ask, tmp_path, name, text):
+    (tmp_path / name).write_text(text)
+    cmd = f"{'bash' if name.endswith('sh') else 'python3'} {name}"
+    assert ask(cmd, [cmd] * 3, cwd=str(tmp_path))[0] == 0
