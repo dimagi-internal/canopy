@@ -8,8 +8,10 @@ Every agent's secrets live in the Canopy vault on canopy-web. For an agent sessi
 * stages the credentials the agent BORROWS (`canopy agent stage-delegated`),
 * sets up the agent's Google login on this computer the first time, and
 * keeps `~/.<slug>/.env` current: `canopy cred sync` re-writes it from the vault when the
-  values changed, checked at most every 5 minutes per agent, and
-* says which commands the rails refuse most often, each with the one that works.
+  values changed, checked at most every 5 minutes per agent,
+* says which commands the rails refuse most often, each with the one that works, and
+* keeps Playwright from printing a live login in this session's Bash calls
+  (`hide_call_log_values.cjs`, loaded into Node through NODE_OPTIONS).
 
 It never writes on a runner that keeps secrets off disk (`$CANOPY_AGENT_ENV_FILE` set: the
 turn's env is that per-turn file, and the hook leaves it alone).
@@ -249,11 +251,47 @@ def open_local_turn(canopy: str, slug: str, data: dict, env_file: str) -> str:
     return turn_id
 
 
+def hide_call_log_values(env_file: str) -> None:
+    """Load hide_call_log_values.cjs into every Node process this session's Bash calls start.
+
+    From a copy under ~/.canopy: Node refuses to start when a --require file is gone, and an
+    update removes this plugin version's directory while sessions still run. The line is read
+    before each command, so it checks the copy each time, keeps a NODE_OPTIONS that is already
+    set, and always succeeds (a failing line there would stop the command)."""
+    if not env_file or os.name == "nt":  # PowerShell drops the whole env file over an `if`
+        return
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               "hide_call_log_values.cjs"), "rb") as fh:
+            code = fh.read()
+        path = os.path.join(os.path.expanduser("~"), ".canopy", "node", "hide_call_log_values.cjs")
+        try:
+            with open(path, "rb") as fh:
+                current = fh.read() == code
+        except OSError:
+            current = False
+        if not current:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "wb") as fh:
+                fh.write(code)
+            os.replace(tmp, path)
+        option = '--require="' + path.replace("\\", "\\\\").replace('"', '\\"') + '"'
+        with open(env_file, "a", encoding="utf-8") as fh:
+            fh.write(f"if [ -r {shlex.quote(path)} ]; then case \"${{NODE_OPTIONS:-}}\" in "
+                     "*hide_call_log_values.cjs*) ;; "
+                     f"*) export NODE_OPTIONS=\"${{NODE_OPTIONS:+$NODE_OPTIONS }}\"{shlex.quote(option)} ;; "
+                     "esac; fi\n")
+    except OSError as e:
+        print(f"canopy: Playwright errors may print live cookies in this session ({e})")
+
+
 def main() -> int:
     slug = os.environ.get("CANOPY_AGENT", "").strip()
     env_file = os.environ.get("CLAUDE_ENV_FILE", "").strip()
     if not slug:
         return 0
+    hide_call_log_values(env_file)
     data = _hook_input()
     canopy = shutil.which("canopy")
     confined = bool(os.environ.get("CANOPY_PROFILE"))   # a caller's confined turn

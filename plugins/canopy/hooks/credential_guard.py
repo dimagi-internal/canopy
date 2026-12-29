@@ -34,6 +34,11 @@ goes on without it, does not try it again, and is told to name what is missing i
 words do not count (`gog --account a@b calendar list` is `gog calendar`). An entry that is too broad (`_too_broad`: a whole
 server, all of `gog`, or canopy's own login, which every turn needs) counts for nothing, and the abort names it.
 
+**A login printed by a command** is hidden after a tool, too: when a Bash call that SUCCEEDED printed a
+Playwright call log, its cookie and authorization values are replaced (`hide_printed_logins`), in what
+Claude sees, in the transcript and in the file Claude Code saves long output to. Claude Code cannot
+replace the output of a FAILED call; `hide_call_log_values.cjs` keeps the value from being printed there.
+
 What counts as a credential failure is deliberately narrow (CREDENTIAL_FAILURE): the agent's
 OWN login is missing, expired or refused — no credentials, an OAuth grant gone, a 401, a
 bad API key, a key file that is not there. A 403 / "permission denied" is NOT one (that is
@@ -363,6 +368,75 @@ def credential_failure(data: dict) -> str:
     return ""
 
 
+# ── A login printed in a Playwright call log ─────────────────────────────────
+
+HIDDEN = "[hidden]"
+_CALL_LOG = "Call log:"
+_ANSI = r"\x1b\[[\d;]*m"
+#: `    - cookie: a=b; c=d`: at the start of a line, or of a string when the log was printed as
+#: JSON or by console.log. The value runs to the end of the line, or of that string.
+_LOG_HEADER = re.compile(
+    rf"((?:^|(?<=\\n)|(?<=[\"'`]))(?:[ \t]|{_ANSI})*- )(cookie|set-cookie|authorization|proxy-authorization)(: )"
+    r"((?:\\(?!n)[^\r\n]|[^\\\r\n\x1b])*?)"
+    rf"(?=\\n|[\"'`]?\x1b|[\"'`]\s*[,\]}}]|[\"'`]?,?(?: \+)?[ \t]*\r?$)", re.IGNORECASE | re.MULTILINE)
+_COOKIE_ATTRIBUTE = re.compile(
+    r"\s*(?:path|domain|expires|max-age|samesite|secure|httponly|partitioned|priority)\s*(?:=[^=]*)?\Z",
+    re.IGNORECASE)
+#: Saved output larger than this is left alone: reading it would hold up the call.
+SAVED_OUTPUT_MAX = 64 * 1024 * 1024
+
+
+def _hide_value(name: str, value: str) -> str:
+    """The header with its names kept and its values hidden (`hide` in hide_call_log_values.cjs)."""
+    if name.lower().endswith("authorization"):
+        scheme = re.match(r"\s*[A-Za-z][\w-]*\s+", value)
+        return (scheme.group() if scheme else "") + HIDDEN
+    parts = value.split(";")
+    for i, part in enumerate(parts):
+        if not part.strip() or (i and name.lower() == "set-cookie" and _COOKIE_ATTRIBUTE.match(part)):
+            continue
+        key, eq, _ = part.partition("=")
+        parts[i] = key + eq + HIDDEN if eq else part[:len(part) - len(part.lstrip())] + HIDDEN
+    return ";".join(parts)
+
+
+def hide_call_log(text: str) -> str:
+    if _CALL_LOG not in text:
+        return text
+    return _LOG_HEADER.sub(lambda m: m[1] + m[2] + m[3] + _hide_value(m[2], m[4]), text)
+
+
+def _clean_saved_output(path) -> None:
+    """The same, in the file Claude Code saved a long output to."""
+    if not isinstance(path, str) or os.path.basename(os.path.dirname(path)) != "tool-results":
+        return
+    try:
+        if os.path.getsize(path) > SAVED_OUTPUT_MAX:
+            return
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
+            text = fh.read()
+        cleaned = hide_call_log(text)
+        if cleaned != text:
+            with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
+                fh.write(cleaned)
+    except OSError:
+        pass
+
+
+def hide_printed_logins(data: dict) -> dict | None:
+    """The hook answer that replaces a Bash result showing a login, or None to leave it be."""
+    result = data.get("tool_response")
+    if (data.get("tool_name") != "Bash" or data.get("hook_event_name") != "PostToolUse"
+            or not isinstance(result, dict)):
+        return None
+    _clean_saved_output(result.get("persistedOutputPath"))
+    cleaned = {k: hide_call_log(v) if k in ("stdout", "stderr") and isinstance(v, str) else v
+               for k, v in result.items()}
+    if cleaned == result:
+        return None
+    return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": cleaned}}
+
+
 def current_turn(session_id: str, *, root=None) -> str:
     if not session_id or not _SID.match(session_id):
         return ""
@@ -648,7 +722,16 @@ def before_tool(data: dict) -> dict | None:
 def main(argv) -> int:
     try:
         data = json.load(sys.stdin)
-        out = before_tool(data) if "--pre" in argv else after_tool(data)
+        if "--pre" in argv:
+            out = before_tool(data)
+        else:
+            hidden = hide_printed_logins(data)
+            if hidden:  # so that an abort does not quote it either
+                data["tool_response"] = hidden["hookSpecificOutput"]["updatedToolOutput"]
+            out = after_tool(data)
+            if hidden:
+                out = {**(out or {}), "hookSpecificOutput": {**(out or {}).get("hookSpecificOutput", {}),
+                                                             **hidden["hookSpecificOutput"]}}
         if out:
             print(json.dumps(out))
     except Exception:  # noqa: BLE001 — never wedge a session on a broken guard
