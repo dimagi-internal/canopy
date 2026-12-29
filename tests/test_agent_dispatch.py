@@ -1569,3 +1569,125 @@ def test_what_is_refused_here_after_the_card_declines_it(monkeypatch):
     monkeypatch.setattr("orchestrator.agent_dispatch.build_turn_payload", refuse)
     r, patches = _dispatch_answering(monkeypatch, 201, "--title", "Fix it")
     assert r.exit_code != 0 and "not this turn" in r.output and "T1 was declined" in r.output and len(patches) == 1
+
+
+# --- which card the work is on is said, not guessed --------------------------------
+
+def _board(monkeypatch, cards, turns=()):
+    """A canopy-web whose board has `cards` ({name: status}) and whose turns are `turns`. Returns what was POSTed."""
+    calls = []
+    ok = _fake_transport(calls)
+
+    def transport(method, url, headers, data):
+        if method == "GET" and "/tasks/" in url:
+            name = url.rstrip("/").rsplit("/", 1)[1]
+            if name == "EVA-9":  # canopy-web finds a key from any agent's address
+                return 200, json.dumps({"ext_id": "T9", "key": name, "status": "todo", "agent_slug": "eva",
+                                        "assigned": "eva", "created_by_agent_slug": "eva"})
+            if name in cards:
+                return 200, json.dumps({"ext_id": name, "key": f"ACM-{name[1:]}", "title": "Send the test error",
+                                        "status": cards[name]})
+            return 404, json.dumps({"detail": f"task '{name}' not found"})
+        if method == "GET" and "/harness/turns/" in url:
+            return 200, json.dumps(list(turns))
+        if method == "GET" and url.endswith("/api/agents/"):
+            return 200, json.dumps([{"slug": "hal"}, {"slug": "eva", "name": "Eva"}, {"slug": "coachy", "name": "Connect Coach"}])
+        return ok(method, url, headers, data)
+    _patch(monkeypatch, transport)
+    monkeypatch.delenv("CANOPY_TURN_ID", raising=False)
+    return calls
+
+
+def _send(*args):
+    return CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", *args])
+
+
+@pytest.mark.parametrize("brief", ["Finish T27: send the test error.", "finish t27", "Close T27 on hal's board",
+                                   "hal's T27 is the card", "Do it.\n\nCard: T27",
+                                   "#T27 please", "Finish card 27", "Finish task #27", "Do hal/T27",
+                                   "Finish Jonathan's T27", "it's T27 on hal's board",
+                                   "eva's T27 is hers. Finish T27", "https://x.test/w/acme/tasks/T27", "https://x.test/tasks/T27/",
+                                   "Finish T27 using eva's notes", "From Eva: finish T27", "From Eva: T27 is next",
+                                   "Eva: T27", "Finish T27 from Eva", "task-27", "task id 27", "ticket 27", "card number 27",
+                                   "card: 27", "cards 27 and 28", "T-27"])
+@pytest.mark.parametrize("board", [["--title", "Send it"], ["--no-task"]])
+def test_a_brief_naming_an_open_card_is_asked_which_card_it_is_work_on(monkeypatch, brief, board):
+    calls = _board(monkeypatch, {"T27": "in_progress"})
+    r = _send(*board, "--prompt", brief)
+    assert r.exit_code != 0 and "--task T27" in r.output and "--only-mentions" in r.output
+    assert not [c for c in calls if c[0] == "POST"]
+
+
+def test_saying_which_card_or_that_it_is_only_a_mention_sends_it(monkeypatch):
+    for args in (["--task", "T27"], ["--title", "Other work", "--only-mentions"], ["--no-task", "--only-mentions"]):
+        calls = _board(monkeypatch, {"T27": "in_progress"})
+        r = _send(*args, "--prompt", "Finish T27")
+        assert r.exit_code == 0, r.output
+        assert len([c for c in calls if c[0] == "POST" and "/harness/turns/" in c[1]]) == 1
+
+
+@pytest.mark.parametrize("brief", ["After T27 (done), do this", "See eva's T27", "T27 on eva's board waits",
+                                   "Connect Coach's T27", "see x.test/agents/eva/tasks/T27", "T27 belongs to eva",
+                                   "T27 on the eva board", "T27 is on eva's board", "eva's open T27",
+                                   "See eva's EVA-9",
+                                   "Save it as UTF-8 on a t3.medium", "https://x.test/T27/a", "Nothing named"])
+def test_what_names_no_open_card_of_that_agent_is_not_asked_about(monkeypatch, brief):
+    _board(monkeypatch, {"T27": "done"} if "done" in brief else
+           {"T27": "in_progress"} if "eva" in brief.lower() or "Coach" in brief or "http" in brief else {})
+    r = _send("--title", "New work", "--prompt", brief)
+    assert r.exit_code == 0, r.output
+
+
+@pytest.mark.parametrize("extra", [["--next-action", "Finish T27"], ["--links", "card|https://x.test/tasks/T27"]])
+def test_a_card_named_beside_the_brief_is_asked_about_too(monkeypatch, extra):
+    _board(monkeypatch, {"T27": "in_progress"})
+    assert "--task T27" in _send("--title", "Send it", "--prompt", "Do it", *extra).output
+
+
+def test_a_card_being_worked_through_its_own_approval_counts_as_being_worked(monkeypatch):
+    _board(monkeypatch, {"T27": "in_progress"}, [{**_going(), "raised_from_task_ext_id": "T27"}])
+    assert "already working on T27" in _send("--task", "T27", "--prompt", "x").output
+
+
+def _going(**ref):
+    return {"id": "11111111-2222-3333-4444-555555555555", "status": "running", "created_at": "2026-12-29T08:00:00Z",
+            "origin_ref": {"thread_key": "dispatch-hal-other", **ref}}
+
+
+@pytest.mark.parametrize("named", ["T27", "t27", "ACM-27"])
+def test_a_second_dispatch_onto_a_card_being_worked_stops_and_points_at_the_first(monkeypatch, named):
+    calls = _board(monkeypatch, {"T27": "in_progress"}, [_going(task_ext_id=named)])
+    r = _send("--task", "T27", "--prompt", "Send the test error")
+    assert r.exit_code != 0 and "canopy agent reply 11111111" in r.output and "--alongside" in r.output
+    assert not [c for c in calls if c[0] == "POST"]
+    assert _send("--task", "T27", "--prompt", "Send the test error", "--alongside").exit_code == 0
+
+
+@pytest.mark.parametrize("note, stopped", [("created session 'hal-x'", True), ("Sent the test error.", False)])
+def test_a_turn_that_only_launched_its_session_is_still_at_work(monkeypatch, note, stopped):
+    _board(monkeypatch, {"T27": "in_progress"}, [{**_going(task_ext_id="T27"), "status": "done", "result_note": note}])
+    assert ("already working on T27" in _send("--task", "T27", "--prompt", "x").output) is stopped
+
+
+def test_the_same_dispatch_again_another_card_or_the_turn_itself_is_no_second_one(monkeypatch):
+    same = _going(task_ext_id="T27", thread_key="k1")
+    for turn, args in ((same, ["--idempotency-key", "k1"]), (_going(task_ext_id="T28"), []), (_going(), []),
+                       ({**_going(task_ext_id="T27"), "status": "done"}, [])):
+        _board(monkeypatch, {"T27": "in_progress"}, [turn])
+        assert _send("--task", "T27", "--prompt", "x", *args).exit_code == 0
+    _board(monkeypatch, {"T27": "in_progress"}, [_going(task_ext_id="T27")])
+    monkeypatch.setenv("CANOPY_TURN_ID", _going()["id"])
+    assert _send("--task", "T27", "--prompt", "x").exit_code == 0
+
+
+def test_a_board_or_turn_list_that_cannot_be_read_stops_nothing(monkeypatch):
+    ok = _fake_transport([])
+    _patch(monkeypatch, lambda m, u, h, d: ok(m, u, h, d) if m == "POST" else (500, json.dumps({"detail": "down"})))
+    assert _send("--title", "x", "--prompt", "Finish T27").exit_code == 0
+    assert _send("--task", "T27", "--prompt", "x").exit_code == 0
+
+
+def test_flags_that_say_nothing_are_refused(monkeypatch):
+    _board(monkeypatch, {"T27": "in_progress"})
+    assert _send("--task", "T27", "--only-mentions").exit_code != 0
+    assert _send("--title", "x", "--alongside").exit_code != 0

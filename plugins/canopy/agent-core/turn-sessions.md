@@ -72,6 +72,9 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   your close. A reason that says there is nothing for them to do ("nothing to do unless it
   stalls", "agent collects the result") means the session is managed. Handing off unattended
   runs fills the person's session list with work they never have to touch.
+- **Say which board card the work is on.** `canopy agent dispatch` refuses a brief that names an open card of
+  that agent until you say `--task T27` or `--only-mentions`, and refuses `--task` on a card that already has a
+  dispatched turn going: send your brief there (`canopy agent reply`), or pass `--alongside` when you mean a second.
 - **Never leave a managed child idle.** `canopy sessions children` lists this turn's children and
   flags the ones to finish; the Stop hook `managed_children_guard.py` holds a turn once that would
   end with an open managed child that is not running. A child that is **still running** may be

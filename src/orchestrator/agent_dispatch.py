@@ -914,6 +914,85 @@ def also_open_lines(turn: dict | None) -> list[str]:
     return out
 
 
+# A board card named in a brief: the agent's own number (T27, "card 27"), or a key (DIM-142), also in a link to it.
+# Only what the board then says is an open card counts, so this may match too much: being asked costs one flag.
+_CARD_RX = re.compile(r"(?<![\w.-])(?:T-?(?P<t>\d{1,9})"
+                      r"|(?:task|card|ticket)s?(?:\s+(?:number|no\.?|id))?[\s:#-]*(?P<said>\d{1,9})"
+                      r"|(?P<key>[A-Z][A-Z0-9]{1,9}-\d{1,9}))(?![\w-]|[/.]\w)", re.IGNORECASE)
+#: The most names looked up on the board for one brief.
+CARDS_LOOKED_UP = 20
+#: A card in one of these is finished: naming it is a mention.
+CARD_CLOSED = {"done", "declined", "canceled", "cancelled", "archived", "duplicate"}
+#: A turn in one of these has not ended.
+TURN_OPEN = ("queued", "claimed", "running", "needs_human")
+#: How long after a turn only launched its session that session is taken to be still at work.
+LAUNCHED_HOURS = 2
+
+
+def _card_name(m: re.Match) -> str:
+    return m["key"].upper() if m["key"] else f"T{m['t'] or m['said']}"
+
+
+def cards_named(text: str) -> list[str]:
+    """What may be cards in `text`, upper case, in order, each once."""
+    return list(dict.fromkeys(_card_name(m) for m in _CARD_RX.finditer(text or "")))[:CARDS_LOOKED_UP]
+
+
+def is_card_of(card: dict, slug: str) -> bool:
+    """Whether `card` is on `slug`'s board: canopy-web finds a key (DIM-142) from any agent's address."""
+    whose = [card.get(k) for k in ("agent_slug", "assigned", "created_by_agent_slug") if card.get(k)]
+    return not whose or slug in whose
+
+
+def said_of_another(name: str, text: str, others) -> bool:
+    """Whether `text` says right beside every mention of the number `name` that it is one of the agents `others`':
+    "eva's T27", "eva's open T27", "T27 is on eva's board". Anything looser is asked about. A key is one
+    card wherever it is named."""
+    if not others or not re.fullmatch(r"T\d+", name):
+        return False
+    who = "(?:" + "|".join(re.escape(o) for o in others) + ")"
+    before = re.compile(rf"\b{who}(?:['\u2019]s\s+(?:\w+\s+){{0,2}}|/tasks/)$", re.IGNORECASE)
+    after = re.compile(rf"\s+(?:is\s+)?(?:on\s+(?:the\s+)?{who}(?:['\u2019]s)?\s+board|belongs\s+to\s+{who})\b",
+                       re.IGNORECASE)
+    found = [m for m in _CARD_RX.finditer(text or "") if _card_name(m) == name]
+    return bool(found) and all(before.search(text[:m.start()]) or after.match(text[m.end():]) for m in found)
+
+
+def which_card_refusal(slug: str, cards: list[dict]) -> str:
+    """Said when a brief names open cards of `slug` and the dispatch does not say whether it is work on one."""
+    lines = [f"  {c['named']}: {c.get('title') or ''} ({c.get('status') or 'open'})" for c in cards]
+    return (f"this brief names {'an open card' if len(cards) == 1 else 'open cards'} on {slug}'s board:\n"
+            + "\n".join(lines)
+            + f"\nIf this is work on one of them, say which: --task {cards[0]['named']} (no second card is made, and "
+              "canopy can tell you when somebody is already on it). If the brief only mentions it: --only-mentions. "
+              "Nothing was dispatched.")
+
+
+def turns_on_card(rows, card: dict, *, thread_key: str, mine: str = "") -> list[dict]:
+    """The turns of `rows` still going that were dispatched onto `card`, but not this same dispatch sent again
+    (`thread_key`) nor the turn that is dispatching (`mine`)."""
+    names = {str(card.get(k)).upper() for k in ("ext_id", "key", "named") if card.get(k)}
+    out = []
+    for r in rows or []:
+        ref = r.get("origin_ref") or {}
+        held = {str(x).upper() for x in (ref.get("task_ext_id"), r.get("raised_from_task_ext_id")) if x}
+        # A local runner's turn is `done` once its session starts: the work is then only beginning.
+        going = r.get("status") in TURN_OPEN or _SESSION_RX.search(str(r.get("result_note") or ""))
+        if (going and held & names
+                and ref.get("thread_key") != thread_key and str(r.get("id")) != mine):
+            out.append(r)
+    return out
+
+
+def already_on_card_refusal(slug: str, card: str, turns: list[dict]) -> str:
+    """Said when `card` already has a dispatched turn going, so a second one is a decision and not an accident."""
+    lines = [f"  turn {t.get('id')} ({t.get('status')}, since {str(t.get('created_at') or '')[:16]})  "
+             f"reply there: canopy agent reply {t.get('id')} --prompt \"...\"" for t in turns[:3]]
+    return (f"{slug} is already working on {card}:\n" + "\n".join(lines)
+            + "\nSend your brief there. For a second session on the same card all the same: --alongside. "
+              "Nothing was dispatched.")
+
+
 _AGENT_NOT_FOUND = re.compile(r"\b404\b.*\bagent '[^']*' not found|\bagent '[^']*' not found.*\b404\b",
                               re.IGNORECASE | re.DOTALL)
 
