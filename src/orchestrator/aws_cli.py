@@ -557,11 +557,15 @@ def parse_action(text: str) -> dict:
 
 
 def request_role(role: str, reason: str, minutes: int, agent: str, call: Optional[Callable] = None,
-                 delivery: str = "auto", socket_path: str = AWS_BROKER_SOCKET, actions: tuple = ()) -> dict:
+                 delivery: str = "auto", socket_path: str = AWS_BROKER_SOCKET, actions: tuple = (),
+                 long_running: bool = False) -> dict:
     """File a request for a fenced role (`POST /api/agents/<slug>/aws-role-requests`); the request's card.
 
     `actions`: what it is for, each `service:Action` or `service:Action=<on what>`. canopy-web refuses one the role
     can never take, before a person is asked.
+
+    `long_running`: one step of the work runs past an hour, so each set of keys may last up to 2 hours. The approver
+    reads it. Sealed delivery only: AWS ends keys canopy-web makes itself after an hour.
 
     `delivery`: `sealed` (the approver's browser makes the keys and seals them to this machine, so
     canopy-web never holds them), `custodial` (canopy-web makes them), or `auto`: sealed when the
@@ -575,8 +579,13 @@ def request_role(role: str, reason: str, minutes: int, agent: str, call: Optiona
         raise click.UsageError("--reason must say why the agent needs the role now; the approver reads it.")
     if not agent:
         raise click.ClickException("no agent: run inside an agent's session, or pass --agent <slug>")
+    if long_running and delivery == "custodial":
+        raise click.UsageError("--long-running needs sealed delivery")
+    if long_running:
+        delivery = "sealed"
+
     def ask(how: str) -> dict:
-        body = {"role": role, "reason": reason, "minutes": minutes,
+        body = {"role": role, "reason": reason, "minutes": minutes, **({"long_running": True} if long_running else {}),
                 **({"actions": [parse_action(a) for a in actions]} if actions else {})}
         return call("POST", f"/api/agents/{agent}/aws-role-requests", body if how == "custodial" else
                     {**body, "delivery": how})
@@ -626,12 +635,15 @@ def describe_request(card: dict) -> str:
 @click.option("--delivery", default="auto", show_default=True, type=click.Choice(["auto", "sealed", "custodial"]),
               help="sealed: the approver's browser makes the keys and seals them to this machine (canopy-web never "
                    "holds them); custodial: canopy-web makes them; auto: sealed when the role has a sealed key.")
+@click.option("--long-running", is_flag=True,
+              help="Only when ONE step of the work runs past an hour (a restore, a large deploy): each set of keys then "
+                   "lasts up to 2 hours instead of 1. The approver sees it. Ask with --minutes to match.")
 @click.option("--action", "actions", multiple=True, required=True, metavar="SERVICE:ACTION[=ON]",
               help="An AWS action you will call, and what on, e.g. ssm:SendCommand=labs-jj-web. Repeat for each. One the role can never take is refused before anybody is asked.")
-def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str, actions: tuple):
+def request_cmd(role: str, reason: str, minutes: int, agent: str, delivery: str, long_running: bool, actions: tuple):
     """Ask a person to let this agent take a fenced AWS role; prints the approval page."""
     agent = agent or canopy_web.agent_context_slug()
-    card = request_role(role, reason, minutes, agent, delivery=delivery, actions=actions)
+    card = request_role(role, reason, minutes, agent, delivery=delivery, actions=actions, long_running=long_running)
     if card.get("role_never"):
         click.echo(f"{role} can never: " + "; ".join(card["role_never"]) + ". If the work needs one of these, withdraw "
                    f"this: `canopy aws end {card.get('id')}`.")

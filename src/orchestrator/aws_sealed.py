@@ -24,6 +24,7 @@ import datetime as dt
 import hashlib
 import hmac
 import json
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -200,6 +201,10 @@ def fetch(role: str, agent: str, call: Callable, *, socket_path: str = "/run/can
         if "no_sealed_source" in text or "-> 404" in text or "-> 405" in text:
             return None   # nothing sealed for this role, or a canopy-web that predates sealed roles
         if "session_pending" in text:
+            # canopy-web says which it is: keys that ran out (and when), or keys not handed over yet.
+            ran_out = re.search(r"grant \d+'s keys ran out[^\"]*", text)
+            if ran_out:
+                raise click.ClickException(f"AWS role {role}: {ran_out.group(0)}") from None
             raise click.ClickException(
                 f"{agent}'s grant for {role} is approved, but the approver's browser has not handed over its keys "
                 "yet. They do as they approve; ask them to open the request's page ('Make new keys').") from None
