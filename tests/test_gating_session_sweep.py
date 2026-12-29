@@ -210,7 +210,7 @@ def test_copies_into_the_folder_and_of_something_else_pass(call, cmd):
     f"import os\nd = os.path.expanduser('~/{P}/-home-x/memory')\nfor f in os.listdir(d):\n    print(open(os.path.join(d, f)).read())\n",
     f"import os, sys\nprint(len(os.listdir('/home/ada/{P}')))\nprint(open(sys.argv[1]).read())\n",
     f"import os, sys\nfor d in os.listdir('/home/ada/{P}'):\n    print(d)\nf = sys.argv[1]\nprint(open(f).read())\n",
-    f"import os\nr = '/home/ada/{P}'\nfor d in os.listdir(r):\n    print(open(os.path.join(r, d, 'memory', 'MEMORY.md')).read())\n",
+    f"import os\nr = '/home/ada/{P}'\nfor d in os.listdir(r):\n    m = os.path.join(r, d, 'memory', 'MEMORY.md')\n    print(open(m).read())\n",
     "import os, shutil\nshutil.copytree('a', 'b')\nfor f in os.listdir('a'):\n    open(f)\n",
 ])
 def test_a_program_that_only_lists_them_or_reads_notes_passes(call, source):

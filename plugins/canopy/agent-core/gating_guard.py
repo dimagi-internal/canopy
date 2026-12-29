@@ -1508,8 +1508,9 @@ def _python_calls(source, cwd):
             each = given.get(node.iter.id) or () if isinstance(node.iter, ast.Name) else (node.iter,)
             gone_through.update(id(n) for one in each for n in ast.walk(one) if isinstance(n, ast.Call))
         if isinstance(node, (ast.For, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
-            looped.update(id(n) for n in ast.walk(node) if isinstance(n, ast.Call)
-                          and not any(isinstance(c, ast.Constant) and c.value == "memory" for c in ast.walk(n)))
+            inside = list(ast.walk(node))
+            if not any(isinstance(n, ast.Constant) and n.value == "memory" for n in inside):   # an agent's notes
+                looped.update(id(n) for n in inside if isinstance(n, ast.Call))
     for node in nodes:
         if not isinstance(node, ast.Call):
             continue
