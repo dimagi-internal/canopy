@@ -158,7 +158,7 @@ def _make_stdio_unbreakable() -> None:
             pass                                    # redirected/wrapped stream — leave it alone
 
 
-@click.group(cls=SkillHintGroup)
+@click.group(cls=SkillHintGroup, context_settings={"help_option_names": ["-h", "--help"]})
 @click.option("--version", is_flag=True, expose_value=False, is_eager=True,
               callback=_print_version,
               help="Show the installed canopy version and exit.")

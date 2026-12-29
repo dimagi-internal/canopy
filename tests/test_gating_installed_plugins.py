@@ -1,77 +1,87 @@
-"""The rails, run over every script the plugins on this machine ship.
+"""The rails, run over every script the plugins on this machine ship (scripts/sweep_rails.py).
 
 A change to the rails passed this suite, went live, refused a script agents run and hung on four more: only canopy's own
-scripts were tried. CI has no other plugin, so the sweep of real ones runs where agents work on the rails, a fleet
-machine or a laptop, and is skipped elsewhere."""
-import importlib.machinery
-import importlib.util
+scripts were tried. CI has no other plugin, so it asks for the record that a machine with them leaves instead."""
 import json
-import time
+import sys
 from pathlib import Path
 
 import pytest
 
-PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
-CACHE = Path.home() / ".claude" / "plugins" / "cache"
-#: The hook is stopped long after this; a script that takes more on a quiet machine is one a rail stumbles on.
-SLOW = 5.0
-#: Run before an agent starts (a session hook, a machine's setup), never by one: they write credentials, so the rails
-#: are right to refuse them.
-NOT_FOR_AGENTS = {"hal": {"cloud-session-start.sh", "cloud-setup.sh"}}
+ROOT = Path(__file__).parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+import sweep_rails  # noqa: E402
 
 
 @pytest.fixture
 def guard(monkeypatch):
-    monkeypatch.setenv("CANOPY_PLUGIN_DIR", str(PLUGIN))
-    loader = importlib.machinery.SourceFileLoader("gating_guard_installed_plugins", str(PLUGIN / "agent-core" / "gating_guard.py"))
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
+    monkeypatch.setenv("CANOPY_PLUGIN_DIR", str(sweep_rails.PLUGIN))
+    return sweep_rails.load_guard()
 
 
-def _shell_scripts(folder):
-    for path in sorted(folder.rglob("*")):
-        if {"node_modules", ".git"} & set(path.parts) or path.is_symlink() or not path.is_file():
-            continue
-        with path.open("rb") as f:
-            first = f.readline(80)
-        if path.suffix == ".sh" or (first.startswith(b"#!") and first.split()[-1].endswith(b"sh")):
-            yield path
-
-
-def _stopped(guard, cache, tmp_path, slow=SLOW):
-    """Each plugin's shell scripts its own agent could not run: the script, and why. Canopy's own are in
-    test_gating_script_contents.py, judged by the copy they ship with."""
-    out = []
-    for plugin in sorted(p for p in cache.glob("*/*") if p.is_dir() and p.name != "canopy"):
-        repo = tmp_path / "agents" / plugin.name
-        (repo / "config").mkdir(parents=True, exist_ok=True)
-        (repo / "config" / "gating.json").write_text(json.dumps(
-            {"slug": plugin.name, "channels": [], "approve": [], "deny": []}))
-        for script in _shell_scripts(plugin):
-            if script.name in NOT_FOR_AGENTS.get(plugin.name, ()):
-                continue
-            began = time.monotonic()
-            code, _, err = guard.run(str(repo), {
-                "tool_name": "Bash", "cwd": str(repo), "tool_input": {"command": f"bash '{script}'"},
-                "permission_mode": "bypassPermissions"})
-            took = time.monotonic() - began
-            if code or took > slow:
-                out.append(f"{script.relative_to(cache)}: " + (err.strip() if code else f"the rails took {took:.1f}s"))
-    return out
-
-
-def test_the_sweep_sees_a_refused_script_and_a_slow_one(guard, tmp_path):
+@pytest.fixture
+def cache(tmp_path):
+    """One agent's plugin: a script the rails refuse, one in each language that is fine, and a text."""
     scripts = tmp_path / "cache" / "ace" / "ace" / "1.0" / "bin"
     scripts.mkdir(parents=True)
     (scripts / "land").write_text("#!/usr/bin/env bash\nps aux\n")
     (scripts / "fine.sh").write_text("echo hello\n")
+    (scripts / "fine").write_text("#!/usr/bin/env python3\nprint('hello')\n")
     (scripts / "notes.txt").write_text("ps aux\n")
-    found = _stopped(guard, tmp_path / "cache", tmp_path)
-    assert len(found) == 1 and "/bin/land: " in found[0]
-    assert len(_stopped(guard, tmp_path / "cache", tmp_path, slow=-1)) == 2
+    return tmp_path / "cache"
 
 
-@pytest.mark.skipif(not CACHE.is_dir(), reason="no plugins are installed here")
+def test_the_sweep_sees_a_refused_script_and_a_slow_one(guard, cache, tmp_path):
+    tried, found = sweep_rails.sweep(guard, cache, tmp_path)
+    assert tried == 3 and len(found) == 1 and "/bin/land: " in found[0]
+    assert len(sweep_rails.sweep(guard, cache, tmp_path, slow=-1)[1]) == 3
+
+
+def test_these_rails_were_tried_before_they_merge():
+    """The one check of this that runs in CI: red until somebody ran the sweep on the rails as they are."""
+    assert not (why := sweep_rails.untried()), why
+
+
+def test_any_change_to_the_rails_needs_a_new_sweep(tmp_path):
+    record, plugin = tmp_path / "swept.json", tmp_path / "plugin"
+    (plugin / "agent-core").mkdir(parents=True)
+    for name in sweep_rails.RAILS:
+        (plugin / name).write_text("one\ntwo\n")
+    assert "not tried" in sweep_rails.untried(record, plugin)               # no record at all
+    record.write_text(json.dumps({"rails_sha256": sweep_rails.fingerprint(plugin)}))
+    assert sweep_rails.untried(record, plugin) == ""
+    for name in sweep_rails.RAILS:
+        (plugin / name).write_bytes(b"one\r\ntwo\r\n")                      # the same rails on Windows
+        assert sweep_rails.untried(record, plugin) == ""
+        (plugin / name).write_text("one\nthree\n")
+        assert "sweep_rails.py" in sweep_rails.untried(record, plugin)
+        (plugin / name).write_text("one\ntwo\n")
+    record.write_text("[]")
+    assert "not tried" in sweep_rails.untried(record, plugin)
+
+
+@pytest.mark.parametrize("enough, says", [(1, "the rails stop 1 of 3"), (100, "the rails stop 1 of 3")])
+def test_a_sweep_that_stops_a_script_records_nothing(cache, tmp_path, monkeypatch, capsys, enough, says):
+    monkeypatch.setattr(sweep_rails, "CACHE", cache)
+    monkeypatch.setattr(sweep_rails, "RECORD", tmp_path / "swept.json")
+    monkeypatch.setattr(sweep_rails, "ROOT", tmp_path)
+    monkeypatch.setattr(sweep_rails, "ENOUGH", enough)
+    assert sweep_rails.main([]) == 1 and says in capsys.readouterr().out
+    assert not (tmp_path / "swept.json").exists()
+
+
+def test_a_clean_sweep_of_enough_scripts_is_what_records_them(cache, tmp_path, monkeypatch, capsys):
+    (cache / "ace" / "ace" / "1.0" / "bin" / "land").unlink()
+    monkeypatch.setattr(sweep_rails, "CACHE", cache)
+    monkeypatch.setattr(sweep_rails, "RECORD", tmp_path / "swept.json")
+    monkeypatch.setattr(sweep_rails, "ROOT", tmp_path)
+    assert sweep_rails.main([]) == 1 and "only 2 scripts" in capsys.readouterr().out
+    assert not (tmp_path / "swept.json").exists()
+    monkeypatch.setattr(sweep_rails, "ENOUGH", 2)
+    assert sweep_rails.main([]) == 0 and set(json.loads((tmp_path / "swept.json").read_text())) == {"rails_sha256"}
+
+
+@pytest.mark.skipif(not sweep_rails.CACHE.is_dir(), reason="no plugins are installed here")
 def test_the_rails_let_installed_plugins_scripts_run(guard, tmp_path):
-    assert not (found := _stopped(guard, CACHE, tmp_path)), "\n".join(found)
+    _, found = sweep_rails.sweep(guard, sweep_rails.CACHE, tmp_path)
+    assert not found, "\n".join(found)

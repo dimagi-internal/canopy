@@ -7,8 +7,8 @@ state read. This Stop hook reads the session's transcript for the PRs `gh pr cre
 GitHub about each, and blocks the stop once when one is open, not a draft and not in the merge
 queue. Auto-merge alone is not enough: it waits for checks that may fail after the turn is gone.
 
-A turn that ends by asking a person who is in the conversation whether to merge or publish it is
-not held (`asked`): they already have what the reminder asks for, and answering the reminder sent
+A turn that ends by asking a person who is in the conversation whether to merge or publish it, or by
+telling them it waits for their word, is not held (`asked`): they already have what the reminder asks for, and answering the reminder sent
 them the same thing twice. With nobody there, a question reaches nobody, so that is still held.
 
 Holds a stop at most once per PR: `stop_hook_active` lets the next stop through, and the PRs
@@ -35,8 +35,16 @@ _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s
 _QUERY = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
           "{pullRequest(number:$p){state isDraft isInMergeQueue}}}")
 
-#: A question about letting the change out: "Do you want me to put it live?", "Should I merge PR 7?".
+#: A question about letting the change out: "Do you want me to put it live?", "Should I merge it?".
 _ASKS_TO_SHIP = re.compile(r"\b(?:merg\w+|live|publish\w*|deploy\w*|releas\w+|ship|pull request|PR)\b[^.!?\n]*\?", re.I)
+#: The same said without a question: "stays open until you say go", "waits for your OK", "say go and I'll merge it".
+_SAY = r"(?:go(?: ahead)?|yes|ok(?:ay)?|the word|merge|ship|publish|deploy|put it live)"
+_WAITS_FOR_THEM = re.compile(
+    r"\bopen on purpose\b"
+    r"|\b(?:once|when|until|after|before|unless) you(?:['’]ve| have)? (?:say|said|tell|told|give|gave|given|approved?|confirm(?:ed)?|agreed?|ok(?:ay)?|are happy|answer(?:ed)?)\b"
+    r"|\b(?:wait(?:s|ing)?|need(?:s|ed)?|hold(?:s|ing)?|held)\b[^.!?\n]{0,40}\byour (?:go(?:-ahead| ahead)?|yes|ok(?:ay)?|approval|word|say-so)\b"
+    r"|\byours to (?:approve|merge|decide)\b"
+    r"|\b(?:say|reply|answer|(?:tell|ask) me to|give me) (?:with )?[\"“'*]*" + _SAY + r"\b", re.I)
 
 REASON = (
     "canopy open_pr_guard: this session opened {what} still open and not in the merge queue:\n{rows}\n"
@@ -124,9 +132,10 @@ def name_of(pr) -> str:
 
 
 def asked(data: dict, sid: str) -> bool:
-    """The person is in the conversation and the closing message asks them whether to let it out."""
+    """The person is in the conversation and the closing message asks them whether to let it out, or says it waits for them."""
     here = presence(sid, root=current_turn.__globals__["CALLER_ROOT"])
-    return bool(here and here.get("present")) and bool(_ASKS_TO_SHIP.search(last_assistant_text(data)))
+    return bool(here and here.get("present")) and any(
+        rx.search(last_assistant_text(data)) for rx in (_ASKS_TO_SHIP, _WAITS_FOR_THEM))
 
 
 def decide(data: dict):

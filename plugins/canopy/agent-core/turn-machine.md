@@ -75,6 +75,11 @@ it is fine.
 is then refused from there on and the turn goes on, so every item gets its result in one report. Never run
 it to get past a failure in other work.
 
+**A login your work can do without** (a lookup your skill says to skip when it is unavailable) is named in your
+repo's `config/agent.json`, not in the skill's words alone: `"optional_logins": ["mcp__<server>__salesforce_*",
+"bin/<agent>-salesforce"]`, a tool, a group of tools, or a command's first words. Refused, it is not tried again,
+the turn goes on, and your report names what is missing. Every other login still ends the turn.
+
 **Expired AWS SSO: fix it yourself.** Run `canopy aws login --profile <p> --reason "<what you need
 AWS for>"` in the background (or with a 10-minute timeout); it pushes a tap-to-approve alert to the
 runner owner and finishes when they approve. Raw `aws sso login` is deny-railed. Every agent AWS role

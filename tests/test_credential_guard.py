@@ -652,3 +652,73 @@ def test_without_the_declaration_the_owners_turn_still_ends(roots, monkeypatch, 
     _tests_logins(roots)
     (roots[1] / f"{TURN}.login-check.json").unlink()
     assert _run(monkeypatch, capsys, _post())["continue"] is False and len(aborts) == 1
+
+
+# ── a login the agent's work can do without ────────────────────────────────────────────
+
+
+@pytest.fixture()
+def optional(roots, tmp_path, monkeypatch):
+    """In a turn of an agent whose repo declares these logins optional."""
+    _in_turn(roots[0])
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "repo"))
+    (tmp_path / "repo" / "config").mkdir(parents=True)
+
+    def declare(*entries):
+        (tmp_path / "repo" / "config" / "agent.json").write_text(json.dumps({"slug": "x", "optional_logins": list(entries)}))
+    return declare
+
+
+def _bash(command, response="error: invalid_grant"):
+    return _post("Bash", response, tool_input={"command": command})
+
+
+def test_an_optional_login_that_is_refused_does_not_end_the_turn(optional, monkeypatch, capsys, aborts):
+    optional("mcp__plugin_canopy_canopy-web__salesforce_*")
+    said = _run(monkeypatch, capsys, _post(SALESFORCE, "Error: Not authenticated"))["hookSpecificOutput"]["additionalContext"]
+    assert aborts == [] and "optional" in said and "Not authenticated" in said and "your report" in said
+    for again in (SALESFORCE, SALESFORCE.replace("query", "report")):      # the same login: no second try
+        denied = _run(monkeypatch, capsys, {"tool_name": again}, "--pre")["hookSpecificOutput"]
+        assert denied["permissionDecision"] == "deny" and "Not authenticated" in denied["permissionDecisionReason"]
+    for other in ("mcp__plugin_canopy_canopy-web__list_tasks", DRIVE, "Write"):
+        assert _run(monkeypatch, capsys, {"tool_name": other}, "--pre") is None
+
+
+def test_a_required_login_still_ends_the_turn_beside_an_optional_one(optional, monkeypatch, capsys, aborts):
+    optional("mcp__plugin_canopy_canopy-web__salesforce_*", "gog calendar")
+    _run(monkeypatch, capsys, _post(SALESFORCE, "Error: Not authenticated"))
+    assert _run(monkeypatch, capsys, _post(DRIVE))["continue"] is False and len(aborts) == 1
+
+
+@pytest.mark.parametrize("entry, command, ends", [
+    ("bin/triage-salesforce", "bin/triage-salesforce --open", False),
+    ("bin/triage-salesforce", "cd /repo && ./bin/triage-salesforce --open 2>&1 | tail -3", False),
+    ("bin/triage-salesforce", "bin/triage-jira list", True),
+    ("bin/triage-salesforce", "bin/triage-salesforce; canopy email inbox", True),       # which one was refused?
+    ("gog calendar", "gog calendar list", False),
+    ("gog calendar", "gog gmail search x", True),
+])
+def test_an_optional_command_is_matched_by_its_first_words(optional, monkeypatch, capsys, aborts, entry, command, ends):
+    optional(entry)
+    said = _run(monkeypatch, capsys, _bash(command))
+    assert (said.get("continue") is False) is ends and len(aborts) == ends
+    if not ends:
+        assert _run(monkeypatch, capsys, {"tool_name": "Bash", "tool_input": {"command": command}}, "--pre")
+
+
+@pytest.mark.parametrize("entry, call", [
+    ("*", _post()), ("mcp__*", _post()), ("mcp__plugin_ace_ace-gdrive__*", _post()), ("canopy", _bash("canopy email inbox")),
+    ("gog", _bash("gog gmail search x")), ("./gog", _bash("gog gmail search x")), ("", _bash("gog gmail search x")), (7, _post()), (["x"], _post()),
+])
+def test_everything_an_agent_does_cannot_be_declared_optional(optional, monkeypatch, capsys, aborts, entry, call):
+    optional(entry)
+    assert _run(monkeypatch, capsys, call)["continue"] is False and len(aborts) == 1
+
+
+def test_a_broken_declaration_makes_nothing_optional(optional, tmp_path, monkeypatch, capsys, aborts):
+    for text in ("{", "[]", '{"optional_logins": "gog calendar"}'):
+        (tmp_path / "repo" / "config" / "agent.json").write_text(text)
+        aborts.clear()
+        for lock in (tmp_path / "locks").glob("*"):
+            lock.unlink()
+        assert _run(monkeypatch, capsys, _bash("gog calendar list"))["continue"] is False and len(aborts) == 1

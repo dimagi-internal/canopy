@@ -1638,7 +1638,11 @@ def _no_such_task(ref):
                    "Pass \"\" to clear it once they have answered.")
 @click.option("--ask", "ask_body", default=None,
               help="The one thing you ask the person the card waits on, in words they can answer "
-                   "in a line without opening anything else. New words open the ask again.")
+                   "in a line without opening anything else. New words open the ask again. "
+                   "Take it back with --withdraw-ask.")
+@click.option("--withdraw-ask", default=None, metavar="WHY",
+              help="Take back the card's open ask, because it is answered or out of date: it leaves the "
+                   "person's page, the card stops waiting on them, and WHY goes in the notes.")
 @click.option("--ask-kind", default=None, type=click.Choice(["question", "review"]),
               help="What --ask is: a question (the default), or a review (\"should I do this?\", "
                    "which they approve or decline).")
@@ -1689,7 +1693,7 @@ def _no_such_task(ref):
 @click.option("--quote-url", default="", help="Where they said it: the thread, doc comment or session.")
 @click.option("--quote-at", default="", help="When they said it (ISO date or datetime).")
 def agent_set(slug, task_id, links, append_link, append_notes, project, parent, append_quote,
-              quote_by, quote_url, quote_at, **fields):
+              quote_by, quote_url, quote_at, withdraw_ask, **fields):
     """Patch a task (store rationale/source/plan/status/score/review/links/…).
 
     Score a task WHEN you mark it done (--status done --score --review) so a manager
@@ -1699,6 +1703,12 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
         raise click.ClickException("pass --links (replace) or --append-link (add), not both")
     if fields.get("notes") is not None and append_notes is not None:
         raise click.ClickException("pass --notes (replace) or --append-notes (add), not both")
+    if withdraw_ask is not None:
+        if not withdraw_ask.strip():
+            raise click.ClickException("--withdraw-ask needs the reason, for whoever was asked")
+        if any(fields.get(k) is not None for k in ("ask_body", "ask_kind", "waiting_on_email", "notes")):
+            raise click.ClickException("--withdraw-ask ends the ask and its wait and adds a note: it does not go with "
+                                       "--ask, --ask-kind, --waiting-on-email or --notes")
     # Same caps, same rejection, as `agent add` — checked before the network call so the
     # caller gets the field name and the overage instead of the server's 422.
     for name, value in list(fields.items()):
@@ -1726,6 +1736,13 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
             fields["links"] = parse_task_links(links)
         elif append_link is not None:
             fields["links"] = _appended_links(client, task_id, append_link)
+        if withdraw_ask is not None:
+            card = client.get_task(task_id)
+            if not card.get("ask_open"):
+                raise click.ClickException(f"{task_id} has no open ask, so nothing was changed")
+            fields.update(ask_kind="", waiting_on_email="")
+            append_notes = "\n\n".join(filter(None, [
+                f"Ask withdrawn (\"{' '.join(str(card.get('ask_body') or '').split())}\"): {withdraw_ask.strip()}", append_notes]))
         if append_notes is not None:
             fields["notes"] = _appended_notes(client, task_id, append_notes)
         if fields.get("status") == "done" and fields.get("next_action") is None:

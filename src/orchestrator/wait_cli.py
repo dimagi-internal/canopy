@@ -27,6 +27,7 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
 
 import click
 
@@ -36,6 +37,8 @@ DEPLOY = "deploy-labs.yml"
 INTERVAL = 15
 #: After this long, read half as often: every session on the account shares one hourly GitHub allowance.
 SLOW_AFTER = 60
+#: A merge queue takes minutes, and each look at it asks GitHub twice, so a merge is read half as often as checks are.
+MERGE_INTERVAL = 30
 #: How long after a push a check may still be about to start.
 START_GRACE = timedelta(minutes=5)
 BAD, NOT_YET, UNREADABLE = 1, 3, 4
@@ -84,23 +87,31 @@ class SignInRefused(Unreadable):
 
 
 class RateLimited(Unreadable):
-    """The account's allowance is used up, so asking again before it resets only gets refused."""
+    """The account's allowance is used up, so asking again before it resets only gets refused.
+    ``rest_has_room``: it is the GraphQL allowance, and the REST one, counted apart, is not used up."""
 
     def __init__(self, said: str):
-        super().__init__(f"{_which_limit()}. Every session on this GitHub account shares it, so stop reading until then. "
+        self.which, self.rest_has_room = _which_limit()
+        rest = (" GitHub's REST side has its own limit, with room: `gh api repos/OWNER/REPO/pulls/N` reads a PR, `gh api "
+                "repos/OWNER/REPO/pulls -f title=... -f head=BRANCH -f base=main -F body=@FILE` opens one."
+                if self.rest_has_room else "")
+        super().__init__(f"{self.which}. Every session on this GitHub account shares it, so stop reading until then.{rest} "
                          f"GitHub said: {said[:200]}")
 
 
-def _which_limit() -> str:
-    """The used-up allowance and when it resets. Asking costs nothing against any limit."""
+def _which_limit() -> tuple[str, bool]:
+    """The used-up allowance and when it resets, and whether REST still has room. Asking costs nothing against any limit."""
     try:
         r = subprocess.run(["gh", "api", "rate_limit"], capture_output=True, text=True, timeout=30)
         resources = json.loads(r.stdout)["resources"]
-        name, spent = max(((n, d) for n, d in resources.items() if not d["remaining"]), key=lambda nd: nd[1]["reset"])
+        used_up = {n: d for n, d in resources.items() if not d["remaining"]}
+        rest_has_room = "graphql" in used_up and "core" not in used_up
+        name = "graphql" if rest_has_room else max(used_up, key=lambda n: used_up[n]["reset"])
+        spent = used_up[name]
         at = datetime.fromtimestamp(spent["reset"], timezone.utc)
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
-        return "GitHub is refusing requests for now (its short-term limit on too many at once): wait a few minutes"
-    return f"GitHub's hourly `{name}` limit is used up ({spent['limit']} requests): it resets at {at:%H:%M} UTC"
+        return "GitHub is refusing requests for now (its short-term limit on too many at once): wait a few minutes", False
+    return f"GitHub's hourly `{name}` limit is used up ({spent['limit']} requests): it resets at {at:%H:%M} UTC", rest_has_room
 
 
 #: GitHub's words for a token it does not accept at all (401).
@@ -146,8 +157,7 @@ def _rows_from_actions(number: int, repo: str) -> tuple[list, str]:
     one refused the statuses still has its runs, and the answer says the statuses were not read;
     one that was not given Actions is Unreadable, never a PR with no runs. Check runs posted by other
     GitHub Apps are not in either."""
-    sha = gh_json(["pr", "view", str(number), "--json", "headRefOid",
-                   *(["--repo", repo] if repo else [])])["headRefOid"]
+    sha = _view(number, repo, "headRefOid")["headRefOid"]
     where = repo or "{owner}/{repo}"   # gh fills the placeholders from the checkout
     listed = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"])
     if "workflow_runs" not in listed:       # `gh api` prints a refusal as JSON on stdout
@@ -253,11 +263,12 @@ def _failed_line(c: dict) -> str:
 def read_checks(number: int, repo: str) -> Reading:
     via, extra, verdict = "", [], 0
     try:
-        pr = _pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True)
+        pr = _pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True, rest=True)
         if not pr:
             raise Unreadable(f"PR #{number} not found")
         if conflict := _conflict(number, pr):
             return BAD, conflict
+        via = f" ({pr['over_rest']})" if pr.get("over_rest") else ""
         head = Head(pr)
         rows = [{"name": c["name"], "state": c["state"], "bucket": _bucket(c["state"])} for c in head.checks]
         extra = [_failed_line(c) for c in head.failed]
@@ -319,8 +330,94 @@ def _pushed_since(queued: dict) -> str:
     return (last.get("oid") or "")[:9] if tested and (last.get("committedDate") or "") > tested else ""
 
 
-def _pull_request(query: str, number: int, repo: str, *, checks: bool = False) -> dict:
-    """The PR as ``query`` asks for it. ``checks``: a token refused the checks is an error, not a PR with none."""
+def _rest(path: str, repo: str):
+    """One REST read of the repo, or Unreadable: `gh api` prints a refusal as JSON on stdout."""
+    doc = gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/{path}"])
+    if isinstance(doc, dict) and "message" in doc and "status" in doc and "url" not in doc:
+        raise Unreadable(str(doc["message"])[:300])
+    return doc
+
+
+def _rest_pages(path: str, key: str, repo: str) -> list:
+    """Every item of a REST list that comes a hundred at a time."""
+    found: list = []
+    for page in range(1, 11):
+        got = _rest(f"{path}{'&' if '?' in path else '?'}per_page=100&page={page}", repo).get(key) or []
+        found += got
+        if len(got) < 100:
+            break
+    return found
+
+
+def _rest_pr(number: int, repo: str) -> dict:
+    """The PR read over REST, under the names GraphQL and `gh pr view` use."""
+    pr = _rest(f"pulls/{number}", repo)
+    merged = bool(pr.get("merged_at"))
+    return {"state": "MERGED" if merged else pr["state"].upper(), "isDraft": pr.get("draft"),
+            "mergeable": {True: "MERGEABLE", False: "CONFLICTING"}.get(pr.get("mergeable"), "UNKNOWN"),
+            "mergeStateStatus": (pr.get("mergeable_state") or "").upper(), "baseRefName": pr["base"]["ref"],
+            "headRefOid": pr["head"]["sha"], "createdAt": pr.get("created_at"), "updatedAt": pr.get("updated_at"),
+            "mergedAt": pr.get("merged_at"), "mergeCommit": {"oid": pr.get("merge_commit_sha")} if merged else None,
+            "autoMergeRequest": pr.get("auto_merge")}
+
+
+def _view(number: int, repo: str, fields: str) -> dict:
+    """`gh pr view --json`, which is GraphQL, or the same over REST once GraphQL's allowance is used up."""
+    try:
+        return gh_json(["pr", "view", str(number), "--json", fields, *(["--repo", repo] if repo else [])])
+    except RateLimited as limited:
+        if not limited.rest_has_room:
+            raise
+    return _rest_pr(number, repo)
+
+
+def _over_rest(number: int, repo: str, *, checks: bool) -> dict:
+    """The PR in the shape `_HEAD_CHECKS_QUERY` (``checks``) or `_MERGE_QUERY` gives it, from REST alone. REST does not
+    know the merge queue: a PR the queue is testing shows by the branch made for it, and ``isInMergeQueue`` is None when
+    it may be waiting in line."""
+    pr = _rest_pr(number, repo)
+    base = quote(pr["baseRefName"], safe="")
+    rules = _rest(f"rules/branches/{base}?per_page=100", repo)
+    queue = pr["isMergeQueueEnabled"] = any(rule.get("type") == "merge_queue" for rule in rules)
+    if pr["state"] == "OPEN" and queue and not checks:
+        testing = _rest(f"git/matching-refs/heads/gh-readonly-queue/{base}/pr-{number}-", repo)
+        pr["isInMergeQueue"] = True if testing else False if pr["autoMergeRequest"] else None
+    else:
+        pr["isInMergeQueue"] = False
+    if not checks:
+        return pr
+    protection = (_rest(f"branches/{base}", repo).get("protection") or {}).get("required_status_checks") or {}
+    required = {*(protection.get("contexts") or []), *(c["context"] for rule in rules for c in
+                                                        (rule.get("parameters") or {}).get("required_status_checks") or [])}
+    sha = pr["headRefOid"]
+    runs = {run["check_suite_id"]: {"event": run.get("event"), "workflow": {"name": run.get("name")}, "run": run}
+            for run in _rest_pages(f"actions/runs?head_sha={sha}", "workflow_runs", repo)}
+    nodes = [{"name": c["name"], "conclusion": (c.get("conclusion") or "").upper() or None, "startedAt": c.get("started_at"),
+              "detailsUrl": c.get("html_url"), "isRequired": c["name"] in required,
+              "checkSuite": {"workflowRun": runs.get((c.get("check_suite") or {}).get("id"))}}
+             for c in _rest_pages(f"commits/{sha}/check-runs", "check_runs", repo)]
+    nodes += [{"context": st["context"], "state": st["state"].upper(), "targetUrl": st.get("target_url"),
+               "isRequired": st["context"] in required} for st in _rest_pages(f"commits/{sha}/status", "statuses", repo)]
+    suites = [{"createdAt": run["run"].get("created_at"), "status": (run["run"].get("status") or "").upper(), "workflowRun": run}
+              for run in runs.values()]
+    pr["baseRef"] = {"refUpdateRule": {"requiredStatusCheckContexts": sorted(required)}}
+    pr["commits"] = {"nodes": [{"commit": {"oid": sha, "checkSuites": {"nodes": suites},
+                                           "statusCheckRollup": {"contexts": {"nodes": nodes}}}}]}
+    return pr
+
+
+def _pull_request(query: str, number: int, repo: str, *, checks: bool = False, rest: bool = False) -> dict:
+    """The PR as ``query`` asks for it. ``checks``: a token refused the checks is an error, not a PR with none.
+    ``rest``: read it over REST when GraphQL's allowance is used up, and say so in ``over_rest``."""
+    try:
+        return _graphql_pr(query, number, repo, checks)
+    except RateLimited as limited:
+        if not (rest and limited.rest_has_room):
+            raise
+        return {**_over_rest(number, repo, checks=checks), "over_rest": f"read over REST: {limited.which}"}
+
+
+def _graphql_pr(query: str, number: int, repo: str, checks: bool) -> dict:
     owner, _, name = repo.partition("/")
     doc = gh_json(["api", "graphql", "-f", f"query={query}", "-F", f"number={number}",
                    "-F", f"owner={owner or '{owner}'}", "-F", f"name={name or '{repo}'}"])
@@ -346,7 +443,7 @@ def _head_checks(number: int, repo: str) -> tuple[list, str, str]:
     or never started; "" when it may), and what the PR is waiting for. Extra to the merge state, so checks that cannot be
     read are no failure. A token refused the rollup gets the names from Actions, which does not say which are required."""
     try:
-        head = Head(_pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True))
+        head = Head(_pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True, rest=True))
     except Unreadable as exc:
         if _TOKEN_REFUSED not in str(exc):
             return [], "", ""
@@ -377,7 +474,7 @@ def _behind(number: int, pr: dict) -> str:
 
 
 def read_merge(number: int, repo: str) -> Reading:
-    pr = _pull_request(_MERGE_QUERY, number, repo)
+    pr = _pull_request(_MERGE_QUERY, number, repo, rest=True)
     if not pr:
         raise Unreadable(f"PR #{number} not found")
     if pr["state"] != "OPEN":
@@ -416,6 +513,9 @@ def read_merge(number: int, repo: str) -> Reading:
         elif failed:
             head += "; failed so far:"
         return (BAD if stuck else None), "\n".join(filter(None, [head, *failed, waiting_for]))
+    if pr["isInMergeQueue"] is None:
+        return None, (f"PR #{number}: OPEN, auto-merge off, and it may be waiting in the merge queue: only GraphQL says "
+                      f"({pr['over_rest']})")
     why = _ejection(pr)
     return BAD, (f"PR #{number}: OPEN, not in the merge queue and auto-merge off: nothing will merge it"
                  + ("" if pr.get("isMergeQueueEnabled") else f". Once it is ready: canopy queue merge {number}")
@@ -486,7 +586,7 @@ def read_deploy(number: int, repo: str, workflow: str) -> Reading:
     number answers that: look at every run that ended after the merge, oldest first, for one that has the commit."""
     in_repo = ["--repo", repo] if repo else []
     where = repo or "{owner}/{repo}"
-    pr = gh_json(["pr", "view", str(number), "--json", "state,mergeCommit,mergedAt,baseRefName", *in_repo])
+    pr = _view(number, repo, "state,mergeCommit,mergedAt,baseRefName")
     if pr["state"] != "MERGED":
         return (None if pr["state"] == "OPEN" else BAD), f"PR #{number}: {pr['state']}, not merged, so no deploy can carry it"
     commit = pr["mergeCommit"]["oid"]
@@ -523,7 +623,7 @@ _BUMP = re.compile(r"chore: bump version to (\d+(?:\.\d+)+) ")
 def _first_version_with(number: int, repo: str) -> tuple[Optional[int], str, str]:
     """(verdict, version, text): the first canopy version holding merged PR ``number``. While there is none the
     version is "", and the verdict is None when one may still come."""
-    pr = gh_json(["pr", "view", str(number), "--json", "state,mergeCommit,baseRefName", "--repo", repo])
+    pr = _view(number, repo, "state,mergeCommit,baseRefName")
     if pr["state"] != "MERGED":
         return (None if pr["state"] == "OPEN" else BAD), "", f"PR #{number}: {pr['state']}, not merged, so no plugin version holds it"
     commit = pr["mergeCommit"]["oid"]
@@ -559,10 +659,11 @@ def read_plugin(version: str, number: Optional[int], repo: str) -> Reading:
                          "hooks and skills it started with until it restarts: this command cannot see which it has"])
 
 
-def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False,
+def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False, every: int = INTERVAL,
                sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
     """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
-    read repeats it (a PR moving from auto-merge into the queue is briefly in neither).
+    read repeats it (a PR moving from auto-merge into the queue is briefly in neither). ``every``: seconds between
+    reads at first, and half as often after `SLOW_AFTER`.
     The first read failing ends the wait, and so does a refused sign-in or a used-up allowance; any other later failure is a
     blip, retried until the time is up."""
     start = clock()
@@ -582,7 +683,7 @@ def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = Fal
         left = deadline - clock()
         if left < INTERVAL:
             return (UNREADABLE if error else NOT_YET), text + error
-        sleep(INTERVAL if last_bad or clock() - start < SLOW_AFTER else min(2 * INTERVAL, left))
+        sleep(INTERVAL if last_bad else min(every if clock() - start < SLOW_AFTER else 2 * every, left))
 
 
 #: A failed job as a wait prints it: its state, then its link.
@@ -723,7 +824,8 @@ def wait_pr(number: int, merged: bool, wake: bool, hours: int, repo: str, second
     if wake:
         _wake(lambda: read_merge(number, repo), number=number, repo=repo, until="merged", hours=hours)
     read = read_merge if merged else read_checks
-    _finish(*wait_until(lambda: read(number, repo), seconds, confirm=merged and seconds >= INTERVAL),
+    _finish(*wait_until(lambda: read(number, repo), seconds, confirm=merged and seconds >= INTERVAL,
+                        every=MERGE_INTERVAL if merged else INTERVAL),
             _wake_hint(f"pr {number} --merged", repo) if merged else "")
 
 

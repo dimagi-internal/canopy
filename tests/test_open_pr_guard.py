@@ -106,6 +106,14 @@ def _present(stop, present=True):
     "The update is ready: https://github.com/o/r/pull/7\n\nDo you want me to put it live?",
     "The snow looks better now. Do you want me to put it live on the games site?",
     "It passes. Should I merge PR 7, or do you want to try it first?",
+    # A report that says it waits, and on whose word, asks just as plainly without a question mark.
+    "The report is done. PR 7 stays open until you say go.",
+    "Thresholds are in PR 7. Say go and I'll merge it.",
+    "Everything passes. I need your go-ahead before I merge PR 7.",
+    "It is ready in https://github.com/o/r/pull/7 and waits for your OK.",
+    "I'm leaving PR 7 open on purpose: it changes who can see the page, so it is yours to approve.",
+    "Tell me to merge and I will.",
+    "Once you’ve approved it, I'll put it live.",
 ])
 def test_a_person_just_asked_about_it_is_not_told_a_second_time(stop, message):
     stop.prs["7"] = {}
@@ -117,6 +125,11 @@ def test_a_person_just_asked_about_it_is_not_told_a_second_time(stop, message):
     "I opened https://github.com/o/r/pull/7.",
     "I opened https://github.com/o/r/pull/7. Anything else you want to know?",
     "Did it work? Yes. The pull request is open and I left it there.",
+    "PR 7 is open. It waits for CI.",
+    "PR 7 is open until the checks pass.",
+    "I went ahead and opened PR 7. Your approval of the plan is on the card.",
+    "PR 7 is open. Tell me if you want the numbers by month.",
+    "PR 7 is open, and I'm waiting for your list of names for the other task.",
     "",
 ])
 def test_a_message_that_asks_nothing_about_it_still_holds_the_stop(stop, message):
