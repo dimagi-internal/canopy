@@ -685,6 +685,10 @@ def gate_cmd(person):
     if not known:
         _emit({"action": "skip", "dispatch": False, "reason": "backup_unreachable"})
         return 0
+    why = sessions.cannot_hand_off()
+    if why:
+        _emit({"dispatch": False, "reason": "not_a_scheduled_pass", "why": why})
+        return 0
     d = decide(entry(load(), email), readable=1, new=1, cfg=cfg)
     _emit({"dispatch": d["action"] != "skip", "reason": d["reason"]})
     return 0
@@ -859,8 +863,9 @@ def message_cmd(reason, since, readable):
 @caller_option
 @click.option("--dry-run", is_flag=True, help="Show the config as a --dry-run turn would see it.")
 def config_cmd(dry_run):
-    """The effective coaching settings, where they came from, and whether this is a dry run (JSON)."""
-    _emit(config(dry_run), indent=2)
+    """The effective coaching settings, where they came from, whether this is a dry run, and why this turn's
+    pass can hand nobody off ("" when it can) (JSON)."""
+    _emit({**config(dry_run), "cannot_hand_off": sessions.cannot_hand_off()}, indent=2)
     return 0
 
 

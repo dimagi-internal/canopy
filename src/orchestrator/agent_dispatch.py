@@ -448,10 +448,8 @@ def build_turn_payload(slug: str, *, prompt: str = "", idempotency_key: str,
     if (runner_id or "").strip():
         payload["runner_id"] = runner_id.strip()
     # The person's yes, carried (TurnIn.approved). Omitted when unset.
-    scope = " ".join((approved or "").split())
+    scope = check_approved(approved)
     if scope:
-        if len(scope) > 300:
-            raise DispatchError(f"--approved is {len(scope)} chars; max 300")
         payload["approved"] = scope
     # A requested mode (TurnIn.turn_mode, §6). Omitted when unset so the rules decide.
     mode = (turn_mode or "").strip().lower()
@@ -614,6 +612,14 @@ _OWN_CARD = (
     "--review \"<one line>\" --append-notes \"<what you did, with links>\"`. If work remains, set "
     "its --next-action instead; never leave it reading \"Work this dispatch\"."
 )
+
+
+def turn_was_refused(error: Exception) -> bool:
+    """Did canopy-web answer that it will not make the turn (a 4xx; a 409 is a key held by other work, and
+    a repeat of this dispatch gets its turn back instead)? After a 5xx, a 408 or no answer at all the
+    turn may exist, so its card must stay."""
+    m = re.search(r"^POST \S+ -> (\d{3}):", str(error))
+    return bool(m) and m.group(1).startswith("4") and m.group(1) != "408"
 
 
 def titled_prompt(title: str, prompt: str) -> str:
@@ -864,6 +870,14 @@ def reply_send_path(ref: str, call) -> str:
     raise DispatchError(
         f"turn {uid} ({status or 'unknown status'}) has no recorded canopy session. If you have "
         f"the session's canopy-web link, pass that instead.")
+
+
+def check_approved(approved: "str | None") -> str:
+    """The `--approved` words on one line, or a DispatchError when canopy-web would not take them."""
+    scope = " ".join((approved or "").split())
+    if len(scope) > 300:
+        raise DispatchError(f"--approved is {len(scope)} chars; max 300")
+    return scope
 
 
 def no_approval_note(*, approved: str, turn_mode: str | None) -> str:

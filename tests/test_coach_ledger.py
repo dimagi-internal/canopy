@@ -292,6 +292,27 @@ def test_gate_reads_only_the_ledger(ledger, capsys):
     assert out(capsys) == {"dispatch": True, "reason": "never_coached"}
 
 
+@pytest.mark.parametrize("env, may", [
+    (envelope(), True),                                                     # its schedule
+    ({**envelope("user", "boss@dimagi.com"), "relationship": "owner"}, False),
+    (envelope("system", "boss@dimagi.com"), False),                         # its schedule, which a person set up
+    ({**envelope("user", "ada@dimagi-ai.com", "admin"), "unattended": True}, True),  # an agent's dispatch nobody is behind
+    ({**envelope(), "unattended": False}, False),                           # canopy-web's word comes first
+])
+def test_a_pass_somebody_asked_for_hands_nobody_off_and_says_why(ledger, capsys, env, may):
+    ledger("gate", "--person", "new@dimagi.com", env=env)
+    gate = out(capsys)
+    ledger("config", env=env)
+    why = out(capsys)["cannot_hand_off"]
+    assert gate["dispatch"] is may and bool(why) is not may
+    assert may or (gate["reason"] == "not_a_scheduled_pass" and "nobody was handed off" in why)
+
+
+def test_a_pass_the_ledger_would_refuse_for_everyone_says_so_first(ledger, capsys):
+    ledger("config", env={**envelope("user", "ada@dimagi-ai.com", "member"), "unattended": True})
+    assert "nobody was handed off" in out(capsys)["cannot_hand_off"]
+
+
 def test_every_person_gets_exactly_one_of_coach_tell_or_skip_with_a_reason(ledger, capsys):
     for readable, new in [(0, 0), (3, 0), (3, 2), (1, 1)]:
         d = due(ledger, capsys, readable, new, who=f"p{readable}{new}@dimagi.com")
