@@ -1570,6 +1570,18 @@ def refresh_plugin(name: str, clone: str, *, wait: float = REFRESH_WAIT) -> dict
     return result
 
 
+def refresh_canopy_cli(clone: str) -> str:
+    """The CLI half of `--refresh canopy`, before the plugin: "" when the CLI is at the clone's version (or
+    this machine has none), else why not. The plugin's skills name the CLI's options, so a plugin ahead of its
+    CLI sends agents to commands that do not exist; a CLI ahead of its plugin does no harm. A runner looks for
+    this function's name before it installs canopy at a claim."""
+    did = refresh_cli(clone)
+    if did.startswith("refreshed"):
+        log_run([{"name": "canopy-cli", "status": "cli", "detail": did}])
+        return ""
+    return "" if did in ("current", "off", "no canopy CLI") else did
+
+
 def _refresh_from_argv(argv: list[str]) -> int:
     import argparse
 
@@ -1579,7 +1591,11 @@ def _refresh_from_argv(argv: list[str]) -> int:
     ap.add_argument("--wait", type=float, default=REFRESH_WAIT,
                     help="seconds to wait for another update of the same plugin")
     args = ap.parse_args(argv)
-    result = refresh_plugin(args.refresh, str(Path(args.clone).expanduser()), wait=args.wait)
+    clone = str(Path(args.clone).expanduser())
+    if args.refresh == "canopy" and (why := refresh_canopy_cli(clone)):
+        print(f"canopy error: its CLI was not updated, so neither was the plugin: {why}")
+        return 1
+    result = refresh_plugin(args.refresh, clone, wait=args.wait)
     if result["status"] != "up-to-date":
         log_run([result])
     print(_fmt(result))
