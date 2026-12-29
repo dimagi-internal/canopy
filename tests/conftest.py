@@ -5,12 +5,23 @@ environment and the real home's agent .env files. Left live, every preflight-bas
 test would pass or fail by the developer's own Mac setup — so it is off by default here
 and switched on, with every input faked, only by the tests that are about it.
 """
+import importlib.util
 import itertools
 import os
 import socketserver
 import webbrowser
 
 import pytest
+
+
+def missing_packages(found=importlib.util.find_spec) -> str:
+    """What to say when this Python lacks what the suite imports: once, not as an error for every file."""
+    lacks = [name for name in ("orchestrator", "playwright") if found(name) is None]
+    return f"{' and '.join(lacks)} not installed here. Run the tests with: uv run --extra browser pytest" if lacks else ""
+
+
+if _missing := missing_packages():
+    pytest.exit(_missing, returncode=4)
 
 #: What a turn's own environment carries: its identity, its logins, and paths to more of them.
 _TURN_ENV = ("CANOPY_", "GOG_", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT", "AWS_", "ANTHROPIC_", "CLAUDE_CODE_", "SLACK_",

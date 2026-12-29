@@ -6,6 +6,7 @@ import time
 import pytest
 
 from tests.test_gating_deletes_and_secrets import PY, SETTINGS, call, guard  # noqa: F401 — the fixtures
+from tests._speed import limit
 
 HOST = SETTINGS.rpartition("/")[0]
 ENV = "~/.eva/.env"
@@ -270,4 +271,4 @@ def test_the_near_forms_are_judged_in_time(guard, text):  # noqa: F811
     start = time.process_time()
     guard.code_rails_refusal("Bash", {"command": text}, text, "/tmp", True)
     guard._scripts_run(text, "/tmp")
-    assert time.process_time() - start < 4
+    assert time.process_time() - start < limit(4)

@@ -10,6 +10,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 _PATH = Path(__file__).resolve().parents[1] / "plugins/canopy/hooks/caller_context.py"
 _SPEC = importlib.util.spec_from_file_location("caller_context", _PATH)
 cc = importlib.util.module_from_spec(_SPEC)
@@ -156,7 +158,7 @@ def test_it_runs_as_a_real_hook_under_100ms(box, tmp_path):
     elapsed = time.monotonic() - t0
     assert res.returncode == 0, res.stderr
     assert "Xavier" in json.loads(res.stdout)["hookSpecificOutput"]["additionalContext"]
-    assert elapsed < 1.0          # interpreter start dominates; the hook's own work is ~ms
+    assert elapsed < limit(1.0)          # interpreter start dominates; the hook's own work is ~ms
 
 
 def test_it_is_registered_for_every_prompt():

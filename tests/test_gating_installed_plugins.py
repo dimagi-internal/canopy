@@ -11,6 +11,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 ROOT = Path(__file__).parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 import sweep_rails  # noqa: E402
@@ -54,7 +56,7 @@ def test_a_rail_that_hangs_on_a_script_is_stopped_and_the_script_named(cache, tm
 
     began = time.monotonic()
     tried, found = sweep_rails.sweep(Hangs, cache, tmp_path, slow=0.3)
-    assert time.monotonic() - began < 10 and tried == 3
+    assert time.monotonic() - began < limit(10) and tried == 3
     assert len(found) == 1 and "/bin/fine.sh: " in found[0] and "stopped after 0.3s" in found[0]
 
 

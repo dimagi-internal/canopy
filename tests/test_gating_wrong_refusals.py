@@ -6,6 +6,7 @@ import time
 import pytest
 
 from tests.test_gating_deletes_and_secrets import PY, SETTINGS, call, guard  # noqa: F401 — the fixtures
+from tests._speed import limit
 
 ENV = "~/.eva/.env"
 DELETE, DISK, LINES = "root, a home or a system folder", "canopy cred exec", "cut -s -d= -f1"
@@ -46,7 +47,7 @@ def test_a_program_is_judged_in_a_bounded_time(call, name):  # noqa: F811
     for run in ("python3 p.py", f"python3 - <<'EOF'\n{SLOW[name]}EOF"):
         start = time.process_time()
         code, err = call(run)
-        assert time.process_time() - start < 6, run[:20]
+        assert time.process_time() - start < limit(6), run[:20]
         assert name == "the env file" or (code, err) == (0, ""), (run[:20], err)
 
 
@@ -63,7 +64,7 @@ def test_what_a_program_puts_together_in_steps_is_still_read(call):  # noqa: F81
 def test_a_flag_given_many_times_is_judged_at_once(call, cmd):  # noqa: F811
     start = time.process_time()
     call(cmd)
-    assert time.process_time() - start < 1.5
+    assert time.process_time() - start < limit(1.5)
 
 
 # ── text that names a secret variable ─────────────────────────────────────────────────

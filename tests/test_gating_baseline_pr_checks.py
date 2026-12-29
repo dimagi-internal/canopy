@@ -8,6 +8,7 @@ import time
 import pytest
 
 from tests.test_gating_drop import guard
+from tests._speed import limit
 
 
 def judge(command, monkeypatch, runner=True, mode="bypassPermissions", deny=()):
@@ -128,4 +129,4 @@ def test_a_long_command_does_not_hold_these_rules(text):
     assert len(rules) == 2
     started = time.monotonic()
     assert not any(re.search(r["pattern"], text) for r in rules)
-    assert time.monotonic() - started < 2
+    assert time.monotonic() - started < limit(2)
