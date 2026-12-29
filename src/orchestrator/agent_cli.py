@@ -2437,6 +2437,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         build_turn_payload,
         check_runner_pin,
         titled_prompt,
+        turn_was_refused,
         derive_idempotency_key,
         pin_verdict,
         github_links_in,
@@ -2505,6 +2506,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
         mode=(turn_mode or "") + (f"+as-{acts_as}" if acts_as else ""), prompt=prompt, approved=approved)
 
     task_key = ""  # its name anywhere on canopy (DIM-142); the T number is the agent's own
+    client, made_card, answered = None, False, False
     try:
         client = _client(slug)
         # Board first: the agent must find the task already there when it arrives.
@@ -2522,7 +2524,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
             task_ext_id = str(card.get("ext_id") or "")
             if not task_ext_id:
                 raise RuntimeError("canopy-web returned no task for the card; nothing was dispatched")
-            task_key = str(card.get("key") or "")
+            task_key, made_card = str(card.get("key") or ""), True
 
         # No agent repo underfoot means a person is dispatching from their own Claude Code:
         # name them, or the footer cannot say who sent the work.
@@ -2536,6 +2538,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
                                      handoff_reason=owned.get("handoff_reason"),
                                      approved=approved)
         turn = canopy_web.call("POST", TURNS_PATH, payload, headers=behalf or None)
+        answered = True
         if approved and not ((turn or {}).get("origin_ref") or {}).get("dispatch_approval"):
             click.echo("warning: --approved was not recorded (older canopy-web?) — the child "
                        "will treat its brief as NOT human approval", err=True)
@@ -2548,7 +2551,10 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     except DispatchError as e:
         raise click.ClickException(str(e))
     except (CanopyError, RuntimeError) as e:
-        raise click.ClickException(unreachable_agent_hint(slug, e))
+        hint = unreachable_agent_hint(slug, e)
+        if made_card and not answered and turn_was_refused(e):
+            hint += "\n" + _decline_unsent_card(client, task_ext_id, task_key)
+        raise click.ClickException(hint)
 
     summary = summarize_turn(turn)
     note = no_approval_note(approved=approved, turn_mode=turn_mode)
@@ -2625,6 +2631,17 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, links
     if summary.get("id"):
         click.echo(reply_hint(summary["id"]))
     _note_local_use(slug, canopy_web)
+
+
+def _decline_unsent_card(client, ext_id: str, key: str) -> str:
+    """Decline the card a dispatch made for a turn canopy-web then refused, and say so."""
+    name = f"{key} ({ext_id})" if key else ext_id
+    try:
+        client.patch_task(ext_id, status="declined", next_action="",
+                          review="Declined by canopy agent dispatch: canopy-web refused the turn, so nothing was sent.")
+    except (CanopyError, RuntimeError, OSError) as e:
+        return f"Nothing was dispatched, but its board card {name} is still open: decline it ({str(e)[:160]})."
+    return f"Nothing was dispatched, and its board card {name} was declined."
 
 
 def _note_local_use(slug, canopy_web) -> None:

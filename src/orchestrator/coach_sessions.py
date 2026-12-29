@@ -125,6 +125,16 @@ def asker(env: dict) -> "tuple[str, str]":
     return "unknown", email
 
 
+def cannot_hand_off() -> str:
+    """Why this turn's coaching pass can hand nobody to a turn of their own, or "". canopy-web lets a
+    turn be scoped to one person (`--reads-for`) only from one nobody asked for, so a pass a person or
+    another agent started would be refused at every dispatch."""
+    if (envelope().get("who") or {}).get("kind") == "system":
+        return ""
+    return ("this pass was asked for, and canopy-web lets it hand people off only when its schedule starts it: "
+            "run it from the agent's /canopy:coach schedule (Triggers on canopy-web)")
+
+
 def whoami() -> dict:
     """What canopy says about who is asking this turn — the same facts as the hook's summary, read
     from the envelope file. Use this instead of guessing a turn id for `who_is_asking`."""

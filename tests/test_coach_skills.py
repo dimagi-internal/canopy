@@ -303,7 +303,7 @@ def test_the_weekly_pass_reads_no_session_and_hands_each_turn_to_its_person():
     assert "canopy coach read" not in SWEEP and "canopy coach list" not in SWEEP
     assert "canopy email read" not in SWEEP and "canopy email thread" not in SWEEP
     assert "gate --person" in SWEEP
-    assert ("canopy agent dispatch --slug <your slug> --reads-for <email> --handoff --handoff-to <email> "
+    assert ("canopy agent dispatch --slug <your slug> --no-task --reads-for <email> --handoff --handoff-to <email> "
             "--handoff-reason") in SWEEP
     assert "never `--managed`" in SWEEP
 

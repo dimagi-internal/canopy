@@ -1506,3 +1506,53 @@ def test_dispatching_again_with_the_approval_is_a_new_turn():
     plain = derive_idempotency_key("hal", "Fix it", "2026-12-25")
     assert plain == derive_idempotency_key("hal", "Fix it", "2026-12-25", approved=" ")
     assert plain != derive_idempotency_key("hal", "Fix it", "2026-12-25", approved="ship it")
+
+
+# --- a refused turn leaves no card -------------------------------------------------
+
+def _dispatch_answering(monkeypatch, status, *args, patch_status=200):
+    calls = []
+    ok = _fake_transport(calls)
+
+    def transport(method, url, headers, data):
+        if "/harness/turns/" in url and method == "POST":
+            calls.append((method, url, json.loads(data)))
+            if status is None:
+                raise RuntimeError("could not reach canopy-web: timed out")
+            return status, json.dumps({"detail": "only an agent's own login may scope a turn to one person"})
+        if method == "PATCH":
+            calls.append((method, url, json.loads(data)))
+            return patch_status, json.dumps({"detail": "x"})
+        return ok(method, url, headers, data)
+    monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")
+    monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
+    monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", transport)
+    r = CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--prompt", "do it", *args])
+    return r, [c for c in calls if c[0] == "PATCH"]
+
+
+@pytest.mark.parametrize("status", [403, 422])
+def test_a_refused_turn_declines_the_card_it_made(monkeypatch, status):
+    r, patches = _dispatch_answering(monkeypatch, status, "--title", "Fix it")
+    assert r.exit_code != 0 and str(status) in r.output and "T1 was declined" in r.output
+    [(_, url, body)] = patches
+    assert url.endswith("/api/agents/hal/tasks/T1/")
+    assert body["status"] == "declined" and body["next_action"] == "" and "refused" in body["review"]
+
+
+@pytest.mark.parametrize("status", [500, 502, 408, 429, None])
+def test_a_turn_that_may_exist_keeps_its_card(monkeypatch, status):
+    r, patches = _dispatch_answering(monkeypatch, status, "--title", "Fix it")
+    assert r.exit_code != 0 and patches == []
+
+
+def test_a_refused_turn_leaves_a_card_it_did_not_make_alone(monkeypatch):
+    r, patches = _dispatch_answering(monkeypatch, 403, "--task", "T9")
+    assert r.exit_code != 0 and patches == []
+    r, patches = _dispatch_answering(monkeypatch, 403, "--no-task")
+    assert r.exit_code != 0 and patches == []
+
+
+def test_a_card_that_cannot_be_declined_is_named(monkeypatch):
+    r, _ = _dispatch_answering(monkeypatch, 403, "--title", "Fix it", patch_status=500)
+    assert r.exit_code != 0 and "card T1 is still open" in r.output

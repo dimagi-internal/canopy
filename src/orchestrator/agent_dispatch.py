@@ -616,6 +616,13 @@ _OWN_CARD = (
 )
 
 
+def turn_was_refused(error: Exception) -> bool:
+    """Did canopy-web answer that it will not make the turn (a 4xx)? After a 5xx or no answer at all
+    the turn may exist, so its card must stay."""
+    m = re.search(r"^POST \S+ -> (\d{3}):", str(error))
+    return bool(m) and m.group(1).startswith("4") and m.group(1) not in ("408", "409", "429")
+
+
 def titled_prompt(title: str, prompt: str) -> str:
     """The brief with the dispatch's `--title` as its first line, so the session is named by it.
 
