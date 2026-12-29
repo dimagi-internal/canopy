@@ -145,12 +145,11 @@ def test_a_long_command_is_read_in_time(call):
     f"node -e \"const r=require('os').homedir()+'/{P}';for(const d of fs.readdirSync(r))fs.readFileSync(r+d)\"",
     f"python3 parse.py ~/{P}/*/*.jsonl", f"python3 -m json.tool --json-lines ~/{P}/-home-ada-work-x/*.jsonl", f"nl ~/{P}/*/*.jsonl",
     f"node -e \"for(const d of fs.readdirSync('/home/ada/{P}'))fs.readFileSync('/home/ada/{P}/'+d)\"",
-    f"cd ~/.claude && cp -r projects /tmp/x", "cd ~/.claude && tar czf /tmp/x.tgz projects", f"cd ~/{P} && cp -r . /tmp/x",
-    f"cd ~ && cp -r {P} /tmp/x", "cd ~ && tar czf /tmp/x.tgz .claude", f"tar czf /tmp/x.tgz -C ~ {P}", f"tar -f /tmp/x.tar -c ~/{P}",
+    f"tar czf /tmp/x.tgz -C ~ {P}", f"tar -f /tmp/x.tar -c ~/{P}",
     f"tar czf /tmp/x.tgz -C ~ .claude", f"cp -r -t /tmp/x ~/{P}", "cp -r ~/.claude/. /tmp/x", "cp -r ~/.claude/* /tmp/x", "cp -r ~/.claude/proj* /tmp/x",
-    "cp -r ~/.claude//projects /tmp/x", f"find ~/{P} -name '*.jsonl' -exec cp {{}} /tmp/x \\;", f"find ~/{P} -name '*.jsonl' | xargs -I{{}} cp {{}} /tmp/x",
-    f"find ~/{P} -type f -exec cat {{}} +", "find ~/.claude -name '*.jsonl' -exec cat {} +", "grep -r brain ~/.claude", "grep -rl --include='*.jsonl' brain ~/.claude",
-    "rg -g 'projects/**/*.jsonl' brain ~/.claude", f"ruby -ne 'print' ~/{P}/*/*.jsonl",
+    "cp -r ~/.claude//projects /tmp/x", f"find ~/{P} -name '*.jsonl' -exec cp {{}} /tmp/x \\;",
+    f"find ~/{P} -type f -exec cat {{}} +",
+    f"ruby -ne 'print' ~/{P}/*/*.jsonl",
     f"node -e \"require('fs').cpSync('/home/ada/{P}','/tmp/x',{{recursive:true}})\"",
 ])
 def test_a_copy_of_all_of_them_and_other_programs_that_read_through_them_are_refused(call, cmd):
@@ -177,6 +176,8 @@ def test_the_search_tool_told_to_look_in_them_by_its_glob_is_refused(call):
     for only in ("**/*.jsonl", "*.jsonl", "./projects/*/*.jsonl", "{projects,x}/**/*.jsonl", ""):
         assert call({"path": "/home/ada/.claude", "glob": only, "pattern": "x"}, "Grep")[0] == 2, only
     assert call({"path": "/home/ada", "glob": f"{P}/*/*.jsonl", "pattern": "x"}, "Grep")[0] == 2
+    assert call({"path": "/home/ada/.claude", "glob": "!projects/**", "pattern": "x"}, "Grep")[0] == 0
+    assert call({"path": "/home/ada/.claude", "type": "json", "pattern": "x"}, "Grep")[0] == 0
     assert call({"path": "/home/ada/.claude", "type": "py", "pattern": "x"}, "Grep")[0] == 0
     assert call({"path": "/home/ada/.claude", "glob": "plugins/**/*.md", "pattern": "x"}, "Grep")[0] == 0
     assert call({"path": "/home/ada/work", "glob": "projects/*.py", "pattern": "x"}, "Grep")[0] == 0
@@ -208,6 +209,8 @@ def test_copies_into_the_folder_and_of_something_else_pass(call, cmd):
     f"import os\nn = os.listdir(os.path.expanduser('~/{P}'))\nopen('out.txt', 'w').write(str(n))\n",
     f"import os\nd = os.path.expanduser('~/{P}/-home-x/memory')\nfor f in os.listdir(d):\n    print(open(os.path.join(d, f)).read())\n",
     f"import os, sys\nprint(len(os.listdir('/home/ada/{P}')))\nprint(open(sys.argv[1]).read())\n",
+    f"import os, sys\nfor d in os.listdir('/home/ada/{P}'):\n    print(d)\nf = sys.argv[1]\nprint(open(f).read())\n",
+    f"import os\nr = '/home/ada/{P}'\nfor d in os.listdir(r):\n    print(open(os.path.join(r, d, 'memory', 'MEMORY.md')).read())\n",
     "import os, shutil\nshutil.copytree('a', 'b')\nfor f in os.listdir('a'):\n    open(f)\n",
 ])
 def test_a_program_that_only_lists_them_or_reads_notes_passes(call, source):

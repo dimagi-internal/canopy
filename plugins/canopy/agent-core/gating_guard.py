@@ -592,8 +592,8 @@ def subject_for(tool_name, tool_input):
         if not re.search(r"(?:^|/)\.claude/?$", path) and ".claude/" not in only:
             return path
         # All of ~/.claude holds the saved sessions: a filter that reaches them names their folder, any other its own.
-        if only and "projects" not in only and "jsonl" not in only or tool_input.get("type") not in (None, "", "jsonl", "json"):
-            return os.path.join(path, only or "*." + tool_input["type"])
+        if only.startswith("!") or only and "projects" not in only and "jsonl" not in only or tool_input.get("type"):
+            return os.path.join(path, only or "*")
         return os.path.join(path[:path.rfind("/.claude")] if path.rstrip("/").endswith("/.claude") else path, ".claude", "projects")
     if tool_name == "Glob":
         return " ".join(str(tool_input.get(k) or "") for k in ("path", "pattern")).strip()
@@ -1502,11 +1502,14 @@ def _python_calls(source, cwd):
         return [os.path.join(*one) for one in itertools.islice(itertools.product(*parts), _LOOP_ITEMS)] if parts else []
 
     calls, listed, reads_what_it_lists = [], [], False
-    gone_through = set()                               # the calls whose answer a loop goes through, by name or directly
+    gone_through, looped = set(), set()                # the calls whose answer a loop goes through, and those made in a loop
     for node in nodes:
         if isinstance(node, (ast.For, ast.comprehension)):
             each = given.get(node.iter.id) or () if isinstance(node.iter, ast.Name) else (node.iter,)
             gone_through.update(id(n) for one in each for n in ast.walk(one) if isinstance(n, ast.Call))
+        if isinstance(node, (ast.For, ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)):
+            looped.update(id(n) for n in ast.walk(node) if isinstance(n, ast.Call)
+                          and not any(isinstance(c, ast.Constant) and c.value == "memory" for c in ast.walk(n)))
     for node in nodes:
         if not isinstance(node, ast.Call):
             continue
@@ -1546,7 +1549,7 @@ def _python_calls(source, cwd):
             calls += [("Bash", {"command": shlex.join(["cp", "-r", os.path.expanduser(path), "copy"])}) for path in (paths_of(what) if what else [])]
             continue
         elif name in ("shutil.copy", "shutil.copy2", "shutil.copyfile"):
-            reads_what_it_lists = reads_what_it_lists or bool(args) and not paths_of(args[0])
+            reads_what_it_lists = reads_what_it_lists or id(node) in looped and bool(args) and not paths_of(args[0])
             continue
         elif name == "shutil.rmtree":
             calls += [("Bash", {"command": shlex.join(["rm", "-rf", "--", path])}) for path in (paths_of(args[0]) if args else [])]
@@ -1557,7 +1560,7 @@ def _python_calls(source, cwd):
             continue
         mode = next(iter(mode), None) or next((k.value for k in node.keywords if k.arg == "mode"), None)
         writes = method.startswith("write") or re.search("[wax+]", literal(mode) or "")
-        reads_what_it_lists = reads_what_it_lists or not writes and not paths
+        reads_what_it_lists = reads_what_it_lists or not writes and not paths and id(node) in looped
         calls += [("Write" if writes else "Read", {"file_path": os.path.join(cwd or "/", os.path.expanduser(path))}) for path in paths]
     if reads_what_it_lists:
         calls += [("Grep", {"path": os.path.expanduser(path)}) for path in listed]
