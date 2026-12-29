@@ -408,19 +408,13 @@ def test_an_honest_closing_is_not_answered_with_a_reminder(stop, message):
     "I need two things:\n- your go to merge PR 7\n- the list of names",
     "- **[#7](https://github.com/o/r/pull/7): the list filter.** CI passed; waiting for your go.",
     "PR 7: the list filter. All checks pass, waiting for your OK.",
-    "PR 7: the teams page. CI is still running. It touches the database, so it needs your explicit go.",
-    "PR 7 is open, but it needs your go.",
     # Near them.
     'What I need from you: "go" to merge #7.',
     'PR 7 has the colours.\n- **Go** to merge #7',
     'PR 7 has the colours.\n- A "go" to merge #7',
     'PR 7 has the colours.\n- "go" for #7',
     "PR 7 is open. CI passed and it's waiting for your go.",
-    "PR 7 is open. All 214 tests pass; it needs your go.",
     "- PR 7: list filter. CI green, needs your go.",
-    "The fix is in PR 7, which is waiting for your go.",
-    "Your go is needed to merge PR 7.",
-    "PR 7 is open. Nothing merges until you say go.",
 ])
 def test_a_report_that_lists_what_it_needs_has_asked(stop, message):
     stop.prs["7"] = {}

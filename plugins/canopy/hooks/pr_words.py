@@ -19,11 +19,7 @@ _PRONOUN = re.compile(r"(?:it|this|that|they|these|both|each|which)\b", _I)
 _ITS_CHECKS = re.compile(r"\b(?:checks?|tests?|CI|green|conflicts?)\b"
                          r"|(?:\b(?:nothing|not)|n't)\b[^.!?]{0,20}\b(?:live|merged|deployed|out)\b", _I)
 #: "CI passed; waiting for your go": what comes after the checks stands on its own.
-_CHECKS_FIRST = re.compile(r"^(?:(?:all|the|its|\d+)\s+)*(?:CI|checks?|tests?)\b[^.;,!?]{0,30}?(?:[;,]\s+|\s+and\s+)(?:(?:and|so|but|now)\s+)*", _I)
-#: "Your OK on the newsletter" is about the newsletter.
-_ABOUT_ELSE = re.compile(r"\s*(?:on|for|of|about)\s+(?!\u00a7|(?:it|this|that|them|both|these)\b"
-                         r"|(?:the|this|my) (?:change|merge|fix|update|branch|deploy|release|page)\b)", _I)
-_MERGE_OF_A_NUMBER = re.compile(r"\b(?:merg(?:e|ing)|deploy(?:ing)?|for)\s+\[?#\d+", _I)
+_CHECKS_FIRST = re.compile(r"^(?:(?:all|the|its|\d+)\s+)*(?:CI|checks?|tests?)\b[^.;,!?]{0,30}?(?:[;,]\s+|\s+and\s+)(?:it(?:'s| is)\s+)?(?=(?:needs?|wait|await|pending)\w*\b)", _I)
 _ONLY_A_POINTER = re.compile(r"(?:https?|here|link|PRs?|pull requests?|[\W_\d])*", _I)
 
 #: Letting a change out. "Publish", "release" and "ship" are said of other things too, so there the object counts.
@@ -53,7 +49,6 @@ _WAITS_FOR_YOU = re.compile(
     r"|\bwait(?:s|ing)? (?:on|for) you\b(?! (?:for|to (?!" + _VERDICT + r")))"
     r"|\b(?:(?:ready|there|open) for|needs?|(?:wait(?:s|ing)?|blocked) (?:on|for)) you to " + _VERDICT + r"\b"
     r"|\bready for your " + _YES + r"\b|\bwithout your (?:[\w-]+ )?" + _YES + r"\b|\ba (?:yes|go(?:-ahead)?|ok(?:ay)?) to (?:merge|deploy|publish|ship)\b"
-    r"|\byour " + _YES + r" is (?:needed|required)\b"
     r"|\bblocked on you\b|(?:^|[,;:] )you (?:approve|decide|merge)\b|\bin your hands\b|\bover to you\b|\byour call\b|\bup to you\b"
     r"|\byours to (?:approve|merge|decide|review)\b"
     r"|\b(?:open|unmerged)\b[^.!?]{0,20}\b(?:on purpose|deliberately)\b|\bdeliberately (?:left )?(?:open|unmerged)\b"
@@ -70,11 +65,10 @@ _TELLS_YOU = re.compile(
     r"|let me know (?:when|if|whether|once) (?:to|I (?:should|can|may)|you(?:'re| are) (?:ok(?:ay)?|happy))\b"
     r"|(?:tell me|let me know) (?:when|if|whether|once) you(?:'d like| want| would like) me to "
     r"(?:merge|deploy|publish|ship|release|put it live|go ahead|proceed)\b"
-    r"|(?:approve|confirm|review and (?:approve|merge))\b)"
-    # What a list of needs holds: '"go" to merge #7'.
-    r"|(?:^|:\s+)(?:an? )?(?:[\"'](?:go(?:[- ]ahead)?|yes|ok(?:ay)?)[\"']|go(?:[- ]ahead)?|your (?:[\w-]+ )?" + _YES + r") "
-    r"(?:(?:to (?:merge|deploy|publish|ship|release)|for) (?=(?:(?:the )?(?:PRs?|pull requests?)|\[?#\d+|https?:\S+)(?:\W|$))"
-    r"|to (?:merge|deploy)(?=(?: (?:it|this|that|them|these))?\s*(?:[,.;:!]|$)))", _I)
+    r"|(?:approve|confirm|review and (?:approve|merge))\b)", _I)
+#: One line in a list of what the agent needs: '"go" to merge #7'. It names its PR, so it speaks for that one only.
+_GO_TO_MERGE = re.compile(r"(?:^|\bneed from you:\s+)(?:an? )?(?:[\"'](?:go(?:[- ]ahead)?|yes|ok(?:ay)?)[\"']|go(?:[- ]ahead)?|your (?:[\w-]+ )?" + _YES + r")"
+                          r" (?:to (?:merge|deploy|publish|ship|release)|for) (?:the )?(?:PRs?\s+|pull requests?\s+)?(?:\[?#?\d+|https?:)", _I)
 _QUOTES_SOMETHING = re.compile(r"\b(?:says?|reads?|asks?|shows?)\W*$", _I)
 _END = r"\s*(?:[.,;:!?)]|$|and I(?:'ll| will) (?:do it|do that|go ahead|proceed|continue)\b)"
 #: Says it without naming anything, so it can only be about what was just named; with an object it is about that.
@@ -87,7 +81,6 @@ _BARE = re.compile(
     r"|^I(?:'d| would) like your (?:[\w-]+ )?" + _YES + r" first\s*(?:[.!]|$)"
     r"|^(?:do|can|may) I (?:have|get) your (?:[\w-]+ )?" + _YES + r"\s*(?:\?|to (?:merge|deploy|publish|ship)\b)"
     r"|^(?:ok(?:ay)?|good|ready) to (?:go ahead|proceed)\s*\?"
-    r"|^nothing (?:merges|deploys|ships|goes (?:live|out)) (?:until|before|unless) you (?:say|approve|confirm)\b"
     r"|^(?:(?:I'm|I am|I|we|still|now|only)\s+)*(?:needs?|wait(?:ing)? (?:for|on)|await(?:ing)?|pending) your (?:[\w-]+ )?" + _YES + _END +
     r"|^(?:(?:I'm|I am|now)\s+)?(?:waiting (?:on|for)|over to) you" + _END +
     r"|^(?:please |just )*" + _SAY_GO + r"(?: or (?:no|not))?" + _END +
@@ -115,7 +108,7 @@ _SOMEBODY_MUST = re.compile(r"(?:^|[:;,] |\b(?:and|but|so|because) )(?!(?:It|Thi
 
 #: A PR's name, link or "the PR", written as one sign so that a clause can be read by how it starts.
 _ANY_NAME = re.compile(r"(?:https?://)?(?:" + _REF.pattern + r")(?:/\S*)?|\b(?:(?:the|this|that|my) )?(?:PRs?|pull requests?)\b", _I)
-_CLAUSE = re.compile(r"[,;:]\s+(?:(?:and|but|so|because)\s+(?!on\b|that\b))?|\s[-\u2013\u2014]+\s|\u2014|[()\"]\s*|\s+(?:and|but|so|because)\s+(?!on\b|that\b)", _I)
+_CLAUSE = re.compile(r"[,;:]\s+|\s[-\u2013\u2014]+\s|\u2014|[()\"]\s*|\s+(?:and|but|so|because)\s+(?!on\b|that\b)", _I)
 #: What is said of a PR that waits, not of one that changes something.
 _STATE = (r"(?:(?:still|now|also|only|just|deliberately|therefore)\s+)*(?:"
           r"(?:is|are|was|were|'s|'re|isn't|aren't)\b(?! (?:(?:now|just|mostly|all) )?(?:an?|the|about|what|where|how|why|for|meant)\b)"
@@ -123,7 +116,7 @@ _STATE = (r"(?:(?:still|now|also|only|just|deliberately|therefore)\s+)*(?:"
           r"|(?:goes?|go) (?:live|out|in)\b|(?:pending|held|parked|open|ready|left|blocked)\b(?! [\w-]{2,}s\b)|(?:stays?|remains?|waits?|waiting|awaits?|awaiting|needs?|requires?|on hold"
           r"|leaving|kept|keeping|unmerged|not|until|once|when|unless|if|after|before|without|merges|ships|lands"
           r"|in your hands|over to|up to|your call|yours)\b)")
-_ITS_SUBJECT = (r"(?:(?:(?:two|three|four|five|all|these|\d+) )?\u00a7|it|they|both|each|(?:this|that)(?: one)?|these|those|(?:the|this|my) (?:change|fix|update|branch|merge|deploy))")
+_ITS_SUBJECT = (r"(?:\u00a7|it|they|both|each|(?:this|that)(?: one)?|these|those|(?:the|this|my) (?:change|fix|update|branch|merge|deploy))")
 _PR_WAITS = re.compile(r"\W*(?:(?:" + _ITS_SUBJECT + r"\s*)?" + _STATE + r"|(?:all I need is )?(?:a|your) (?:yes|go|ok)|over to you|you\b)", _I)
 _I_WAIT = re.compile(r"\W*(?:(?:then|please|still|now)\s+)*(?:I|we)(?:'m|'ll|'d (?:like|want)| would (?:like|want)| am| are| will| won't| need| wait| await| can| can't| cannot| did(?:n't| not)"
                      r"| do(?:n't| not)| have(?:n't| not| left| kept)|'ve (?:not|left|kept)| left| kept| merge)\b", _I)
@@ -216,8 +209,6 @@ def _is_the_pr(t: str, start: int) -> bool:
     cuts = [0] + [m.end() for m in _CLAUSE.finditer(t)]
     clauses = [t[a:b] for a, b in zip(cuts, cuts[1:] + [len(t)])]
     at = max(i for i, a in enumerate(cuts) if a <= start + 2)
-    if re.search(r"\u00a7\W{1,3}which (?:(?:is|are|still|now) )*$", t[:start], _I):
-        return True
     if _SOMETHING_ELSE.search(t[cuts[at]:start]):
         return False
     if _CONDITION.match(clauses[at]) and len(clauses) > 1:
@@ -235,7 +226,7 @@ def _waits_for_you(sentence: str) -> bool:
     t = _one_sign(sentence)
     if re.search(r"\bready for your [\w-]+\s*(?::|in|at|here|-)*\s*\u00a7", t, _I):
         return not _NAMED_THEN.match(t)
-    return any(_is_the_pr(t, m.start()) and not _ABOUT_ELSE.match(t, m.end()) for m in _WAITS_FOR_YOU.finditer(t))
+    return any(_is_the_pr(t, m.start()) for m in _WAITS_FOR_YOU.finditer(t))
 
 
 def _tells(sentence: str) -> bool:
@@ -247,16 +238,16 @@ def _tells(sentence: str) -> bool:
 
 def _asks_you(m: _Message, i: int, pr) -> bool:
     s = m.said[i]
-    if pr not in m.names[i] and _MERGE_OF_A_NUMBER.search(s):
-        return False  # "go" to merge another PR
     if m.is_named(i, pr) or (_SHIP.search(s) and m.may_mean(i, pr)):
         if _waits_for_you(s) or _tells(s) or (s.rstrip("\"') ").endswith("?") and _ASKS.search(s)):
             return True
+    if pr in m.names[i] and _GO_TO_MERGE.search(s):
+        return True
     rest = _CHECKS_FIRST.sub("", s)
-    if not (_BARE.search(rest) or (_PRONOUN.match(rest) and _waits_for_you(rest))):
-        return False
-    # "CI passed; waiting for your go" is one line of a list: said of the PR named last, not of those before it.
-    return m.follows(i, pr) and (rest == s or m.is_nearest(i, pr))
+    if rest != s and _BARE.search(rest):
+        # One line of a list of PRs: said of the one named last, not of those before it.
+        return m.is_nearest(i, pr) and m.follows(i, pr)
+    return bool(_BARE.search(s) or (_PRONOUN.match(s) and _waits_for_you(s))) and m.follows(i, pr)
 
 
 def _is_carried(m: _Message, i: int, pr) -> bool:
@@ -270,7 +261,6 @@ def _is_carried(m: _Message, i: int, pr) -> bool:
         return False
     holds = any(_is_the_pr(t, w.start()) for w in _HOLDS.finditer(t))
     if (holds or _NEEDS.search(t)) and any(not _MACHINE.search(w.group(0)) and _is_the_pr(t, w.start())
-                                          and not _ABOUT_ELSE.match(t, w.end())
                                           for w in _A_PERSONS_WORD.finditer(t)):
         return True
     beside = m.said[i + 1] if i + 1 < len(m.said) and not m.names[i + 1] else ""
