@@ -240,25 +240,25 @@ def test_children_defaults_to_this_turn_and_refuses_outside_one(monkeypatch):
 
 def test_a_session_somebody_is_using_is_refused_with_what_to_pass(monkeypatch):
     calls = []
-    _patch(monkeypatch, calls, {("POST", "/close"): (200, {"ok": False, "closing": False, "reason": "in_use"})})
+    _patch(monkeypatch, calls, {("POST", "/close?take_reports=true"): (200, {"ok": False, "closing": False, "reason": "in_use"})})
     r = CliRunner().invoke(main, ["sessions", "close", KID])
     assert r.exit_code != 0 and f"canopy sessions close {KID} --even-if-in-use" in r.output
-    _patch(monkeypatch, calls, {("POST", "/close?even_if_in_use=true"): (200, {"ok": True, "closing": False,
+    _patch(monkeypatch, calls, {("POST", "/close?take_reports=true&even_if_in_use=true"): (200, {"ok": True, "closing": False,
                                                                                "reason": ""})})
     r = CliRunner().invoke(main, ["sessions", "close", KID, "--even-if-in-use"])
     assert r.exit_code == 0, r.output
-    assert calls[-1][1].endswith("/close?even_if_in_use=true")
+    assert calls[-1][1].endswith("/close?take_reports=true&even_if_in_use=true")
 
 
 def test_close_posts_and_remembers_it_for_the_guard(monkeypatch):
     calls = []
     monkeypatch.setattr(so, "current_turn_id", lambda: TURN)
-    _patch(monkeypatch, calls, {("POST", "/close"): (200, {"ok": True, "closing": True,
+    _patch(monkeypatch, calls, {("POST", "/close?take_reports=true"): (200, {"ok": True, "closing": True,
                                                            "reason": ""}),
                                 ("GET", "/api/canopy-sessions/"): (200, [_row(KID)])})
     r = CliRunner().invoke(main, ["sessions", "close", f"https://canopy/x/{KID}"])
     assert r.exit_code == 0, r.output
-    assert calls[0][:2] == ("POST", f"https://x/api/canopy-sessions/{KID}/close")
+    assert calls[0][:2] == ("POST", f"https://x/api/canopy-sessions/{KID}/close?take_reports=true")
     assert so.closed_here(TURN) == {KID}
     # Listed while its runner deletes it, and not something to finish.
     r = CliRunner().invoke(main, ["sessions", "children", "--json-output"])
@@ -266,8 +266,15 @@ def test_close_posts_and_remembers_it_for_the_guard(monkeypatch):
     assert out["children"][0]["state"] == "closing" and out["needs_action"] == []
 
 
+def test_close_prints_what_the_child_had_reported_unread(monkeypatch):
+    _patch(monkeypatch, [], {("POST", "/close?take_reports=true"): (200, {"ok": True, "closing": False, "reason": "",
+                                                        "reports": ["REPORT BACK. All three done"]})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code == 0 and "All three done" in r.output and "will not come as a message" in r.output
+
+
 def test_close_refused_says_why(monkeypatch):
-    _patch(monkeypatch, [], {("POST", "/close"): (200, {"ok": False, "reason": "unavailable"})})
+    _patch(monkeypatch, [], {("POST", "/close?take_reports=true"): (200, {"ok": False, "reason": "unavailable"})})
     r = CliRunner().invoke(main, ["sessions", "close", KID])
     assert r.exit_code != 0 and "unavailable" in r.output
 
