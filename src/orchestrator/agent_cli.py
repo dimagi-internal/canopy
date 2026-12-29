@@ -604,7 +604,7 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json, report_url, facts_json
 
     from orchestrator import agent_facts
     from orchestrator.agent_doctor import (
-        CANNOT_RUN, PROBLEMS, heal_agent, report_body, run_agent_doctor, verdict)
+        CANNOT_RUN, PROBLEMS, check_smoke, heal_agent, report_body, run_agent_doctor, verdict)
     from orchestrator.agent_email import AgentEmailError
     from orchestrator.doctor import CheckResult
 
@@ -613,7 +613,7 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json, report_url, facts_json
         actions = heal_agent(path, results)
         if not actions:
             return results, verdict(results) != CANNOT_RUN, []
-        fresh, ok = run_agent_doctor(path, smoke=not all_agents)
+        fresh, ok = run_agent_doctor(path)
         return fresh, ok, actions
 
     marks = {"ok": "OK     ", "advice": "NOTE   ", "problem": "PROBLEM", "blocker": "BLOCKER"}
@@ -691,11 +691,15 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json, report_url, facts_json
         repo_dir = None
         results = [CheckResult("Its files", False, str(e), blocks=True, fixed_by="machine")]
     if repo_dir is not None:
-        results, _ = run_agent_doctor(repo_dir, facts=facts, github=bool(report_url), smoke=True)
+        results, _ = run_agent_doctor(repo_dir, facts=facts, github=bool(report_url), smoke=not do_fix)
+    here = len(results) > 1   # one row alone says its code is not here
     results += [CheckResult("Found by the agent", False, text) for text in problems if text.strip()]
     actions = []
     if do_fix and not all(r.ok for r in results):
         results, _, actions = _heal_and_recheck(repo_dir, results)
+    if do_fix and here:
+        # After the fixes, so that each of its scripts runs once.
+        results += check_smoke(repo_dir)
     says = verdict(results)
 
     if as_json:

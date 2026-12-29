@@ -40,16 +40,20 @@ Two rules decide what a finding means:
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
+import signal
 import subprocess
 import sys
+import tempfile
 import urllib.error
 import urllib.request
 from copy import copy
 from pathlib import Path
 
 from orchestrator import agent_facts
+from orchestrator.agent_definition import secret_kinds
 from orchestrator.agent_facts import AgentFacts
 from orchestrator.doctor import CheckResult
 from orchestrator.agent_email import (
@@ -1198,46 +1202,107 @@ SMOKE_TIMEOUT = 60
 SMOKE_TIMEOUT_MAX = 300
 
 
-def check_smoke(repo: Path, *, runner=subprocess.run) -> list[CheckResult]:
+#: Arguments that plainly write or send: a check never runs a command that carries one.
+SMOKE_WRITES = frozenset({
+    "--send", "--apply", "--publish", "--delete", "--fix", "--post", "--commit", "--push", "--deploy", "--write"})
+#: How much of the end of a script's stderr is looked at for the exception that ended it.
+_STDERR_TAIL = 64 * 1024
+_EXCEPTION = re.compile(r"^(?:[A-Za-z_]\w*\.)*([A-Za-z_]\w{0,60}(?:Error|Exception))(?=:|\s*$)")
+
+
+def check_smoke(repo: Path) -> list[CheckResult]:
     """Run each command the agent declares under `"smoke"` in config/agent.json, once.
 
     A service that answers does not prove the agent's own script works: the script finds its
     own sign-in and files. Each entry is `{"name", "run": [argv], "timeout"}`; `run` starts with
     a file of the repo (`bin/x`), there is no shell, and the agent's owner picks commands that
-    change nothing. One that fails is a problem, never a blocker."""
+    change nothing (one with an argument that plainly writes is not run). One that fails is a
+    problem, never a blocker. What a script prints may hold a secret and the report leaves this
+    machine, so only the exit code and the exception's type are said."""
     repo = Path(repo).resolve()
     try:
         declared = json.loads((repo / "config" / "agent.json").read_text(encoding="utf-8")).get("smoke") or []
     except (OSError, ValueError, AttributeError):
         return []  # `check_identity` says what is wrong with the file
-    return [_smoke(repo, item, runner) for item in (declared if isinstance(declared, list) else [declared])]
+    rows, seen = [], []
+    for item in declared if isinstance(declared, list) else [declared]:
+        argv = item.get("run") if isinstance(item, dict) else None
+        if argv and argv in seen:
+            continue
+        seen.append(argv)
+        rows.append(_smoke(repo, item))
+    return rows
 
 
-def _smoke(repo: Path, item, runner) -> CheckResult:
+def _smoke(repo: Path, item) -> CheckResult:
     argv = item.get("run") if isinstance(item, dict) else None
     if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
         return CheckResult("Own script", False, 'an entry under "smoke" in config/agent.json is not '
                            '{"name": "...", "run": ["bin/x", "--dry-run"], "timeout": 60}')
-    name = f"Own script: {item.get('name') or argv[0]}"
-    script = (repo / argv[0]).resolve()
-    if repo not in script.parents or not script.is_file():
-        return CheckResult(name, False, f'"run" must start with a file in the agent\'s repo; {argv[0]} is not one')
+    said = _sayable(" ".join(argv), "its command")
+    name = f"Own script: {_sayable(str(item.get('name') or argv[0])[:100], 'unnamed')}"
     try:
-        seconds = min(max(float(item.get("timeout") or SMOKE_TIMEOUT), 1), SMOKE_TIMEOUT_MAX)
-    except (TypeError, ValueError):
-        seconds = SMOKE_TIMEOUT
-    said = " ".join(argv)
+        script = (repo / argv[0]).resolve()
+        ours = repo in script.parents and script.is_file()
+    except (OSError, ValueError):
+        ours = False
+    if not ours:
+        return CheckResult(name, False, f'"run" must start with a file in the agent\'s repo; '
+                                        f'{_sayable(argv[0], "this")} is not one')
+    writes = sorted({word.split("=")[0].lower() for arg in argv[1:] for word in arg.split()} & SMOKE_WRITES)
+    if writes:
+        return CheckResult(name, False, f"`{said}` was not run: {', '.join(writes)} changes something, and a check "
+                                        'must not. Declare a command under "smoke" that only reads')
+    seconds = _smoke_seconds(item.get("timeout"))
     try:
-        done = runner([str(script), *argv[1:]], cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
-                      text=True, errors="replace", timeout=seconds)
+        code, error = _run_alone([str(script), *argv[1:]], repo, seconds)
     except subprocess.TimeoutExpired:
         return CheckResult(name, False, f"`{said}` did not finish in {seconds:.0f}s")
-    except OSError as e:
-        return CheckResult(name, False, f"`{said}` could not start: {e.strerror or type(e).__name__}")
-    if done.returncode == 0:
+    except (OSError, ValueError) as e:
+        return CheckResult(name, False, f"`{said}` could not start: {getattr(e, 'strerror', None) or type(e).__name__}")
+    if code == 0:
         return CheckResult(name, True, f"`{said}` ran")
-    last = ((done.stderr or "").strip() or (done.stdout or "").strip()).splitlines()[-1:] or ["it said nothing"]
-    return CheckResult(name, False, f"`{said}` exited {done.returncode}: {last[0][:200]}")
+    return CheckResult(name, False, f"`{said}` exited {code}{f' ({error})' if error else ''}. "
+                                    "Run it yourself to see what it says")
+
+
+def _sayable(text: str, instead: str) -> str:
+    """`text`, or `instead` when it holds something shaped like a secret."""
+    return instead if secret_kinds(text) else text
+
+
+def _smoke_seconds(asked) -> float:
+    if isinstance(asked, (int, float)) and not isinstance(asked, bool):
+        try:
+            seconds = float(asked)
+        except OverflowError:
+            seconds = math.inf
+        if math.isfinite(seconds):
+            return min(max(seconds, 1), SMOKE_TIMEOUT_MAX)
+    return SMOKE_TIMEOUT
+
+
+def _run_alone(argv: list[str], cwd: Path, seconds: float) -> tuple[int, str]:
+    """Run `argv` in a process group of its own: (exit code, the type of the exception that ended it, or "").
+    Whatever it started is ended with it when time is up."""
+    with tempfile.TemporaryFile() as err:
+        proc = subprocess.Popen(argv, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
+                                start_new_session=True)
+        try:
+            code = proc.wait(timeout=seconds)
+        except BaseException:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                proc.kill()
+            proc.wait()
+            raise
+        err.seek(max(err.seek(0, os.SEEK_END) - _STDERR_TAIL, 0))
+        text = err.read().decode("utf-8", "replace")
+    if "Traceback (most recent call last)" not in text:
+        return code, ""
+    found = [m.group(1) for line in text.splitlines() if (m := _EXCEPTION.match(line))]
+    return code, found[-1] if found else ""
 
 
 def _names_tool(rule: dict, tool: str) -> bool:

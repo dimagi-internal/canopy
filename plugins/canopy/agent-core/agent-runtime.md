@@ -69,8 +69,12 @@ files. List in `config/agent.json` the commands that show it, each one that chan
 ```
 
 `canopy agent doctor`, and so every readiness check, runs each once from the repo's root. `run`
-starts with a file of the repo and there is no shell. One that fails is a problem to fix, with
-the last line it printed; it never makes the agent count as unable to run.
+starts with a file of the repo and there is no shell. A command with an argument that plainly
+writes (`--send`, `--apply`, `--publish`, `--delete`, `--fix` and the like) is not run, and is
+reported. One that fails is a problem to fix; it never makes the agent count as unable to run.
+The report says its exit code and the type of exception, never what it printed, which may hold
+a secret: run it yourself to read that. At its timeout (60 seconds unless given, 300 at most)
+it is ended with everything it started.
 
 ## The gog client — never type one
 
