@@ -8,6 +8,7 @@ Run: uv run pytest tests/test_gating_session_sweep.py
 import importlib.machinery
 import importlib.util
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,8 @@ SWEEPS = [
     f"import pathlib\nfor f in pathlib.Path('~/{P}').expanduser().rglob('*.jsonl'):\n    print(f)\n",
     f"import os\nfor d, _, fs in os.walk(os.path.expanduser('~/{P}')):\n    print(d)\n",
     f"import glob\nglob.glob('/home/ada/{P}/-home-ada-work/*.jsonl')\n",
+    f"import glob, os\nfor f in glob.glob(os.path.expanduser('~/{P}/*/*')):\n    open(f)\n",
+    f"from pathlib import Path\nfor d, _, fs in Path('/home/ada/{P}').walk():\n    print(d)\n",
 ]
 
 
@@ -62,6 +65,9 @@ def test_a_python_program_that_sweeps_saved_sessions_is_refused(call, source, ho
     f"grep -r x \"$HOME/{P}/-home-ada-work-x\"", f"jq -c .type /home/ada/{P}/-home-ada-work-x/*.jsonl",
     f"for f in ~/{P}/*/*.jsonl; do head -1 $f; done", f"find ~/{P} -name '*.jsonl' | xargs grep brain",
     f"find ~/{P} -name '*.jsonl' -exec grep brain {{}} +", f"cd /tmp && tail -n 5 ~/{P}/*/*.jsonl",
+    f"cd ~/{P} && cat */*.jsonl", f"ls -t ~/{P}/*/*.jsonl | head -5 | xargs cat", f"grep brain $(find ~/{P} -name '*.jsonl')",
+    f"find ~/{P} -name '*.jsonl' | while read f; do jq . \"$f\"; done", f"jq '\n.type\n' ~/{P}/*/*.jsonl",
+    f"find ~/{P} -name '*.jsonl' \\\n  | xargs grep brain", f"grep x ~/{P}/*/*.jsonl 2>/dev/null",
 ])
 def test_a_shell_command_that_sweeps_them_is_refused(call, cmd):
     code, err = call(cmd)
@@ -81,7 +87,12 @@ def test_the_search_tool_over_them_is_refused(call):
     # One session's own folder: this session's helpers, and its saved results.
     f"grep -c x ~/{P}/-home-ada-work-x/{SID}/subagents/*.jsonl",
     f"grep -r x ~/{P}/-home-ada-work-x/{SID}/subagents", f"tail -3 ~/{P}/-home-ada-work-x/{SID}.jsonl",
+    f"tail -5 ~/{P}/$(pwd | tr / -)/{SID}.jsonl", f"grep -r x ~/{P}/$(pwd | tr / -)/memory", f"cat ~/{P}/${{PWD//\\//-}}/{SID}.jsonl",
+    f"tail -3 ~/{P}/*/{SID}.jsonl", f"cd ~/{P}/-home-ada-work-x/{SID}/subagents && cat *.jsonl",
+    f"for d in ~/{P}/*; do du -sh $d; done", f"for f in ~/{P}/*/*.jsonl; do stat -c %s $f; done",
+    f"find ~/{P} -path '*/memory/*.md' | xargs grep -l x", f"grep -r x ~/{P} --include='*.md'",
     # Text about the folder.
+    f"grep -rn 'reads ~/{P}/ and' docs", f"rg -n 'under ~/{P}' .", f"grep -e x -e ~/{P} f.md",
     f"grep -rn '{P}' src docs", f"grep -rn '~/{P}/*/*.jsonl' docs", f"git commit -m 'no script reads ~/{P}/*/*.jsonl'",
     f"cat > notes.md <<'EOF'\nNever cat ~/{P}/x\nEOF",
 ])
@@ -92,6 +103,8 @@ def test_names_notes_one_session_and_text_pass(call, cmd):
 @pytest.mark.parametrize("source", [
     f"import glob, os\nprint(glob.glob(os.path.expanduser('~/{P}/*/memory/*.md')))\n",
     f"import glob, os\nprint(glob.glob(os.path.expanduser('~/{P}/-home-x/{SID}/subagents/*.jsonl')))\n",
+    f"import glob, os\nprint(glob.glob(os.path.expanduser('~/{P}/*/{SID}.jsonl')))\n",
+    f"from pathlib import Path\nprint(list(Path('/tmp/fake/{P}').rglob('*.jsonl')))\n",
     f"print('never glob ~/{P}/*/*.jsonl')\n", "import glob\nprint(glob.glob('data/*/*.jsonl'))\n",
     "import glob, os\nprint(glob.glob(os.path.expanduser('~/.claude/plugins/cache/*/*')))\n",
 ])
@@ -102,3 +115,10 @@ def test_a_program_that_does_something_else_passes(call, source):
 def test_a_persons_own_laptop_is_exempt(call, monkeypatch):
     monkeypatch.delenv("CANOPY_REQUESTED_BY")
     assert call(f"cat ~/{P}/*/*.jsonl")[0] == 0
+
+
+def test_a_long_command_is_read_in_time(call):
+    began = time.process_time()
+    call(f"find {' '.join([f'~/{P}/x'] * 30)} | xargs ls " + "/a/b" * 800)
+    call("cat > out.txt <<'EOF'\n" + f"see ~/{P}/x and a/b/c;\n" * 1000 + "EOF\nmake")
+    assert time.process_time() - began < 3
