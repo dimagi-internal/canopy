@@ -384,6 +384,10 @@ class _Walk:
         return INF if (cond or body) else 0.0
 
 
+#: `canopy wait` never waits longer than this in one call, whatever it is asked (MAX_WAIT in wait_cli.py).
+_CANOPY_WAIT_MAX_S = 270.0
+
+
 def _canopy_wait_seconds(args) -> float:
     """`canopy wait` polls by itself (src/orchestrator/wait_cli.py): `--seconds` or `--timeout`, the last one given, else
     240 (`plugin`: one read). Its help waits for nothing, and `--wake` looks twice and leaves."""
@@ -399,6 +403,7 @@ def _canopy_wait_seconds(args) -> float:
             asked = asked if seconds is None else seconds
     if asked is None:
         asked = 0.0 if args[:2] == ["wait", "plugin"] else 240.0
+    asked = min(asked, _CANOPY_WAIT_MAX_S)
     return max(asked, 1.0)  # one read is not 0, so a loop of them still counts as a wait
 
 

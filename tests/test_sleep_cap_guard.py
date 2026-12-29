@@ -238,6 +238,7 @@ W1, W2 = "canopy wait pr 1 --merged 2>&1 | tail -3", "canopy wait pr 2 --merged 
     ("canopy wait pr 3 --timeout=60 2>&1 | tail -3", 60),
     ("canopy wait pr 3 --seconds 200 --timeout 30", 30),
     ("canopy wait pr 3 --timeout", 240),
+    ("canopy wait pr 3 --timeout 900", 270),
     ("while ! canopy wait pr 3 --timeout 0; do :; done", g.INF),
     # Asking what it takes is not waiting, and --wake reads twice and leaves.
     ("canopy wait run -h 2>&1 | head -20", 0),

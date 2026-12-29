@@ -64,7 +64,6 @@ def test_still_running_stops_inside_the_limit_with_exit_3(gh):
     gh["answers"] = [head_checks(check("b", "IN_PROGRESS"))]
     code, out = wait("pr", "5")
     assert code == 3 and "run this again" in out and gh["now"] <= wait_cli.DEFAULT_WAIT
-    assert wait("pr", "5", "--seconds", "271")[0] == 2
 
 
 def test_no_checks_is_never_good(gh):
@@ -901,3 +900,18 @@ def test_plugin_for_a_pr_no_version_holds(gh, installed, answers, code, says):
                                   ("1.2.3", "--wake")])
 def test_plugin_refuses_what_it_cannot_answer(installed, args):
     assert wait("plugin", *args)[0] == 2
+
+
+@pytest.mark.parametrize("option", ["--seconds", "--timeout"])
+def test_a_time_over_the_limit_waits_the_limit_and_says_so(gh, option):
+    gh["answers"] = [head_checks(check("a", "IN_PROGRESS"))]
+    code, out = wait("pr", "5", option, "280")
+    assert code == 3 and gh["now"] == wait_cli.MAX_WAIT
+    assert "waits at most 270 s a call, not 280" in out
+
+
+def test_a_time_within_the_limit_or_below_zero_is_taken_as_given(gh):
+    gh["answers"] = [head_checks(check("a", "IN_PROGRESS"))]
+    code, out = wait("pr", "5", "--seconds", "270")
+    assert code == 3 and gh["now"] == 270 and "at most" not in out
+    assert wait("pr", "5", "--seconds", "-1")[0] == 2
