@@ -51,7 +51,6 @@ from pathlib import Path
 
 from orchestrator import agent_facts
 from orchestrator.agent_facts import AgentFacts
-from orchestrator.coach_ledger import DEFAULTS as COACH_DEFAULTS
 from orchestrator.doctor import CheckResult
 from orchestrator.agent_email import (
     GOG_CONFIG_DIR,
@@ -1298,7 +1297,7 @@ def check_coaching(repo: Path, facts: AgentFacts) -> CheckResult | None:
     path = Path(repo) / "config" / "coach.json"
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))
-        held = settings.get("dry_run", COACH_DEFAULTS["dry_run"])
+        held = settings.get("dry_run", True)  # left out, it holds (`coach_ledger.DEFAULTS`)
         why = 'config/coach.json has "dry_run" on, so every note is held and nothing is recorded'
     except FileNotFoundError:
         held, why = True, "it has no config/coach.json, so every note is held (a new coach starts as a dry run)"
