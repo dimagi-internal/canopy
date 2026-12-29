@@ -335,6 +335,8 @@ def close_cmd(session_ref, even_if_in_use):
         click.echo(f"Closing {sid}: relayed to its runner, which deletes it on its next report.")
     else:
         click.echo(f"Closed {sid}.")
+    for report in out.get("reports") or []:
+        click.echo(f"\nIt had reported this and you had not been given it yet; it will not come as a message:\n{report}")
 
 
 def _transition(sid: str, body: dict) -> dict:

@@ -266,6 +266,13 @@ def test_close_posts_and_remembers_it_for_the_guard(monkeypatch):
     assert out["children"][0]["state"] == "closing" and out["needs_action"] == []
 
 
+def test_close_prints_what_the_child_had_reported_unread(monkeypatch):
+    _patch(monkeypatch, [], {("POST", "/close"): (200, {"ok": True, "closing": False, "reason": "",
+                                                        "reports": ["REPORT BACK. All three done"]})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code == 0 and "All three done" in r.output and "will not come as a message" in r.output
+
+
 def test_close_refused_says_why(monkeypatch):
     _patch(monkeypatch, [], {("POST", "/close"): (200, {"ok": False, "reason": "unavailable"})})
     r = CliRunner().invoke(main, ["sessions", "close", KID])
