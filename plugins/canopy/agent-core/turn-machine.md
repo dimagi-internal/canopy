@@ -84,7 +84,7 @@ the turn goes on, and your report names what is missing. Every other login still
 AWS for>"` in the background (or with a 10-minute timeout); it pushes a tap-to-approve alert to the
 runner owner and finishes when they approve. Raw `aws sso login` is deny-railed. Every agent AWS role
 (`labs-read`, `labs-readwrite`, `labs-config`) is fenced: unless canopy-web lists you as standing for it,
-`canopy aws request --role <r> --action <service:Action=on what> --reason "<why, now>"` prints an approval page an owner of your workspace
+`canopy aws request --role <r> --action <service:Action=ARN> --reason "<why, now>"` prints an approval page an owner of your workspace
 approves with a passkey, and `canopy aws requests` shows when the grant is live. Keys last an hour, then the approver makes new ones; add
 `--long-running` only when one step runs past an hour (up to 2 hours). The grant is this conversation's: its later turns keep it
 until it ends, and any other conversation of yours asks for its own. Where the role has a sealed
