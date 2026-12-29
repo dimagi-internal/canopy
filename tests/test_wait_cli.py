@@ -26,7 +26,7 @@ def gh(monkeypatch):
 
     monkeypatch.setattr(wait_cli.subprocess, "run", run)
     monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__",
-                        {"confirm": False, "sleep": sleep, "clock": lambda: state["now"]})
+                        {**wait_cli.wait_until.__kwdefaults__, "sleep": sleep, "clock": lambda: state["now"]})
     return state
 
 
@@ -96,7 +96,7 @@ def test_a_refused_sign_in_is_named_and_ends_the_wait(gh, refused, args):
              "run": {"status": "in_progress", "conclusion": "", "workflowName": "CI", "jobs": []}}[args[0]]
     gh["answers"] = [going, *([pull()] if "--merged" in args else []), refused]
     code, out = wait(*args)
-    assert code == 4 and "refused this session's sign-in" in out and gh["now"] == wait_cli.INTERVAL
+    assert code == 4 and "refused this session's sign-in" in out and gh["now"] in (wait_cli.INTERVAL, wait_cli.MERGE_INTERVAL)
 
 
 def test_merged_waits_through_the_queue(gh):
@@ -328,7 +328,7 @@ MINE, OLDER, NEWER = "a" * 40, "b" * 40, "c" * 40
 
 @pytest.fixture
 def deploys(gh, monkeypatch):
-    """GitHub with PR 7 merged as MINE. `runs` is one listing per read (the last repeats); `ships` is the commit
+    """GitHub with pull request seven merged as MINE. `runs` is one listing per read (the last repeats); `ships` is the commit
     a run's log says it ships."""
     state = {"runs": [[]], "ships": {}, "pr": {"state": "MERGED", "mergeCommit": {"oid": MINE},
                                               "mergedAt": "2026-12-24T22:31:00Z", "baseRefName": "main"}}
@@ -517,7 +517,7 @@ def test_a_token_that_may_not_read_actions_either_says_so_and_not_that_there_is_
 ])
 @pytest.mark.parametrize("args", [("pr", "5"), ("pr", "5", "--merged"), ("run", "7")])
 def test_a_used_up_limit_is_named_with_its_reset_time_and_ends_the_wait(gh, refused, args):
-    gh["answers"] = [refused, {"resources": {"core": {"limit": 5000, "remaining": 4000, "reset": 1},
+    gh["answers"] = [refused, {"resources": {"core": {"limit": 5000, "remaining": 0, "reset": 1},
                                              "graphql": {"limit": 5000, "remaining": 0, "reset": 1767348840}}}]
     code, out = wait(*args)
     assert code == 4 and "`graphql` limit is used up" in out and "resets at 10:14 UTC" in out and gh["now"] == 0
@@ -528,6 +528,140 @@ def test_a_used_up_limit_is_named_with_its_reset_time_and_ends_the_wait(gh, refu
 def test_a_long_wait_reads_less_often(gh):
     gh["answers"] = [head_checks(check("b", "IN_PROGRESS"))]
     assert wait("pr", "5")[0] == 3 and gh["now"] == wait_cli.DEFAULT_WAIT and len(gh["calls"]) == 11
+    gh["answers"], gh["calls"], gh["now"] = [pull(isInMergeQueue=True)], [], 0.0
+    assert wait("pr", "5", "--merged")[0] == 3 and gh["now"] == wait_cli.DEFAULT_WAIT
+    assert len(gh["calls"]) == 12           # six looks, each at the PR and at the queue
+
+
+LIMITS = {"resources": {"core": {"limit": 5000, "remaining": 4000, "reset": 1},
+                        "graphql": {"limit": 5000, "remaining": 0, "reset": 1767348840}}}
+
+
+@pytest.fixture
+def rest_only(gh, monkeypatch):
+    """GitHub with the GraphQL allowance used up: `gh pr` and `gh api graphql` are refused, REST answers from a table."""
+    run = {"id": 9, "name": "CI", "event": "pull_request", "status": "completed", "check_suite_id": 1,
+           "created_at": "2026-01-02T10:00:00Z"}
+    rest = {
+        "rate_limit": LIMITS,
+        "repos/o/r/pulls/5": {"state": "open", "draft": False, "merged_at": None, "mergeable": True, "mergeable_state": "clean",
+                              "auto_merge": None, "base": {"ref": "main"}, "head": {"sha": "abcdef0123456"}, "merge_commit_sha": "x",
+                              "created_at": "2026-01-01T00:00:00Z", "updated_at": "2026-01-02T10:00:00Z"},
+        "repos/o/r/rules/branches/main": [{"type": "required_status_checks", "parameters": {
+            "required_status_checks": [{"context": "tests"}]}}, {"type": "merge_queue"}],
+        "repos/o/r/branches/main": {"protection": {"required_status_checks": {"contexts": []}}},
+        "repos/o/r/git/matching-refs/heads/gh-readonly-queue/main/pr-5-": [],
+        "repos/o/r/actions/runs": {"workflow_runs": [run]},
+        "repos/o/r/commits/abcdef0123456/status": {"statuses": []},
+        "repos/o/r/commits/abcdef0123456/check-runs": {"check_runs": [
+            {"name": "tests", "status": "completed", "conclusion": "success", "started_at": "2026-01-02T10:00:00Z",
+             "html_url": JOB + "2", "check_suite": {"id": 1}}]},
+    }
+
+    def answer(cmd, **kw):
+        path = cmd[-1].split("?")[0]
+        if cmd[1] == "pr" or "graphql" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, "", "GraphQL: API rate limit already exceeded for user ID 1.")
+        out = rest.get(path, {"message": "Not Found", "status": "404"})
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(wait_cli.subprocess, "run", answer)
+    monkeypatch.setattr(wait_cli, "_now", lambda: wait_cli.datetime(2026, 1, 2, 10, 1, tzinfo=wait_cli.timezone.utc))
+    return rest
+
+
+def once(*args):
+    return wait(*args, "--repo", "o/r", "--seconds", "0")
+
+
+def test_checks_are_read_over_rest_once_graphql_is_used_up(rest_only):
+    code, out = once("pr", "5")
+    assert code == 0 and "SUCCESS: 1" in out and "read over REST" in out and "10:14 UTC" in out
+    [check_run] = rest_only["repos/o/r/commits/abcdef0123456/check-runs"]["check_runs"]
+    check_run["conclusion"] = "failure"
+    code, out = once("pr", "5")
+    assert code == 1 and f"FAILURE (required): tests  {JOB}2" in out
+    check_run.update(status="in_progress", conclusion=None)
+    assert once("pr", "5")[0] == 3
+
+
+def test_over_rest_a_check_that_is_missing_or_unread_is_never_good(rest_only):
+    rest_only["repos/o/r/commits/abcdef0123456/check-runs"] = {"check_runs": []}
+    code, out = once("pr", "5")
+    assert code == 3 and "required checks not started yet: tests" in out
+    rest_only["repos/o/r/commits/abcdef0123456/check-runs"] = {"message": "Server Error", "status": "502"}
+    assert once("pr", "5")[0] == 4
+    rest_only["repos/o/r/commits/abcdef0123456/check-runs"] = {"message": "Resource not accessible by personal access token",
+                                                             "status": "403"}
+    rest_only["repos/o/r/actions/runs"]["workflow_runs"][0]["conclusion"] = "success"
+    code, out = once("pr", "5")
+    assert code == 0 and "from Actions runs" in out
+
+
+def test_over_rest_a_queued_workflow_and_a_second_page_count(rest_only):
+    rest_only["repos/o/r/actions/runs"]["workflow_runs"].append(
+        {"id": 10, "name": "Slow", "event": "pull_request", "status": "queued", "check_suite_id": 2, "created_at": "2026-01-02T10:00:00Z"})
+    code, out = once("pr", "5")
+    assert code == 3 and "Slow (workflow run not finished)" in out
+
+
+def test_a_merge_is_read_over_rest_too(rest_only):
+    pr = rest_only["repos/o/r/pulls/5"]
+    events = rest_only["repos/o/r/issues/5/events"] = [{"event": "added_to_merge_queue", "created_at": "2026-01-02T10:00:00Z"}]
+    code, out = once("pr", "5", "--merged")         # waiting in line: no branch is made for it yet
+    assert code == 3 and "in the merge queue" in out and "not known" in out
+    events.append({"event": "removed_from_merge_queue", "created_at": "2026-01-02T10:01:00Z"})
+    code, out = once("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out and "dropped it at 2026-01-02T10:01:00Z" in out and "not known" in out
+    del rest_only["repos/o/r/issues/5/events"]      # REST cannot tell: neither is claimed
+    code, out = once("pr", "5", "--merged")
+    assert code == 3 and "could not be read" in out and "whether it is in the merge queue is not known" in out
+    rest_only["repos/o/r/pulls/5"]["draft"] = True
+    code, out = once("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out
+    rest_only["repos/o/r/pulls/5"]["draft"] = False
+    rest_only["repos/o/r/git/matching-refs/heads/gh-readonly-queue/main/pr-5-"] = [{"ref": "x"}]
+    code, out = once("pr", "5", "--merged")
+    assert code == 3 and "in the merge queue" in out and "may be" not in out
+    rest_only["repos/o/r/git/matching-refs/heads/gh-readonly-queue/main/pr-5-"] = []
+    pr["auto_merge"] = {"merge_method": "squash"}
+    assert "auto-merge on" in once("pr", "5", "--merged")[1]
+    pr.update(mergeable=False, mergeable_state="dirty")
+    assert once("pr", "5", "--merged")[0] == 1
+    pr.update(state="closed", merged_at="2026-01-02T10:00:00Z")
+    code, out = once("pr", "5", "--merged")
+    assert code == 0 and "MERGED" in out
+
+
+def test_without_a_queue_nothing_merges_an_open_pr_over_rest_either(rest_only):
+    rest_only["repos/o/r/rules/branches/main"].pop()
+    code, out = once("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out
+
+
+def test_an_open_pr_never_queued_is_not_waiting_over_rest(rest_only):
+    rest_only["repos/o/r/issues/5/events"] = [{"event": "labeled", "created_at": "2026-01-02T10:00:00Z"}]
+    code, out = once("pr", "5", "--merged")
+    assert code == 1 and "nothing will merge it" in out and "may be" not in out and "read over REST" in out
+
+
+def test_wake_without_a_repo_needs_no_graphql(rest_only, web):
+    for path in list(rest_only):
+        rest_only[path.replace("repos/o/r", "repos/{owner}/{repo}")] = rest_only[path]
+    rest_only["repos/{owner}/{repo}"] = {"full_name": "o/r", "url": "x"}
+    rest_only["repos/{owner}/{repo}/git/matching-refs/heads/gh-readonly-queue/main/pr-5-"] = [{"ref": "x"}]
+    code, out = wait("pr", "5", "--merged", "--wake")
+    assert code == 3 and "End your turn." in out and web["asked"][0][2]["repo"] == "o/r"
+
+
+def test_a_pr_that_is_not_there_is_unreadable_over_rest(rest_only):
+    code, out = once("pr", "6")
+    assert code == 4 and "Not Found" in out
+
+
+def test_what_only_graphql_can_do_names_the_rest_way(rest_only):
+    with pytest.raises(wait_cli.RateLimited, match=r"resets at 10:14 UTC.*gh api repos/OWNER/REPO/pulls "):
+        wait_cli._pull_request("query{}", 5, "o/r")
 
 
 JOB = "https://github.com/o/r/actions/runs/1/job/"
@@ -633,7 +767,7 @@ def test_wake_sets_the_wait_and_says_to_end_the_turn(gh, web):
 
 def test_wake_on_a_deploy_names_its_workflow_and_finds_the_repo(gh, web, monkeypatch):
     monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "run 7: queued"))
-    gh["answers"] = [{"nameWithOwner": "o/r"}]
+    gh["answers"] = [{"full_name": "o/r"}]
     code, _ = wait("deploy", "5", "--wake", "--workflow", "ship.yml")
     assert code == 3 and web["asked"][0][2] == {"repo": "o/r", "number": 5, "until": "deployed",
                                                 "workflow": "ship.yml", "hours": 6}

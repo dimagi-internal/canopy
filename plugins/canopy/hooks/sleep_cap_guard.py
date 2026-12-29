@@ -385,15 +385,21 @@ class _Walk:
 
 
 def _canopy_wait_seconds(args) -> float:
-    """`canopy wait` polls by itself (src/orchestrator/wait_cli.py): `--seconds`, default 240 (`plugin`: one read)."""
-    for i, a in enumerate(args):
-        value = a[len("--seconds="):] if a.startswith("--seconds=") else (
-            args[i + 1] if a == "--seconds" and i + 1 < len(args) else "")
-        if value:
-            return _duration(value) or 0.0
-    if args[:2] == ["wait", "plugin"]:
-        return 1.0  # one read; not 0, so a loop of them still counts as a wait
-    return 0.0 if "--help" in args else 240.0
+    """`canopy wait` polls by itself (src/orchestrator/wait_cli.py): `--seconds` or `--timeout`, the last one given, else
+    240 (`plugin`: one read). Its help waits for nothing, and `--wake` looks twice and leaves."""
+    if "-h" in args or "--help" in args:
+        return 0.0
+    if "--wake" in args:
+        return 15.0
+    asked = None
+    for name, nxt in zip(args, [*args[1:], ""]):
+        flag, eq, value = name.partition("=")
+        if flag in ("--seconds", "--timeout"):
+            seconds = _duration(value if eq else nxt)
+            asked = asked if seconds is None else seconds
+    if asked is None:
+        asked = 0.0 if args[:2] == ["wait", "plugin"] else 240.0
+    return max(asked, 1.0)  # one read is not 0, so a loop of them still counts as a wait
 
 
 def _simple(words) -> float:
@@ -590,7 +596,11 @@ _SLEEP = ('sleep() { local w="${1%%[!0-9]*}"; case "$1" in *m) w=$((w*60));; *h)
           '[ "$l" -le 0 ] || command sleep "$l"; return; }; command sleep "$@"; }')
 _CANOPY = ('canopy() { [ "$1" = wait ] || [ "$1 $2" = "queue jump" ] || [ "$1 $2" = "queue merge" ] || { command canopy "$@"; return; }; '
            'local l=$((__canopy_end-SECONDS)); [ "$l" -ge 0 ] || l=0; '
-           'if [ "$l" -ge __ONE__ ]; then command canopy "$@"; else command canopy "$@" --seconds "$l"; fi; }')
+           'local s=__ONE__ a= p=; [ "$1 $2" != "wait plugin" ] || s=0; for a in "$@"; do '
+           'case "$p" in --seconds|--timeout) s=$a;; esac; '
+           'case "$a" in --seconds=*|--timeout=*) s=${a#*=};; -h|--help|--wake) s=0; break;; esac; p=$a; done; '
+           'case "$s" in ""|*[!0-9]*) s=__ONE__;; esac; '
+           'if [ "$l" -ge "$s" ]; then command canopy "$@"; else command canopy "$@" --seconds "$l"; fi; }')
 
 
 _LOOK = re.compile(r"(?:gh (?:pr (?:view|checks|list|status)|run (?:view|list))|git (?:log|status|show|diff|fetch)"

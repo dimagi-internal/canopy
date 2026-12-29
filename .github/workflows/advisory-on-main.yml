@@ -1,0 +1,58 @@
+# The advisory checks (wording, docs, counts) only warn on a pull request, so a change can take a failing one
+# to main, where every session that runs the whole suite then has to work out that the failure is not its own.
+# This keeps ONE issue that says what fails on main right now, and closes it once nothing does.
+name: Advisory checks on main
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+# Only the newest main matters.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  advisory:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UV_PYTHON: "3.13"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 20
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+        with:
+          enable-cache: true
+          cache-dependency-glob: "**/pyproject.toml"
+
+      - name: Run them
+        run: |
+          uv sync --extra browser
+          uv run pytest -q -p no:cacheprovider -m advisory --junitxml=advisory.xml || true
+
+      - name: Keep the one issue true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python3 scripts/ci_advisory_report.py advisory.xml --markdown issue.md
+          gh label create advisory-checks --color FBCA04 \
+            --description "Wording, docs and bookkeeping to tidy; blocks nothing" 2>/dev/null || true
+          issue=$(gh issue list --label advisory-checks --state open --limit 1 --json number --jq '.[0].number // empty')
+          if [ -s issue.md ]; then
+            printf '\nThese fail on main itself, so they are not from your change. Commit %s: %s\n' "$GITHUB_SHA" "$RUN_URL" >> issue.md
+            if [ -n "$issue" ]; then
+              gh issue edit "$issue" --body-file issue.md
+            else
+              gh issue create --label advisory-checks --title "Advisory checks that fail on main" --body-file issue.md
+            fi
+          elif [ -n "$issue" ]; then
+            gh issue close "$issue" --comment "All clean: $RUN_URL"
+          fi

@@ -1,6 +1,6 @@
 """The fleet rail on running a browser binary by hand for a picture (gating-baseline `always`).
 
-`canopy screenshot` has done this since #1451, and agents that had not read the line naming it still
+`canopy screenshot` does this, and agents that had not read the line naming it still
 looked for a browser on the machine. The rail names it at that moment. It must pass everything that
 only searches for the flag, and every Playwright run: those are tests.
 """

@@ -63,7 +63,7 @@ def github(monkeypatch):
     gh = GitHub()
     monkeypatch.setattr(subprocess, "run", gh.run)
     monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__",
-                        {"confirm": False, "sleep": gh.sleep, "clock": lambda: gh.now})
+                        {**wait_cli.wait_until.__kwdefaults__, "sleep": gh.sleep, "clock": lambda: gh.now})
     return gh
 
 

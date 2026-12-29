@@ -27,6 +27,13 @@ nothing retries a dead login, and the turn goes on to the next item and reports 
 when the person asking may hear about logins: canopy's envelope names them owner or admin, or the turn is
 canopy's own (`login_check`). In every other turn the declaration changes nothing.
 
+**A login the agent's work can do without** is named in its repo's `config/agent.json`:
+`"optional_logins": ["mcp__plugin_canopy_canopy-web__salesforce_*", "bin/triage-salesforce", "gog calendar"]`,
+each a tool (a trailing `*` for a group of them) or the first words of a command. When one is refused the turn
+goes on without it, does not try it again, and is told to name what is missing in its report. Options between a command's
+words do not count (`gog --account a@b calendar list` is `gog calendar`). An entry that is too broad (`_too_broad`: a whole
+server, all of `gog`, or canopy's own login, which every turn needs) counts for nothing, and the abort names it.
+
 What counts as a credential failure is deliberately narrow (CREDENTIAL_FAILURE): the agent's
 OWN login is missing, expired or refused — no credentials, an OAuth grant gone, a 401, a
 bad API key, a key file that is not there. A 403 / "permission denied" is NOT one (that is
@@ -415,9 +422,89 @@ def _failed_before(rec: dict, tool: str, command: str) -> str:
     return next((str(failed[t]) for t in tried if t in failed), "")
 
 
-def _record_failed_login(turn_id: str, rec: dict, what: str, reason: str) -> None:
-    path = _login_check_path(turn_id)
+def _optional_path(turn_id: str) -> str:
+    return os.path.join(LOCK_ROOT, f"{turn_id}.optional.json")
+
+
+#: Tools canopy-web serves with somebody else's login. Every other tool there is canopy itself.
+_OUTSIDE_LOGINS_IN_CANOPY = ("salesforce_",)
+#: `gog`'s options that take the next word as their value (`gog --help`, Flags).
+_GOG_VALUE_OPTIONS = {"-a", "--account", "--home", "--color", "--client", "--access-token", "--quota-project",
+                      "--enable-commands", "--enable-commands-exact", "--disable-commands", "--select"}
+
+
+def _declared_optional() -> list[str]:
+    try:
+        with open(os.path.join(os.environ["CLAUDE_PROJECT_DIR"], "config", "agent.json"), encoding="utf-8") as fh:
+            named = json.load(fh).get("optional_logins")
+    except (KeyError, OSError, ValueError, AttributeError):
+        return []
+    return [e.strip() for e in named if isinstance(e, str) and e.strip()] if isinstance(named, list) else []
+
+
+def _command_words(command: str) -> list[str]:
+    """The program and the words after it, without options or a trailing `...`."""
+    words: list[str] = []
+    rest = iter(command.split())
+    for word in rest:
+        if words and word.startswith("-"):
+            if words[0] == "gog" and word in _GOG_VALUE_OPTIONS:
+                next(rest, None)
+        elif re.search(r"\w", word):
+            words.append(word if words else os.path.basename(word))
+    return words
+
+
+def _too_broad(entry: str) -> bool:
+    """Would this entry let a turn go on without a login the agent's work always needs?"""
+    if entry.startswith("mcp__"):
+        _, server, tool = (entry.split("__", 2) + ["", ""])[:3]
+        if not re.fullmatch(r"[A-Za-z0-9][\w-]*|[A-Za-z0-9]{3}[\w-]*\*", tool):     # a `*` needs a group's name before it
+            return True
+        return "canopy" in server and not tool.startswith(_OUTSIDE_LOGINS_IN_CANOPY)
+    words = _command_words(entry)
+    return "*" in entry or not words or words[0] == "canopy" or words == ["gog"]
+
+
+def optional_logins() -> list[str]:
+    """The logins this session's agent says its work can do without (`config/agent.json`)."""
+    return [e for e in _declared_optional() if not _too_broad(e)]
+
+
+def _is_named(entry: str, tool: str, seg: str) -> bool:
+    if tool != "Bash":
+        return tool.startswith(entry[:-1]) if entry.endswith("*") else tool == entry
+    want = _command_words(entry)
+    return bool(want) and want == _command_words(seg)[:len(want)]
+
+
+def _refused_entry(tool: str, command: str) -> str:
+    """What to say of an entry meant for this login that was too broad to count, or ""."""
+    uses = [seg for seg in _segments(command) if _credentialed_segment(seg)] if tool == "Bash" else [""]
+    entry = next((e for e in _declared_optional() if _too_broad(e) and any(_is_named(e, tool, seg) for seg in uses)), "")
+    return (f" (`{entry}` under optional_logins in config/agent.json is too broad to count: name one outside service's tools "
+            "or commands, like `gog calendar`; canopy's own login is never optional)") if entry else ""
+
+
+def _optional(tool: str, command: str) -> list[str]:
+    """Per login this call uses, the entry that makes it optional, or "" for one the work needs."""
+    named = optional_logins()
+    uses = [seg for seg in _segments(command) if _credentialed_segment(seg)] if tool == "Bash" else [""]
+    return [next((e for e in named if _is_named(e, tool, seg)), "") for seg in uses]
+
+
+def _failed_optional(turn_id: str) -> dict:
+    try:
+        with open(_optional_path(turn_id), encoding="utf-8") as fh:
+            rec = json.load(fh)
+    except (OSError, ValueError):
+        rec = {}
+    return rec if isinstance(rec, dict) else {}
+
+
+def _record_failed_login(path: str, rec: dict, what: str, reason: str) -> None:
     rec["failed"] = {**(rec.get("failed") if isinstance(rec.get("failed"), dict) else {}), what: reason}
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
     tmp = f"{path}.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
@@ -497,11 +584,22 @@ def after_tool(data: dict) -> dict | None:
     check = login_check(turn_id)
     if check is not None:
         what = _what_failed(tool, command)
-        _record_failed_login(turn_id, check, what, reason)
+        _record_failed_login(_login_check_path(turn_id), check, what, reason)
         return {"hookSpecificOutput": {
             "hookEventName": data.get("hook_event_name") or "PostToolUse",
             "additionalContext": f"canopy credential_guard: {reason} This turn tests logins, so it goes on: put this "
                                  f"error in your report and test the next item. Do not try `{what}` again."}}
+    entries = _optional(tool, command)
+    if entries and all(entries):
+        for entry in entries:
+            _record_failed_login(_optional_path(turn_id), _failed_optional(turn_id), entry, reason)
+        return {"hookSpecificOutput": {
+            "hookEventName": data.get("hook_event_name") or "PostToolUse",
+            "additionalContext": f"canopy credential_guard: {reason} This agent's config/agent.json calls that login "
+                                 "optional, so the turn goes on: do not try it again, finish the work without it, and name in "
+                                 "your report what is missing because of it. To anyone but your owner say only that the lookup "
+                                 "was not available."}}
+    reason += _refused_entry(tool, command)
     filed = run_abort(turn_id, tool, reason)
     write_lock(turn_id, tool, reason)
     if filed:
@@ -521,8 +619,15 @@ def before_tool(data: dict) -> dict | None:
     lock = read_lock(turn_id) if turn_id else None
     if not lock:
         check = login_check(turn_id) if turn_id else None
-        again = _failed_before(check, str(data.get("tool_name") or ""),
-                               str((data.get("tool_input") or {}).get("command") or "")) if check else ""
+        tool, command = str(data.get("tool_name") or ""), str((data.get("tool_input") or {}).get("command") or "")
+        again = _failed_before(check, tool, command) if check else ""
+        dead = _failed_optional(turn_id).get("failed") if turn_id and not again else None
+        gone = next((str(dead[e]) for e in _optional(tool, command) if e in dead), "") if dead else ""
+        if gone:
+            return {"hookSpecificOutput": {
+                "hookEventName": "PreToolUse", "permissionDecision": "deny",
+                "permissionDecisionReason": f"canopy credential_guard: this optional login was already refused in this turn: {gone} "
+                                            "Trying it again cannot help. Go on without it and name in your report what is missing."}}
         if again:
             return {"hookSpecificOutput": {
                 "hookEventName": "PreToolUse", "permissionDecision": "deny",

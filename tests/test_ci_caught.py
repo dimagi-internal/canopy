@@ -47,8 +47,8 @@ def test_an_entry_built_on_a_failed_one_is_dragged_and_scores_nothing(monkeypatc
 
 
 def test_a_check_that_fails_without_blocking_is_main_being_red_not_the_entry_ahead(monkeypatch, capsys):
-    """PR 7 failed and landed all the same (its queue commit is its merge commit): PR 8, built on
-    it, says main is red. PR 6 failed and did not land as that commit: PR 9 was dragged by it."""
+    """The first entry failed and landed all the same (its queue commit is its merge commit): the second, built on
+    it, says main is red. The third failed and did not land as that commit: the fourth was dragged by it."""
     def run(i, pr, base, sha):
         return {"id": i, "head_branch": f"gh-readonly-queue/main/pr-{pr}-{base}", "head_sha": sha, "html_url": "u",
                 "conclusion": "failure", "created_at": "2026-01-02", "updated_at": "2026-01-02"}

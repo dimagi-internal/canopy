@@ -54,6 +54,12 @@ def test_a_command_that_has_both_flags_keeps_their_meanings():
     assert CliRunner().invoke(both, ["--slug", "a", "--agent", "b"]).output == "a b\n"
 
 
+@pytest.mark.parametrize("path", ["", "wait", "wait run", "queue jump", "agent turn-status"])
+def test_dash_h_prints_the_help_of_every_command(path):
+    said = run(*path.split(), "-h")
+    assert said.exit_code == 0 and said.output == run(*path.split(), "--help").output
+
+
 def test_help_and_errors_keep_the_real_names():
     assert "--ext-id" not in run("agent", "set", "--help").output
     assert "whoami" not in run("--help").output.split("Commands:")[1]
