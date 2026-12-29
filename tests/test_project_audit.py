@@ -486,3 +486,19 @@ def test_repo_of_slug_is_the_checkout_we_stand_in_only_when_it_is_that_agents(tm
     assert pa.own_checkout("hal", tmp_path) == str(tmp_path)
     assert pa.own_checkout("eva", tmp_path) is None
     assert pa.own_checkout("hal", tmp_path / "nowhere") is None
+
+
+# (h) ------------------------------------------------------------------------------------
+
+def test_a_card_untouched_for_over_30_days_is_listed_to_close():
+    def card(ext, last, **kw):
+        return {**task(ext, **kw), "created_at": "2026-08-01T00:00:00Z", "reported_at": last}
+    edge, past = "2026-09-04T23:00:00Z", "2026-09-04T22:59:00Z"
+    cards = [card("T1", past), card("T2", edge), card("T3", None), card("T4", past, status="backlog"),
+             card("T5", past, status="done"), card("T6", past, next_action="[MANUAL — Pat] x"),
+             card("T7", past, notes=f"Mail thread {UUID}")]
+    out = pa.check_old_tasks(cards, {UUID: heard("2026-10-01T00:00:00Z")}, now=NOW)
+    assert [o["ext_id"] for o in out] == ["T1", "T3"]
+    result = pa.audit(slug="hal", tasks=[card("T1", past)], projects=[], turns=[], folders=[], now=NOW)
+    assert result["closeout"] == "projects: 1 card over 30 days old to close"
+    assert "--task-id T1 --status declined" in pa.render(result)

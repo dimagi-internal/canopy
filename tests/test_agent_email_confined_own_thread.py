@@ -6,6 +6,7 @@ finds that token in the runner's profile file and uses it for that thread only, 
 falling back to a PAT or to gog. Transport is mocked: nothing reaches a server or sends.
 """
 import json
+from datetime import datetime, timezone
 
 import pytest
 from click.testing import CliRunner
@@ -30,6 +31,7 @@ def _fresh(monkeypatch, tmp_path):
                   agent_email._THREAD_CACHE, agent_email._THREAD_FAILURES):
         cache.clear()
     monkeypatch.setattr(agent_email, "engine_staleness_error", lambda *a, **k: None)
+    monkeypatch.setattr(agent_email, "_now", lambda: datetime(2026, 10, 14, tzinfo=timezone.utc))
     monkeypatch.setenv("CANOPY_REVIEW_RECEIPTS_DIR", str(tmp_path / "receipts"))
     monkeypatch.delenv("EMDASH_TASK_NAME", raising=False)
     monkeypatch.delenv("CANOPY_PROFILE", raising=False)

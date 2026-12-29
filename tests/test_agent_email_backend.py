@@ -4,6 +4,7 @@ canopy-web decides which backend serves a mailbox (GET /api/mail/resolve). 404 m
 Gmail; the Gmail argv must stay byte-for-byte what it was before the switch existed.
 """
 import json
+from datetime import datetime, timezone
 import subprocess
 from types import SimpleNamespace
 
@@ -43,6 +44,7 @@ def _fresh(monkeypatch, tmp_path):
     agent_email._BACKEND_CACHE.clear()
     agent_email._RESOLVE_FAILURES.clear()
     monkeypatch.setattr(agent_email, "engine_staleness_error", lambda *a, **k: None)
+    monkeypatch.setattr(agent_email, "_now", lambda: datetime(2026, 10, 14, tzinfo=timezone.utc))
     monkeypatch.setenv("CANOPY_REVIEW_RECEIPTS_DIR", str(tmp_path / "receipts"))
     yield
     agent_email._BACKEND_CACHE.clear()
@@ -587,3 +589,26 @@ def test_a_threads_earlier_team_mail_prints_first_and_is_not_counted():
                                     "YOUR MAILBOX starts here", "What do you two think?")]
     assert order == sorted(order)
     assert "[out]" not in out  # a teammate's sent copy must not read as this agent's own
+
+
+# ---- a thread that went quiet long ago -----------------------------------------------
+
+def _quiet(monkeypatch, web, tmp_path, day, *extra):
+    """THREAD's last word from a person is 12 October, 09:00."""
+    monkeypatch.setattr(agent_email, "_now", lambda: datetime(2026, *day, 9, tzinfo=timezone.utc))
+    _review()
+    return _run("send", "--account", SES_ADDR, "--agent", "ada", "--reply-all", "--thread-id", UUID,
+                "--subject", "Re: x", "--body-file", _body(tmp_path), *extra)
+
+
+def test_a_reply_on_a_thread_quiet_for_over_30_days_is_refused(monkeypatch, web, no_gog, tmp_path):
+    r = _quiet(monkeypatch, web, tmp_path, (11, 12))
+    assert r.exit_code != 0 and "NOT SENT" in r.output and "31 days" in r.output
+    assert not [c for c in web.calls if c[0] == "POST"]
+    assert _quiet(monkeypatch, web, tmp_path, (11, 11)).exit_code == 0  # 30 days: still open
+
+
+def test_an_old_thread_is_answered_when_a_person_asked(monkeypatch, web, no_gog, tmp_path):
+    assert _quiet(monkeypatch, web, tmp_path, (12, 29), "--old-thread", " ").exit_code != 0
+    assert _quiet(monkeypatch, web, tmp_path, (12, 29),
+                  "--old-thread", "Bob asked in chat, 28 Dec").exit_code == 0
