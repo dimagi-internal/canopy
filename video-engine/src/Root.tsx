@@ -214,16 +214,18 @@ function renderMarketing(
           prospectName={spec.prospect?.name}
         />
       </Sequence>
-      <Sequence
-        from={bodyBeats[0].startFrame}
-        durationInFrames={
-          bodyBeats[bodyBeats.length - 1].startFrame +
-          bodyBeats[bodyBeats.length - 1].durationFrames -
-          bodyBeats[0].startFrame
-        }
-      >
-        <ProgramBody spec={spec} bodyBeats={bodyBeats} />
-      </Sequence>
+      {bodyBeats.length > 0 && (
+        <Sequence
+          from={bodyBeats[0].startFrame}
+          durationInFrames={
+            bodyBeats[bodyBeats.length - 1].startFrame +
+            bodyBeats[bodyBeats.length - 1].durationFrames -
+            bodyBeats[0].startFrame
+          }
+        >
+          <ProgramBody spec={spec} bodyBeats={bodyBeats} />
+        </Sequence>
+      )}
       <Sequence from={outroBeat.startFrame} durationInFrames={outroBeat.durationFrames}>
         <Outro programUrl={spec.program_url} />
       </Sequence>
