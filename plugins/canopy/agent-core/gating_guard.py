@@ -589,8 +589,12 @@ def subject_for(tool_name, tool_input):
     # the text "~/.hal/.env" or "/etc/canopy-runner" is code search, not a read of the file.
     if tool_name == "Grep":
         path, only = tool_input.get("path", "") or "", str(tool_input.get("glob") or "")
-        # `projects/*/*.jsonl` under ~/.claude looks through the saved sessions as much as naming their folder does.
-        return os.path.join(path, only) if path and only.startswith("projects/") else path
+        if not re.search(r"(?:^|/)\.claude/?$", path) and ".claude/" not in only:
+            return path
+        # All of ~/.claude holds the saved sessions: a filter that reaches them names their folder, any other its own.
+        if only and "projects" not in only and "jsonl" not in only or tool_input.get("type") not in (None, "", "jsonl", "json"):
+            return os.path.join(path, only or "*." + tool_input["type"])
+        return os.path.join(path[:path.rfind("/.claude")] if path.rstrip("/").endswith("/.claude") else path, ".claude", "projects")
     if tool_name == "Glob":
         return " ".join(str(tool_input.get(k) or "") for k in ("path", "pattern")).strip()
     try:
@@ -1429,7 +1433,7 @@ def _python_calls(source, cwd):
     """The tool calls a Python file comes to: (tool, its input) for each literal command it hands to `os` or
     `subprocess`, each literal path it opens, and each search through the saved sessions. Text it only holds, prints or writes is none, and neither is a
     command or a path it puts together as it runs."""
-    if not re.search(r"\b(?:os|subprocess|rmtree|copytree|i?glob|rglob|walk|open|read_text|read_bytes|write_text|write_bytes)\b", source):
+    if not re.search(r"\b(?:os|subprocess|rmtree|copytree|make_archive|i?glob|rglob|walk|open|read_text|read_bytes|write_text|write_bytes)\b", source):
         return []
     import ast                                         # only a call that runs such a file pays for it
     nodes = _python_nodes(source)
@@ -1498,6 +1502,11 @@ def _python_calls(source, cwd):
         return [os.path.join(*one) for one in itertools.islice(itertools.product(*parts), _LOOP_ITEMS)] if parts else []
 
     calls, listed, reads_what_it_lists = [], [], False
+    gone_through = set()                               # the calls whose answer a loop goes through, by name or directly
+    for node in nodes:
+        if isinstance(node, (ast.For, ast.comprehension)):
+            each = given.get(node.iter.id) or () if isinstance(node.iter, ast.Name) else (node.iter,)
+            gone_through.update(id(n) for one in each for n in ast.walk(one) if isinstance(n, ast.Call))
     for node in nodes:
         if not isinstance(node, ast.Call):
             continue
@@ -1525,13 +1534,19 @@ def _python_calls(source, cwd):
             continue
         if name in ("os.listdir", "os.scandir") or method == "iterdir":
             # A listing is names. With a file opened that is not named here, it is a sweep.
-            listed += [path for path in (paths_of(node.func.value if method == "iterdir" else args[0]) if args or method == "iterdir" else [])
-                       if ".claude/projects" in path]
+            if id(node) in gone_through:
+                listed += [path for path in (paths_of(node.func.value if method == "iterdir" else args[0]) if args or method == "iterdir" else [])
+                           if ".claude/projects" in path]
             continue
         if name in ("open", "io.open"):
             paths, mode = paths_of(args[0]) if args else [], args[1:2]
-        elif name == "shutil.copytree":
-            calls += [("Bash", {"command": shlex.join(["cp", "-r", os.path.expanduser(path), "copy"])}) for path in (paths_of(args[0]) if args else [])]
+        elif name in ("shutil.copytree", "shutil.make_archive"):
+            source_at, key = (0, "src") if name == "shutil.copytree" else (2, "root_dir")
+            what = args[source_at] if len(args) > source_at else next((k.value for k in node.keywords if k.arg == key), None)
+            calls += [("Bash", {"command": shlex.join(["cp", "-r", os.path.expanduser(path), "copy"])}) for path in (paths_of(what) if what else [])]
+            continue
+        elif name in ("shutil.copy", "shutil.copy2", "shutil.copyfile"):
+            reads_what_it_lists = reads_what_it_lists or bool(args) and not paths_of(args[0])
             continue
         elif name == "shutil.rmtree":
             calls += [("Bash", {"command": shlex.join(["rm", "-rf", "--", path])}) for path in (paths_of(args[0]) if args else [])]

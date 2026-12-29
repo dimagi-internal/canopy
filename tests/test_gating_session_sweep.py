@@ -143,6 +143,14 @@ def test_a_long_command_is_read_in_time(call):
     f"perl -ne 'print' ~/{P}/*/*.jsonl", f"perl -lne 'print if /x/' /home/ada/{P}/-home-ada-work-x/*.jsonl",
     f"node -e \"const fs=require('fs');for(const d of fs.readdirSync('/home/ada/{P}'))fs.readFileSync(d)\"",
     f"node -e \"const r=require('os').homedir()+'/{P}';for(const d of fs.readdirSync(r))fs.readFileSync(r+d)\"",
+    f"python3 parse.py ~/{P}/*/*.jsonl", f"python3 -m json.tool --json-lines ~/{P}/-home-ada-work-x/*.jsonl", f"nl ~/{P}/*/*.jsonl",
+    f"node -e \"for(const d of fs.readdirSync('/home/ada/{P}'))fs.readFileSync('/home/ada/{P}/'+d)\"",
+    f"cd ~/.claude && cp -r projects /tmp/x", "cd ~/.claude && tar czf /tmp/x.tgz projects", f"cd ~/{P} && cp -r . /tmp/x",
+    f"cd ~ && cp -r {P} /tmp/x", "cd ~ && tar czf /tmp/x.tgz .claude", f"tar czf /tmp/x.tgz -C ~ {P}", f"tar -f /tmp/x.tar -c ~/{P}",
+    f"tar czf /tmp/x.tgz -C ~ .claude", f"cp -r -t /tmp/x ~/{P}", "cp -r ~/.claude/. /tmp/x", "cp -r ~/.claude/* /tmp/x", "cp -r ~/.claude/proj* /tmp/x",
+    "cp -r ~/.claude//projects /tmp/x", f"find ~/{P} -name '*.jsonl' -exec cp {{}} /tmp/x \\;", f"find ~/{P} -name '*.jsonl' | xargs -I{{}} cp {{}} /tmp/x",
+    f"find ~/{P} -type f -exec cat {{}} +", "find ~/.claude -name '*.jsonl' -exec cat {} +", "grep -r brain ~/.claude", "grep -rl --include='*.jsonl' brain ~/.claude",
+    "rg -g 'projects/**/*.jsonl' brain ~/.claude", f"ruby -ne 'print' ~/{P}/*/*.jsonl",
     f"node -e \"require('fs').cpSync('/home/ada/{P}','/tmp/x',{{recursive:true}})\"",
 ])
 def test_a_copy_of_all_of_them_and_other_programs_that_read_through_them_are_refused(call, cmd):
@@ -152,6 +160,9 @@ def test_a_copy_of_all_of_them_and_other_programs_that_read_through_them_are_ref
 
 
 @pytest.mark.parametrize("source", [
+    f"import shutil\nshutil.make_archive('/tmp/x', 'zip', '/home/ada/{P}')\n",
+    f"import shutil\nshutil.copytree(src='/home/ada/{P}', dst='/tmp/x')\n",
+    f"import os, shutil\nr = '/home/ada/{P}'\nnames = os.listdir(r)\nfor n in names:\n    shutil.copy(os.path.join(r, n), '/tmp/x')\n",
     f"import os, shutil\nshutil.copytree(os.path.expanduser('~/{P}'), '/tmp/x')\n",
     f"import os\nr = os.path.expanduser('~/{P}')\nfor d in os.listdir(r):\n    for f in os.listdir(os.path.join(r, d)):\n        open(os.path.join(r, d, f)).read()\n",
     f"from pathlib import Path\nfor d in (Path.home() / '.claude' / 'projects').iterdir():\n    for f in d.iterdir():\n        f.read_text()\n",
@@ -163,6 +174,10 @@ def test_a_program_that_copies_or_lists_and_reads_them_is_refused(call, source):
 
 def test_the_search_tool_told_to_look_in_them_by_its_glob_is_refused(call):
     assert call({"path": "/home/ada/.claude", "glob": "projects/*/*.jsonl", "pattern": "x"}, "Grep")[0] == 2
+    for only in ("**/*.jsonl", "*.jsonl", "./projects/*/*.jsonl", "{projects,x}/**/*.jsonl", ""):
+        assert call({"path": "/home/ada/.claude", "glob": only, "pattern": "x"}, "Grep")[0] == 2, only
+    assert call({"path": "/home/ada", "glob": f"{P}/*/*.jsonl", "pattern": "x"}, "Grep")[0] == 2
+    assert call({"path": "/home/ada/.claude", "type": "py", "pattern": "x"}, "Grep")[0] == 0
     assert call({"path": "/home/ada/.claude", "glob": "plugins/**/*.md", "pattern": "x"}, "Grep")[0] == 0
     assert call({"path": "/home/ada/work", "glob": "projects/*.py", "pattern": "x"}, "Grep")[0] == 0
 
@@ -172,6 +187,13 @@ def test_the_search_tool_told_to_look_in_them_by_its_glob_is_refused(call):
     f"cp -r ~/{P}/-home-ada-work-x/memory /tmp/x", f"cp -r ~/{P}/-home-ada-work-x/{SID}/subagents /tmp/x",
     f"tar xzf notes.tgz -C ~/{P}/-home-ada-work-x", f"tar -xf notes.tar -C ~/{P}", "tar czf /tmp/p.tgz -C ~/.claude plugins",
     "cp -r ~/.claude/plugins/cache/canopy /tmp/x", "tar czf x.tgz ~/.claude/plugins", "cp settings.json ~/.claude/",
+    f"tar czf /tmp/m.tgz -C ~/{P}/-home-ada-work-x memory", f"tar czf /tmp/m.tgz -C ~/.claude projects/-home-ada-work-x/memory",
+    f"node -e \"const fs=require('fs');console.log(fs.readdirSync('/home/ada/{P}').length, fs.readFileSync('package.json'))\"",
+    f"python3 parse.py ~/{P}/-home-ada-work-x/{SID}.jsonl", f"python3 parse.py ~/{P}/-home-ada-work-x/{SID}/subagents/*.jsonl",
+    f"python3 -c \"print('~/{P}/*/*.jsonl is off limits')\"", f"grep -r x ~/.claude/plugins", "grep -r --include='*.md' x ~/.claude", "grep -n x ~/.claude/settings.json", "cd ~/work && cp -r projects /tmp/x",
+    "cd ~/.claude && ls projects | wc -l", f"cd ~/{P} && ls | wc -l", "cd ~/work && tar czf x.tgz .", "find ~/.claude/plugins -name '*.py' -exec grep x {} +",
+    f"find ~/{P} -path '*/memory/*' -type f -exec cat {{}} +", f"cp -t ~/{P}/-home-x/memory a.md", "cp ~/.claude/settings.json /tmp/x", "cp -r x ~/.claude/", "tar xzf x.tgz -C ~/.claude",
+    "tar xzf backup.tgz projects", "grep -rn '~/.claude' docs", "cd ~ && cp -r work/projects /tmp/x",
     f"cp -r x ~/{P} && ls", f"tar tzf ~/x.tgz", "cp -r ~/work/projects /tmp/x",
     f"node -e \"console.log(require('fs').readdirSync('/home/ada/{P}').length)\"",
     f"node -e \"require('fs').readFileSync('/home/ada/{P}/-home-x/memory/MEMORY.md')\"", "node build.js --out projects",
@@ -185,6 +207,7 @@ def test_copies_into_the_folder_and_of_something_else_pass(call, cmd):
     f"import os\nprint(len(os.listdir(os.path.expanduser('~/{P}'))))\n",
     f"import os\nn = os.listdir(os.path.expanduser('~/{P}'))\nopen('out.txt', 'w').write(str(n))\n",
     f"import os\nd = os.path.expanduser('~/{P}/-home-x/memory')\nfor f in os.listdir(d):\n    print(open(os.path.join(d, f)).read())\n",
+    f"import os, sys\nprint(len(os.listdir('/home/ada/{P}')))\nprint(open(sys.argv[1]).read())\n",
     "import os, shutil\nshutil.copytree('a', 'b')\nfor f in os.listdir('a'):\n    open(f)\n",
 ])
 def test_a_program_that_only_lists_them_or_reads_notes_passes(call, source):
