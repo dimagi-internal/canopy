@@ -82,9 +82,21 @@ class TestApi:
     @pytest.mark.parametrize("path", [
         "/api/agents/ada/credentials/resolve", "/api/agents/ada/secret-requests/1", "/api/tokens/",
         "/api/agents/ada/vault/x", "/api/x/../agents/ada", "/api/agents/ada/cred%65ntials", "/admin/", "POST",
-        "https://example.com/api/x",
+        "https://example.com/api/x", "/api/me/act-as-requests/7", "api/me/act-as-requests/7/",
+        "/api/w/dimagi/me/act-as-requests/7?x=1", "/api/me//act-as-requests/7", "/api/me/ACT-AS-REQUESTS/7",
     ])
     def test_a_credential_a_way_round_or_another_address_is_refused(self, path):
         with mock.patch("orchestrator.canopy_web.call") as call:
             assert run("api", path).exit_code == 1
         call.assert_not_called()
+
+    def test_an_act_as_request_is_refused_with_the_command_that_reads_it(self):
+        with mock.patch("orchestrator.canopy_web.call") as call:
+            out = run("api", "/api/me/act-as-requests/7")
+        call.assert_not_called()
+        assert "canopy act-as status" in out.output
+
+    def test_the_list_of_act_as_requests_carries_no_token_and_is_read(self):
+        with mock.patch("orchestrator.canopy_web.call", return_value=[]) as call:
+            assert run("api", "/api/me/act-as-requests/").exit_code == 0
+        call.assert_called_once()

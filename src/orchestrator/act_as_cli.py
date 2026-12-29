@@ -16,7 +16,8 @@ call made with it as "<agent> as <person>".
 
 Contract (canopy-web): ``POST /api/me/act-as-requests/`` {reason, scope[, bound_actions]} →
 {id, status:"pending", approve_url, expires_at, bound_actions, bound_summary}; ``GET …/{id}`` →
-{id, status, scope, expires_at} and, on the FIRST read after approval only, ``token``;
+{id, status, scope, expires_at, token_ready}; once approved, ``POST …/{id}/collect`` → the same with ``token``,
+ONCE. An older canopy-web has no collect call and puts ``token`` in the first read after the approval;
 ``POST …/{id}/stop``.
 
 **A BOUND request** (``--add-credentials`` / ``--bind``) asks for a permission that can do
@@ -273,6 +274,14 @@ def _detail(text: str) -> str:
     return (text or "").strip()[:400]
 
 
+class Answered(click.ClickException):
+    """canopy-web refused the call; ``status`` is its HTTP status."""
+
+    def __init__(self, message: str, status: int):
+        super().__init__(message)
+        self.status = status
+
+
 def _agent_call(method: str, path: str, body=None) -> dict:
     """A call with the turn's agent login. 404 on the collection = no act-as here."""
     base = canopy_web.resolve_base_url(None)
@@ -284,7 +293,7 @@ def _agent_call(method: str, path: str, body=None) -> dict:
         raise Transient(f"canopy-web answered {status} for {method} {path} — nothing changed "
                         "locally; try again.")
     if not (200 <= status < 300):
-        raise click.ClickException(f"{method} {path} -> {status}: {_detail(text)}")
+        raise Answered(f"{method} {path} -> {status}: {_detail(text)}", status)
     doc = _json(text)
     if isinstance(doc, list):
         return {"results": doc}
@@ -465,13 +474,32 @@ def tell_the_person(url: str) -> None:
 
 # --- the wait -----------------------------------------------------------------
 
+def _collect(doc: dict) -> str:
+    """The approved request's one-time token, by the call that hands it out (``POST …/{id}/collect``); "" from a
+    canopy-web without that call. TokenGone when canopy-web has none left to give (409). Any other refusal, or no
+    answer, is raised as it is, before anything is stored, so the next `status` tries again."""
+    try:
+        return str(_agent_call("POST", f"{API}{doc['id']}/collect").get("token") or "")
+    except Answered as exc:
+        if exc.status in (404, 405):
+            return ""
+        if exc.status == 409:
+            raise TokenGone(f"act-as #{doc['id']} has no credential left to collect: {exc.message} "
+                            "Ask again (`canopy act-as request`).") from None
+        raise
+
+
 def _refresh(key: str, doc: dict) -> dict:
-    """Read the request's state; store the token the first approved read carries."""
+    """Read the request's state; once approved, store its token: the one the read carries (an older canopy-web),
+    else the one collected when the read says it is ready."""
     got = _agent_call("GET", f"{API}{doc['id']}")
     merged = {**doc, **{k: v for k, v in got.items()
                         if k in ("status", "scope", "expires_at") and v}}
     if got.get("token"):
         merged["token"] = str(got["token"])
+    elif got.get("status") == "approved" and got.get("token_ready"):
+        if token := _collect(doc):
+            merged["token"] = token
     status = merged.get("status")
     if status in FINAL:
         _forget(key)

@@ -101,6 +101,8 @@ def accept(root: click.Group) -> None:
 
 
 _HOLDS_A_KEY = re.compile(r"credential|secret|token|vault|sealed|mint|pat\b", re.I)
+#: One act-as request (not the list of them): reading it can hand out its one-time token.
+_ACT_AS_REQUEST = re.compile(r"/act-as-requests/+[^/]", re.I)
 
 
 @click.command("api")
@@ -120,6 +122,9 @@ def api_cmd(path, workspace):
     path = "/" + path.lstrip("/")
     if not path.startswith("/api/") or ".." in path or "%" in path.split("?", 1)[0]:
         raise click.ClickException("PATH is an address on canopy-web that starts with /api/")
+    if _ACT_AS_REQUEST.search(path.split("?", 1)[0]):
+        raise click.ClickException("this address can answer with the request's one-time credential, so it is not "
+                                   "printed here; `canopy act-as status` shows it and stores the credential")
     if _HOLDS_A_KEY.search(path.split("?", 1)[0]):
         raise click.ClickException("this address can answer with a credential, so it is not printed here; "
                                    "`canopy vault` and `canopy agent cred` show what is stored without its value")

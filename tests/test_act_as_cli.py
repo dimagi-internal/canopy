@@ -444,6 +444,66 @@ def test_skill_names_every_verb():
     assert "as <person>" in text
 
 
+# --- a canopy-web whose status read says the token is ready, and hands it out by its own call ---
+
+COLLECT = ("POST", "/api/me/act-as-requests/7/collect")
+
+
+def ready(clock, **more):
+    status, doc = approved(clock, token=False)
+    return status, {**doc, "token": None, "token_ready": True, **more}
+
+
+def test_a_ready_token_is_collected_by_its_own_call_and_never_printed(env):
+    c = env.clock
+    srv = env({POST: pending(c), GET: ready(c), COLLECT: approved(c), ("GET", "/api/x/"): (200, {"ok": 1})})
+    assert run("request", "--reason", "Read your session 4328 please", "--no-wait").exit_code == 0
+    s = run("status")
+    assert s.exit_code == 0 and "credential stored" in s.output and SECRET not in s.output
+    assert json.loads(token_file(env.home).read_text())["token"] == SECRET
+    assert [x[2] for x in srv.calls if x[:2] == COLLECT] == ["Bearer agent-turn-login"]
+    assert run("get", "/api/x/").exit_code == 0 and srv.calls[-1][2] == f"Bearer {SECRET}"
+    run("status")
+    assert len([x for x in srv.calls if x[:2] == COLLECT]) == 1
+
+
+def test_a_read_that_carries_the_token_makes_no_collect_call(env):
+    c = env.clock
+    srv = env({POST: pending(c), GET: approved(c)})
+    assert run("request", "--reason", "Read your session 4328 please").exit_code == 0
+    assert not [x for x in srv.calls if x[:2] == COLLECT]
+
+
+@pytest.mark.parametrize("no_such_call", [404, 405])
+def test_a_server_without_the_collect_call_says_what_it_said_before(env, no_such_call):
+    c = env.clock
+    env({POST: pending(c), GET: ready(c), COLLECT: (no_such_call, {"detail": "no"})})
+    r = run("request", "--reason", "Read your session 4328 please")
+    assert r.exit_code == 1 and "already handed out" in r.output
+
+
+def test_only_a_409_means_the_credential_is_gone(env):
+    c = env.clock
+    env({POST: pending(c), GET: ready(c), COLLECT: (409, {"detail": "already collected"})})
+    r = run("request", "--reason", "Read your session 4328 please")
+    assert r.exit_code == 1 and "already collected" in r.output and "Ask again" in r.output
+    # Anything else keeps the request pending here, so the next status collects it.
+    env({GET: ready(c), COLLECT: [(403, {"detail": "this turn runs unreviewed"}), approved(c)],
+               LIST: (200, [{"id": 7, "status": "approved", "expires_at": ready(c)[1]["expires_at"]}])})
+    token_file(env.home).unlink(missing_ok=True)
+    r = run("status")
+    assert r.exit_code == 1 and "unreviewed" in r.output and "handed out" not in r.output
+    r = run("status")
+    assert r.exit_code == 0 and json.loads(token_file(env.home).read_text())["token"] == SECRET
+
+
+def test_a_collect_that_fails_on_the_way_is_tried_again_by_the_wait(env):
+    c = env.clock
+    env({POST: pending(c), GET: ready(c), COLLECT: [(503, "busy"), approved(c)]})
+    r = run("request", "--reason", "Read your session 4328 please")
+    assert r.exit_code == 0 and json.loads(token_file(env.home).read_text())["token"] == SECRET
+
+
 # --- chat flow, recovery, flaky network ----------
 
 LIST = ("GET", "/api/me/act-as-requests/")
