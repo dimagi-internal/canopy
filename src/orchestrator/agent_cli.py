@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import uuid
 from datetime import date
@@ -1169,33 +1170,59 @@ def _brief_line(task: dict) -> str:
 
 
 def _short_card(task: dict) -> dict:
-    """One card that fits one answer: of a long one, the end of its notes and the newest of its history."""
+    """One card that fits one answer: of a long one, the end of its notes and the newest of its history, and of
+    whatever else is long, the start."""
     size = lambda v: len(json.dumps(v))  # noqa: E731
     if size(task) <= _ONE_ANSWER:
         return task
     card = {k: v for k, v in task.items() if v not in (None, "", [], {}) or k in _ROW_ALWAYS}
-    clip = lambda v: v[:200] + "…" if isinstance(v, str) and len(v) > 200 else v  # noqa: E731
+    for field in ("events", "actions", "subtasks"):         # each repeats the card's own words
+        if isinstance(card.get(field), list):
+            card[field] = _cut_text(card[field], 200)
+    cut = set()
+    while size(card) > _ONE_ANSWER - 2_000:                  # `shortened` itself
+        field = max(card, key=lambda k: size(card[k]))
+        value, newest_last = card[field], field in ("notes", "events")
+        cut.add(field)
+        if isinstance(value, str):
+            card[field] = value[len(value) // 2:] if newest_last else value[:len(value) // 2]
+        elif isinstance(value, list) and len(value) > 1:
+            card[field] = value[len(value) // 2:] if newest_last else value[:(len(value) + 1) // 2]
+        elif (short := _cut_text(value, 200)) != value:
+            card[field] = short
+        else:
+            card[field] = f"[{len(value)} not shown]" if isinstance(value, (list, dict)) else None
     left = []
-    for field in _ROW_LONG:
-        text, most = card.get(field), 10_000 if field == "notes" else 2_000
-        if isinstance(text, str) and len(text) > most:
-            card[field], card[f"{field}_chars"] = "…" + text[-most:], len(text)
-            left.append(f"`{field}` has only its last {most} of {len(text)} characters")
-    # The history is oldest first; what was done to it (`actions`) newest first.
-    for field, newest_last in (("events", True), ("actions", False), ("subtasks", False)):
-        rows = card.get(field)
-        if not isinstance(rows, list):
-            continue
-        kept: list = []
-        for row in rows[::-1] if newest_last else rows:
-            row = {k: clip(v) for k, v in row.items() if v not in (None, "", [], {})} if isinstance(row, dict) else row
-            if size([*kept, row]) > 4_000:
-                break
-            kept.append(row)
-        card[field] = kept[::-1] if newest_last else kept
-        left.append(f"`{field}` has {len(kept)} of {len(rows)}, long text cut")
-    return {"shortened": f"This card is {size(task)} characters, more than one answer shows: {'; '.join(left)}. "
-                         "All of it: --full, into a file or a filter. Never write cut text back.", **card}
+    for field in sorted(cut):
+        whole, now, end = task[field], card[field], "last" if field in ("notes", "events") else "first"
+        if isinstance(whole, str):
+            card[field] = f"…{now}" if end == "last" else f"{now}…"
+            left.append(f"`{field}` has only its {end} {len(now)} of {len(whole)} characters")
+        else:
+            left.append(f"`{field}` has only its {end} {len(now)} of {len(whole)}" if isinstance(now, list)
+                        else f"`{field}` is not shown")
+    return {"shortened": f"This card is {size(task)} characters, more than one answer shows: "
+                         f"{'; '.join(left) or 'long text in its history is cut'}. All of it: --full, into a file "
+                         "or a filter. Never write cut text back.", **card}
+
+
+def _cut_text(value, most: int):
+    """`value` with every text inside it cut to its first `most` characters, and what is empty in it left out."""
+    if isinstance(value, str):
+        return value if len(value) <= most else value[:most] + "…"
+    if isinstance(value, list):
+        return [_cut_text(v, most) for v in value]
+    if isinstance(value, dict):
+        return {k: _cut_text(v, most) for k, v in value.items() if v not in (None, "", [], {})}
+    return value
+
+
+def _into_a_pipe() -> bool:
+    """Is what we print read by another program? Then a word on stderr would spoil its JSON under `2>&1 |`."""
+    try:
+        return stat.S_ISFIFO(os.fstat(sys.stdout.fileno()).st_mode)
+    except (OSError, ValueError, AttributeError):
+        return False
 
 
 @agent.command("tasks")
@@ -1241,10 +1268,12 @@ def agent_tasks(slug, open_only, statuses, stale, full, brief, _as_json):
         if stale:
             tasks = [t for t in tasks if t.get("stale_reason")]
         if brief:
-            click.echo("\n".join([f"{len(tasks)} cards. One whole: canopy agent task <key>", *map(_brief_line, tasks)]))
+            text = "\n".join(map(_brief_line, tasks))
+            fewer = " This list is more than one answer shows: --open or --status lists fewer." if len(text) > _ONE_ANSWER else ""
+            click.echo(f"{len(tasks)} cards. One whole: canopy agent task <key>.{fewer}\n{text}")
             return
         rows = tasks if full else [_short_row(t) for t in tasks]
-        if (size := len(json.dumps(rows))) > _ONE_ANSWER:
+        if (size := len(json.dumps(rows))) > _ONE_ANSWER and not _into_a_pipe():
             # First, so that it is seen when the rest is cut. On stderr: the JSON stays whole for a filter.
             click.echo(f"{len(rows)} cards, {size // 1000} KB: more than one answer shows. To read the board: "
                        "add --brief (a line per card). For fields, pipe this to jq.", err=True)

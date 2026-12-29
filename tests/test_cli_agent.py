@@ -386,10 +386,30 @@ def test_one_long_card_fits_one_answer_and_full_gives_all_of_it(fake_http):
             "actions": [{"id": i, "comment": "c" * 1900} for i in range(7, 0, -1)]}
     got = _one_card(fake_http, card)
     assert len(json.dumps(got)) < 30_000 and got["title"] == card["title"]
-    assert got["notes"].endswith("newest note") and got["notes_chars"] == len(card["notes"])
+    assert got["notes"].endswith("newest note") and f"of {len(card['notes'])} characters" in got["shortened"]
     assert got["events"][-1]["id"] == 59 and got["actions"][0]["id"] == 7
     assert "--full" in got["shortened"]
     assert _one_card(fake_http, card, "--full") == card
+
+
+@pytest.mark.parametrize("fields", [
+    {"ask_body": "a" * 60_000}, {"next_action": "n" * 60_000}, {"on_approve": [{"prompt": "x" * 90_000}]},
+    {"links": [{"label": f"PR {i}", "url": "https://example.com/" + "u" * 90} for i in range(300)]},
+    {"labels": [f"label-{i}" for i in range(3000)]}, {"notes": "\u6f22" * 20_000}, {"notes": None, "plan": "p" * 60_000},
+    {"status_names": {f"k{i}": "v" * 100 for i in range(900)}}])
+def test_a_card_long_for_any_other_reason_fits_too_and_says_what_was_cut(fake_http, fields):
+    got = _one_card(fake_http, {**_LONG_CARD, **fields})
+    assert len(json.dumps(got)) < 30_000 and got["title"] == _LONG_CARD["title"]
+    [cut] = [k for k in fields if fields[k]]
+    assert f"`{cut}`" in got["shortened"]
+
+
+def test_the_word_on_a_long_board_stays_out_of_a_pipe(fake_http, monkeypatch):
+    """`canopy agent tasks ... 2>&1 | jq` must still read JSON."""
+    from orchestrator import agent_cli
+    monkeypatch.setattr(agent_cli, "_into_a_pipe", lambda: True)
+    _big_board(fake_http)
+    assert CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo"]).stderr == ""
 
 
 def test_a_card_that_fits_is_printed_as_it_is(fake_http):
