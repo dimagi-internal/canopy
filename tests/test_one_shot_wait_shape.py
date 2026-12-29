@@ -117,7 +117,7 @@ def test_canopy_wait_is_the_first_recipe_everywhere_and_passes_the_guards(monkey
 def test_the_guard_counts_the_wait_the_cli_makes():
     from orchestrator import wait_cli
     assert sleep_cap.wait_seconds("canopy wait pr 1") == wait_cli.DEFAULT_WAIT
-    assert wait_cli.MAX_WAIT == sleep_cap.DEFAULT_CAP_S
+    assert wait_cli.MAX_WAIT == sleep_cap.DEFAULT_CAP_S == sleep_cap._CANOPY_WAIT_MAX_S
 
 
 def test_shipping_carries_the_public_repo_hygiene_rule():

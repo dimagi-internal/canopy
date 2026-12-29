@@ -79,6 +79,31 @@ jobs:
           uv sync --extra browser
           uv run pytest -q -p no:cacheprovider -n logical -m "not advisory" --durations=15
 
+      # The plugin's TypeScript tests. gws-tests.yml shows them on the pull request, but its path filter
+      # keeps it from being a required check, so here a failing one cannot leave the queue.
+      - name: Does this change the plugin's TypeScript?
+        id: plugin
+        if: github.event_name == 'merge_group'
+        env:
+          BASE: ${{ github.event.merge_group.base_sha }}
+        run: |
+          set -euo pipefail
+          files=$(git diff --name-only "$BASE" HEAD) || files=plugins/canopy/package.json  # base not fetched: run them
+          if grep -qE '^plugins/canopy/((mcp|test|scripts)/|(package|package-lock|tsconfig)\.json$|vitest\.config\.ts$|\.claude-plugin/plugin\.json$)|^\.github/workflows/gws-tests\.yml$' <<<"$files"; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        if: steps.plugin.outputs.changed == 'true'
+        with:
+          node-version: '24'
+      - name: Plugin tests (what gws-tests.yml runs)
+        if: steps.plugin.outputs.changed == 'true'
+        working-directory: plugins/canopy
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx tsc --noEmit
+          npx vitest run
+
       # Wording, docs and bookkeeping (the `advisory` marker): warnings on the PR, never red.
       - name: Advisory checks (warnings only)
         if: github.event_name == 'pull_request'

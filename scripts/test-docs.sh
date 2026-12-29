@@ -31,6 +31,7 @@ TESTS=(
   tests/test_cli_version.py
   tests/skills/test_doc_regeneration_scripts.py
   tests/test_old_address_in_docs.py
+  tests/test_coach_skills.py              # sentences and commands the coach pages must keep
   tests/test_hermetic_env.py              # proves this script's own promise
 )
 

@@ -797,8 +797,18 @@ def _finish(code: int, text: str, hint: str = "", not_yet: str = "not settled ye
     raise SystemExit(code)
 
 
+class _Seconds(click.IntRange):
+    """A longer time than one call may wait is waited as far as it goes, not refused: a refusal waits for nothing."""
+
+    def convert(self, value, param, ctx):
+        seconds = super().convert(value, param, ctx)
+        if seconds > MAX_WAIT:
+            click.echo(f"canopy wait waits at most {MAX_WAIT} s a call, not {seconds}: waiting {MAX_WAIT}", err=True)
+        return min(seconds, MAX_WAIT)
+
+
 # `--timeout` and `-R` are the names agents reach for first (gh uses `-R`); they mean the same.
-_seconds = click.option("--seconds", "--timeout", "seconds", type=click.IntRange(0, MAX_WAIT), default=DEFAULT_WAIT,
+_seconds = click.option("--seconds", "--timeout", "seconds", type=_Seconds(0), default=DEFAULT_WAIT,
                         show_default=True, help="Longest this call waits. 0 reads once.")
 _repo = click.option("--repo", "-R", default="", is_eager=True, metavar="OWNER/REPO", help="Default: the current directory's repo.")
 _wake_flag = click.option("--wake", is_flag=True, help="Don't wait: end your turn, and canopy starts this conversation "
@@ -888,7 +898,7 @@ PLUGIN_REPO = "dimagi-internal/canopy"
 @click.option("--for-pr", type=int, metavar="NUMBER", help="Instead of VERSION: the first version holding this merged canopy PR.")
 @click.option("--repo", "-R", type=click.Choice([PLUGIN_REPO]), default=PLUGIN_REPO, show_default=True,
               help="The repo of --for-pr. Only canopy's own.")
-@click.option("--seconds", "--timeout", "seconds", type=click.IntRange(0, MAX_WAIT), default=0, show_default=True,
+@click.option("--seconds", "--timeout", "seconds", type=_Seconds(0), default=0, show_default=True,
               help="Longest this call waits. 0 reads once: a plugin seldom arrives while you wait.")
 def wait_plugin(version: str, for_pr: Optional[int], repo: str, seconds: int):
     """Is canopy plugin VERSION, or a later one, installed on this machine?
