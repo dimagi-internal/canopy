@@ -26,7 +26,8 @@ Schedules fire from canopy-web, so a schedule does not depend on any one machine
 ## What `canopy agent use` does
 
 It checks each step, fixes the ones canopy can, and reports **ok**, **done**, **skip** or **NEEDS YOU** with the
-exact URL or person. It is safe to re-run until everything is ok. The steps, in order, are listed in the
+exact URL or person. When this computer's device key is new, it shows a link to approve it with your passkey
+and, at a terminal, waits for that (`--wait`). It is safe to re-run until everything is ok. The steps, in order, are listed in the
 module docstring of `src/orchestrator/agent_use.py` (sign-in, device key, vault grant, licence, plugin,
 env, the agent's Google login). A stored agent (no GitHub repo) is first cloned from canopy-web into
 `~/.canopy/agents/<slug>` and installed from there. Two steps are worth knowing before you run it:
@@ -43,15 +44,17 @@ It ends with one line: start a session and run `/<slug>:turn`, or the list of wh
 
 ## Where your agent's secrets live
 
-In its **canopy vault** on canopy-web. For a zero-knowledge agent canopy-web stores only
-ciphertext; values are opened on a device that holds a grant of the agent's vault key.
+In its **canopy vault** on canopy-web. canopy-web stores only ciphertext; values are opened on a
+device that holds a grant of the agent's vault key.
 
-- **The recovery code** is printed once, when zero-knowledge is turned on. The admin who enabled
-  it keeps it offline. It opens the vault if every device and passkey is lost.
+- **A recovery code** is shown once; keep it offline. Yours, made when you set up your own vault key in
+  canopy-web, gets you back into every vault you hold a key to. `canopy vault zk enable` and
+  `canopy vault zk rotate` also print one for that agent alone.
 - **A device needs a grant.** A new computer or runner shows as **Grant pending** on the
-  agent's page (`/w/<workspace>/agents/<slug>`). An admin who holds a grant presses **Give them access** on its
-  Settings → Security tab (or runs
-  `canopy vault zk grant --agent <slug>` from a machine that has access).
+  agent's page (`/w/<workspace>/agents/<slug>`). Once its person has approved it, a *keeper* (a runner that
+  holds the key) grants it by itself while online. With no keeper, an admin who holds a grant presses
+  **Give them access** on the agent's Settings → Security tab (or runs `canopy vault zk grant --agent <slug>`
+  from a machine that has access). `canopy agent use` says which applies.
 - **Changing a value**: the agent's Settings → Security tab, or `canopy vault zk set --agent <slug>
   NAME`. The next session picks it up.
 

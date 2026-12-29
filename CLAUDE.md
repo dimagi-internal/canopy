@@ -20,7 +20,7 @@ checks size and history.
 
 ## Test
 
-- Docs-related tests, hermetically (throwaway HOME, scrubbed env), about 4 s: `scripts/test-docs.sh`.
+- Docs-related tests, hermetically (throwaway HOME, scrubbed env): `scripts/test-docs.sh`.
 - `uv run --extra browser pytest` from the root. The browser extra is **required**: without it `scripts/walkthrough/record_video.py` calls `sys.exit` during collection and the session aborts. It installs only the `playwright` package, as CI does.
 - CI runs it with `-n logical -m "not advisory"`; `advisory` tests (wording, docs, counts) only warn on a PR; what fails on main is in the one open issue labelled `advisory-checks`. What earns a test and what blocks → `plugins/canopy/agent-core/testing.md`.
 - A change to the rails (`agent-core/gating_guard.py`, `gating-baseline.json`): `python3 scripts/sweep_rails.py`, on a machine with agents' plugins, tries them on every script those ship and writes `tests/rails_swept.json`; commit it. CI is red without it.

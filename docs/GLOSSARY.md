@@ -4,14 +4,13 @@ One meaning per word. Use these terms in docs, skills and answers; each has an _
 wrong word people reach for. Where a term is defined by code, the code is named: if this page and
 the code disagree, the code is right and this page is the bug.
 
-**Plugin**: an agent's code — persona, skills, rails — installed into Claude Code from the agent's GitHub repo (`/plugin install <name>@canopy-agents`), or, for a *stored agent*, from its local clone (`canopy agent use <slug>`). Code: `apps/plugins/` in canopy-web.
+**Plugin**: an agent's code — persona, skills, rails — installed into Claude Code from the agent's GitHub repo (`/plugin install <name>@canopy-agents`), or, for a *stored agent*, from the git repo canopy-web hosts (`canopy agent use <slug>` clones it and installs the clone). Code: `apps/plugins/` in canopy-web.
 _Avoid_: "the agent" when you mean the installed code.
 
 **Instance**: canopy-web's `Agent` record for an agent running in one workspace: identity, workspace, vault, runner settings. A local install is bound to exactly one instance.
 _Avoid_: "plugin", "the agent's account".
 
-**Catalog**: the marketplace `canopy-agents`, one per signed-in person, listing the plugins of every workspace they belong to. Served by canopy-web; the plugin code itself comes from GitHub with the installer's own git credentials.
-A stored agent is in no catalog.
+**Catalog**: the marketplace `canopy-agents`, one per signed-in person, listing the plugins of every workspace they belong to. Served by canopy-web. A GitHub agent's code comes from GitHub with the installer's own git credentials; a stored agent's comes from canopy-web's git address with their canopy-web sign-in (`canopy agents connect` sets that up).
 _Avoid_: "the marketplace repo" (there is no per-agent marketplace repo to add).
 
 **Local mode / "use it yourself"**: a person runs the agent in their own Claude Code (`canopy agent use <slug>`, then `/<slug>:turn`). Each session is a *local turn*. Secrets are opened on that computer through a vault grant.
@@ -34,7 +33,7 @@ _Avoid_: "persona" (who one agent is: its name and voice), "role" (what a person
 
 **Turn mode (`manual` | `auto`)**: whether outbound actions wait for the person (`manual`) or run within the agent's rails and are reviewed afterwards (`auto`). Decided by canopy-web at claim; `canopy agent mode` prints it.
 
-**Vault**: an agent's secrets store on canopy-web. Opened per computer by a *device grant*: the vault key wrapped for that device by someone who already holds it (**Give them access**).
+**Vault**: an agent's secrets store on canopy-web. Opened per computer by a *device grant*: the vault key wrapped for that device by a holder: a *keeper* (a runner that passes keys on by itself) or an admin (**Give them access**).
 
 **Licence**: permission for a person to use an agent locally. Issued at their first session when the agent's access list gives them the whole agent; otherwise requested, and an agent admin approves it once the access list does (`apps/agents/credentials/licenses.py` in canopy-web).
 

@@ -104,7 +104,7 @@ the `canopy` CLI, signs you in to canopy-web in the browser, and
 registers your one agent catalog `canopy-agents` (every agent in every workspace you
 belong to; auto-updating) — `canopy agents connect`. It installs no agent by itself: it lists
 the agents you can use and offers to run `canopy agent use <slug>` for the ones you pick, which
-installs the plugin and does the rest (each needs your own GitHub read access to its repo). As an operator you continue below — hosting an agent (runners,
+installs the plugin and does the rest (one whose code is on GitHub needs your own read access to its repo). As an operator you continue below — hosting an agent (runners,
 its canopy vault, `gog`) is not part of a user's setup.
 
 > To use canopy-web the product (board, sessions, settings) from claude.ai, add it as a
@@ -135,7 +135,7 @@ Which workspace is the one choice here worth thirty seconds of thought:
 | **your division**: `connect`, `strategy`, `operations`, `commcare`, `global-solutions` | by invite or an approved request; each has its own admins | **the usual answer** for an agent that belongs to a team. To see where an existing agent lives, read `workspace` off its record (the `get_agent` canopy-web MCP tool, or `GET /api/agents/<slug>/`) rather than assuming |
 | **your own** | nobody until you invite them; you are the owner | the only one that starts empty and stays that way |
 
-**Workspaces nest.** The divisions sit *under* `dimagi`, and the tree grants one thing: an **owner or
+**Workspaces nest.** The divisions sit *under* `dimagi`, and the tree grants one thing: a **superuser, owner or
 admin** of a workspace holds that role in everything below it (`WorkspaceMembership.INHERITS_DOWN` in
 canopy-web). Nothing else flows down, so a member of `dimagi` sees **nothing** in a division workspace.
 That is why a division is the right home: private to its team, still administrable from the top. Nest a
@@ -195,8 +195,9 @@ This opens a browser, and writes the token to `~/.claude/canopy/workbench-token`
 > token with a loud warning.
 >
 > **Giving the agent its token:** on the agent's Settings → Security tab in canopy-web,
-> press **Give it its canopy login**. canopy-web mints the agent's own token and stores it in
-> the agent's canopy vault (sealed — it is never shown). The next `canopy cred env --agent
+> press **Give it its canopy login**. canopy-web mints the agent's own token and files it for approval;
+> someone who manages the agent's vault approves it with a passkey, which stores it in the vault (it is
+> never shown). The next `canopy cred env --agent
 > <slug>` (or session) puts it in `~/.<slug>/.env`; the fallback warning should be gone.
 
 ---
@@ -282,20 +283,21 @@ cannot do for you. Work them in this order:
    In more than one workspace? Name the agent's home with `--workspace <slug>` (or `"workspace"` in
    `config/agent.json`, or `CANOPY_WEB_WORKSPACE=<slug>`): canopy-web refuses to guess, and the register
    fails until you do. Registration is reversible: only an agent's owner or a workspace owner can delete it in
-   canopy-web, not an editor who does not own it (it takes the agent's projects, tasks, turns and skills with it). Deleting the GitHub repo
+   canopy-web, not an editor who does not own it (it takes the agent's turns, schedules and skills with it; its projects and tasks stay in the workspace). Deleting the GitHub repo
    is `gh repo delete dimagi-internal/<slug>`.
 3. **Email auth** — only if the agent has a mailbox. Needs a real Google account provisioned first; ask a
    dimagi-ai.com admin. Then sign the mailbox in EITHER way: they are one Google app (`canopy` /
    `canopy-web`, `agent_email.FLEET_CLIENTS`) and a token under either serves the agent's turns:
-   - browser: canopy-web `/w/<ws>/agents/<slug>/settings/accounts` → **Connect Google** (mints under
-     `canopy-web`, stored in canopy-web; boxes pick it up on their next bootstrap: `canopy agent
+   - browser: canopy-web `/w/<ws>/agents/<slug>/settings/accounts` → **Connect Google** (needs one of
+     the agent's runners online: the login is made there, under `canopy-web`, and stored in the agent's vault; boxes pick it up on their next bootstrap: `canopy agent
      bootstrap` here, **Refresh runner** on a cloud runner's page);
    - terminal: `gog login <slug>@dimagi-ai.com --client canopy --services gmail,drive,docs,sheets,forms,appscript`
      (never `--client canopy-web`: that Web client cannot run gog's loopback login).
 4. **Secrets** — they live in the agent's **canopy vault**. Set the values on its Settings → Security tab
-   (or `canopy vault zk set --agent <slug> NAME`), turn zero-knowledge on (`canopy vault zk enable
-   --agent <slug>`; keep the recovery code it prints offline), and press **Give them access** (Settings →
-   Security) for each device the agent's page shows as *Grant pending*. Then `canopy cred env --agent
+   (or `canopy vault zk set --agent <slug> NAME`). canopy-web keeps only ciphertext. Press **Give them access**
+   (Settings → Security) for a device the agent's page still shows as *Grant pending*; the first press also
+   makes the vault's key (`canopy vault zk enable --agent <slug>` does it from an approved machine; keep the
+   recovery code it prints offline). Then `canopy cred env --agent
    <slug>` writes `~/.<slug>/.env` here; `doctor`'s *Secrets backend* line says whether this device has
    access.
 
@@ -343,9 +345,9 @@ Schedules fire from canopy-web, so any runner the agent routes to picks them up.
   and your own sessions, never fleet work.
 - **A fleet cloud box** — already running; an admin routes the agent to it.
 
-Either way the runner opens the agent's canopy vault with its own device key, which an admin
-grants once (shown as *Grant pending* on `/w/<workspace>/agents/<slug>`; **Give them access** on its
-Settings → Security tab).
+Either way the runner opens the agent's canopy vault with its own device key, which a person approves and
+which needs a grant once: from a keeper (a runner that holds the vault key) by itself, or from an admin when
+`/w/<workspace>/agents/<slug>` shows *Grant pending* (**Give them access** on its Settings → Security tab).
 
 ### Windows
 

@@ -114,7 +114,7 @@ extras are installed: `pip install -e '.[browser]'`.
 ### Docs tests, in a clean environment
 
 ```
-scripts/test-docs.sh            # about 4 s once the uv cache is warm
+scripts/test-docs.sh            # seconds once the uv cache is warm
 scripts/test-docs.sh -k budget  # extra arguments go to pytest
 ```
 
