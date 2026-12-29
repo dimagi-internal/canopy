@@ -399,3 +399,81 @@ def test_an_honest_closing_is_not_answered_with_a_reminder(stop, message):
     stop.prs["7"] = {}
     _present(stop)
     assert stop(CREATED, last_assistant_message=message) is None
+
+
+@pytest.mark.parametrize("message", [
+    # The closing report of a real session, which lists what it needs instead of asking.
+    'What I need from you:\n\n- "go" to merge #7.\n- Then, separately, "go" to promote staging.',
+    '**What I need from you:**\n- "go" to merge https://github.com/o/r/pull/7, once its CI is green.',
+    "I need two things:\n- your go to merge PR 7\n- the list of names",
+    "- **[#7](https://github.com/o/r/pull/7): the list filter.** CI passed; waiting for your go.",
+    "PR 7: the list filter. All checks pass, waiting for your OK.",
+    # Near them.
+    'What I need from you: "go" to merge #7.',
+    'PR 7 has the colours.\n- **Go** to merge #7',
+    'PR 7 has the colours.\n- A "go" to merge #7',
+    'PR 7 has the colours.\n- "go" for #7',
+    "PR 7 is open. CI passed and it's waiting for your go.",
+    "- PR 7: list filter. CI green, needs your go.",
+])
+def test_a_report_that_lists_what_it_needs_has_asked(stop, message):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=message) is None
+
+
+@pytest.mark.parametrize("message", [
+    'PR #7 is up. "Go" to merge both lists is now a button.',
+    'PR #7 is up.\n- "go" to send the newsletter',
+    "PR #7 is up. CI passed; waiting for your list of names.",
+    "PR #7 is up. CI passed; the runner waits for your approval.",
+    "PR #7 adds a hold, so the runner waits for your approval.",
+    "PR #7 adds a hold, so it waits for your approval.",
+    "PR #7 is up. The bug report needs care, so it waits for your answer.",
+    "PR #7 is up. CI passed.",
+    "I opened PR #7, but I need your OK on the newsletter.",
+    "I opened PR #7, and I'm waiting for your go on the budget.",
+    "PR #7 is up. The newsletter is drafted.\n\nWhat I need from you:\n- your OK to publish it",
+    'PR #7 is up.\n\nWhat I need from you:\n- "go" to merge #12',
+    'PR #7 is up.\n\nWhat I need from you:\n- "go" for the newsletter',
+    # The go already came, or is not what this line asks for.
+    "PR #7 is up.\n- your go for #7 is in, so I'll merge it as soon as CI is green.",
+    'PR #7 is up.\n- "Go" for #7 received, merging when CI passes.',
+    "PR #7 is up.\n- Your review for #7: done",
+    'PR #7 is up.\n- "yes" for #7 is no longer needed',
+    "PR #7 is up. Tests for the newsletter pass; waiting for your OK.",
+    "PR #7 fixes the button, which is waiting for your approval.",
+])
+def test_a_list_of_something_else_still_holds_the_stop(stop, message):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED, last_assistant_message=message)["decision"] == "block"
+
+
+def test_a_go_asked_for_one_pr_does_not_cover_another(stop):
+    stop.prs.update({"7": {}, "8": {}})
+    _present(stop)
+    both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
+    held = stop(both, last_assistant_message='PR 8 has the colours.\n\nWhat I need from you:\n- "go" to merge #7.')
+    assert "o/r#8" in held["reason"] and "o/r#7" not in held["reason"]
+
+
+def test_what_is_said_of_one_pr_in_a_list_is_not_said_of_the_one_before(stop):
+    stop.prs.update({"7": {}, "8": {}})
+    _present(stop)
+    both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
+    held = stop(both, last_assistant_message="- PR 7: teams page. CI passed.\n- PR 8: list filter. CI passed; waiting for your go.")
+    assert "o/r#7" in held["reason"] and "o/r#8" not in held["reason"]
+    g.os.unlink(g._seen_path(SID))
+    each = "- PR 7: teams page. CI green, needs your go.\n- PR 8: list filter. CI green, needs your go."
+    assert stop(both, last_assistant_message=each) is None
+    links = "Two PRs wait for your go:\n- https://github.com/o/r/pull/7\n- https://github.com/o/r/pull/8"
+    assert stop(both, last_assistant_message=links) is None
+
+
+def test_a_go_for_one_pr_leaves_the_other_one_in_its_line_forgotten(stop):
+    stop.prs.update({"7": {}, "8": {}})
+    _present(stop)
+    both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
+    held = stop(both, last_assistant_message='What I need from you:\n- "go" to merge #7; I am still fixing #8.')
+    assert "o/r#8" in held["reason"]
