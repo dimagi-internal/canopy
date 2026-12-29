@@ -160,6 +160,21 @@ def test_a_question_nobody_is_there_to_answer_still_holds_the_stop(stop):
     "I need you to approve PR 7.",
     "PR 7 is blocked on you.",
     "Shall I go ahead? The change is in PR 7.",
+    "PR 7 (thresholds only) is ready: https://github.com/o/r/pull/7. Do you want me to go ahead?",
+    "PR 7 is ready. All checks pass. Would you like me to proceed?",
+    "PR 7 is ready. Want me to go ahead?",
+    "PR 7 is ready. Shall I?",
+    "PR 7 is ready. Good to go?",
+    "PR 7 is ready. I'd like your OK first.",
+    "PR 7 is ready. I'll merge it as soon as you confirm.",
+    "PR 7 is ready. Give me the green light and I'll merge it.",
+    "PR 7 is ready. Let me know if you want me to go ahead.",
+    "PR 7 is ready. Let me know if you'd like me to merge it.",
+    "PR 7 is ready. If that looks good to you, I'll merge it.",
+    "PR 7 is ready. I'd like your go-ahead before I merge.",
+    "PR 7 is ready. Do I have your go-ahead?",
+    "PR 7 is ready. I haven't merged it yet. Do you want me to?",
+    "PR 7 is open: https://github.com/o/r/pull/7. Nothing is live yet. Do you want me to go ahead?",
     # Said about somebody else's word, which the person here can read as well.
     "PR 7 waits for the owner's approval.",
 ])
@@ -175,6 +190,13 @@ def test_a_person_plainly_told_is_not_told_again(stop, message):
     "The form now says answer yes or no.",
     "The form now says: answer yes or no.",
     "Shall I go ahead with the newsletter?",
+    "Do you want me to go ahead with the newsletter?",
+    "I can also write the roles table. Do you want me to go ahead?",
+    "The newsletter is drafted. If that looks good to you, I'll send it.",
+    "Let me know if you want me to write the newsletter.",
+    "Do I have your approval for the budget?",
+    "I'd like your answer on the budget.",
+    "If that looks good the form now merges both lists.",
     "Should I publish the newsletter?",
     "I need your approval of the budget.",
     "The newsletter is drafted. It waits for your OK.",
@@ -203,6 +225,19 @@ def test_each_pr_needs_its_own_word(stop):
     g.os.unlink(g._seen_path(SID))
     assert stop(both, last_assistant_message="I'm leaving #7 and #8 open on purpose.") is None
     assert stop(both, last_assistant_message="PRs 7 and 8 are ready. Shall I merge them?") is None
+
+
+@pytest.mark.parametrize("message", [
+    "PRs 7 and 8 are open and ready. Do you want me to go ahead with both?",
+    "- PR 7: thresholds\n- PR 8: roles table\n\nDo you want me to go ahead?",
+    "1. PR 7: the form\n2. PR 8: the colours\n\nShall I go ahead?",
+    "- https://github.com/o/r/pull/7\n- https://github.com/o/r/pull/8\n\nShall I go ahead?",
+])
+def test_one_question_after_several_prs_asks_about_all_of_them(stop, message):
+    stop.prs.update({"7": {}, "8": {}})
+    _present(stop)
+    both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
+    assert stop(both, last_assistant_message=message) is None
 
 
 def test_a_pr_that_passed_is_not_asked_about_again_until_it_changes(stop):
