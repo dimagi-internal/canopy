@@ -91,6 +91,25 @@ def _write_cache(turn_id: str, doc: dict) -> None:
         pass  # a cache is a saving, never a new failure
 
 
+def forget(token: str) -> bool:
+    """Drop every cached answer that is `token`, which canopy-web just refused (401), so the
+    next `resolve` asks for a new one. Whether there was one. A session's login ends when the
+    session is archived; brought back, the session is given a new one, and only asking finds it."""
+    dropped = False
+    try:
+        files = list(CACHE_DIR.glob("*.json"))
+    except OSError:
+        return False
+    for path in files:
+        try:
+            if token and json.loads(path.read_text(encoding="utf-8")).get("token") == token:
+                path.unlink()
+                dropped = True
+        except (OSError, ValueError, AttributeError):
+            continue
+    return dropped
+
+
 def resolve(slug: str, *, base_url: Optional[str] = None, transport=None,
             now=time.time, session_only: bool = False) -> str:
     """A login as agent ``slug`` for the session (else the turn) this runs in, or "".

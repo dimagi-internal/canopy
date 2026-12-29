@@ -727,6 +727,12 @@ def call(method: str, path: str, body=None, *,
         from orchestrator import machine_login
 
         machine_login.forget(_SIGNED_FOR[tok])  # the next call signs for a new one
+    if status == 401 and not token:
+        fresh = _login_in_place_of(tok)
+        if fresh:
+            tok = fresh
+            headers = {**headers, "Authorization": f"Bearer {tok}"}
+            status, text = send(path)
     if status in (401, 403) and not _proof_problem(text):
         # Refused as whoever the token is (a revoked PAT, or an agent's own PAT, which
         # /credentials/resolve never serves): a runner retries a credential read as
@@ -747,6 +753,21 @@ def call(method: str, path: str, body=None, *,
     if not (200 <= status < 300):
         raise CanopyError(f"{method} {path} -> {status}: {text[:400]}")
     return json.loads(text) if text.strip() else {}
+
+
+def _login_in_place_of(refused: str) -> str:
+    """After a 401: another login, when `refused` was the one kept for this turn or session
+    (`turn_agent_token`), else "". A 401 is refused before anything runs, so the call may be
+    repeated, a write too."""
+    from orchestrator import turn_agent_token
+
+    if not turn_agent_token.forget(refused):
+        return ""
+    try:
+        fresh = resolve_token(None)
+    except RuntimeError:
+        return ""
+    return fresh if fresh != refused else ""
 
 
 def call_with_caller_token(method: str, path: str, body=None, *, token: str,

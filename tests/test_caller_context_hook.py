@@ -1144,3 +1144,20 @@ def test_nothing_is_said_when_no_one_typed_or_the_session_is_not_a_callers(box, 
 def test_a_cloud_turn_without_its_envelope_is_not_called_typed(box, monkeypatch, capsys):
     monkeypatch.setenv("CANOPY_CALLER", str(box.parent / "elsewhere.json"))
     assert _prompt(monkeypatch, capsys, tp=CX_TP, prompt="fix it") == ""
+
+
+def test_the_turn_is_told_whom_its_canopy_tools_act_for_and_how_to_write(box, monkeypatch, capsys):
+    (box / f"{TID}.json").write_text(json.dumps({**ENV, "authority": {"canopy_tools": {
+        "agent": "hal", "read_as": "mate@dimagi.com", "may_write": False,
+        "to_write": "act as yourself, hal: the `canopy` CLI"}}}))
+    _point(box)
+    ctx = _run(monkeypatch, capsys)[1]["hookSpecificOutput"]["additionalContext"]
+    assert "they read as mate@dimagi.com, not as you (hal), and change nothing" in ctx
+    assert "the `canopy` CLI" in ctx
+
+
+@pytest.mark.parametrize("authority", [None, {}, {"canopy_tools": None}, {"canopy_tools": "x"}])
+def test_nothing_is_said_of_the_tools_when_they_are_the_agents_own(box, monkeypatch, capsys, authority):
+    (box / f"{TID}.json").write_text(json.dumps({**ENV, "authority": authority}))
+    _point(box)
+    assert "canopy's tools" not in _run(monkeypatch, capsys)[1]["hookSpecificOutput"]["additionalContext"]

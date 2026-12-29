@@ -51,6 +51,7 @@ from pathlib import Path
 
 from orchestrator import agent_facts
 from orchestrator.agent_facts import AgentFacts
+from orchestrator.coach_ledger import DEFAULTS as COACH_DEFAULTS
 from orchestrator.doctor import CheckResult
 from orchestrator.agent_email import (
     GOG_CONFIG_DIR,
@@ -443,6 +444,12 @@ def _rail_matches(rule: dict, tool_name: str, subject: str) -> bool:
         want == "Bash" and tool_name in SHELL_TOOLS and not rule.get("bash_only")
     ):
         return False
+    if rule.get("tool_pattern"):
+        try:
+            if re.search(rule["tool_pattern"], tool_name) is None:
+                return False
+        except re.error:
+            return False
     pattern = rule.get("pattern")
     if not pattern:
         return True
@@ -1188,6 +1195,123 @@ def check_facts(facts: AgentFacts) -> CheckResult:
                                    f"Google account: {'yes' if facts.google_account else 'none'}")
 
 
+SMOKE_TIMEOUT = 60
+SMOKE_TIMEOUT_MAX = 300
+
+
+def check_smoke(repo: Path, *, runner=subprocess.run) -> list[CheckResult]:
+    """Run each command the agent declares under `"smoke"` in config/agent.json, once.
+
+    A service that answers does not prove the agent's own script works: the script finds its
+    own sign-in and files. Each entry is `{"name", "run": [argv], "timeout"}`; `run` starts with
+    a file of the repo (`bin/x`), there is no shell, and the agent's owner picks commands that
+    change nothing. One that fails is a problem, never a blocker."""
+    repo = Path(repo).resolve()
+    try:
+        declared = json.loads((repo / "config" / "agent.json").read_text(encoding="utf-8")).get("smoke") or []
+    except (OSError, ValueError, AttributeError):
+        return []  # `check_identity` says what is wrong with the file
+    return [_smoke(repo, item, runner) for item in (declared if isinstance(declared, list) else [declared])]
+
+
+def _smoke(repo: Path, item, runner) -> CheckResult:
+    argv = item.get("run") if isinstance(item, dict) else None
+    if not (isinstance(argv, list) and argv and all(isinstance(a, str) and a for a in argv)):
+        return CheckResult("Own script", False, 'an entry under "smoke" in config/agent.json is not '
+                           '{"name": "...", "run": ["bin/x", "--dry-run"], "timeout": 60}')
+    name = f"Own script: {item.get('name') or argv[0]}"
+    script = (repo / argv[0]).resolve()
+    if repo not in script.parents or not script.is_file():
+        return CheckResult(name, False, f'"run" must start with a file in the agent\'s repo; {argv[0]} is not one')
+    try:
+        seconds = min(max(float(item.get("timeout") or SMOKE_TIMEOUT), 1), SMOKE_TIMEOUT_MAX)
+    except (TypeError, ValueError):
+        seconds = SMOKE_TIMEOUT
+    said = " ".join(argv)
+    try:
+        done = runner([str(script), *argv[1:]], cwd=str(repo), stdin=subprocess.DEVNULL, capture_output=True,
+                      text=True, errors="replace", timeout=seconds)
+    except subprocess.TimeoutExpired:
+        return CheckResult(name, False, f"`{said}` did not finish in {seconds:.0f}s")
+    except OSError as e:
+        return CheckResult(name, False, f"`{said}` could not start: {e.strerror or type(e).__name__}")
+    if done.returncode == 0:
+        return CheckResult(name, True, f"`{said}` ran")
+    last = ((done.stderr or "").strip() or (done.stdout or "").strip()).splitlines()[-1:] or ["it said nothing"]
+    return CheckResult(name, False, f"`{said}` exited {done.returncode}: {last[0][:200]}")
+
+
+def _names_tool(rule: dict, tool: str) -> bool:
+    """Whether a rule is about this very tool: a rule with no `tool` or `tool_pattern` applies
+    to every call, and says nothing of any."""
+    if rule.get("tool") and rule["tool"] != tool:
+        return False
+    if rule.get("tool_pattern"):
+        try:
+            return re.search(rule["tool_pattern"], tool) is not None
+        except re.error:
+            return False
+    return bool(rule.get("tool"))
+
+
+def check_write_tools(repo: Path, facts: AgentFacts) -> CheckResult | None:
+    """Advice: tools of connected accounts that change things, which no rail speaks of. The
+    owner may well want them free; the check makes that a choice. None when there is nothing
+    to say (canopy did not answer, or it has no such tool)."""
+    tools = [f"mcp__{server}__{t}" for server, names in sorted((facts.write_tools or {}).items()) for t in names]
+    if not tools:
+        return None
+    name = "Connected tools that change things"
+    try:
+        cfg = json.loads((Path(repo) / "config" / "gating.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cfg = {}
+    if not isinstance(cfg, dict):
+        cfg = {}
+    try:
+        always = json.loads((Path(_canopy_plugin_dir()) / "agent-core" / "gating-baseline.json")
+                            .read_text(encoding="utf-8")).get("always") or []
+    except Exception:  # noqa: BLE001 — `check_gating` says when the baseline cannot be read
+        always = []
+    rules = [*always, *(_baseline_rails(cfg) or []), *(cfg.get("deny") or []), *(cfg.get("approve") or [])]
+    bare = [t for t in tools if not any(_names_tool(r, t) for r in rules if isinstance(r, dict))]
+    if not bare:
+        return CheckResult(name, True, f"{len(tools)} of them, each named by a rule in its gating rails")
+    shown = ", ".join(t.removeprefix("mcp__") for t in bare[:6]) + (f" and {len(bare) - 6} more" if len(bare) > 6 else "")
+    return CheckResult(name, True, f"it can use {shown} with no rule about them in config/gating.json. If one "
+                       'reaches people or cannot be undone, add a `deny` rule with its `tool_pattern` that names the '
+                       "way to use it", warn=True)
+
+
+#: canopy-web reads this row by name (`contacts/coaching_pass.py::CHECK_NAME`).
+COACHING = "Coaching"
+
+
+def check_coaching(repo: Path, facts: AgentFacts) -> CheckResult | None:
+    """People opted in to be coached by this agent, and nothing coaches them: no schedule runs
+    the pass, or its own settings hold every note. None when it coaches nowhere."""
+    if not facts.coaching:
+        return None
+    if not facts.coaching.get("people_waiting"):
+        return CheckResult(COACHING, True, "it may coach, and nobody has opted in yet")
+    wrong = [facts.coaching["schedule_problem"]] if facts.coaching.get("schedule_problem") else []
+    path = Path(repo) / "config" / "coach.json"
+    try:
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        held = settings.get("dry_run", COACH_DEFAULTS["dry_run"])
+        why = 'config/coach.json has "dry_run" on, so every note is held and nothing is recorded'
+    except FileNotFoundError:
+        held, why = True, "it has no config/coach.json, so every note is held (a new coach starts as a dry run)"
+    except (OSError, ValueError, AttributeError):
+        held, why = True, "config/coach.json cannot be read, so every note is held"
+    if held:
+        wrong.append(why)
+    if not wrong:
+        return CheckResult(COACHING, True, "a schedule runs it and its notes go out")
+    return CheckResult(COACHING, False, f"people opted in to its coaching and get none: {'; '.join(wrong)}. Its owner "
+                       "decides: finish the setup, or end its coaching role")
+
+
 READY, PROBLEMS, CANNOT_RUN = "ready", "problems", "cannot_run"
 
 
@@ -1221,12 +1345,13 @@ def run_agent_doctor(
     secrets_probe=None,
     facts: AgentFacts | None = None,
     github: bool = False,
+    smoke: bool = False,
 ) -> tuple[list[CheckResult], bool]:
     """Run every check that applies to this agent: (results, whether it can work here).
 
     ``gog_dir``, ``runner``, ``client_factory`` and ``facts`` are injectable for testing;
     production callers pass nothing and the real dependencies are used. ``github`` also asks
-    GitHub what this turn's token may do.
+    GitHub what this turn's token may do; ``smoke`` also runs the agent's own declared commands.
     """
     repo = Path(repo)
     client_factory = client_factory or AgentClient
@@ -1237,6 +1362,9 @@ def run_agent_doctor(
         return [check_identity(repo)[0]], False
     if facts is None:
         facts = facts_for(slug, client_factory=client_factory)
+    elif not facts.said_for_check:
+        facts = agent_facts.with_check_facts(facts, facts_for(slug, client_factory=client_factory))
+    write_tools, coaching = check_write_tools(repo, facts), check_coaching(repo, facts)
     ident_result, identity = check_identity(repo, facts)
     secrets = check_secrets_materialized(repo, declared=facts.secrets)
     upgrades = check_dependency_upgrades(runner=runner)
@@ -1253,6 +1381,9 @@ def run_agent_doctor(
         secrets,
         check_secrets_backend(identity, probe=secrets_probe, written=secrets.ok),
         check_rails_fire(repo),
+        *([write_tools] if write_tools else []),
+        *([coaching] if coaching else []),
+        *(check_smoke(repo) if smoke else []),
         *_gog_checks(identity, facts, gog_dir=gog_dir, runner=runner),
         check_drive_folder(repo, identity, facts),
         *([on_github] if on_github else []),

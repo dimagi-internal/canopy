@@ -359,6 +359,16 @@ def drives_agent(env: dict) -> bool:
     return profile_of(env) != "confined" and isinstance(perms, list) and "write" in perms
 
 
+def _tools_lines(env: dict) -> list:
+    """Whom canopy's tools act for, when that is not the agent itself (`authority.canopy_tools`)."""
+    said = (env.get("authority") or {}).get("canopy_tools")
+    if not isinstance(said, dict) or not said.get("read_as"):
+        return []
+    return [f"- canopy's tools: they read as {said['read_as']}, not as you ({said.get('agent') or 'the agent'})"
+            + ("" if said.get("may_write") else ", and change nothing")
+            + (f". {said['to_write']}" if said.get("to_write") else "")]
+
+
 def summarize(env: dict, path: str, turn_id: str = "") -> str:
     who = env.get("who") or {}
     rel = relationship_of(env)
@@ -417,6 +427,7 @@ def summarize(env: dict, path: str, turn_id: str = "") -> str:
            if trigger.get("private_runner") else ""),
         _presence_line(trigger.get("origin") or ""),
     ]
+    lines.extend(_tools_lines(env))
     lines.extend(_slack_lines(env.get("conversation"), tid))
     um = env.get("unproven_member")
     if isinstance(um, dict) and um:

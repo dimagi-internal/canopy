@@ -238,6 +238,18 @@ def test_children_defaults_to_this_turn_and_refuses_outside_one(monkeypatch):
     assert r.exit_code == 0 and "no child sessions" in r.output
 
 
+def test_a_session_somebody_is_using_is_refused_with_what_to_pass(monkeypatch):
+    calls = []
+    _patch(monkeypatch, calls, {("POST", "/close"): (200, {"ok": False, "closing": False, "reason": "in_use"})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code != 0 and f"canopy sessions close {KID} --even-if-in-use" in r.output
+    _patch(monkeypatch, calls, {("POST", "/close?even_if_in_use=true"): (200, {"ok": True, "closing": False,
+                                                                               "reason": ""})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID, "--even-if-in-use"])
+    assert r.exit_code == 0, r.output
+    assert calls[-1][1].endswith("/close?even_if_in_use=true")
+
+
 def test_close_posts_and_remembers_it_for_the_guard(monkeypatch):
     calls = []
     monkeypatch.setattr(so, "current_turn_id", lambda: TURN)

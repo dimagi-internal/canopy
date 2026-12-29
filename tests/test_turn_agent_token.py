@@ -336,3 +336,48 @@ def test_the_reason_the_runner_passed_on_is_said_instead_of_blaming_the_machine(
         cw.resolve_token(None)
     assert "hal has no canopy login of its own" in str(exc.value)
     assert "not set up as a canopy runner" not in str(exc.value)
+
+
+# --- a login that ended while the session goes on (archived, then brought back) ---------
+
+def _refusing(monkeypatch, serve_grants, dead=("session-tok",)):
+    """canopy-web: hands out `serve_grants` in order; every other call is 401 for a dead login."""
+    calls = []
+
+    def fake(method, url, headers, data):
+        auth = headers.get("Authorization", "").removeprefix("Bearer ")
+        if "/agent-token" in url:
+            body = serve_grants.pop(0) if serve_grants else None
+            return (200, json.dumps(body)) if body else (404, "{}")
+        calls.append((method, auth))
+        return (401, '{"detail": "Unauthorized"}') if auth in dead else (200, '{"ok": true}')
+    monkeypatch.setattr(cw, "urllib_transport", fake)
+    monkeypatch.setattr(cw, "announce_identity", lambda *a, **k: None)
+    monkeypatch.setenv("CANOPY_AGENT", "hal")
+    monkeypatch.setattr(cw, "_slug_env_pat", lambda slug: "stored-pat")
+    return calls
+
+
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_a_login_that_ended_is_replaced_and_the_call_goes_through(box, monkeypatch, method):
+    calls = _refusing(monkeypatch, [SESSION_GRANT, {**SESSION_GRANT, "token": "session-tok-2"}])
+    assert cw.call(method, "/api/me/", {} if method == "POST" else None) == {"ok": True}
+    assert calls == [(method, "session-tok"), (method, "session-tok-2")]
+    # And it is the one kept from now on.
+    cw.call("GET", "/api/me/")
+    assert calls[-1] == ("GET", "session-tok-2")
+
+
+def test_with_no_new_login_the_stored_one_is_used_and_nothing_loops(box, monkeypatch):
+    calls = _refusing(monkeypatch, [SESSION_GRANT], dead=("session-tok", "stored-pat"))
+    with pytest.raises(cw.CanopyError, match="401"):
+        cw.call("GET", "/api/me/")
+    assert calls == [("GET", "session-tok"), ("GET", "stored-pat")]
+
+
+def test_a_login_the_caller_handed_in_is_never_swapped(box, monkeypatch):
+    calls = _refusing(monkeypatch, [SESSION_GRANT, {**SESSION_GRANT, "token": "session-tok-2"}])
+    assert turn_agent_token.resolve("hal") == "session-tok"
+    with pytest.raises(cw.CanopyError, match="401"):
+        cw.call("GET", "/api/me/", token="session-tok")
+    assert calls == [("GET", "session-tok")]

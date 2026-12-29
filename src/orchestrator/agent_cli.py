@@ -594,7 +594,8 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json, report_url, facts_json
     Asks canopy what the agent is made of (GitHub or canopy-kept code, its mailbox, its
     Google account, its secrets) and checks only that. Each finding is advice, a problem
     to fix while the agent keeps working, or a blocker: its code is not here, or its safety
-    rules are not in force. Exits non-zero only when it cannot work here. `canopy doctor`
+    rules are not in force. It also runs once each command the agent declares under "smoke" in
+    config/agent.json (not with --all). Exits non-zero only when it cannot work here. `canopy doctor`
     covers the plugin install; this covers the agent. `--all` sweeps every discovered agent
     and exits non-zero if ANY cannot work (it complements `canopy fleet-align`, which
     checks shared-artifact drift).
@@ -612,7 +613,7 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json, report_url, facts_json
         actions = heal_agent(path, results)
         if not actions:
             return results, verdict(results) != CANNOT_RUN, []
-        fresh, ok = run_agent_doctor(path)
+        fresh, ok = run_agent_doctor(path, smoke=not all_agents)
         return fresh, ok, actions
 
     marks = {"ok": "OK     ", "advice": "NOTE   ", "problem": "PROBLEM", "blocker": "BLOCKER"}
@@ -690,7 +691,7 @@ def agent_doctor(repo, slug, all_agents, do_fix, as_json, report_url, facts_json
         repo_dir = None
         results = [CheckResult("Its files", False, str(e), blocks=True, fixed_by="machine")]
     if repo_dir is not None:
-        results, _ = run_agent_doctor(repo_dir, facts=facts, github=bool(report_url))
+        results, _ = run_agent_doctor(repo_dir, facts=facts, github=bool(report_url), smoke=True)
     results += [CheckResult("Found by the agent", False, text) for text in problems if text.strip()]
     actions = []
     if do_fix and not all(r.ok for r in results):
