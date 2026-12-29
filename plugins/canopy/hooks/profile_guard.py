@@ -72,6 +72,7 @@ import sys
 #: 3 = writes are checked against `write_paths` (absent → none), not read_paths.
 #: 4 = honours `attachment_dirs`: the files a person sent with a private conversation's
 #:     turn, put in that turn's own directory, readable by Read and nothing else.
+#:     A read-mode chat's files use the same field.
 #: 5 = reads a command to its end, as bash does (`argv`): canopy-web gives new shell lines only to this one.
 PROFILE_ENFORCEMENT_VERSION = 5
 
@@ -283,17 +284,20 @@ def _is_own_envelope(tool: str, tool_input: dict, prof: dict) -> bool:
 
 def _is_own_attachment(tool: str, tool_input: dict, prof: dict) -> bool:
     """A file a person sent with THIS turn (a private conversation's, canopy-web
-    `private_attachments`): the runner puts it in the turn's own directory and names
-    that directory in `attachment_dirs`. Read only, a file inside one of them, resolved
-    — the one exception beside the envelope, and no wider: the profile's own
-    read_paths and tools are unchanged."""
+    `private_attachments`; a read-mode chat's, canopy-web `chat_files`): the runner puts it
+    in the turn's own directory and names that directory in `attachment_dirs`. Read only, a
+    file inside one of them, resolved — the one exception beside the envelope, and no wider:
+    the profile's own read_paths and tools are unchanged. The directory is named for the
+    turn, so one named for another turn is refused even if a profile lists it."""
     dirs = prof.get("attachment_dirs") or []
+    turn = str(prof.get("turn_id") or "")
     if tool != "Read" or not isinstance(dirs, list):
         return False
     target = str((tool_input or {}).get("file_path") or "")
     if not target or not os.path.isabs(os.path.expanduser(target)):
         return False
-    return any(isinstance(d, str) and os.path.isabs(d) and _in_dir(target, d, "/") for d in dirs)
+    return any(isinstance(d, str) and os.path.isabs(d) and turn and os.path.basename(d) == turn
+               and _in_dir(target, d, "/") for d in dirs)
 
 
 def _profile_words(name) -> str:

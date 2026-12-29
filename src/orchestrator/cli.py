@@ -12,6 +12,7 @@ from orchestrator.agent_cred_cli import agent_cred_group
 from orchestrator.fleet_approve_cli import fleet_group
 from orchestrator.agent_email import email_group
 from orchestrator.caller import caller_group
+from orchestrator.chat_files import files_group
 from orchestrator.agent_gdoc import gdoc_group, gsheet_group
 from orchestrator.agent_gslides import gslides_group
 from orchestrator.eval_cli import eval_group
@@ -173,6 +174,7 @@ main.add_command(agent_group)
 main.add_command(test_person_group)
 main.add_command(email_group)
 main.add_command(caller_group)
+main.add_command(files_group)
 main.add_command(gdoc_group)
 main.add_command(gsheet_group)
 main.add_command(gslides_group)
