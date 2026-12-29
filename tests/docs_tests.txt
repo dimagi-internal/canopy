@@ -1,0 +1,53 @@
+# The tests scripts/test-docs.sh runs before a docs change is pushed: every test file that opens README.md,
+# CLAUDE.md or another page at the root, or one under docs/ or plugins/. A file that does and is missing here
+# fails (tests/docs_reads.py).
+
+# About the docs themselves
+tests/test_claude_md_budget.py                 # CLAUDE.md size and history
+tests/test_cli_text_is_current.py              # --help text and CLI module docstrings: no dates, PRs, names
+tests/test_docs_sync_check.py                  # the docs-sync PR gate
+tests/test_docs_commands_check.py              # commands shown in end-user pages exist
+tests/test_docs_ui_labels.py                   # canopy-web labels the pages name
+tests/test_docs_ignore.py                      # .docs-ignore, and the regen scripts on the repo's docs
+tests/test_version_bump.py                     # version bump rules
+tests/test_cli_version.py
+tests/skills/test_doc_regeneration_scripts.py
+tests/test_old_address_in_docs.py
+tests/test_coach_skills.py                     # sentences and commands the coach pages must keep
+tests/test_hermetic_env.py                     # proves this script's own promise
+tests/test_docs_tests_list.py                  # this list is complete
+
+# Tests of other things that read a page, or pin its words
+tests/ddd/test_concept_eval_rubric.py
+tests/hooks/test_first_use_gate.py
+tests/hooks/test_windows_exec_form.py
+tests/skills/test_brain_learn_structure.py
+tests/skills/test_brain_recheck.py
+tests/skills/test_ddd_agent_structure.py
+tests/skills/test_ddd_concept_eval_structure.py
+tests/skills/test_ddd_narrative_actionability_eval_structure.py
+tests/skills/test_ddd_narrative_review_structure.py
+tests/skills/test_ddd_ownership_documented.py
+tests/skills/test_ddd_run_structure.py
+tests/skills/test_ddd_skill_references.py
+tests/skills/test_ddd_why_eval_structure.py
+tests/skills/test_pm_autonomous_skill_structure.py
+tests/skills/test_share_to_slack_structure.py
+tests/skills/test_slack_channel_ingest_structure.py
+tests/test_act_as_cli.py
+tests/test_agent_factory.py
+tests/test_command_skill_collisions.py
+tests/test_docs_ask_checks_readably.py
+tests/test_fleet_session_start_update.py
+tests/test_fleet_update_swap.py
+tests/test_gating_baseline_process_cmdlines.py
+tests/test_gating_requested_by.py
+tests/test_gating_script_contents.py
+tests/test_merge_is_deploy.py
+tests/test_one_shot_wait_shape.py
+tests/test_owed_reply_sweep.py
+tests/test_plugin_runtime_resolution.py
+tests/test_pr_create_names_its_branch.py
+tests/test_procedures_fit_one_read.py
+tests/test_screenshot_cli.py
+tests/test_structure_drift.py
