@@ -20,6 +20,10 @@ canopy email review-receipt --repo . --body-file <the body you'll send> --caught
 ```
 `--dry-run` never needs a receipt: iterate and verify recipients there freely.
 
+**An old thread is RAILED too.** `canopy email send` refuses a reply-all on a thread where no person
+has written for 30 days. Drop the work and send nothing. `--old-thread "<who asked, when, where>"` is
+only for a message a person asked for recently, or a regular report they asked for.
+
 **Reply-quality rules:**
 - **Deliverables and attachments are Google Docs, not local files; show the DRAFT inline.** A
   substantial artifact (script, report, plan) goes in a shared gdoc and the reply links it; it is not

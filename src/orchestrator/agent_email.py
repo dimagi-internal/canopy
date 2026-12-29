@@ -1057,6 +1057,8 @@ def derive_reply_all(
     *,
     thread_id: str | None = None,
     message_id: str | None = None,
+    check_quiet: bool = False,
+    old_thread: str | None = None,
     runner=subprocess.run,
 ) -> tuple[str, str, str]:
     """Return (to, cc, reply_to_message_id) for a reply-all.
@@ -1075,6 +1077,8 @@ def derive_reply_all(
     Cc is de-duped and excludes the agent's own address and the sender. Uses `--json`
     because the default text view omits Cc — silently dropping cc'd people is the bug
     this guards against (see the reply-quality rules in agent-core/turn.md Step 2).
+
+    check_quiet (the send) refuses a thread that went quiet long ago: `refuse_quiet_thread`.
     """
     from email.utils import getaddresses
 
@@ -1099,6 +1103,8 @@ def derive_reply_all(
     msgs = data.get("thread", {}).get("messages", [])
     if not msgs:
         raise AgentEmailError(f"reply-all: no messages in {read_id}")
+    if check_quiet:
+        refuse_quiet_thread(_heard_on_gmail(msgs, identity), old_thread)
     if thread_id:
         # Whole-thread participants, one implementation shared with `read` (see
         # _reply_all_of for why a reply-all must not shrink to the latest message).
@@ -1121,6 +1127,53 @@ def derive_reply_all(
         seen.add(e)
         cc.append(email)
     return sender_email, ", ".join(cc), msg.get("id") or (message_id or "")
+
+
+#: A thread no person has written on for this long is over: do not reopen it unasked. The
+#: board's own limit (`project_audit.check_old_tasks`) is the same number.
+QUIET_THREAD_DAYS = 30
+
+
+def _now() -> "dt.datetime":
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def refuse_quiet_thread(heard: "Sequence[tuple[str, dt.datetime | None]]",
+                        old_thread: str | None = None) -> None:
+    """Refuse a reply on a thread where the last word from a person is over
+    QUIET_THREAD_DAYS old. `heard` is (sender, when) for each message a person other than
+    the agent wrote; none, or none with a date, refuses nothing.
+
+    An agent tidying its board found a two-month-old request it had dropped, and wrote to
+    apologise and ask whether it was still wanted. Every fact in that mail was right, so the
+    pre-send review passed it; only its age was wrong. The agent's own messages do not count:
+    writing on an old thread must not make it young again."""
+    dated = [h for h in heard if h[1]]
+    if not dated or (old_thread or "").strip():
+        return
+    who, at = max(dated, key=lambda h: h[1])
+    days = (_now() - at).days
+    if days <= QUIET_THREAD_DAYS:
+        return
+    raise AgentEmailError(
+        f"NOT SENT: nobody has written on this thread for {days} days (last: {who}, "
+        f"{at:%Y-%m-%d}). Work quiet for over {QUIET_THREAD_DAYS} days is dropped, not "
+        "reopened: close its card and send nothing. An open card, a promise nobody kept, or "
+        "\"they were never told\" is not a reason to write. If a person asked for this "
+        "message in the last few days, or it is a regular report they asked for, pass "
+        "--old-thread \"<who asked, when and where>\".")
+
+
+def _heard_on_gmail(msgs: list[dict], selves) -> "list[tuple[str, dt.datetime | None]]":
+    """(sender, when) of each message a person other than the agent wrote."""
+    out = []
+    for m in msgs:
+        h = _headers_of(m)
+        sender = h.get("from", "")
+        if not sender or _is_self(sender, selves) or _automation_of(h)["is_automated"]:
+            continue
+        out.append((sender, _header_time(h.get("date", ""))))
+    return out
 
 
 def dropped_participants(
@@ -2127,7 +2180,7 @@ def _is_self(addr: str, selves) -> bool:
     return any(e.lower() in mine for _, e in getaddresses([addr or ""]))
 
 
-def _age_days(date_header: str, now: "dt.datetime") -> int | None:
+def _header_time(date_header: str) -> "dt.datetime | None":
     from email.utils import parsedate_to_datetime
     try:
         when = parsedate_to_datetime(date_header)
@@ -2135,9 +2188,12 @@ def _age_days(date_header: str, now: "dt.datetime") -> int | None:
         return None
     if when is None:
         return None
-    if when.tzinfo is None:
-        when = when.replace(tzinfo=dt.timezone.utc)
-    return max(0, (now - when).days)
+    return when if when.tzinfo else when.replace(tzinfo=dt.timezone.utc)
+
+
+def _age_days(date_header: str, now: "dt.datetime") -> int | None:
+    when = _header_time(date_header)
+    return None if when is None else max(0, (now - when).days)
 
 
 def _owner_predates(owner: dict, date_header: str) -> bool:
@@ -3039,7 +3095,7 @@ def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: s
              body_text: str, cc: str | None = None, thread_id: str | None = None,
              attachments: Sequence[str] = (), dry_run: bool = False,
              from_address: str | None = None,
-             seen_messages: int | None = None) -> dict:
+             seen_messages: int | None = None, old_thread: str | None = None) -> dict:
     """Send (new thread) or reply (`thread_id`) through canopy-web's SES backend.
 
     Same rails as the Gmail send: attachments are refused (not silently dropped), flat
@@ -3067,6 +3123,8 @@ def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: s
         )
     if thread_id:
         path = _ses_path(route, thread_id, "/reply")
+        if not (old_thread or "").strip():
+            refuse_quiet_thread(_heard_on_ses(identity, route, thread_id))
         payload: dict = {"text": plain, "html": html_body}
         if to:
             payload["to"] = _split_addrs(to)
@@ -3103,6 +3161,24 @@ def ses_send(identity: EmailIdentity, route: dict, *, to: str | None, subject: s
     return {"backend": "ses", "account": identity.account,
             "thread_id": got.get("thread_id", thread_id or ""),
             "message_id": got.get("message_id") or got.get("id", ""), "message": got}
+
+
+def _heard_on_ses(identity: EmailIdentity, route: dict,
+                  thread_id: str) -> "list[tuple[str, dt.datetime | None]]":
+    out = []
+    for m in ses_read_thread(route, thread_id).get("messages") or []:
+        sender = m.get("from_addr") or ""
+        if m.get("direction") == "out" or not sender or _is_self(sender, identity) \
+                or _NOREPLY_FROM.search(sender):
+            continue
+        try:
+            when = dt.datetime.fromisoformat(str(m.get("created_at") or "").replace("Z", "+00:00"))
+        except ValueError:
+            when = None
+        if when is not None and when.tzinfo is None:
+            when = when.replace(tzinfo=dt.timezone.utc)
+        out.append((sender, when))
+    return out
 
 
 def _refuse_if_thread_moved(route: dict, thread_id: str, seen: int) -> None:
@@ -3401,10 +3477,15 @@ def email_group():
               help="How many messages the thread had when you read it (`email thread` prints "
                    "`Messages: N`). Refuses the reply, and shows what is new, if more have "
                    "landed. Canopy-hosted mailboxes only, with --thread-id.")
+@click.option("--old-thread", metavar="WHO ASKED",
+              help="A reply is refused on a thread where no person has written for "
+                   f"{QUIET_THREAD_DAYS} days: old work is dropped, not reopened. Only when a "
+                   "person asked for this message recently, or it is a regular report they "
+                   "asked for: say who, when and where.")
 @click.option("--dry-run", is_flag=True, help="Render plain + HTML bodies without sending.")
 def email_send(repo, agent, account, client, to, cc, subject, body_file,
                reply_to_message_id, thread_id, reply_all, narrow,
-               attach, attach_from_thread, from_address, html_file, seen_messages, dry_run):
+               attach, attach_from_thread, from_address, html_file, seen_messages, old_thread, dry_run):
     """Send an HTML multipart email as the agent (the fleet's ONLY send path).
 
     Emits JSON with message_id + thread_id — record thread_id into the agent's state
@@ -3446,6 +3527,7 @@ def email_send(repo, agent, account, client, to, cc, subject, body_file,
                 thread_id=thread_id, attachments=list(attach) + (
                     [attach_from_thread] if attach_from_thread else []),
                 dry_run=dry_run, from_address=from_address, seen_messages=seen_messages,
+                old_thread=old_thread,
             )
             click.echo(json.dumps(result, indent=2))
             return
@@ -3466,6 +3548,7 @@ def email_send(repo, agent, account, client, to, cc, subject, body_file,
             derived_to, derived_cc, derived_msg_id = derive_reply_all(
                 ident, thread_id=thread_id,
                 message_id=None if thread_id else reply_to_message_id,
+                check_quiet=True, old_thread=old_thread,
             )
             to = derived_to
             cc = ", ".join(x for x in (derived_cc, cc) if x) or None

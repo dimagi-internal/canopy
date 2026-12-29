@@ -9,7 +9,7 @@ six-PR, multi-deliverable piece of work living as a loose task with no turn reco
 checked it. This is the check — read-only, and it never fails (an audit that can crash the
 close-out is an audit that gets skipped).
 
-Seven checks, all pure functions over (tasks, projects, turns, Drive folders, GitHub states, mail)
+Eight checks, all pure functions over (tasks, projects, turns, Drive folders, GitHub states, mail)
 so each is unit testable without a network:
 
   a. LOOSE  — an open task with no project that looks like project work. A task "looks like
@@ -43,9 +43,14 @@ so each is unit testable without a network:
               that answers the mail can leave the card alone, and the card then goes on
               asking for an answer its owner has already given on that very thread. Any
               report on the card (a note, a new next action, closing it) clears it.
+  h. OLD    — an open task filed and last reported on over 30 days ago, with no newer mail on
+              its thread. Nobody is waiting for it any more: close it, and write to nobody
+              about it. An old card left `in_progress` reads as a promise still owed, and an
+              agent tidying its board once acted on one, two months late. `backlog` is parked
+              on purpose and is left out.
 
 Tasks taken off the agent's queue — a `[MANUAL — …]` or `Parked:` next action, or snoozed
-until a time still ahead — are skipped by (a), (e) and (f) (task-tracker.md vocabulary).
+until a time still ahead — are skipped by (a), (e), (f) and (h) (task-tracker.md vocabulary).
 (g) skips only `[MANUAL`: new mail is exactly what a parked card is waiting to hear.
 """
 from __future__ import annotations
@@ -55,11 +60,14 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+from orchestrator.agent_email import QUIET_THREAD_DAYS
+
 OPEN_STATUSES = ("suggested", "backlog", "todo", "in_progress")
 MANUAL_MARKER = "[MANUAL"
 PARKED_RE = re.compile(r"\s*\[?PARKED\b", re.IGNORECASE)
 DEFAULT_RECENT_DAYS = 2
 DRIVE_LIST_MAX = 1000
+OLD_DAYS = QUIET_THREAD_DAYS
 
 _FOLDER_ID_RE = re.compile(r"(?:/folders/|[?&]id=)([A-Za-z0-9_-]{10,})")
 _GITHUB_REF_RE = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/(?:issues|pull)/(\d+)")
@@ -475,6 +483,23 @@ def check_answered_tasks(tasks, mail_activity) -> list[dict]:
     return out
 
 
+def check_old_tasks(tasks, mail_activity=None, *, now: datetime) -> list[dict]:
+    """(h) open tasks nobody has touched, or written about, for over OLD_DAYS days."""
+    since = now - timedelta(days=OLD_DAYS)
+    out = []
+    for t in tasks or []:
+        filed = _parse_ts(t.get("created_at"))
+        if not filed or not _is_open(t) or _status(t) == "backlog" or _is_off_queue(t, now):
+            continue
+        heard = [_parse_ts(a["at"]) for r in mail_thread_refs(t)
+                 if (a := (mail_activity or {}).get(r))]
+        last = max(x for x in (filed, _last_report(t), *heard) if x)
+        if last < since:
+            out.append({"ext_id": str(t.get("ext_id") or t.get("id")),
+                        "title": t.get("title") or "", "last": last.isoformat()})
+    return out
+
+
 def list_project_folders(repo, slug, runner=None) -> "tuple[list[dict] | None, str]":
     """The FOLDERS under `<agent root>/Projects/`, read-only.
 
@@ -515,7 +540,7 @@ def audit(*, slug: str, tasks, projects, turns, folders, drive_note: str = "",
           now: datetime | None = None, recent_days: int = DEFAULT_RECENT_DAYS,
           github_states: "dict | None" = _NOT_FETCHED, github_note: str = "",
           mail_activity: "dict | None" = _NOT_FETCHED, mail_note: str = "") -> dict:
-    """Run all seven checks. `folders=None` means Drive was not readable: (c) and (d) are
+    """Run all eight checks. `folders=None` means Drive was not readable: (c) and (d) are
     skipped and `drive_note` says why; (a)/(b) then run without folder matching.
     `github_states=None` means GitHub was not readable: (f) is skipped and `github_note`
     says why. Pass `{}` when no open task references GitHub. `mail_activity` and `mail_note`
@@ -543,6 +568,7 @@ def audit(*, slug: str, tasks, projects, turns, folders, drive_note: str = "",
         "shipped_tasks": check_shipped_tasks(tasks, github_states) if github_ok else None,
         "mail": {"ok": mail_ok, "note": mail_note},
         "answered_tasks": check_answered_tasks(tasks, mail_activity) if mail_ok else None,
+        "old_tasks": check_old_tasks(tasks, mail_activity, now=now),
     }
     result["closeout"] = closeout_line(result)
     return result
@@ -555,6 +581,7 @@ _LABELS = (
     ("unrecorded_tasks", "unrecorded task", "unrecorded tasks"),
     ("shipped_tasks", "shipped task still open", "shipped tasks still open"),
     ("answered_tasks", "card with newer mail", "cards with newer mail"),
+    ("old_tasks", "card over 30 days old to close", "cards over 30 days old to close"),
 )
 
 
@@ -662,6 +689,12 @@ def render(result: dict) -> str:
                             f"--append-notes \"…\"   (or --status done|declined --review \"…\")"])
         if mail_note:
             lines.append(f"\n(g) {mail_note}")
+    section(f"(h) Open tasks untouched for over {OLD_DAYS} days — close each and write to nobody "
+            "about it, unless a person asked for it since",
+            result.get("old_tasks") or [],
+            lambda it: [f"{it['ext_id']} {it['title'][:80]}  (last touched {it['last'][:10]})",
+                        f"  → canopy agent set --slug {s} --task-id {it['ext_id']} "
+                        f"--status declined --review \"No activity for over {OLD_DAYS} days\""])
     lines.append("")
     lines.append(result["closeout"])
     return "\n".join(lines)

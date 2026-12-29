@@ -242,6 +242,12 @@ its notes. The procedure (files, grants, thread) is `agent-core/handoff.md`.
   step and say so in the close-out — the human has been sitting on a decision that stopped being
   blocked. Do this before the situational-awareness scan; a parked task that just became
   actionable outranks anything the scan will turn up.
+- **Work quiet for over 30 days is dropped, not revived.** No person has written about it and
+  nobody has reported on it for 30 days: close the card (`--status declined --review "No activity
+  for over 30 days"`) and **write to nobody about it**. Do not finish it, apologise for it, or ask
+  if it is still wanted; "they were never told" is not a reason to write. If they still want it
+  they will say so, and that message is new work. `backlog` and `[MANUAL` cards stay. `canopy agent
+  project-audit` lists them as (h), and `canopy email send` refuses the reply.
 - **Taking on multi-turn work:** create the task (status `in_progress` if a human asked for it,
   `suggested` if you are proposing it) and immediately `set` rationale + plan + links. If a
   person asked for it, record their words too (`--quote` / `human_why`, verbatim — see "The

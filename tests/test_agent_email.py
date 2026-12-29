@@ -2141,3 +2141,32 @@ def test_preflight_says_the_same_with_the_agents_own_address_as_without(
     named = CliRunner().invoke(E.email_group, ["preflight", "--repo", repo, "--account", "HAL@example.org"])
     assert (named.exit_code, named.output) == (plain.exit_code, plain.output)
     assert plain.exit_code == (0 if hosted or token_ok else 1)
+
+
+# A thread that went quiet long ago ---------------------------------------------------------
+
+def _dated_thread(*msgs):
+    return _reply_runner(json.dumps({"thread": {"messages": [
+        {"id": f"m{i}", "payload": {"headers": [
+            {"name": "From", "value": frm}, {"name": "To", "value": "hal@dimagi-ai.com"},
+            {"name": "Date", "value": date}, *({"name": k, "value": v} for k, v in more.items())]}}
+        for i, (frm, date, more) in enumerate(msgs)]}}))
+
+
+def test_only_a_persons_message_keeps_an_old_thread_open(monkeypatch):
+    """The agent's own later note and an out-of-office reply do not make the thread young."""
+    from datetime import datetime, timezone
+
+    from orchestrator import agent_email
+    monkeypatch.setattr(agent_email, "_now", lambda: datetime(2026, 12, 29, tzinfo=timezone.utc))
+    asked = ("Pat <pat@partner.org>", "Fri, 30 Oct 2026 08:04:08 -0600", {})
+    own = ("Hal <hal@dimagi-ai.com>", "Tue, 1 Dec 2026 11:05:34 -0600", {})
+    away = ("Pat <pat@partner.org>", "Tue, 1 Dec 2026 11:06:00 -0600", {"Auto-Submitted": "auto-replied"})
+    old = _dated_thread(asked, own, away)
+    with pytest.raises(AgentEmailError, match=r"59 days .*pat@partner\.org>, 2026-10-30"):
+        derive_reply_all(IDENT, thread_id="t1", check_quiet=True, runner=old)
+    assert derive_reply_all(IDENT, thread_id="t1", check_quiet=True, old_thread="Pat, chat, 28 Dec",
+                            runner=old)[0] == "pat@partner.org"
+    back = ("Pat <pat@partner.org>", "Mon, 28 Dec 2026 09:00:00 -0600", {})
+    assert derive_reply_all(IDENT, thread_id="t1", check_quiet=True,
+                            runner=_dated_thread(asked, own, back))[0] == "pat@partner.org"
