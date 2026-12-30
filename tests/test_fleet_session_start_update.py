@@ -6,6 +6,7 @@ end-to-end against real temp git repos.
 """
 import importlib.util
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -711,6 +712,7 @@ def test_main_refreshes_the_cli_after_updating_the_plugins(tmp_path, monkeypatch
     target = {"name": "canopy", "clone": "/c", "version": "1", "sha": "", "key": "canopy@canopy",
               "marketplace": "canopy", "install_path": "/i"}
     monkeypatch.setattr(flu, "CANOPY_DIR", tmp_path)
+    monkeypatch.setattr(flu, "REGISTRY", tmp_path / "installed_plugins.json")
     monkeypatch.setattr(flu, "LOCK_FILE", tmp_path / "lock")
     monkeypatch.setattr(flu, "LOG_FILE", tmp_path / "log")
     monkeypatch.setattr(flu, "STAMP_FILE", tmp_path / "stamp")
@@ -724,6 +726,26 @@ def test_main_refreshes_the_cli_after_updating_the_plugins(tmp_path, monkeypatch
     assert flu.main() == 0
     assert seen == ["plugin", ("cli", "/c")]
     assert "canopy-cli refreshed 0.2.1→0.2.2" in (tmp_path / "log").read_text()
+
+
+def test_main_tries_nothing_where_the_plugins_cannot_be_written(tmp_path, monkeypatch):
+    """A cloud runner's session sees the plugins read-only: the runner updates them, outside it."""
+    registry = tmp_path / "installed_plugins.json"
+    registry.write_text("{}")
+    monkeypatch.setattr(flu, "REGISTRY", registry)
+    monkeypatch.setattr(flu, "CANOPY_DIR", tmp_path)
+    monkeypatch.setattr(flu, "LOCK_FILE", tmp_path / "lock")
+    monkeypatch.setattr(flu, "LOG_FILE", tmp_path / "log")
+    monkeypatch.setattr(flu, "STAMP_FILE", tmp_path / "stamp")
+    monkeypatch.setattr(flu, "_disabled", lambda: False)
+    monkeypatch.setattr(flu, "discover_fleet", lambda r, m: [{"name": "canopy", "clone": "/c", "version": "1", "sha": ""}])
+    monkeypatch.setattr(flu, "update_one", lambda t: pytest.fail("tried an update"))
+    monkeypatch.setattr(flu, "refresh_cli", lambda clone: pytest.fail("tried to reinstall the CLI"))
+    real = os.access
+    monkeypatch.setattr(flu.os, "access", lambda p, mode, **k:
+                        False if Path(p) == registry and mode == os.W_OK else real(p, mode, **k))
+    assert flu.main() == 0
+    assert "read-only here" in (tmp_path / "log").read_text()
 
 
 # ── `--refresh`: one plugin, to its clone's HEAD ────────────────────────────

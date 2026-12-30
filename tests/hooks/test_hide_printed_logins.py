@@ -76,6 +76,11 @@ def shell(tmp_path):
     return run
 
 
+def _without_the_preload():
+    """This environment as it is where nothing hides logins: an agent's own session preloads the hiding."""
+    return {k: v for k, v in os.environ.items() if k != "NODE_OPTIONS"}
+
+
 def _script(tmp_path, body, name="probe.cjs"):
     (tmp_path / name).write_text(f"const LOG = {json.dumps(LOG)};\n{body}\n", encoding="utf-8")
     return f"node {name}"
@@ -84,7 +89,8 @@ def _script(tmp_path, body, name="probe.cjs"):
 @needs_node
 def test_an_uncaught_error_keeps_its_text_and_exit_code_but_not_the_login(shell, tmp_path):
     cmd = _script(tmp_path, "throw new Error(LOG);")
-    plain = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    plain = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                           env=_without_the_preload())
     assert SECRET in plain.stderr, "without the fix the login is printed"
     r = shell(cmd)
     assert r.returncode == plain.returncode == 1
@@ -144,7 +150,8 @@ def test_the_real_playwright_does_not_print_the_login(shell, tmp_path, ending):
           try {{ await ctx.get('http://127.0.0.1:' + server.address().port + '/'); }}
           catch (e) {{ server.close(); await ctx.dispose(); {ending} }}
         }});""")
-    plain = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, timeout=60)
+    plain = subprocess.run(["bash", "-c", cmd], cwd=tmp_path, capture_output=True, text=True, timeout=60,
+                           env=_without_the_preload())
     assert SECRET in plain.stdout + plain.stderr, "the probe no longer reproduces the leak"
     r = shell(cmd)
     out = r.stdout + r.stderr
