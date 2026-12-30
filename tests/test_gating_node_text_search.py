@@ -50,6 +50,12 @@ RUNS = {
     "a property of that name": "const re = /x/; const o = {re: require('child_process')}; o.re.exec('BAD')",
     "a search inside eval": "const re = /x/; eval(\"require('child_process').exec('BAD')\")",
     "RegExp made something else": "RegExp.prototype.exec = require('child_process').exec; /x/.exec('BAD')",
+    "a name set on the global object": "var re = /x/; globalThis.re = require('child_process'); re.exec('BAD')",
+    "a name set on this": "var re = /x/; this.re = require('child_process'); re.exec('BAD')",
+    "a name taken out of a list": "const [a, re = /x/, b] = [1, require('child_process')]; re.exec('BAD')",
+    "a division after a name that is also a word": "var of = 4, b = 2, g = require('child_process'); of /b/g.exec('BAD')",
+    "a RegExp of its own": "function RegExp() { return require('child_process') }; RegExp().exec('BAD')",
+    "exec put on all of them": "Object.assign(Object.getPrototypeOf(/x/), {exec: require('child_process').exec}); /x/.exec('BAD')",
     "inside a template": "`${require('child_process').execSync('BAD')}`",
     "inside a template, beside a search": "const re = /x/; `${/x/.exec('y')} ${require('child_process').execSync('BAD')}`",
 }
@@ -69,6 +75,16 @@ def test_a_text_search_is_not_a_command(call, name):  # noqa: F811
 def test_what_node_hands_to_a_shell_is_still_refused(call, name):  # noqa: F811
     code, err = call(node(RUNS[name]))
     assert code == 2 and "the program given to node" in err, (name, err)
+
+
+@pytest.mark.parametrize("program", ["node", "node -", "nodejs", "bun -", "deno run -"])
+def test_a_program_handed_over_as_text_is_read_the_same(call, program):  # noqa: F811
+    assert call(f"{program} <<'EOF'\n/x/.exec('{BAD}')\nEOF") == (0, "")
+
+
+@pytest.mark.parametrize("program", ["node", "nodejs", "bun -"])
+def test_a_command_in_a_program_handed_over_is_still_refused(call, program):  # noqa: F811
+    assert call(f"{program} <<'EOF'\nrequire('child_process').exec('{BAD}')\nEOF")[0] == 2
 
 
 @pytest.mark.parametrize("cmd", ["perl -e 'exec(\"BAD\")'", "perl -e '$x = 4 /2/ exec(\"BAD\")'", "ruby -e 'Kernel.exec(\"BAD\")'"])

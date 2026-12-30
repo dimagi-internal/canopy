@@ -1561,12 +1561,12 @@ _JS_PIECE = re.compile(
     r"(?P<gap>\s+|//[^\n]*|/\*.*?\*/)|(?P<text>" + _A_STRING + r"|`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[^`{}]*\})*`)|(?P<word>[\w$]+)|(?P<other>.)", re.S)
 _JS_REGEX = re.compile(r"/(?![*/])(?:[^\\/\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
 #: After one of these a value starts, so a `/` there opens a regular expression. After anything else it may divide.
-_JS_VALUE_NEXT = re.compile(r"(?:^|[(,=:\[!&|?{;*%~^<>]|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|typeof|case|in|of|void|throw|else|do|yield|await))\Z")
+_JS_VALUE_NEXT = re.compile(r"(?:^|[(,=:\[!&|?{;*%~^<>]|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|typeof|case|in|void|throw|else|do))\Z")
 #: How `_js_masked` writes a regular expression, and text.
 _JS_IS_REGEX, _JS_IS_TEXT = "\x01", "\x02"
 _JS_MAKES_REGEX = re.compile(r"(?<![\w$.])(?:new\s+)?RegExp\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
 #: A program that may change what `.exec` on a regular expression does.
-_JS_CHANGES_EXEC = re.compile(r"prototype|__proto__|setPrototypeOf|definePropert|\bexec['\"\]\s]*=(?!=)|\bRegExp\b(?!\s*\()")
+_JS_CHANGES_EXEC = re.compile(r"[pP]rototype|__proto__|definePropert|\bfunction\s+RegExp\b|\bexec['\"\]\s]*=(?!=)|\bRegExp\b(?!\s*\()")
 
 
 def _js_masked(source):
@@ -1599,10 +1599,12 @@ def _js_always_regex(name, masked):
     declared = False
     for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", masked):
         before = masked[max(0, m.start() - 200):m.start()]
-        if re.search(r"(?<!\.)\.\s*\Z", before):       # a member of something else
+        if re.search(r"(?<!\.)\.\s*\Z", before):       # a member of something else, unless it is set: `globalThis.re = …`
+            if re.match(r"\s*=(?!=)", masked[m.end():m.end() + 200]):
+                return False
             continue
         if re.match(r"\s*=\s*\x01+\s*(?:[;,}]|\Z|(?<=\n)[\w$]|(?<=\s)\n)", masked[m.end():]) \
-                and re.search(r"(?<![\w$.])(?:const|let|var)\s(?:[^;(){}]*,)?\s*\Z", before):
+                and re.search(r"(?<![\w$.])(?:const|let|var)\s(?:[^;(){}\[\]]*,)?\s*\Z", before):
             declared = True
         elif not re.match(r"\s*(?:\?\.|\.)\s*[A-Za-z]", masked[m.end():m.end() + 200]):
             return False
@@ -1629,7 +1631,7 @@ def _js_text_searches(source):
 def _calls_in_text(source, prog):
     """The commands a program in another language hands to a shell as plain text."""
     source = source[:20_000]
-    searches = _js_text_searches(source) if prog == "node" else ()
+    searches = _js_text_searches(source) if prog in _NODES else ()
     found = [" ".join(x[1:-1] for x in re.findall(_A_STRING, m[1] or "")) or m[2] or m[3]
              for m in _RUN_IN_TEXT.finditer(source) if m.start() not in searches]
     if prog != "node":                                 # there a backtick is a string
