@@ -42,7 +42,7 @@ canopy CLI (`canopy agent --help`: `add`, `set`, `tasks`, `actions`, `applied`, 
 - **Owner** — the human stakeholder who owns the outcome — **never the agent**.
 - **Assigned** — a free-text label for who has the ball. It reaches nobody's page; a wait on a
   person is `waiting_on_email`. A wait you do not restate ends when you write a new next action
-  or `assigned` (canopy-web drops it), so restate `--waiting-on-email` if they still owe the new step.
+  or `assigned` (canopy-web drops it, and the question with it): add `--keep-waiting` if they still owe an answer.
 - **Done when** (`--done-when`) — the check that proves the card done: a command, a URL that loads,
   a state anyone can read. Write it when you file the card. **Verified** (`--verified pass|fail|unknown`
   plus `--verified-note`) records what that check last found; canopy stamps when. A card is a
