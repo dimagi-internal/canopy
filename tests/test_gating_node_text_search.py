@@ -25,6 +25,8 @@ SEARCHES = {
     "a name": "const re = /x/g; console.log(re.exec('BAD'))",
     "a name for a RegExp": "const re = new RegExp('x'); let m; while ((m = re.exec('BAD'))) console.log(m)",
     "two names": "const a = 1, re = /x/; re.exec('BAD')",
+    "a name with no semicolon": "const re = /x/ // digits\n\nconst m = re.exec('BAD')",
+    "after a command": "require('child_process').execSync('ls'), /x/.exec('BAD')",
     "beside a harmless command": "require('child_process').execSync('ls'); /x/.exec('BAD')",
 }
 
@@ -56,6 +58,11 @@ RUNS = {
     "a division after a name that is also a word": "var of = 4, b = 2, g = require('child_process'); of /b/g.exec('BAD')",
     "a RegExp of its own": "function RegExp() { return require('child_process') }; RegExp().exec('BAD')",
     "exec put on all of them": "Object.assign(Object.getPrototypeOf(/x/), {exec: require('child_process').exec}); /x/.exec('BAD')",
+    "a value that goes on after a comment": "const run = /^win/ // where\n  .test(process.platform) ? 1 : require('child_process'); run.exec('BAD')",
+    "a value that goes on after a blank line": "const run = /^win/ \n\n  .test(process.platform) ? 1 : require('child_process'); run.exec('BAD')",
+    "what a search found, run": "require('child_process').execSync(/.*/.exec('BAD')[0])",
+    "what a named search found, run": "const {execSync} = require('child_process'), re = /.*/; execSync(re.exec('BAD')[0])",
+    "a member on the next line": "const cp = /x/, o = {cp: require('child_process')}; o.\n cp.exec('BAD')",
     "inside a template": "`${require('child_process').execSync('BAD')}`",
     "inside a template, beside a search": "const re = /x/; `${/x/.exec('y')} ${require('child_process').execSync('BAD')}`",
 }

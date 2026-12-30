@@ -1569,6 +1569,10 @@ _JS_MAKES_REGEX = re.compile(r"(?<![\w$.])(?:new\s+)?RegExp\s*\((?:[^()]|\((?:[^
 _JS_CHANGES_EXEC = re.compile(r"[pP]rototype|__proto__|definePropert|\bfunction\s+RegExp\b|\bexec['\"\]\s]*=(?!=)|\bRegExp\b(?!\s*\()")
 
 
+#: An open call that runs what it is given: `execSync(/x/.exec('…')[0])` runs what the search found.
+_JS_TO_A_SHELL = re.compile(r"\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|system|popen|eval)\s*\([^;)]*\Z")
+
+
 def _js_masked(source):
     """(`source` with its regular expressions, texts and comments painted over, each place kept; was all of it read?)."""
     out, at, before = [], 0, ""                        # before: the last pieces that are not a gap
@@ -1603,7 +1607,7 @@ def _js_always_regex(name, masked):
             if re.match(r"\s*=(?!=)", masked[m.end():m.end() + 200]):
                 return False
             continue
-        if re.match(r"\s*=\s*\x01+\s*(?:[;,}]|\Z|(?<=\n)[\w$]|(?<=\s)\n)", masked[m.end():]) \
+        if re.match(r"\s*=\s*\x01+\s*(?:[;,}]|\Z)|\s*=\s*\x01+[^\S\n]*\n\s*[\w$]", masked[m.end():]) \
                 and re.search(r"(?<![\w$.])(?:const|let|var)\s(?:[^;(){}\[\]]*,)?\s*\Z", before):
             declared = True
         elif not re.match(r"\s*(?:\?\.|\.)\s*[A-Za-z]", masked[m.end():m.end() + 200]):
@@ -1623,7 +1627,9 @@ def _js_text_searches(source):
         on = re.search(r"(?:(\x01)|(?<![\w$.\x01\x02])([A-Za-z_$][\w$]*))\s*(?:\?\.|\.)\s*\Z", masked[max(0, at - 200):at])
         if on and on[2] and on[2] not in names:
             names[on[2]] = whole and _js_always_regex(on[2], masked)
-        if on and (on[1] or names[on[2]]):
+        start = max(0, at - 200) + on.start() if on else 0
+        if on and (on[1] or names[on[2]] and not masked[max(0, start - 200):start].rstrip().endswith(".")) \
+                and not _JS_TO_A_SHELL.search(masked[max(0, start - 200):start]):
             found.add(at)
     return found
 
