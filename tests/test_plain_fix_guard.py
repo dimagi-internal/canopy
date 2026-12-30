@@ -67,6 +67,59 @@ def test_a_reply_that_may_go_out_is_left_alone(reply):
     assert not g.needless(reply, ["The report is empty again, why?"])
 
 
+@pytest.mark.parametrize("effect", [
+    "drops the old table", "clears last year's rows", "overwrites the numbers people typed in", "resets every counter to zero",
+    "replaces their saved answers with the new defaults", "cancels the bookings for May", "turns off the nightly backup",
+    "can't be undone", "archives the finished projects", "loses the comments",
+    "lets every contractor see the salaries", "makes the page public", "shows the notes to the whole club",
+    "opens the folder to anyone with the link", "exposes the phone numbers", "makes the drafts visible outside the team",
+    "will notify all 300 partners", "texts the volunteers a new code", "alerts the parents again", "sends a reminder to each member",
+    "upgrades us to the paid tier", "needs a bigger licence", "doubles the monthly cost", "charges the card again", "buys a second domain",
+    "restarts the main server", "grants editing rights to all kitchen accounts", "replays every booking from zero",
+    "writes the scanner's figures over Friday's hand count", "will write to every plot holder",
+    "converts them all, and last spring's totals will change",
+])
+@pytest.mark.parametrize("reply", [
+    "The fix {}. Shall I build it?",
+    "**The fix**\n1. It {}.\n2. Read the last page.\n3. Add a test.\n4. Say so when a page is missing.\n5. Check it live.\n\n"
+    "Do you want me to go ahead?",
+    "The fix is small. Shall I build it? It {}.",
+])
+def test_an_effect_a_person_should_weigh_goes_out_untouched(effect, reply):
+    assert not g.needless(CAUSE + reply.format(effect), ["The report is empty, why?"])
+
+
+@pytest.mark.parametrize("ask", [
+    "Do you want me to ship both changes and close this session?",
+    "That's a change to Canopy's own code, so it wouldn't need a command from you. Do you want me to start on it?",
+    "I haven't started on that. Do you want me to?",
+    "The fix is one line. Shall I?",
+    "The fix is one line. Shall we fix it?",
+    "Do you want me to apply the fix?",
+    "Should I put up a PR for the fix?",
+    "The fix is in a pull request and its checks pass. Shall I merge it?",
+    "Say the word and I'll build the fix.",
+    "The bug is in the login page. Shall I fix the login page?",
+])
+def test_other_ways_of_asking_the_same_are_seen(ask):
+    assert g.needless(CAUSE + ask, ["The report is empty, why?"])
+
+
+@pytest.mark.parametrize("report", ["Any idea why the report is empty?", "How can we fix the empty report?"])
+def test_a_fault_reported_as_a_question_is_a_report(report):
+    assert g.needless(ASK, [report])
+
+
+@pytest.mark.parametrize("reply", [
+    "Your own pull request with the fix has passed its checks. Shall I merge it?",
+    "Two records are for the same club, a bug in the import. Shall I merge them?",
+    "The hall is free on Friday. Shall I?",
+    "The chart is ready. Say the word and I'll build the second one.",
+])
+def test_the_new_wordings_still_need_a_repair_of_the_agents_own(reply):
+    assert not g.needless(reply, ["The report is empty, why?"])
+
+
 @pytest.mark.parametrize("person", [
     "Why is the report empty? Don't change anything yet.",
     "Just tell me why the report is empty.",
