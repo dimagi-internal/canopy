@@ -9,7 +9,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait run 1234567       until a workflow run has finished
     canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
     canopy wait plugin 1.2.3      is that canopy plugin version (or later) on this machine? Reads once
-    canopy wait pr 42 --merged --wake   end your turn instead: canopy starts this conversation again when it is over
+    canopy wait pr 42 --merged --wake   (deploy and run too) end your turn instead: canopy starts this conversation again when it is over
     canopy wait time 15                 the same for anything else that takes a while: again in 15 minutes
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
@@ -171,11 +171,12 @@ def _rows_from_actions(number: int, repo: str) -> tuple[list, str]:
     rows = []
     for run in runs:
         if run.get("status") != "completed":
-            rows.append({"name": run.get("name"), "state": (run.get("status") or "PENDING").upper(), "bucket": "pending"})
+            rows.append({"name": run.get("name"), "state": (run.get("status") or "PENDING").upper(), "bucket": "pending",
+                         "run": run})
         else:
             c = (run.get("conclusion") or "").lower()
             bucket = "pass" if c == "success" else "skipping" if c in ("skipped", "neutral") else "cancel" if c == "cancelled" else "fail"
-            rows.append({"name": run.get("name"), "state": c.upper() or "UNKNOWN", "bucket": bucket})
+            rows.append({"name": run.get("name"), "state": c.upper() or "UNKNOWN", "bucket": bucket, "run": run})
     for s in statuses:
         state = s.get("state") or "pending"
         bucket = {"success": "pass", "pending": "pending"}.get(state, "fail")
@@ -390,6 +391,35 @@ def _queued_by_its_events(number: int, repo: str, pr: dict) -> Optional[bool]:
     return False
 
 
+def _required(base: str, rules: list, repo: str) -> set:
+    """The checks the branch (its name quoted for a URL) requires: by classic protection and by ``rules``, its rulesets'."""
+    protection = (_rest(f"branches/{base}", repo).get("protection") or {}).get("required_status_checks") or {}
+    return {*(protection.get("contexts") or []), *(c["context"] for rule in rules for c in
+                                                    (rule.get("parameters") or {}).get("required_status_checks") or [])}
+
+
+def _required_failed(rows: list, base: str, repo: str) -> list:
+    """The failed jobs the base branch requires, as lines, among the newest run of each workflow in ``rows``. A job is
+    listed by the name its check has, so this needs no right to read checks."""
+    newest: dict = {}
+    for run in sorted((r["run"] for r in rows if r.get("run") and r["bucket"] in ("fail", "cancel", "pending")),
+                      key=lambda run: run.get("id") or 0):
+        newest[run.get("workflow_id"), run.get("event")] = run
+    passed = {(r["run"].get("workflow_id"), r["run"].get("event")): r["run"].get("id") or 0
+              for r in rows if r.get("run") and r["bucket"] in ("pass", "skipping")}
+    runs = [run for key, run in newest.items() if run.get("id") and passed.get(key, 0) < run["id"]]
+    if not base or not runs:
+        return []
+    try:
+        base = quote(base, safe="")
+        required = _required(base, _rest(f"rules/branches/{base}?per_page=100", repo), repo)
+        return [_failed_line({**job, "state": job["conclusion"].upper(), "isRequired": True, "detailsUrl": job.get("html_url")})
+                for run in runs for job in _rest_pages(f"actions/runs/{run['id']}/jobs", "jobs", repo)
+                if job["name"] in required and (job.get("conclusion") or "").upper() in _FAILED]
+    except Unreadable:
+        return []
+
+
 def _over_rest(number: int, repo: str, *, checks: bool) -> dict:
     """The PR in the shape `_HEAD_CHECKS_QUERY` (``checks``) or `_MERGE_QUERY` gives it, from REST alone. REST does
     not name the merge queue's entries: a PR in it shows by the branch made to test it, or by its last queue event being that it
@@ -405,9 +435,7 @@ def _over_rest(number: int, repo: str, *, checks: bool) -> dict:
         pr["isInMergeQueue"] = False
     if not checks:
         return pr
-    protection = (_rest(f"branches/{base}", repo).get("protection") or {}).get("required_status_checks") or {}
-    required = {*(protection.get("contexts") or []), *(c["context"] for rule in rules for c in
-                                                        (rule.get("parameters") or {}).get("required_status_checks") or [])}
+    required = _required(base, rules, repo)
     sha = pr["headRefOid"]
     runs = {run["check_suite_id"]: {"event": run.get("event"), "workflow": {"name": run.get("name")}, "run": run}
             for run in _rest_pages(f"actions/runs?head_sha={sha}", "workflow_runs", repo)}
@@ -457,10 +485,13 @@ def _waiting_for(number: int, running: list, finished: int) -> str:
     return "  no check has started on its last commit. If it stays like this, push an empty commit to start CI"
 
 
-def _head_checks(number: int, repo: str) -> tuple[list, str, str]:
+_REQUIRED_FAILED = "a required check failed: it will not merge until that passes"
+
+
+def _head_checks(number: int, repo: str, base: str = "") -> tuple[list, str, str]:
     """The head commit's failed checks as lines, why it will not merge as it is (a required check failed
     or never started; "" when it may), and what the PR is waiting for. Extra to the merge state, so checks that cannot be
-    read are no failure. A token refused the rollup gets the names from Actions, which does not say which are required."""
+    read are no failure. A token refused the rollup gets the runs from Actions, and their jobs once one may have failed."""
     try:
         head = Head(_pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True, rest=True))
     except Unreadable as exc:
@@ -471,9 +502,11 @@ def _head_checks(number: int, repo: str) -> tuple[list, str, str]:
         except Unreadable:
             return [], "", ""
         running = [r["name"] for r in rows if r["bucket"] == "pending"]
+        if required := _required_failed(rows, base, repo):
+            return required, _REQUIRED_FAILED, ""
         return ([f"  {r['state']}: {r['name']}" for r in rows if r["bucket"] in ("fail", "cancel")], "",
                 _waiting_for(number, running, len(rows) - len(running)))
-    stuck = ("a required check failed: it will not merge until that passes" if any(c.get("isRequired") for c in head.failed)
+    stuck = (_REQUIRED_FAILED if any(c.get("isRequired") for c in head.failed)
              else "a required check never started: it will not merge until that runs" if head.never_started else "")
     waiting_for = _waiting_for(number, head.running, len(head.checks) - len(head.running))
     if missing := head.missing_line():
@@ -527,7 +560,7 @@ def read_merge(number: int, repo: str) -> Reading:
     if conflict := _conflict(number, pr):
         return BAD, "\n".join(filter(None, [conflict, _ejection(pr), f"  then queue it again if auto-merge is off: gh pr merge {number} --auto"]))
     if pr["autoMergeRequest"]:
-        failed, stuck, waiting_for = _head_checks(number, repo)
+        failed, stuck, waiting_for = _head_checks(number, repo, pr.get("baseRefName") or "")
         stuck = "; ".join(filter(None, [_behind(number, pr), stuck]))
         head = f"PR #{number}: OPEN, auto-merge on"
         if stuck:
@@ -579,7 +612,8 @@ def read_run(run_id: int, repo: str) -> Reading:
 
 #: What a deploy workflow that ships main as it is when the run STARTS prints once it has picked its commit
 #: (canopy-web's guard job). The run's own headSha is main when it was requested, which can be older.
-_SHIPS = re.compile(r"Deploying main tip ([0-9a-f]{40})")
+SHIPS_TIP = "Deploying main tip "
+_SHIPS = re.compile(SHIPS_TIP + "([0-9a-f]{40})")
 
 
 def _contains(sha: str, commit: str, where: str) -> bool:
@@ -603,39 +637,73 @@ def _shipped_sha(run_id: int, where: str) -> str:
     return found.group(1) if found else ""
 
 
+class Deploys:
+    """The runs of a deploy workflow, as they are for one merged PR. A newer waiting run cancels an older one, so no single
+    run number says whether a change is out: look at every run that ended after the merge, oldest first, for one that has the
+    commit."""
+
+    def __init__(self, number: int, repo: str, workflow: str):
+        in_repo = ["--repo", repo] if repo else []
+        where = repo or "{owner}/{repo}"
+        pr = _view(number, repo, "state,mergeCommit,mergedAt,baseRefName,title")
+        self.state, self.base, self.title = pr["state"], pr["baseRefName"], pr.get("title") or ""
+        #: The run that put it live, those that failed with it, and those still to end: (the run, does it carry it).
+        self.live, self.failed, self.going, self.usual = None, [], [], None
+        if self.state != "MERGED":
+            self.head = f"PR #{number}: {self.state}, not merged, so no deploy can carry it"
+            return
+        commit = pr["mergeCommit"]["oid"]
+        self.head = f"PR #{number}: merged as {commit[:9]}"
+        runs = gh_json(["run", "list", "--workflow", workflow, "--branch", self.base, "--limit", "30",
+                        "--json", "databaseId,status,conclusion,headSha,createdAt,updatedAt", *in_repo])
+        took = sorted(_since(r["createdAt"], r["updatedAt"]) for r in runs if r["conclusion"] == "success" and r.get("createdAt"))
+        #: Seconds a deploy usually takes from its request to its end.
+        self.usual = took[len(took) // 2] if len(took) >= 3 else None
+        for run in sorted(runs, key=lambda r: r["databaseId"]):
+            done = run["status"] == "completed"
+            if run["conclusion"] in ("cancelled", "skipped") or (done and run["updatedAt"] < pr["mergedAt"]):
+                continue
+            carries = _contains(run["headSha"], commit, where)
+            if not carries and run["status"] in ("completed", "in_progress"):
+                ships = _shipped_sha(run["databaseId"], where)
+                carries = bool(ships) and _contains(ships, commit, where)
+                if not carries and (done or ships):
+                    continue        # it started before the merge: it ships without this change
+            if not done:
+                self.going.append((run, carries))
+            elif run["conclusion"] == "success":
+                self.live = run
+                return
+            else:
+                self.failed.append(run)
+
+    def reading(self, workflow: str) -> Reading:
+        if self.state != "MERGED":
+            return (None if self.state == "OPEN" else BAD), self.head
+        if self.live:
+            return 0, f"{self.head}\nrun {self.live['databaseId']} deployed it"
+        failed = [f"run {run['databaseId']}: {run['conclusion']}, and it carried this change" for run in self.failed]
+        if self.going:
+            return None, "\n".join([self.head, *failed, *(
+                f"run {run['databaseId']}: {run['status']}, " + ("carries it" if carries else "may carry it: not known until it starts")
+                for run, carries in self.going)])
+        return BAD, "\n".join([self.head, *failed, f"no {workflow} run carries it now: start a deploy (canopy deploy)"])
+
+    def left(self) -> int:
+        """Seconds until the first run still going usually ends; 0 when that is not known or over."""
+        ages = [_since(run["createdAt"], _now()) for run, _ in self.going if run.get("createdAt")]
+        return max(0, int(self.usual - max(ages))) if self.usual and ages else 0
+
+
+def _since(start: str, end) -> float:
+    def at(stamp):
+        return stamp if isinstance(stamp, datetime) else datetime.fromisoformat(stamp.replace("Z", "+00:00"))
+    return (at(end) - at(start)).total_seconds()
+
+
 def read_deploy(number: int, repo: str, workflow: str) -> Reading:
-    """Has a deploy carrying this merged PR finished? A newer waiting run cancels an older one, so no single run
-    number answers that: look at every run that ended after the merge, oldest first, for one that has the commit."""
-    in_repo = ["--repo", repo] if repo else []
-    where = repo or "{owner}/{repo}"
-    pr = _view(number, repo, "state,mergeCommit,mergedAt,baseRefName")
-    if pr["state"] != "MERGED":
-        return (None if pr["state"] == "OPEN" else BAD), f"PR #{number}: {pr['state']}, not merged, so no deploy can carry it"
-    commit = pr["mergeCommit"]["oid"]
-    head = f"PR #{number}: merged as {commit[:9]}"
-    runs = gh_json(["run", "list", "--workflow", workflow, "--branch", pr["baseRefName"], "--limit", "30",
-                    "--json", "databaseId,status,conclusion,headSha,updatedAt", *in_repo])
-    waiting, failed = [], []
-    for run in sorted(runs, key=lambda r: r["databaseId"]):
-        done = run["status"] == "completed"
-        if run["conclusion"] in ("cancelled", "skipped") or (done and run["updatedAt"] < pr["mergedAt"]):
-            continue
-        name = f"run {run['databaseId']}"
-        carries = _contains(run["headSha"], commit, where)
-        if not carries and run["status"] in ("completed", "in_progress"):
-            ships = _shipped_sha(run["databaseId"], where)
-            carries = bool(ships) and _contains(ships, commit, where)
-            if not carries and (done or ships):
-                continue        # it started before the merge: it ships without this change
-        if not done:
-            waiting.append(f"{name}: {run['status']}, " + ("carries it" if carries else "may carry it: not known until it starts"))
-        elif run["conclusion"] == "success":
-            return 0, f"{head}\n{name} deployed it"
-        else:
-            failed.append(f"{name}: {run['conclusion']}, and it carried this change")
-    if waiting:
-        return None, "\n".join([head, *failed, *waiting])
-    return BAD, "\n".join([head, *failed, f"no {workflow} run carries it now: start a deploy"])
+    """Has a deploy carrying this merged PR finished?"""
+    return Deploys(number, repo, workflow).reading(workflow)
 
 
 #: The commit `auto-version-bump.yml` pushes to main after a merge: the first version with that merge in it.
@@ -750,6 +818,7 @@ def _why(text: str) -> str:
 
 #: Set by one agent's turn for its own conversation (canopy-web `apps/canopy_sessions/pr_watches.py`).
 _WAKE_PATH = "/api/canopy-sessions/pull-request-watches"
+_RUN_PATH = "/api/canopy-sessions/workflow-run-watches"
 _TIME_PATH = "/api/canopy-sessions/wake-up"
 
 
@@ -759,12 +828,13 @@ def _wake_hint(command: str, repo: str) -> str:
 
     if not agent_dispatch.in_agent_context():
         return ""
-    return ("a merge queue or a deploy can take an hour, so don't ask again and again. Do other work that does not need "
+    return ("a merge queue, a deploy or a long run can take an hour, so don't ask again and again. Do other work that does not need "
             f"it, then `canopy wait {command} --wake{f' --repo {repo}' if repo else ''}` and end your turn: canopy starts "
-            "this conversation again when it is over. Only where --wake says it cannot, wait with this command")
+            "this conversation again when it is over. Only where --wake says it cannot, or in a helper agent, wait with "
+            f"`canopy wait {command} --seconds {DEFAULT_WAIT}`")
 
 
-def _wake(read: Callable[[], Reading], *, number: int, repo: str, **asked) -> None:
+def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **asked) -> None:
     """Ask canopy to start this conversation again when the PR is settled. Read here first: what is settled
     already, or will never settle (nothing will merge it), is answered now, as without --wake."""
     from orchestrator import canopy_web
@@ -775,10 +845,11 @@ def _wake(read: Callable[[], Reading], *, number: int, repo: str, **asked) -> No
     click.echo(text)
     try:
         repo = repo or _rest("", repo)["full_name"]     # `gh repo view` is GraphQL
-        said = canopy_web.call("POST", _WAKE_PATH, {"repo": repo, "number": number, **asked})
+        said = canopy_web.call("POST", path, {"repo": repo, **asked})
     except (RuntimeError, OSError, Unreadable) as exc:      # refused, no login, canopy-web or GitHub not reached
         click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. "
-                   "Run the same command without --wake, and again while it exits 3")
+                   f"Run the same command without --wake, with --seconds {DEFAULT_WAIT}, and again while it exits 3. "
+                   "For a long one in a private repo: `canopy wait time <minutes>`, and look then")
         raise SystemExit(NOT_YET) from None
     click.echo(f"{said['link']}: " + (f"canopy waits for it until {said['expires_at']}" if said["watching"]
                                       else said["outcome"]))
@@ -786,6 +857,24 @@ def _wake(read: Callable[[], Reading], *, number: int, repo: str, **asked) -> No
     if not said["watching"]:
         click.echo("run this again, without --wake, to read it")
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
+
+
+def _too_long_to_hold(number: int, repo: str, workflow: str, seconds: int) -> str:
+    """For an agent: how a deploy stands that will not end within this call, or "" when it may, or when canopy could not
+    wait for it (a private repo). Waiting the call out told it nothing but to use --wake."""
+    from orchestrator import agent_dispatch
+
+    if not agent_dispatch.in_agent_context():
+        return ""
+    try:
+        deploys = Deploys(number, repo, workflow)
+        code, text = deploys.reading(workflow)
+        if code is not None or (left := deploys.left()) <= seconds or _rest("", repo).get("private") is not False:
+            return ""
+    except Unreadable:      # the ordinary wait says so
+        return ""
+    return (f"{text}\nnot waited for: a deploy here usually takes {round(deploys.usual / 60)} minutes, so this one has about "
+            f"{round(left / 60)} to go")
 
 
 def _finish(code: int, text: str, hint: str = "", not_yet: str = "not settled yet: run this again") -> None:
@@ -864,11 +953,15 @@ def wait_pr(number: int, merged: bool, wake: bool, hours: int, repo: str, second
 
 @wait_group.command("run")
 @click.argument("run_id", type=int)
+@_wake_flag
+@_hours
 @_repo
 @_seconds
-def wait_run(run_id: int, repo: str, seconds: int):
+def wait_run(run_id: int, wake: bool, hours: int, repo: str, seconds: int):
     """Wait until workflow run RUN_ID has finished."""
-    _finish(*wait_until(lambda: read_run(run_id, repo), seconds))
+    if wake:
+        _wake(lambda: read_run(run_id, repo), repo=repo, path=_RUN_PATH, run_id=run_id, hours=hours)
+    _finish(*wait_until(lambda: read_run(run_id, repo), seconds), _wake_hint(f"run {run_id}", repo))
 
 
 @wait_group.command("deploy")
@@ -878,17 +971,24 @@ def wait_run(run_id: int, repo: str, seconds: int):
 @_hours
 @_repo
 @_seconds
-def wait_deploy(number: int, workflow: str, wake: bool, hours: int, repo: str, seconds: int):
+@click.pass_context
+def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hours: int, repo: str, seconds: int):
     """Wait until a deploy that carries merged PR NUMBER has finished.
 
-    Follows the change, not a run: a waiting deploy that a newer one replaces does not end the wait.
+    Follows the change, not a run: a waiting deploy that a newer one replaces does not end the wait. In an agent's
+    turn it answers at once when the deploy usually takes longer than this call; --seconds waits all the same.
+    To start one: canopy deploy NUMBER.
     """
     if wake:
         _wake(lambda: read_deploy(number, repo, workflow), number=number, repo=repo, until="deployed",
               workflow=workflow, hours=hours)
+    hint = _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo)
+    if ctx.get_parameter_source("seconds") is click.core.ParameterSource.DEFAULT and (
+            text := _too_long_to_hold(number, repo, workflow, seconds)):
+        _finish(NOT_YET, text, hint)
     # Confirmed, because a deploy just requested takes a moment to be listed.
     _finish(*wait_until(lambda: read_deploy(number, repo, workflow), seconds, confirm=seconds >= INTERVAL),
-            _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo))
+            hint)
 
 
 #: The one repo whose version is the canopy plugin's.

@@ -783,7 +783,7 @@ def test_wake_refused_says_why_and_to_wait_here(gh, web):
     gh["answers"] = [pull(isInMergeQueue=True)]
     web["answer"] = CanopyError('POST /x -> 422: {"detail": "not a public repository"}')
     code, out = wait("pr", "5", "--merged", "--wake", "--repo", "o/r")
-    assert code == 3 and "not a public repository" in out and "Do not end the turn" in out and "without --wake" in out
+    assert code == 3 and "not a public repository" in out and "Do not end the turn" in out and "without --wake" in out and "canopy wait time" in out
 
 
 def test_wake_settled_meanwhile_is_not_called_waiting(gh, web):
@@ -937,3 +937,95 @@ def test_a_time_within_the_limit_or_below_zero_is_taken_as_given(gh):
     code, out = wait("pr", "5", "--seconds", "270")
     assert code == 3 and gh["now"] == 270 and "at most" not in out
     assert wait("pr", "5", "--seconds", "-1")[0] == 2
+
+
+# --- what an agent is told at once, and a workflow run to be woken for --------------------------------------------
+
+def _took(id_, minutes):
+    return {**deploy_run(id_, "completed", "success", updated=f"2026-12-24T10:{minutes}:00Z"), "createdAt": "2026-12-24T10:00:00Z"}
+
+
+@pytest.fixture
+def slow_deploy(deploys, monkeypatch):
+    """Deploys take 17 minutes here, and the one that carries the change was asked for a minute ago."""
+    monkeypatch.setattr(wait_cli, "_now", lambda: wait_cli.datetime.fromisoformat("2026-12-24T22:41:00+00:00"))
+    monkeypatch.setattr(wait_cli, "_rest", lambda path, repo: {"private": deploys.get("private", False)})
+    deploys["mine"] = {**deploy_run(9, "in_progress", sha=NEWER), "createdAt": "2026-12-24T22:40:00Z"}
+    deploys["runs"] = [[_took(1, 16), _took(2, 17), _took(3, 25), deploys["mine"]]]
+    return deploys
+
+
+def test_an_agent_is_told_at_once_that_a_deploy_outlasts_the_call(gh, web, slow_deploy, monkeypatch):
+    """It waited four minutes to hear "not settled yet", and only then set the wake-up."""
+    code, out = wait("deploy", "7", "-R", "o/r")
+    assert code == 3 and gh["now"] == 0 and "usually takes 17 minutes" in out and "about 16 to go" in out
+    assert "canopy wait deploy 7 --wake --repo o/r" in out and "--seconds 240" in out
+    assert wait("deploy", "7", "-R", "o/r", "--seconds", "240")[0] == 3 and gh["now"] > 200      # asked for: waited
+    for change in ({"private": True}, {"runs": [slow_deploy["runs"][0][2:]]},           # no wake-up there; no usual time known
+                   {"runs": [[*slow_deploy["runs"][0][:3], {**slow_deploy["mine"], "createdAt": "2026-12-24T22:25:00Z"}]]}):
+        gh["now"], before = 0.0, dict(slow_deploy)
+        slow_deploy.update(change)
+        assert wait("deploy", "7", "-R", "o/r")[0] == 3 and gh["now"] > 200, change
+        slow_deploy.update({"private": False, **before})
+    gh["now"] = 0.0
+    monkeypatch.setattr("orchestrator.agent_dispatch.in_agent_context", lambda *a: False)
+    assert wait("deploy", "7", "-R", "o/r")[0] == 3 and gh["now"] > 200
+
+
+RUN = {"status": "in_progress", "conclusion": "", "workflowName": "Nightly", "workflowDatabaseId": 1, "headBranch": "main", "jobs": []}
+
+
+def test_a_workflow_run_wakes_too(gh, web):
+    """A run of 106 minutes: `--wake` was "No such option", and its result was reported to nobody."""
+    gh["answers"] = [RUN]
+    code, out = wait("run", "52373950319", "--repo", "o/r", "--wake", "--hours", "3")
+    assert code == 3 and "End your turn." in out
+    assert web["asked"] == [("POST", "/api/canopy-sessions/workflow-run-watches",
+                             {"repo": "o/r", "run_id": 52373950319, "hours": 3})]
+    assert "canopy wait run 52373950319 --wake --repo o/r" in wait("run", "52373950319", "--repo", "o/r", "--seconds", "0")[1]
+    gh["answers"] = [{**RUN, "status": "completed", "conclusion": "success"}]
+    assert wait("run", "52373950319", "--repo", "o/r", "--wake")[0] == 0 and len(web["asked"]) == 1
+
+
+@pytest.fixture
+def unread_checks(gh, monkeypatch):
+    """Auto-merge on, a token that may not read check runs, and two attempts of one workflow."""
+    state = {"runs": [], "jobs": {}, "required": ["fast checks"]}
+
+    def run(cmd, **kw):
+        path = cmd[-1].split("?")[0]
+        if "graphql" in cmd:
+            if "isMergeQueueEnabled" not in str(cmd):
+                return subprocess.CompletedProcess(cmd, 1, "", REFUSED)
+            out = pull(**AUTO, baseRefName="main")
+        elif cmd[1] == "pr":
+            out = {"headRefOid": "s"}
+        elif path.endswith("/jobs"):
+            out = {"jobs": state["jobs"].get(int(path.split("/")[-2]), [])}
+        elif path.endswith("/actions/runs"):
+            out = {"workflow_runs": state["runs"]}
+        elif "/rules/" in path:
+            out = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+                {"context": c} for c in state["required"]]}}]
+        else:
+            out = {"statuses": []} if path.endswith("/status") else {}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(wait_cli.subprocess, "run", run)
+    return state
+
+
+def test_a_required_job_that_failed_settles_for_a_token_that_may_not_read_checks(unread_checks):
+    """"auto-merge on, run this again", two and three times, on a PR whose required check had failed."""
+    job = {"name": "fast checks", "conclusion": "failure", "html_url": "https://x/job/2"}
+    going = {"id": 2, "workflow_id": 1, "event": "pull_request", "name": "CI", "status": "in_progress", "conclusion": None}
+    failed = {**going, "status": "completed", "conclusion": "failure"}
+    for run in (going, failed):
+        unread_checks.update(runs=[run], jobs={2: [job, {"name": "e2e", "conclusion": None}]})
+        code, out = wait("pr", "5", "--repo", "o/r", "--merged")
+        assert code == 1 and "a required check failed" in out and "FAILURE (required): fast checks  https://x/job/2" in out
+    unread_checks["required"] = ["other"]                                       # it holds nothing
+    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 3
+    unread_checks["required"] = ["fast checks"]
+    unread_checks["runs"] = [failed, {**failed, "id": 3, "conclusion": "success"}]      # run again since, and passed
+    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 3
