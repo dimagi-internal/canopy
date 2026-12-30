@@ -985,16 +985,18 @@ def read_plugin(version: str, number: Optional[int], repo: str) -> Reading:
                          "hooks and skills it started with until it restarts: this command cannot see which it has"])
 
 
-def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False, every: int = INTERVAL,
+def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False, every: int = INTERVAL, pause: int = 0,
                sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
     """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
     read repeats it (a PR moving from auto-merge into the queue is briefly in neither). ``every``: seconds between
-    reads at first, and half as often after `SLOW_AFTER`.
+    reads at first, and half as often after `SLOW_AFTER`. ``pause``: seconds before the first read, out of ``seconds``.
     The first read failing ends the wait, and so does a refused sign-in or a used-up allowance; any other later failure is a
     blip, retried until the time is up."""
     start = clock()
     deadline = start + seconds
     text, last_bad = "", False
+    if pause > 0:
+        sleep(pause)
     while True:
         error = ""
         try:
@@ -1102,7 +1104,7 @@ def _wake_hint(command: str, repo: str) -> str:
 
 #: A first wait longer ago than this does not make the next one a second.
 FORGOTTEN_AFTER = timedelta(hours=1)
-#: Seconds after an answer in which only a shell loop asks the same again.
+#: A repeat this many seconds after an answer pauses first (`Held.pause`).
 LOOPS_WITHIN = 5
 #: No Bash call runs longer, so one without an answer that began before is not running.
 _LONGEST_CALL = timedelta(minutes=10)
@@ -1157,8 +1159,8 @@ def _main_conversation() -> str:
 class Held:
     """A merge or deploy that this turn's main conversation waits for in the foreground, once. Agents told that it was not
     settled, and to use --wake, ran the same wait again, four minutes at a time. So the second call reads once and, when
-    that settles nothing, sets the wake-up itself: one request a turn for each merge or deploy. A repeat right after the
-    answer is a shell loop, which has nothing but the wait to pace it, so it waits. Whatever cannot be told or kept leaves the wait as it is."""
+    that settles nothing, sets the wake-up itself. What is kept says only that this is a repeat, and how long it pauses:
+    whether a wake-up is there is canopy-web's to say, each time. Whatever cannot be told or kept leaves the wait as it is."""
 
     def __init__(self, repo: str, seconds: int = MAX_WAIT, **asked):
         self.repo, self.asked, self.began = repo, asked, _now().timestamp()
@@ -1201,9 +1203,18 @@ class Held:
             self.earlier = row if row and self.began - row["at"] < FORGOTTEN_AFTER.total_seconds() else {}
         return self.earlier
 
-    def loops(self) -> bool:
+    def pause(self, seconds: int) -> int:
+        """Seconds to wait before the first read, out of ``seconds``. A repeat right after an answer may be a shell loop with
+        nothing else to slow it down, so each one of those in a turn pauses twice as long as the last."""
         before = self.before()
-        return bool(before) and self.began - before["at"] < LOOPS_WITHIN
+        if not before or self.began - before["at"] >= LOOPS_WITHIN:
+            return 0
+        times = before.get("quick", 0)
+        self.keep(NOT_YET, quick=times + 1)
+        pause = min(INTERVAL * 2 ** min(times, 4), seconds - INTERVAL)      # leaves time to confirm a bad answer
+        if pause > 0:
+            click.echo(f"asked again within seconds, so this call first pauses {pause} s")
+        return pause
 
     def keep(self, code: int, **more) -> bool:
         """Remember a wait that is not settled, with ``more`` about its wake-up; forget a settled one. False when it could not."""
@@ -1228,12 +1239,10 @@ class Held:
         except (OSError, Unreadable, KeyError):
             return False
 
-    def woken(self, asked: dict, said: dict) -> None:
-        """canopy waits for it: what it was asked, and what it said."""
+    def woken(self, asked: dict) -> None:
+        """canopy said it waits for it: what it was asked, to ask the same again."""
         now = _now().timestamp()
-        until = now + asked["hours"] * 3600
-        self.keep(NOT_YET, requested=True, wake=asked, wake_at=now, until=until,
-                  set={"link": said["link"], "expires_at": said["expires_at"], "until": until})
+        self.keep(NOT_YET, wake=asked, wake_at=now, until=now + asked["hours"] * 3600)
 
     def unsettled(self, text: str) -> None:
         """After each read that settled nothing. The second wait ends at its first, with the wake-up set; else the wait goes on."""
@@ -1243,36 +1252,26 @@ class Held:
             self.keep(NOT_YET)      # now, not at the end: a shorter Bash limit may kill this call before it
             return
         self.looked = True
-        before = self.before()
-        if not before or self.loops():
+        if not self.before() or not self.keep(NOT_YET):
             return
-        # canopy keeps one wake-up per pull request, so one for its deploy, which comes after the merge, is left in place.
+        # canopy keeps one wake-up per pull request, so one for its deploy, which comes after the merge, is asked for again.
         names = (self._name(), self._name(until="deployed")) if self.asked["until"] == "merged" else (self._name(),)
-        rows = sorted((row for name, row in self._kept().items() if name.startswith(names) and row.get("wake")),
-                      key=lambda row: row["wake_at"])
-        is_set = [row["set"] for row in map(self._mine, rows) if row.get("set") and row["set"]["until"] > _now().timestamp()]
-        if is_set:
-            self.keep(NOT_YET)
-            self._leave(text, is_set[-1], "kept the wake-up that was set already")
-        ask = rows[-1]["wake"] if rows else {**self.asked, "hours": WAKE_HOURS}
-        if before.get("requested") or not self.keep(NOT_YET, requested=True):
-            return
+        rows = [row for name, row in self._kept().items() if name.startswith(names) and row.get("wake")]
+        ask = max(rows, key=lambda row: row["wake_at"])["wake"] if rows else {**self.asked, "hours": WAKE_HOURS}
         try:
             said = _ask_to_wake(self.repo, _WAKE_PATH, ask)
         except (RuntimeError, OSError, Unreadable) as exc:
             click.echo(f"canopy cannot start this conversation again for this, so this call waits: {exc}")
             return
-        if said["watching"]:        # else canopy sees it over already: the next read here says how
-            self.woken(ask, said)
-            self._leave(text, said, "set the wake-up, as --wake does")
-
-    @staticmethod
-    def _leave(text: str, said: dict, did: str) -> None:
+        if not said["watching"]:        # the next read here says more
+            click.echo(f"canopy sets no wake-up for this ({said['outcome']}), so this call waits")
+            return
+        self.woken(ask)
         _answer_now()
         click.echo(f"{text}\n{said['link']}: canopy waits for it until {said['expires_at']}")
-        click.echo(f"You waited for this in this turn already, so it did not wait a second time: it {did}. canopy starts this "
-                   "conversation again when it is over. Do the other work that is left, say in your reply what is still coming, "
-                   "and end your turn. Don't wait for it again.")
+        click.echo("You waited for this in this turn already, so it did not wait a second time: it set the wake-up, as --wake does "
+                   "(one that was there stays the only one). canopy starts this conversation again when it is over. Do the other "
+                   "work that is left, say in your reply what is still coming, and end your turn. Don't wait for it again.")
         raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
@@ -1311,7 +1310,7 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     if not said["watching"]:
         click.echo("run this again, without --wake, to read it")
     elif path == _WAKE_PATH:
-        Held(repo, **{k: v for k, v in asked.items() if k != "hours"}).woken(asked, said)
+        Held(repo, **{k: v for k, v in asked.items() if k != "hours"}).woken(asked)
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
@@ -1400,7 +1399,7 @@ def wait_pr(number: int, merged: bool, wake: bool, hours: int, repo: str, second
     read = read_merge if merged else read_checks
     held = Held(repo, seconds, number=number, until="merged") if merged else None
     code, text = wait_until(_first_say(lambda: read(number, repo), held), seconds, confirm=merged and seconds >= INTERVAL,
-                            every=MERGE_INTERVAL if merged else INTERVAL)
+                            every=MERGE_INTERVAL if merged else INTERVAL, pause=held.pause(seconds) if held else 0)
     if held:
         held.keep(code)
     _finish(code, text, _wake_hint(f"pr {number} --merged", repo) if merged else "")
@@ -1452,7 +1451,7 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
             verdict, text = deploys.reading(workflow)
         if verdict is None:
             held.unsettled(text)
-        if verdict is None and may_leave and not held.loops() and (why := _too_long_to_hold(deploys, repo, seconds)):
+        if verdict is None and may_leave and not held.before() and (why := _too_long_to_hold(deploys, repo, seconds)):
             left.append(why)
             return 0, text + why        # ends the wait
         if deploys.unlisted:
@@ -1465,7 +1464,7 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
         return verdict, text
 
     # Confirmed, because a deploy just requested takes a moment to be listed.
-    code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL)
+    code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL, pause=held.pause(seconds))
     code = NOT_YET if left else code
     held.keep(code)
     _finish(code, text, hint)

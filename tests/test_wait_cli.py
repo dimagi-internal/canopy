@@ -1484,32 +1484,36 @@ def again(turn, *args, after=30):
     return code, out, turn["gh"]["now"], [body for _, _, body in turn["web"]["asked"]]
 
 
+YES = {"watching": True, "outcome": "", "expires_at": "2026-01-02T03:04:05Z", "link": "https://github.com/o/r/pull/5",
+       "note": "End your turn."}
 MERGED_5 = {"repo": "o/r", "number": 5, "until": "merged", "hours": 6}
 
 
 def test_a_second_wait_on_one_merge_sets_the_wake_up_and_returns_at_once(turn):
     code, _, waited, asked = again(turn)
     assert code == 3 and waited > 200 and not asked
-    for how, asks in (("it set the wake-up", [MERGED_5]), ("it kept the wake-up", []), ("it kept the wake-up", [])):
+    for _ in range(3):          # canopy-web keeps one per pull request and conversation: asking again is no second one
         code, out, waited, asked = again(turn)
-        assert code == 3 and waited == 0 and asked == asks          # 3: `&& <next>` does not go on
-        assert HELD in out and how in out and "end your turn" in out and "run this again" not in out
+        assert code == 3 and waited == 0 and asked == [MERGED_5]        # 3: `&& <next>` does not go on
+        assert HELD in out and "end your turn" in out and "run this again" not in out
         assert "https://github.com/o/r/pull/5: canopy waits for it until 2026-01-02T03:04:05Z\n" in out     # read by open_pr_guard
     assert again(turn, "pr", "5", "--merged", "--repo", "o/r", "--seconds", "240")[2] == 0      # no way round it by --seconds
 
 
 def a_loop_is_paced(turn, *args):
     again(turn, *args)
-    for _ in range(3):
+    for pause in (15, 30, 60, 120, 225, 225):
         code, out, waited, asked = again(turn, *args, after=1)
-        assert code == 3 and waited > 200 and not asked and HELD not in out
-    assert again(turn, *args)[2] == 0 and len(turn["web"]["asked"]) == 1       # an agent that comes back to it
-    for _ in range(3):
-        _, _, waited, asked = again(turn, *args, after=1)
-        assert waited > 200 and not asked
+        assert (code, waited, len(asked)) == (3, pause, 1) and HELD in out
+    assert again(turn, *args)[2] == 0           # an agent that comes back to it
+    assert again(turn, *args, after=1)[2] == 225
+    turn["web"]["answer"] = RuntimeError("not a public repository")
+    for _ in range(2):
+        code, out, waited, asked = again(turn, *args, after=1)
+        assert code == 3 and 225 <= waited <= 240 and len(asked) == 1 and HELD not in out
 
 
-def test_a_loop_round_a_wait_is_paced_and_asks_canopy_for_nothing(turn):
+def test_a_loop_round_a_wait_is_paced(turn):
     """`until canopy wait pr 5 --merged; do :; done` asked for 24 wake-ups in eight seconds."""
     a_loop_is_paced(turn, "pr", "5", "--merged", "--repo", "o/r")
 
@@ -1539,8 +1543,26 @@ def test_an_answer_from_canopy_web_that_says_nothing_is_a_refusal(turn, answer):
     again(turn)
     code, out, waited, asked = again(turn)
     assert code == 3 and waited > 200 and asked and "cannot be read" in out and HELD not in out
+    turn["web"]["answer"] = YES
+    assert again(turn)[2:] == (0, [MERGED_5])       # asked afresh each time
+
+
+def test_a_wake_up_that_is_used_up_is_never_said_to_be_set(turn):
+    """`--wake` set one, then said that a check had failed and to run this again without it, which said "it is set, end your turn"."""
+    args = ("pr", "5", "--merged", "--wake", "--repo", "o/r")
+    assert again(turn, *args)[3] == [MERGED_5]
+    turn["web"]["answer"] = {"watching": False, "outcome": "check_failed", "expires_at": None, "link": "x", "note": "Go on."}
+    assert "without --wake" in again(turn, *args)[1]
     code, out, waited, asked = again(turn)
-    assert code == 3 and waited > 200 and not asked         # one request per target and turn
+    assert code == 3 and waited > 200 and asked and "check_failed" in out and HELD not in out
+
+
+def test_a_failed_pull_request_is_confirmed_within_the_time_after_a_pause(turn):
+    for _ in range(7):
+        again(turn, after=1)
+    turn["gh"]["answers"] = [pull()]        # out of the queue
+    code, _, waited, _ = again(turn, after=1)
+    assert code == 1 and waited == 240
 
 
 @pytest.mark.parametrize("answer", [ValueError("Expecting value: line 1 column 1"), {}])
@@ -1670,13 +1692,13 @@ def test_a_pull_request_canopy_says_is_over_is_read_on_here(turn):
 def test_a_wake_up_set_by_the_agent_stays_the_one_it_set(turn, monkeypatch):
     assert again(turn, "pr", "5", "--merged", "--wake", "--repo", "o/r", "--hours", "3")[3] == [{**MERGED_5, "hours": 3}]
     code, out, waited, asked = again(turn)
-    assert (code, waited, asked) == (3, 0, []) and "kept the wake-up" in out
+    assert (code, waited, asked) == (3, 0, [{**MERGED_5, "hours": 3}])
     # canopy-web has one wait per pull request: one for the merge would take the place of the one for the deploy.
     monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "PR #5: OPEN"))
     deployed = {**MERGED_5, "until": "deployed", "workflow": "ship.yml"}
     assert again(turn, "deploy", "5", "--wake", "--workflow", "ship.yml", "--repo", "o/r")[3] == [deployed]
-    assert again(turn)[2:] == (0, [])
-    monkeypatch.setenv("CANOPY_TURN_ID", "turn-2")          # the next turn cannot know whether it is still there
+    assert again(turn)[2:] == (0, [deployed])
+    monkeypatch.setenv("CANOPY_TURN_ID", "turn-2")
     assert again(turn)[2] > 200 and again(turn)[2:] == (0, [deployed])
 
 
