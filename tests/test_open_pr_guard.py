@@ -495,6 +495,12 @@ def test_a_pr_canopy_waits_for_is_carried_and_gets_no_second_message(stop):
     assert "o/r#7" in stop(ended)["reason"]
 
 
+def test_a_second_foreground_wait_that_set_the_wake_up_itself_carries_it_too(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED + _call("canopy wait pr 7 --merged --repo o/r", WAITS, "t2"), last_assistant_message="PR 7 is merging.") is None
+
+
 @pytest.mark.parametrize("cmd,said", [
     (WAKE, "canopy will NOT start this conversation again: not a public repository"),
     (WAKE, WAITS.replace("2999", "2020")),

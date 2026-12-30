@@ -1438,3 +1438,173 @@ def test_a_required_job_that_failed_settles_for_a_token_that_may_not_read_checks
     unread_checks["required"] = ["fast checks"]
     unread_checks["runs"] = [failed, {**failed, "id": 3, "conclusion": "success"}]      # run again since, and passed
     assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 3
+
+
+# --- the second foreground wait on one merge or deploy, in an agent's turn, sets the wake-up itself -------------------
+
+SESSION = "11111111-2222-3333-4444-555555555555"
+HELD = "it did not wait a second time"
+
+
+@pytest.fixture
+def turn(gh, web, tmp_path, monkeypatch):
+    """The main conversation of a canopy turn, with a `canopy wait` call that has no answer yet in its transcript."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.setenv("CANOPY_TURN_ID", "turn-1")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    main_file = tmp_path / ".claude" / "projects" / "-work" / f"{SESSION}.jsonl"
+    at = {"now": datetime.now(timezone.utc)}
+    monkeypatch.setattr(wait_cli, "_now", lambda: at["now"])
+
+    def calls(path, command="canopy wait pr 5 --merged", answered=False, **over):
+        use = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}
+        rows = [{"timestamp": at["now"].isoformat(), "message": {"content": [use]}, **over}]
+        if answered:
+            rows.append({"message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}})
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+    calls(main_file)
+    gh["answers"] = [pull(isInMergeQueue=True)]
+    return {"at": at, "calls": calls, "main": main_file, "helper": main_file.with_suffix("") / "subagents" / "agent-a1.jsonl",
+            "web": web, "gh": gh}
+
+
+def again(turn, *args):
+    """(exit code, what it printed, seconds waited, what canopy-web was asked) of one more call."""
+    turn["gh"]["now"], turn["web"]["asked"][:] = 0.0, []
+    code, out = wait(*(args or ("pr", "5", "--merged", "--repo", "o/r")))
+    return code, out, turn["gh"]["now"], [body for _, _, body in turn["web"]["asked"]]
+
+
+MERGED_5 = {"repo": "o/r", "number": 5, "until": "merged", "hours": 6}
+
+
+def test_a_second_wait_on_one_merge_sets_the_wake_up_and_returns_at_once(turn):
+    code, _, waited, asked = again(turn)
+    assert code == 3 and waited > 200 and not asked
+    for how in ("it set the wake-up", "it kept the wake-up"):      # canopy-web keeps one per pull request and conversation
+        code, out, waited, asked = again(turn)
+        assert code == 3 and waited == 0 and asked == [MERGED_5]        # 3: `&& <next>` does not go on
+        assert HELD in out and how in out and "end your turn" in out and "run this again" not in out
+        assert "https://github.com/o/r/pull/5: canopy waits for it until 2026-01-02T03:04:05Z\n" in out     # read by open_pr_guard
+    assert again(turn, "pr", "5", "--merged", "--repo", "o/r", "--seconds", "240")[2] == 0      # no way round it by --seconds
+
+
+def test_a_second_wait_on_a_deploy_does_too_also_after_not_waited_for(turn, slow_deploy):
+    assert again(turn, "deploy", "7", "-R", "o/r")[2:] == (0, [])       # "not waited for: a deploy here usually takes ..."
+    code, out, waited, asked = again(turn, "deploy", "7", "-R", "o/r", "--seconds", "240")
+    assert (code, waited) == (3, 0) and HELD in out
+    assert asked == [{"repo": "o/r", "number": 7, "until": "deployed", "workflow": "deploy-labs.yml", "hours": 6}]
+
+
+@pytest.mark.parametrize("state,want", [({"state": "MERGED"}, 0), ({}, 1)])
+def test_a_second_wait_that_is_settled_answers_and_sets_nothing(turn, state, want):
+    again(turn)
+    turn["gh"]["answers"] = [pull(**state)]
+    code, out, waited, asked = again(turn)
+    assert code == want and waited <= wait_cli.INTERVAL and not asked and HELD not in out
+    turn["gh"]["answers"] = [pull(isInMergeQueue=True)]         # fixed and queued again: a new wait
+    assert again(turn)[2] > 200
+
+
+@pytest.mark.parametrize("change", ["person", "no session", "helper", "both", "answered", "old helper format", "long ago", "another turn"])
+def test_a_wait_that_is_not_a_second_one_of_the_main_conversation_is_waited(turn, monkeypatch, change):
+    again(turn)
+    if change == "person":
+        monkeypatch.delenv("CANOPY_TURN_ID")
+    elif change == "no session":
+        monkeypatch.delenv("CLAUDE_CODE_SESSION_ID")
+    elif change == "helper":        # the main conversation's open call is the one that started the helper
+        turn["calls"](turn["main"], command="ls", answered=True)
+        turn["calls"](turn["helper"])
+    elif change == "both":          # either may be this one
+        turn["calls"](turn["helper"])
+    elif change == "answered":      # in the background, or typed by a person in a terminal the session left open
+        turn["calls"](turn["main"], answered=True)
+    elif change == "old helper format":
+        turn["calls"](turn["main"], isSidechain=True)
+    elif change == "long ago":
+        turn["at"]["now"] += wait_cli.FORGOTTEN_AFTER
+        turn["calls"](turn["main"])
+    else:
+        monkeypatch.setenv("CANOPY_TURN_ID", "turn-2")
+    code, out, waited, asked = again(turn)
+    assert code == 3 and waited > 200 and not asked and HELD not in out
+
+
+def test_a_helpers_wait_does_not_count_for_the_main_conversation(turn):
+    turn["calls"](turn["main"], command="ls", answered=True)
+    turn["calls"](turn["helper"])
+    again(turn)
+    turn["calls"](turn["helper"], answered=True)
+    turn["calls"](turn["main"])
+    _, _, waited, asked = again(turn)
+    assert waited > 200 and not asked
+
+
+@pytest.mark.parametrize("args", [("pr", "6", "--merged", "--repo", "o/r"), ("pr", "5", "--merged", "--repo", "o/other")])
+def test_another_number_or_repo_is_a_first_wait(turn, args):
+    again(turn)
+    _, _, waited, asked = again(turn, *args)
+    assert waited > 200 and not asked
+
+
+def test_the_same_pull_request_with_and_without_its_repo_is_one(turn, monkeypatch):
+    monkeypatch.setattr(wait_cli, "_rest", lambda path, repo: {"full_name": "O/R"})
+    again(turn, "pr", "5", "--merged")
+    assert again(turn)[2:] == (0, [MERGED_5])
+
+
+@pytest.mark.parametrize("args", [("pr", "5", "--repo", "o/r"), ("pr", "5", "--merged", "--repo", "o/r", "--seconds", "0")])
+def test_checks_and_a_single_look_are_never_turned_into_a_wake_up(turn, args):
+    if args[2] == "--repo":
+        turn["gh"]["answers"] = [head_checks(check("b", "IN_PROGRESS"))]
+    again(turn, *args)
+    code, out, _, asked = again(turn, *args)
+    assert code == 3 and not asked and HELD not in out
+    turn["gh"]["answers"] = [pull(isInMergeQueue=True)]
+    assert again(turn)[2] > 200         # and a look before is no first wait
+
+
+def test_a_wake_up_that_is_refused_leaves_the_wait_as_it_was(turn):
+    again(turn)
+    turn["web"]["answer"] = RuntimeError("not a public repository")
+    code, out, waited, asked = again(turn)
+    assert code == 3 and waited > 200 and len(asked) == 1 and "not a public repository" in out and HELD not in out
+
+
+def test_a_pull_request_canopy_says_is_over_is_read_on_here(turn):
+    again(turn)
+    turn["web"]["answer"] = {"watching": False, "outcome": "merged", "link": "x", "note": "Go on."}
+    turn["gh"]["answers"] = [pull(isInMergeQueue=True), pull(state="MERGED")]
+    code, out, waited, _ = again(turn)
+    assert code == 0 and waited <= wait_cli.MERGE_INTERVAL and HELD not in out
+
+
+def test_a_wake_up_set_by_the_agent_stays_the_one_it_set(turn, monkeypatch):
+    assert again(turn, "pr", "5", "--merged", "--wake", "--repo", "o/r", "--hours", "3")[3] == [{**MERGED_5, "hours": 3}]
+    assert again(turn)[2:] == (0, [{**MERGED_5, "hours": 3}])
+    # canopy-web has one wait per pull request: one for the merge would take the place of the one for the deploy.
+    monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "PR #5: OPEN"))
+    deployed = {**MERGED_5, "until": "deployed", "workflow": "ship.yml"}
+    assert again(turn, "deploy", "5", "--wake", "--workflow", "ship.yml", "--repo", "o/r")[3] == [deployed]
+    assert again(turn)[2:] == (0, [deployed])
+
+
+def test_a_look_that_finds_it_settled_ends_the_first_wait_too(turn):
+    again(turn)
+    turn["gh"]["answers"] = [pull()]        # out of the queue
+    assert again(turn, "pr", "5", "--merged", "--repo", "o/r", "--seconds", "0")[0] == 1
+    turn["gh"]["answers"] = [pull(isInMergeQueue=True)]
+    assert again(turn)[2] > 200
+
+
+def test_what_cannot_be_kept_or_read_waits_as_before(turn, tmp_path):
+    (tmp_path / ".canopy").write_text("a file, not a folder")
+    assert again(turn)[2] > 200 and again(turn)[2] > 200
+    (tmp_path / ".canopy").unlink()
+    again(turn)
+    next((tmp_path / ".canopy" / "waits").iterdir()).write_text("not json")
+    assert again(turn)[2] > 200

@@ -39,8 +39,9 @@ MAX_READ = 3
 _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
 #: `gh pr create` prints the new PR's address on a line of its own.
 _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s*$", re.M)
-_WAKE = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b[^\n;&|]*\s--wake\b")
-#: What `canopy wait … --wake` prints once canopy waits for the PR (`src/orchestrator/wait_cli.py`).
+#: Without `--wake` too: a second wait in a turn sets the wake-up itself.
+_WAKE = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b")
+#: What `canopy wait` prints once canopy waits for the PR (`src/orchestrator/wait_cli.py`).
 _WAITS = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): canopy waits for it until (\S+)\s*$", re.M)
 #: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`).
 _WAIT_OVER = re.compile(r"Automatic message from canopy: the wait you set here is over\. "
