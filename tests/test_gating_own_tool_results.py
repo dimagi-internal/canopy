@@ -401,3 +401,56 @@ def test_only_a_worktree_git_itself_links_both_ways_counts(w, worktree):
     back.write_text(linked)
     w.monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(worktree.main))
     assert refused(w.read(worktree.note, **worktree.here)), "the folder is not the one the transcript is kept for"
+
+
+# ── a file that is not there is said to be not there ──
+
+@pytest.fixture
+def gone(w, notes):
+    return notes / "NOT_THERE.md"
+
+
+def not_there(result, path):
+    code, err = result
+    return code == 2 and RAIL not in err and f"there is no {path}" in err
+
+
+def test_a_missing_note_is_said_to_be_missing(w, gone):
+    assert not_there(w.read(gone), gone)
+    assert not_there(w.call("Grep", {"pattern": "x", "path": str(gone)}), gone)
+    assert not_there(w.bash(f"cat {gone}"), gone)
+    assert not_there(w.bash(f"head -5 '{gone}' 2>/dev/null; echo done"), gone)
+    assert not_there(w.bash("cat ~/.claude/projects/-work/memory/NOT_THERE.md"), gone)
+
+
+def test_a_missing_saved_result_is_said_to_be_missing(w):
+    assert not_there(w.read(w.folder / "no.txt"), w.folder / "no.txt")
+
+
+def test_a_note_in_a_folder_not_made_yet_is_said_to_be_missing(w):
+    path = w.project / "memory" / "MEMORY.md"
+    assert not path.parent.exists()
+    assert not_there(w.read(path), path)
+    assert not_there(w.bash(f"cat {path}"), path)
+    assert not_there(w.bash(f"ls {path.parent}/"), path.parent)
+
+
+def test_a_missing_note_never_excuses_the_rest_of_the_call(w, gone):
+    other = w.project / f"{OTHER}.jsonl"
+    assert refused(w.bash(f"cat {gone} {other}"))
+    assert refused(w.bash(f"cat {gone}; cd {gone.parent}; cat ../{OTHER}.jsonl"))
+    assert refused(w.read(w.project / OTHER / "tool-results" / "no.txt"))
+    assert refused(w.read(w.home / ".claude" / "projects" / "-other" / "memory" / "no.md"))
+
+
+def test_a_linked_note_is_not_said_to_be_missing(w, notes):
+    (notes / "link.md").symlink_to(w.project / f"{OTHER}.jsonl")
+    (notes / "dangling.md").symlink_to(w.project / "nowhere")
+    for name in ("link.md", "dangling.md"):
+        result = w.read(notes / name)
+        assert refused(result) and "not a link" in result[1]
+
+
+def test_a_learning_run_is_not_told_what_is_there(w, gone):
+    w.turn(brain_run={"id": 1})
+    assert refused(w.read(gone))

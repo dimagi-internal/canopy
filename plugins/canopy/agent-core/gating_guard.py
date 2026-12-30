@@ -1141,10 +1141,10 @@ def _main_notes(project, payload):
     return ""
 
 
-def own_folders(payload):
-    """The running session's tool-results folder and its project's memory folder (in a linked
-    worktree also its main checkout's): those that are really there (not a link in their place).
-    None of them when the hook's input does not say which session this is."""
+def _own_places(payload):
+    """(project folder, path) of the running session's tool-results folder and its project's memory folder
+    (in a linked worktree also its main checkout's), made yet or not. None of them when the hook's input
+    does not say which session this is."""
     payload = payload or {}
     sid, transcript = payload.get("session_id"), payload.get("transcript_path")
     if not (isinstance(sid, str) and _SESSION_ID.match(sid) and isinstance(transcript, str)):
@@ -1155,9 +1155,14 @@ def own_folders(payload):
         return []
     main = _main_notes(project, payload)
     places = [(project, (sid, "tool-results")), (project, ("memory",))] + ([(main, ("memory",))] if main else [])
-    return [os.path.join(home, *parts) for home, parts in places
-            if os.path.isdir(os.path.join(home, *parts))
-            and os.path.realpath(os.path.join(home, *parts)) == os.path.join(os.path.realpath(home), *parts)]
+    return [(home, os.path.join(home, *parts)) for home, parts in places]
+
+
+def own_folders(payload):
+    """The `_own_places` that are really there (not a link in their place)."""
+    return [path for home, path in _own_places(payload)
+            if os.path.isdir(path)
+            and os.path.realpath(path) == os.path.join(os.path.realpath(home), os.path.relpath(path, home))]
 
 
 def may_be_learning_run(payload, env=None):
@@ -1185,9 +1190,17 @@ def _is_own_file(folder, name):
         return False
 
 
-def _without_own_files(tool_name, subject, folder):
+def _without_own_files(tool_name, subject, folder, missing=None):
     """`subject` with each plain mention of its own `folder` replaced by a neutral word,
-    or None when it has none, or anything in it could reach past the folder."""
+    or None when it has none, or anything in it could reach past the folder. Given a list as `missing`, a
+    mention of what is not there counts as plain too, and its path is added to the list."""
+    def plain(name):
+        path = os.path.join(folder, name) if name else folder
+        if missing is not None and not os.path.lexists(path):
+            missing.append(path)
+            return True
+        return _is_own_file(folder, name)
+
     if tool_name in ("Read", "NotebookRead", "Grep"):
         head, name = os.path.split(subject)
         if subject.rstrip("/") == folder:
@@ -1196,7 +1209,7 @@ def _without_own_files(tool_name, subject, folder):
             return None
         if not name and tool_name != "Grep":
             return None
-        return _OWN_FILES if _is_own_file(folder, name) else None
+        return _OWN_FILES if plain(name) else None
     if tool_name != "Bash":
         return None
     spellings = [folder]
@@ -1208,7 +1221,7 @@ def _without_own_files(tool_name, subject, folder):
         r"(?<![^\s(<])(?P<q>['\"]?)(?:" + "|".join(map(re.escape, spellings))
         + r")(?:/(?P<name>\w[\w.-]*)?)?(?P=q)(?=$|[\s;|&),])")
     names = {m.group("name") or "" for m in mention.finditer(subject)}
-    if not names or not all(_is_own_file(folder, n) for n in names):
+    if not names or not all([plain(n) for n in sorted(names)]):
         return None
     rest = mention.sub(_OWN_FILES, subject)
     return None if _LEAVES_THE_FOLDER.search(rest) else rest
@@ -1235,8 +1248,30 @@ def own_files_only(rule, tool_name, subject, payload):
     if not named:
         return False, ""
     return False, (f"\nThis session's own files in {named[0]}/ are free to read: name an existing file there "
-                   "by its full path as a plain word (Read, Grep, or `cat <path>`), with no glob, "
+                   "(not a link) by its full path as a plain word (Read, Grep, or `cat <path>`), with no glob, "
                    "`..`, `cd` or variable, and no other session file in the same call.")
+
+
+def own_file_not_there(rule, tool_name, subject, payload):
+    """What to say in place of an agent's own session-files `rule` when all it fired on is a file, or folder,
+    of this session's own that is not there; "" otherwise. The call stays refused (what is missing now could
+    be a link by the time it runs), but the rule's words would send the agent to try the same path again."""
+    pattern = rule.get("pattern") or ""
+    if "projects" not in pattern or may_be_learning_run(payload):
+        return ""
+    missing, rest = [], subject
+    there = own_folders(payload)
+    for _home, folder in _own_places(payload):
+        if os.path.basename(folder) in pattern or (os.path.lexists(folder) and folder not in there):
+            continue    # the rule decided about it, or a link stands in its place
+        found = []
+        without = _without_own_files(tool_name, rest, folder, found)
+        if without is not None:
+            rest, missing = without, missing + found
+    if not missing or matches(rule, tool_name, rest):
+        return ""
+    return (f"Nothing to read: there is no {' and no '.join(missing)}. Do not try it again. Notes and saved results "
+            "that exist there are free to read; to add a note, use the Write tool.")
 
 
 def without_dropped(rule, tool_name, payload, subject):
@@ -1685,6 +1720,9 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             if "put" in rule:    # it swaps one command for another that does the same: never a reason to refuse
                 continue
             msg = rule.get("message") or ("BLOCKED by " + slug + " gating policy (deny rule).")
+            not_there = own_file_not_there(rule, tool_name, subject, payload) if i >= len(baseline) else ""
+            if not_there:
+                msg, hint = not_there, ""
             if tool_name in SHELL_TOOLS and len(_statements(subject)) > 1:
                 hint += "\nNone of the commands in this call ran."
             return 2, "", msg.rstrip() + hint + "\n"
