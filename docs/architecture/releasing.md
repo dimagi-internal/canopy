@@ -101,6 +101,9 @@ each one pulls the marketplace clone, builds the new version in `~/.claude/plugi
 (`build_and_swap`), runs `preflight`, renames it over the version-keyed cache dir, and patches
 `installed_plugins.json`. It also reinstalls the `canopy` CLI when it is behind the marketplace clone.
 
+- **Not in a cloud runner's session.** The plugins are read-only there, so it logs one line and stops, and
+  running it by hand does nothing. The runner updates the machine itself (canopy-web `cloud_runner.py`,
+  `maybe_self_refresh`); `canopy wait plugin <version>` says when a version is installed.
 - **What is copied.** The plugin's working tree, untracked files included (a provisioner stages
   `.gws-sa-key.json` / `.env` into an agent clone, and a directory-source plugin reads them from its
   root), minus `.git`, `node_modules`, Claude Code's ephemeral worktrees (`EPHEMERAL_PATHS`) and any

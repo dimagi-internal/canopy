@@ -47,6 +47,9 @@ step with CANOPY_CLI_REFRESH=0 (the runner's switch too).
 now (no fetch), for a caller that has just pulled the clone and is about to start a session on
 it — a cloud runner claiming a turn, or `canopy agent prepare`. See refresh_plugin.
 
+Where the plugin registry cannot be written (a session on a cloud runner) it tries nothing and logs
+one line: the runner updates that machine itself, outside the session.
+
 Opt out per machine (any one):
   * env  CANOPY_FLEET_AUTOUPDATE=0   (also: false / no / off)
   * touch ~/.claude/canopy/fleet-autoupdate-disabled
@@ -1312,14 +1315,17 @@ def _fmt(result: dict) -> str:
     return f"{name} error: {result['error']}"
 
 
-def log_run(results: list[dict]) -> None:
+def _log_line(text: str) -> None:
     try:
         CANOPY_DIR.mkdir(parents=True, exist_ok=True)
-        line = f"{_now_iso()} fleet-update: " + "; ".join(_fmt(r) for r in results)
         with open(LOG_FILE, "a", encoding="utf-8") as fh:
-            fh.write(line + "\n")
+            fh.write(f"{_now_iso()} fleet-update: {text}\n")
     except OSError:
         pass
+
+
+def log_run(results: list[dict]) -> None:
+    _log_line("; ".join(_fmt(r) for r in results))
 
 
 # ── the canopy CLI ──────────────────────────────────────────────────────────
@@ -1443,6 +1449,10 @@ def main() -> int:
             return 0
         targets = discover_fleet(registry, marketplaces or {})
         if not targets:
+            return 0
+        if REGISTRY.exists() and not os.access(REGISTRY, os.W_OK):
+            # A cloud runner's session: every step below would fail. The runner updates its own machine.
+            _log_line(f"{REGISTRY} is read-only here, so nothing was tried: this machine's runner updates the plugins")
             return 0
 
         results = []
