@@ -119,7 +119,9 @@ uv run --project "$CANOPY_ROOT" canopy gsheet publish --name "<Sheet title>" --p
 ```
 
 **`gsheet` refuses to create with no destination** (`agent_gdoc.py::gsheet_publish`) — unlike a
-Doc there is no sensible root fallback for a tracker.
+Doc there is no sensible root fallback for a tracker. It reads the cells back: `changed_cells` lists any
+that Sheets shows differently from your file (a code that lost its zeros, text read as a date). Fix those
+before sharing; `null` means nobody could look. `verified` is only about the share.
 
 **A deck? Use `canopy gslides`.** It converts a `.pptx` into a native Google Slides deck
 authored as you, filed, shared, and read back (the converted slide count must equal the

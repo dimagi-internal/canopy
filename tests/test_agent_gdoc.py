@@ -698,7 +698,8 @@ def test_resolve_subfolder_requires_root():
 class _FakeSheets:
     """Fakes `gog sheets create` + `gog sheets update` + `gog drive share|permissions`."""
 
-    def __init__(self, *, create_rc=0, update_rc=0, share_rc=0, perms=None):
+    def __init__(self, *, create_rc=0, update_rc=0, share_rc=0, perms=None, shows=None, get_rc=0):
+        self.shows, self.get_rc = shows, get_rc   # what Sheets displays; None = what was written
         self.create_rc, self.update_rc, self.share_rc = create_rc, update_rc, share_rc
         self.perms = perms if perms is not None else [
             {"type": "domain", "domain": "dimagi.com", "role": "reader"}]
@@ -713,6 +714,13 @@ class _FakeSheets:
                                                       "spreadsheetUrl": "https://s/SID1"}))
         if (svc, verb) == ("sheets", "update"):
             return SimpleNamespace(returncode=self.update_rc, stdout="{}", stderr="boom")
+        if (svc, verb) == ("sheets", "get"):
+            wrote = next(json.loads(c[c.index("--values-json") + 1]) for c in self.cmds
+                         if c[1:3] == ["sheets", "update"] and c[4] == cmd[4])
+            shown = self.shows if self.shows is not None else [
+                [v.removeprefix("'") for v in r] for r in wrote]
+            return SimpleNamespace(returncode=self.get_rc, stderr="boom",
+                                   stdout=json.dumps({"values": shown}))
         if (svc, verb) == ("drive", "share"):
             return SimpleNamespace(returncode=self.share_rc, stdout="{}", stderr="boom")
         if (svc, verb) == ("drive", "permissions"):
@@ -904,3 +912,34 @@ def test_sheet_update_command_quotes_yearless_dates():
     cmd = build_sheet_update_command(ident, "SID", tab="Plan",
                                                 rows=[["Day", "Cost"], ["Mon 11 Jan", "99"]])
     assert json.loads(cmd[cmd.index("--values-json") + 1]) == [["Day", "Cost"], ["'Mon 11 Jan", "99"]]
+
+
+def _publish_rows(tmp_path, rows, **fake):
+    return publish_sheet(_ident(), name="R", parent="P", tabs=[("Plan", _tsv(tmp_path, rows=rows))],
+                         share="domain", runner=_FakeSheets(**fake))
+
+
+def test_publish_sheet_names_a_cell_sheets_changed(tmp_path, capsys):
+    # Sheets reads "3-4" as a date and drops the zeros of "007": the write succeeds either way.
+    out = _publish_rows(tmp_path, (("Size", "Code"), ("3-4", "007")),
+                        shows=[["Size", "Code"], ["3/4/2026", "7"]])
+    assert out["changed_cells"] == [
+        {"tab": "Plan", "cell": "A2", "wrote": "3-4", "shows": "3/4/2026"},
+        {"tab": "Plan", "cell": "B2", "wrote": "007", "shows": "7"}]
+    err = capsys.readouterr().err
+    assert "Plan!A2" in err and "3/4/2026" in err
+
+
+def test_publish_sheet_ignores_formulas_number_formats_and_trailing_blanks(tmp_path, capsys):
+    out = _publish_rows(
+        tmp_path, (("a", "b", "c", "d", "e"), ("=1+1", "1200.0", "true", "Mon 11 Jan", "")),
+        shows=[["a", "b", "c", "d", "e"], ["2", "1,200", "TRUE", "Mon 11 Jan"]])
+    assert out["changed_cells"] == [] and "WARNING" not in capsys.readouterr().err
+
+
+def test_publish_sheet_says_when_the_cells_could_not_be_read_back(tmp_path, capsys):
+    out = _publish_rows(tmp_path, (("a",), ("1",)), get_rc=1)
+    # None is "nobody looked", which must not read as "nothing changed"
+    assert out["changed_cells"] is None and out["verified"] is True
+    assert "could not read" in capsys.readouterr().err
+
