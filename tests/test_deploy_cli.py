@@ -22,6 +22,16 @@ jobs: {guard: {steps: [{run: 'echo "Deploying main tip $TIP"'}]}}
 """
 
 
+@pytest.fixture(autouse=True)
+def no_live_canopy_web(monkeypatch):
+    """A test that forgets to stand in for canopy-web fails, and never asks the real one."""
+    from orchestrator import canopy_web
+
+    def call(*args, **kw):
+        raise AssertionError(f"canopy-web was asked: {args}")
+    monkeypatch.setattr(canopy_web, "call", call)
+
+
 @pytest.fixture
 def github(monkeypatch):
     """A repo whose PR 7 is merged as MINE. A run is (id, status, conclusion, headSha)."""
@@ -61,6 +71,8 @@ def github(monkeypatch):
         elif path.endswith("/jobs"):
             out = {"jobs": [{"id": 1, "status": "completed" if state["now"] >= 15 and state["ships"] else "in_progress"}]}
         elif path.endswith("/logs"):
+            if state.get("log"):
+                return subprocess.CompletedProcess(cmd, 1, "", state["log"])
             if state.get("no_log"):
                 return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)")
             return subprocess.CompletedProcess(cmd, 0, f"Deploying main tip {state['ships']['sha']}.", "")
@@ -127,6 +139,35 @@ def test_nothing_is_started_when_a_second_look_at_the_runs_fails(github):
     github["second"] = "unread"
     code, out = deploy()
     assert code == 3 and "not known yet" in out and not github["started"]
+
+
+ANSWER = "answer the person now"
+
+
+@pytest.mark.parametrize("now", ["2026-12-24T22:33:00Z", "2026-12-25T22:33:00Z"])
+def test_it_looks_again_after_a_pause_before_it_starts_one(github, monkeypatch, now):
+    monkeypatch.setattr(wait_cli, "_now", lambda: datetime.fromisoformat(now.replace("Z", "+00:00")))
+    github["listings"] = [[], [(4, "in_progress", "", MINE)]]
+    code, out = deploy()
+    assert code == 0 and "run 4: in_progress, carries it" in out and not github["started"] and github["now"] > 0
+
+
+def test_it_starts_one_when_none_ran_however_fresh_the_merge(github, monkeypatch):
+    monkeypatch.setattr(wait_cli, "_now", lambda: datetime(2026, 12, 24, 22, 33, tzinfo=timezone.utc))
+    code, out = deploy()
+    assert code == 0 and len(github["started"]) == 1 and out.count(ANSWER) == 1
+
+
+def test_a_log_that_cannot_be_read_starts_nothing_however_old(github):
+    github.update(runs=[(3, "completed", "success", OLDER)], ships={"sha": MINE}, log="gh: HTTP 502", now=20.0)
+    code, out = deploy()
+    assert code == 3 and "not known yet" in out and "gh workflow run" in out and not github["started"]
+
+
+def test_a_live_change_says_nothing_of_answering(github):
+    github["runs"] = [(3, "completed", "success", MINE)]
+    code, out = deploy()
+    assert code == 0 and ANSWER not in out
 
 
 OURS, FIRST = (50, "pending", "", MINE), (49, "in_progress", "", MINE)
