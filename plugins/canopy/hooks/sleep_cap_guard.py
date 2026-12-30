@@ -93,7 +93,8 @@ ONE_SHOT_POLL = (
     "Bash call's `timeout: 270000`: it waits at most 240 s, prints the states, and exits 0 good, "
     "1 not good, 3 not yet (run it again). A merge or a deploy that will take long: `canopy wait pr <n> "
     "--merged --wake` (or `canopy wait deploy <n> --wake`), then end the turn; canopy starts this "
-    "conversation again when it is over. For anything else, "
+    "conversation again when it is over. Anything else that takes over five minutes (a learning run, a timed "
+    "job): `canopy wait time <minutes>`, then end the turn. For a shorter wait, "
     "a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, "
     "with the call's `timeout` set to cover the loop: "
     "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with timeout: 270000 — then "
@@ -390,10 +391,10 @@ _CANOPY_WAIT_MAX_S = 270.0
 
 def _canopy_wait_seconds(args) -> float:
     """`canopy wait` polls by itself (src/orchestrator/wait_cli.py): `--seconds` or `--timeout`, the last one given, else
-    240 (`plugin`: one read). Its help waits for nothing, and `--wake` looks twice and leaves."""
+    240 (`plugin`: one read). Its help waits for nothing; `--wake` looks twice and leaves, and `time` only asks."""
     if "-h" in args or "--help" in args:
         return 0.0
-    if "--wake" in args:
+    if "--wake" in args or args[:2] == ["wait", "time"]:
         return 15.0
     asked = None
     for name, nxt in zip(args, [*args[1:], ""]):
@@ -601,7 +602,7 @@ _SLEEP = ('sleep() { local w="${1%%[!0-9]*}"; case "$1" in *m) w=$((w*60));; *h)
           '[ "$l" -le 0 ] || command sleep "$l"; return; }; command sleep "$@"; }')
 _CANOPY = ('canopy() { [ "$1" = wait ] || [ "$1 $2" = "queue jump" ] || [ "$1 $2" = "queue merge" ] || { command canopy "$@"; return; }; '
            'local l=$((__canopy_end-SECONDS)); [ "$l" -ge 0 ] || l=0; '
-           'local s=__ONE__ a= p=; [ "$1 $2" != "wait plugin" ] || s=0; for a in "$@"; do '
+           'local s=__ONE__ a= p=; case "$1 $2" in "wait plugin"|"wait time") s=0;; esac; for a in "$@"; do '
            'case "$p" in --seconds|--timeout) s=$a;; esac; '
            'case "$a" in --seconds=*|--timeout=*) s=${a#*=};; -h|--help|--wake) s=0; break;; esac; p=$a; done; '
            'case "$s" in ""|*[!0-9]*) s=__ONE__;; esac; '

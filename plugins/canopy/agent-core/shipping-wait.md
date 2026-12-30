@@ -129,6 +129,9 @@ Exit 0: that version or a later one is installed, so a session that starts now l
 included, may keep the old hooks until it restarts. Exit 3: not yet. Don't poll the plugin folder or hold the turn for
 it, and there is no `--wake` for this: say in your reply what is left to check, end the turn, and run it in a later one.
 
+**Neither a pull request nor a deploy** (a learning run you started, a job on a clock): `canopy wait time <minutes>`, 5
+minutes to a day, then end your turn. canopy starts this conversation again then, once.
+
 **Merge in one Bash call, wait in the next.** A wait that has to be refused takes the whole call with it, so
 merges in the same command are lost too. Several PRs: merge them all, then wait for them.
 

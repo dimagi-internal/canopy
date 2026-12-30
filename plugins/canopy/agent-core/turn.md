@@ -29,7 +29,8 @@ background Bash, background agents, Monitor and wakeups are refused there. Run i
 under 10 minutes, and never end with work outstanding. To wait: `canopy wait pr <n>` (`--merged`) or
 `canopy wait run <id>` with `timeout: 270000` (exit 3: run it again); for a long merge queue or deploy add
 `--wake` (`canopy wait pr <n> --merged --wake`) and end the turn, and canopy starts this conversation again.
-For anything else, one call: `for i in $(seq 1 8); do <check> && break; sleep 30; done` with `timeout: 270000`.
+Anything else over five minutes (a learning run, a timed job): `canopy wait time <minutes>`, end the turn.
+Shorter, one call: `for i in $(seq 1 8); do <check> && break; sleep 30; done` with `timeout: 270000`.
 Where wakeups are allowed, cancel one whose job is done (`stop: true`). `canopy screenshot <address> <out.png>`
 takes a picture of a page. Other sessions run on your machine as your user: stop only what you started
 (`canopy stop <name>`), and keep scratch files in `mktemp -d`. More → `turn-machine.md`.

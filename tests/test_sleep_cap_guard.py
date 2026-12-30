@@ -245,6 +245,7 @@ W1, W2 = "canopy wait pr 1 --merged 2>&1 | tail -3", "canopy wait pr 2 --merged 
     ("canopy wait run -h 2>&1 | head -20; canopy wait pr --help", 0),
     ("canopy wait --help; canopy queue merge -h", 0),
     ("canopy wait pr 3 --merged --wake", 15),
+    ("canopy wait time 60", 15),
 ])
 def test_parallel_waits_count_the_longest_and_sequential_ones_add_up(cmd, seconds):
     assert g.wait_seconds(cmd) == seconds
@@ -361,7 +362,7 @@ def test_the_seconds_left_never_lengthen_a_canopy_wait(shell, tmp_path):
     (tmp_path / "canopy").write_text('#!/bin/sh\necho "$@"\n')
     (tmp_path / "canopy").chmod(0o755)
     asked = ["wait pr 1 --timeout 60", "wait pr 1 --timeout=60", "wait pr 1 --seconds 0", "wait plugin 1.2.3",
-             "wait pr -h", "wait pr 1 --merged --wake"]
+             "wait pr -h", "wait pr 1 --merged --wake", "wait time 60"]
     call = _bounded("sleep 200; canopy wait pr 1; SECONDS=150; " + "; ".join(f"canopy {a}" for a in asked)
                     + "; canopy wait pr 1 --timeout 200")
     call["command"] = call["command"].replace("sleep 200;", "")

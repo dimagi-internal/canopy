@@ -10,6 +10,7 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait deploy 42         until a deploy that carries that merged PR has finished, whichever run that is
     canopy wait plugin 1.2.3      is that canopy plugin version (or later) on this machine? Reads once
     canopy wait pr 42 --merged --wake   end your turn instead: canopy starts this conversation again when it is over
+    canopy wait time 15                 the same for anything else that takes a while: again in 15 minutes
 
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
 merge queue or is unmergeable in it, it conflicts with its base branch or must be brought up to date with it, a required check failed under
@@ -749,6 +750,7 @@ def _why(text: str) -> str:
 
 #: Set by one agent's turn for its own conversation (canopy-web `apps/canopy_sessions/pr_watches.py`).
 _WAKE_PATH = "/api/canopy-sessions/pull-request-watches"
+_TIME_PATH = "/api/canopy-sessions/wake-up"
 
 
 def _wake_hint(command: str, repo: str) -> str:
@@ -891,6 +893,29 @@ def wait_deploy(number: int, workflow: str, wake: bool, hours: int, repo: str, s
 
 #: The one repo whose version is the canopy plugin's.
 PLUGIN_REPO = "dimagi-internal/canopy"
+
+
+@wait_group.command("time")
+@click.argument("minutes", type=click.IntRange(0, 24 * 60))
+def wait_time(minutes: int):
+    """End your turn, and canopy starts this conversation again in MINUTES, once.
+
+    For an agent whose wait is for something no other `canopy wait` covers: a learning run it started, a job
+    that runs every fifteen minutes. From 5 minutes to a day; setting it again moves it, 0 takes it back.
+    Always exits 3 when it is set, so nothing after it in the same command runs.
+    """
+    from orchestrator import canopy_web
+
+    try:
+        said = canopy_web.call("POST", _TIME_PATH, {"minutes": minutes})
+    except (RuntimeError, OSError) as exc:      # refused, no login, canopy-web not reached
+        click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. Look again "
+                   "yourself, in calls of at most 270 s that loop a check with short sleeps inside")
+        raise SystemExit(NOT_YET) from None
+    if said.get("at"):
+        click.echo(f"canopy starts this conversation again at {said['at']}")
+    click.echo(said["note"])
+    raise SystemExit(NOT_YET if said.get("at") else 0)
 
 
 @wait_group.command("plugin")
