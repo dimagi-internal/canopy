@@ -365,7 +365,8 @@ def ask(path):
     try:
         said = subprocess.run([os.environ["CANOPY_BIN"], "api", path], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
         doc = json.loads(said.stdout) if said.returncode == 0 else []
-        return [row for row in (doc["turns"] if isinstance(doc, dict) else doc) if isinstance(row, dict)]
+        doc = doc if isinstance(doc, list) else doc["turns"] if "turns" in doc else [doc]
+        return [row for row in doc if isinstance(row, dict)]
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return []
 asked = sorted({s for s, _, _ in where.values() if s} | ({slug} if re.fullmatch("[a-z0-9-]+", slug) else set()))[:8]
@@ -375,15 +376,21 @@ with concurrent.futures.ThreadPoolExecutor(8) as pool:
     # A chat of another agent, or an old one: by its own id, if this login may read it.
     got += pool.map(ask, [f"/api/canopy-sessions/{chat}/info" for chat in sorted({c for _, _, c in where.values() if c} - seen)[:24]])
 rows = {str(row.get("id")): row for part in got for row in part}
+if re.fullmatch("[0-9a-f-]{36}", mine) and mine not in rows:      # a long turn is no longer among the newest
+    rows.update({mine: row for row in ask(f"/api/harness/turns/{mine}") if row.get("id") == mine})
 def on(row, *names):
     origin = row.get("origin_ref") or {}
     return [str(origin[n]) for n in names if origin.get(n)]
-here = {mine}
+def talks(its):      # the conversations these turns belong to; a turn with neither id shares none
+    return {str(c) for r in its for c in (*on(r, "chat_session_id"), r.get("canopy_session_id"), r.get("session_id")) if c}
+def with_later(its):      # and every turn of the same conversations: a later message, a wake-up
+    known = talks(its)
+    return its + [r for r in rows.values() if known & talks([r])]
+here = {mine} | {str(r.get("id")) for r in with_later([rows[mine]] if mine in rows else [])}
 for sid, (who, head, chat) in where.items():
     its = [r for i, r in rows.items() if (head and i.startswith(head) and r.get("agent_slug") == who)
            or (chat and chat in on(r, "chat_session_id") + [str(r.get("canopy_session_id"))])]
-    chats = {c for r in its for c in on(r, "chat_session_id")}
-    its += [r for r in rows.values() if chats & set(on(r, "chat_session_id"))]     # later turns of the same chat
+    its = with_later(its)
     here |= {str(r.get("id")) for r in its}
     items = [on(r, "thread_key", "thread_id", "chat_session_id") for r in its]
     if ref and any(ref in one for one in items):

@@ -46,8 +46,10 @@ class Box:
                        f"    if {self.closed}: sys.exit('404')\n"
                        "    mine = [r for r in rows if r['canopy_session_id'] == path.split('/')[-2]]\n"
                        "    print(json.dumps({'session': {}, 'turns': mine})); sys.exit()\n"
+                       "one = [r for r in rows if path.endswith('/turns/' + r['id'])]\n"
+                       "if one: print(json.dumps(one[0])); sys.exit()\n"
                        "q = dict(u.parse_qsl(u.urlsplit(sys.argv[2]).query))\n"
-                       "print(json.dumps([r for r in rows if r['agent_slug'] == q['agent'] and q.get('status', r['status']) == r['status']]))\n")
+                       "print(json.dumps([r for r in rows if r['agent_slug'] == q['agent'] and not r.get('old') and q.get('status', r['status']) == r['status']]))\n")
         exe.chmod(0o755)
         env = {**os.environ, "CLAUDE_PROJECTS_DIR": str(self.tmp / "projects"), "CANOPY_LIVE_TURNS_SESSION_IDS": " ".join(self.ids),
                "CANOPY_LIVE_TURNS_SELF": ME, "CANOPY_LIVE_TURNS_CANOPY": str(exe), "CANOPY_TURN_ID": turn_id, **more}
@@ -170,3 +172,37 @@ def test_a_session_whose_files_cannot_be_read_is_not_passed_over(box):
     box.turns[-1]["origin_ref"]["thread_key"] = REF
     r = box.run(*ASK)
     assert r.returncode == 3 and T_CHAT in r.stdout
+
+
+LATER, CHAT_ID = "77777777-0000-4bbb-8ccc-dddddddddddd", "88888888-0000-4bbb-8ccc-dddddddddddd"
+
+
+@pytest.mark.parametrize("first", [{"schedule_id": 7}, {"thread_id": REF}, {"thread_key": REF}])
+@pytest.mark.parametrize("shared", ["canopy_session_id", "session_id"])
+@pytest.mark.parametrize("old", [False, True])
+def test_a_later_turn_of_your_own_conversation_is_you(box, first, shared, old):
+    """A message or a wake-up of the same conversation runs beside the turn that asks: no rival, and no reason to stop."""
+    box.turns[0].update({"origin_ref": first, shared: CHAT_ID, "old": old})      # old: past the newest hundred
+    box.turn(LATER, REF)
+    box.turns[-1].update({shared: CHAT_ID})
+    r = box.run(*ASK)
+    assert r.returncode == 0 and LATER not in r.stdout and "OTHERS=0" in r.stdout, r.stdout + r.stderr
+    assert "other live session" not in r.stdout
+
+
+def test_a_later_turn_is_you_when_the_folder_does_not_say_whose_it_is(box):
+    (box.tmp / "projects" / f"-w-agents-hal-{T_ME[:8]}").rename(box.tmp / "projects" / "-w-code")
+    box.turns[0].update({"canopy_session_id": CHAT_ID})
+    box.turn(LATER, REF, chat=CHAT_ID)
+    r = box.run(*ASK)
+    assert r.returncode == 0 and LATER not in r.stdout, r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("name", ["canopy_session_id", "session_id"])
+@pytest.mark.parametrize("value", ["", None, OTHER])
+def test_a_turn_of_another_conversation_or_of_none_known_still_counts(box, name, value):
+    box.turns[0].update({"canopy_session_id": CHAT_ID if value else value, "session_id": CHAT_ID if value else value})
+    box.turn(LATER, REF)
+    box.turns[-1].update({name: value})
+    r = box.run(*ASK)
+    assert r.returncode == 3 and LATER in r.stdout, r.stdout + r.stderr
