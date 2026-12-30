@@ -12,6 +12,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 HOOK = ROOT / "plugins/canopy/hooks/agent_session_start.py"
 
@@ -29,10 +31,11 @@ def _fake_canopy(tmp_path, sync="unchanged", sync_rc=0):
     return str(bindir), log
 
 
-def _run(tmp_path, *, slug="eva", env_file=True, sync="unchanged", sync_rc=0, turn_id=None):
+def _run(tmp_path, *, slug="eva", env_file=True, sync="unchanged", sync_rc=0, turn_id=None, more=None):
     bindir, log = _fake_canopy(tmp_path, sync, sync_rc)
     env = {k: v for k, v in os.environ.items()
-           if k not in ("CANOPY_AGENT", "CLAUDE_ENV_FILE", "CANOPY_TURN_ID")}
+           if k not in ("CANOPY_AGENT", "CLAUDE_ENV_FILE", "CANOPY_TURN_ID", "CANOPY_REQUESTED_BY", "AWS_CONFIG_FILE")}
+    env.update(more or {})
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
     env["HOME"] = str(home)
@@ -141,3 +144,26 @@ def test_a_runner_turn_is_told_what_its_vaults_could_not_hand_it(tmp_path, monke
     assert r.returncode == 0 and "signing.pem: its name" in r.stdout and "eva" in r.stdout
     monkeypatch.delenv("CANOPY_VAULT_GAPS")
     assert _beyond_the_rails(_run(tmp_path, turn_id="t-1")[0]) == ""
+
+
+ADDS_LOG_READING = "aws profile --role labs-read"
+
+
+def test_a_cloud_machine_gets_the_profile_that_reads_the_server_logs(tmp_path):
+    """A fresh machine had none, and an agent that may read the logs took that to mean it may not."""
+    r, _, log = _run(tmp_path, turn_id="t-1", more={"CANOPY_REQUESTED_BY": ""})
+    assert log.read_text().splitlines().count(ADDS_LOG_READING) == 1
+    assert _beyond_the_rails(r) == "", "a machine that is being set up has nothing to tell the agent"
+    config = tmp_path / "home" / ".aws" / "config"
+    config.parent.mkdir()
+    config.write_text("[profile labs-read]\nregion = x\n")
+    log.unlink()
+    _run(tmp_path, turn_id="t-1", more={"CANOPY_REQUESTED_BY": ""})
+    assert ADDS_LOG_READING not in log.read_text(), "it is there already"
+
+
+@pytest.mark.parametrize("turn_id,more", [
+    (None, {}), ("t-1", {}), ("t-1", {"CANOPY_REQUESTED_BY": "a", "CANOPY_PROFILE": "caller"})])
+def test_a_persons_own_machine_and_a_confined_turn_get_no_profile(tmp_path, turn_id, more):
+    _, _, log = _run(tmp_path, turn_id=turn_id, more=more)
+    assert ADDS_LOG_READING not in (log.read_text() if log.exists() else "")

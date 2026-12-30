@@ -146,6 +146,16 @@
             "timeout": 5
           }
         ]
+      },
+      {
+        "matcher": "Bash|Agent|Task|mcp__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "sh \"${CLAUDE_PLUGIN_ROOT}/hooks/python.sh\" \"${CLAUDE_PLUGIN_ROOT}/hooks/turn_limit_warning.py\"",
+            "timeout": 20
+          }
+        ]
       }
     ],
     "PostToolUseFailure": [

@@ -109,6 +109,13 @@
 # a sibling working your item, and none of them can enter COUNT without
 # re-creating the over-reporting of wrong way 3 above.
 #
+# CANOPY-WEB IS ASKED FIRST. It records the thread, chat or schedule of every turn, and a session's
+# transcript folder names its turn (`…-agents-<slug>-<turn id's first 8>`) or its chat
+# (`…-sessions-<chat id>`). So a live session canopy has on another item is not warned about, one it
+# has on this ref is counted, and a turn running on this ref on another machine is listed. A session
+# canopy cannot place, or no answer from canopy, is warned about. A session that mentions the ref is
+# listed wherever canopy has it.
+#
 # Exit 0 always when it could look; exit 2 if it could not enumerate sessions at
 # all, because "I could not check" must never render as "nothing found".
 #
@@ -239,6 +246,8 @@ live_session_ids() {
       argv_session_ids
       proc_cwd_rows | cwd_session_ids
     fi
+    # Whoever runs this is live, whether or not its process says so.
+    [ -n "$SELF" ] && [ -n "$(transcript_for "$SELF")" ] && echo "$SELF"
   } | sed '/^$/d' | sort -u
 }
 
@@ -329,13 +338,90 @@ matches_scope() {
   fi
 }
 
+# What canopy-web says, one line each: `placed <session> <slug>` (it has the session on some item),
+# `onref <session> <slug>` (on THIS ref), `running <turn> <machine>` (a turn on this ref that is none
+# of the sessions here), `other <turn> <slug>` (such a turn on something else: on another machine, or here
+# with files this session may not read). Nothing when canopy, python3 or an answer is missing.
+CANOPY_BIN="${CANOPY_LIVE_TURNS_CANOPY:-}"
+if [ -z "$CANOPY_BIN" ] && [ -z "${CANOPY_LIVE_TURNS_SESSION_IDS+x}" ] && [ -z "${CANOPY_LIVE_TURNS_PROCS+x}" ]; then
+  CANOPY_BIN="$(command -v canopy 2>/dev/null)"
+fi
+ask_canopy() {
+  [ -n "$CANOPY_BIN" ] && command -v python3 >/dev/null 2>&1 || return 0
+  for sid in $IDS; do
+    f="$(transcript_for "$sid")"
+    [ -n "$f" ] && printf '%s %s\n' "$sid" "$(basename "$(dirname "$f")")"
+  done | CANOPY_BIN="$CANOPY_BIN" REF="$REF" SLUG="${SLUG:-${CANOPY_AGENT:-}}" python3 -c '
+import concurrent.futures, json, os, re, subprocess, sys
+ref, slug, mine = os.environ["REF"], os.environ["SLUG"], os.environ.get("CANOPY_TURN_ID", "")
+where = {}
+for line in sys.stdin:
+    sid, folder = line.split(" ", 1)
+    turn = re.search(r"-agents-([a-z0-9][a-z0-9-]*)-([0-9a-f]{8})$", folder.strip())
+    chat = re.search(r"-sessions-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$", folder.strip())
+    if turn or chat:
+        where[sid] = (turn and turn[1], turn and turn[2], chat and chat[1])
+def ask(path):
+    try:
+        said = subprocess.run([os.environ["CANOPY_BIN"], "api", path], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        doc = json.loads(said.stdout) if said.returncode == 0 else []
+        doc = doc if isinstance(doc, list) else doc["turns"] if "turns" in doc else [doc]
+        return [row for row in doc if isinstance(row, dict)]
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        return []
+asked = sorted({s for s, _, _ in where.values() if s} | ({slug} if re.fullmatch("[a-z0-9-]+", slug) else set()))[:8]
+with concurrent.futures.ThreadPoolExecutor(8) as pool:
+    got = list(pool.map(ask, [f"/api/harness/turns/?agent={who}&limit=100{more}" for who in asked for more in ("", "&status=running")]))
+    seen = {str(row.get("canopy_session_id")) for part in got for row in part}
+    # A chat of another agent, or an old one: by its own id, if this login may read it.
+    got += pool.map(ask, [f"/api/canopy-sessions/{chat}/info" for chat in sorted({c for _, _, c in where.values() if c} - seen)[:24]])
+rows = {str(row.get("id")): row for part in got for row in part}
+if re.fullmatch("[0-9a-f-]{36}", mine) and mine not in rows:      # a long turn is no longer among the newest
+    rows.update({mine: row for row in ask(f"/api/harness/turns/{mine}") if row.get("id") == mine})
+def on(row, *names):
+    origin = row.get("origin_ref") or {}
+    return [str(origin[n]) for n in names if origin.get(n)]
+def talks(its):      # the conversations these turns belong to; a turn with neither id shares none
+    return {str(c) for r in its for c in (*on(r, "chat_session_id"), r.get("canopy_session_id"), r.get("session_id")) if c}
+def with_later(its):      # and every turn of the same conversations: a later message, a wake-up
+    known = talks(its)
+    return its + [r for r in rows.values() if known & talks([r])]
+here = {mine} | {str(r.get("id")) for r in with_later([rows[mine]] if mine in rows else [])}
+for sid, (who, head, chat) in where.items():
+    its = [r for i, r in rows.items() if (head and i.startswith(head) and r.get("agent_slug") == who)
+           or (chat and chat in on(r, "chat_session_id") + [str(r.get("canopy_session_id"))])]
+    its = with_later(its)
+    here |= {str(r.get("id")) for r in its}
+    items = [on(r, "thread_key", "thread_id", "chat_session_id") for r in its]
+    if ref and any(ref in one for one in items):
+        print("onref", sid, its[0].get("agent_slug"))
+    elif its and all(one or not r.get("content_hidden") for one, r in zip(items, its)):   # no thread is not this thread
+        print("placed", sid, its[0].get("agent_slug"))
+for i, r in rows.items():
+    if i in here or r.get("status") not in ("claimed", "running"):
+        continue
+    if ref and ref in on(r, "thread_key", "thread_id", "chat_session_id"):
+        print("running", i, re.sub("[^A-Za-z0-9._-]", "", str(r.get("claimed_by_name"))) or "?")
+    elif mine:
+        print("other", i, r.get("agent_slug"))
+' 2>/dev/null
+}
+CANOPY_SAYS="$(ask_canopy)"
+canopy_says() { printf '%s\n' "$CANOPY_SAYS" | grep -qE "^($1) $2( |\$)"; }
+
+# In this scope by its own first message, or, asked about the ref, because canopy-web has it there.
+in_scope() {
+  matches_scope "$2" "$3" "$4" && return 0
+  [ "$4" = "${REF_SCOPE:-}" ] && canopy_says onref "$1"
+}
+
 report() {
   local heading="$1" mode="$2" pattern="$3" count=0 self_in=0 others
   echo "$heading"
   for sid in $IDS; do
     f="$(transcript_for "$sid")"
     [ -n "$f" ] || continue
-    if matches_scope "$f" "$mode" "$pattern"; then
+    if in_scope "$sid" "$f" "$mode" "$pattern"; then
       if [ -n "$SELF" ] && [ "$sid" = "$SELF" ]; then
         echo "  $sid   (you)"
         self_in=1
@@ -386,7 +472,11 @@ unscoped_sessions() {
   for sid in $IDS; do
     f="$(transcript_for "$sid")"
     [ -n "$f" ] || continue
-    matches_scope "$f" E '<command-name>/[a-z0-9_-]+:' || echo "$sid"
+    matches_scope "$f" E '<command-name>/[a-z0-9_-]+:' && continue
+    # canopy-web knows what it is on; and you know what you are on.
+    canopy_says 'placed|onref' "$sid" && continue
+    [ -n "$SELF" ] && [ "$sid" = "$SELF" ] && continue
+    echo "$sid"
   done
 }
 
@@ -407,6 +497,19 @@ REF_SCOPE="command-args>[^<]*--thread ${REF_RE}([[:space:]]|<)"
 if [ -n "$REF" ]; then
   report "turns scoped to ref $REF:" E "$REF_SCOPE"
 
+  elsewhere="$(printf '%s\n' "$CANOPY_SAYS" | sed -n 's/^running \([^ ]*\) \(.*\)$/  \1   on \2/p')"
+  if [ -n "$elsewhere" ]; then
+    echo "turns canopy-web has running on this ref that are none of the sessions here:"
+    echo "$elsewhere"
+    if [ -n "${CANOPY_TURN_ID:-}" ]; then
+      NOT_SOLO=1
+      echo "Read them on canopy-web before you write or send."
+    else
+      echo "(CANOPY_TURN_ID is not set, so one of them may be you)"
+    fi
+    echo
+  fi
+
   # A turn that was NOT dispatched with --thread can still be working this ref:
   # an inbox-draining entry point (chief-of-staff, a morning briefing, a plain
   # unscoped turn) discovers the ref by scanning and never records it as an arg.
@@ -422,7 +525,7 @@ if [ -n "$REF" ]; then
     # whole-file grep skips every session that merely quoted the ref while
     # reading a transcript, so those sessions would be neither counted nor
     # listed here, and would vanish from the output entirely.
-    matches_scope "$f" E "$REF_SCOPE" && continue
+    in_scope "$sid" "$f" E "$REF_SCOPE" && continue
     # Not yourself: your own earlier run of this check put the ref in your
     # transcript, so listing you here tells you to go read yourself — and made
     # every unscoped turn's --require-solo re-check refuse on its own shadow.
@@ -513,6 +616,19 @@ if [ -n "$SLUG" ]; then
   # same Sheets, Docs and calendars a `turn` does. Matching only `:turn<` returned
   # a false all-clear for exactly that case.
   report "live $SLUG sessions (any entry point):" E "<command-name>/$SLUG:"
+  also=0
+  while read -r how sid who; do
+    [ "$who" = "$SLUG" ] && [ "$sid" != "$SELF" ] || continue
+    [ "$how" = other ] && { also=$((also + 1)); continue; }
+    [ "$how" = placed ] || continue
+    matches_scope "$(transcript_for "$sid")" E "<command-name>/$SLUG:" || also=$((also + 1))
+  done <<EOF
+$CANOPY_SAYS
+EOF
+  if [ "$also" -gt 0 ]; then
+    echo "($also other live session$([ "$also" = 1 ] || echo s) of $SLUG, which canopy-web has on something else)"
+    echo
+  fi
 fi
 
 UNSCOPED="$(unscoped_sessions)"

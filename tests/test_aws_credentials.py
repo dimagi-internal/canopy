@@ -13,6 +13,9 @@ import json
 import os
 import re
 import stat
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 import click
@@ -503,3 +506,33 @@ def test_a_canopy_web_that_predates_the_new_fields_is_asked_without_them(monkeyp
 def test_a_refusal_is_shown_whole_and_a_proxys_page_is_not():
     assert len(aws_cli.canopy_web.said('{"detail": "' + "x" * 1500)) > 1500
     assert len(aws_cli.canopy_web.said("<html>" + "x" * 1500)) == 400
+
+
+def test_requests_says_where_a_standing_role_is_seen(monkeypatch):
+    """A role held for good is no request, so an empty list read as "no access"."""
+    for rows in ([], [{"id": 1}]):
+        monkeypatch.setattr(aws_cli.canopy_web, "call", lambda *a, **k: rows)
+        monkeypatch.setattr(aws_cli, "describe_request", lambda card: "one request")
+        r = CliRunner().invoke(aws_cli.aws_group, ["requests", "--agent", "hal"])
+        assert r.exit_code == 0 and "aws sts get-caller-identity --profile labs-read" in r.output
+        assert "canopy aws profile --role labs-read" in r.output
+        r = CliRunner().invoke(aws_cli.aws_group, ["requests", "--agent", "hal", "--json"])
+        assert json.loads(r.output) == rows
+
+
+def test_many_sessions_starting_at_once_add_one_profile(tmp_path):
+    """Two sections of one name stop the AWS CLI from reading the file at all."""
+    pytest.importorskip("fcntl")
+    cfg, go = tmp_path / "config", tmp_path / "go"
+    code = ("import pathlib, sys, time\nfrom orchestrator import aws_cli\nread = pathlib.Path.read_text\n"
+            "def slow(self, *a, **k):\n    t = read(self, *a, **k)\n    time.sleep(0.2)\n    return t\n"
+            "pathlib.Path.read_text = slow\n"
+            f"while not pathlib.Path({str(go)!r}).exists(): time.sleep(0.01)\n"
+            f"aws_cli.write_profile('labs-read', pathlib.Path({str(cfg)!r}))\n")
+    cfg.write_text("[default]\n")
+    env = {**os.environ, "PYTHONPATH": str(Path(aws_cli.__file__).parents[1])}
+    runs = [subprocess.Popen([sys.executable, "-c", code], env=env) for _ in range(3)]
+    time.sleep(1.5)
+    go.touch()
+    assert [r.wait(30) for r in runs] == [0, 0, 0]
+    assert cfg.read_text().count("[profile labs-read]") == 1
