@@ -52,6 +52,10 @@ so each is unit testable without a network:
 Tasks taken off the agent's queue — a `[MANUAL — …]` or `Parked:` next action, or snoozed
 until a time still ahead — are skipped by (a), (e), (f) and (h) (task-tracker.md vocabulary).
 (g) skips only `[MANUAL`: new mail is exactly what a parked card is waiting to hear.
+
+A turn that answers ONE conversation (`ONE_THREAD_ORIGINS`) is shown what it left itself
+(`only_this_turn`); older leftovers are one count, and the whole list is for the other turns.
+Listed in every close, they were waved through each time as "not from this turn".
 """
 from __future__ import annotations
 
@@ -574,6 +578,51 @@ def audit(*, slug: str, tasks, projects, turns, folders, drive_note: str = "",
     return result
 
 
+#: Turns a person's message started: a chat, a mail, a Slack thread, a message on a host site.
+ONE_THREAD_ORIGINS = ("canopy_web_chat", "email", "slack", "site_message")
+
+
+def turn_start(slug: str, turn_id: str, read) -> datetime | None:
+    """When turn `turn_id` began, when it is `slug`'s own and answers one conversation; else None,
+    also when it cannot be read: then the audit shows the whole board, as outside a turn."""
+    if not turn_id:
+        return None
+    try:
+        turn = read("GET", f"/api/harness/turns/{turn_id}") or {}
+        if turn.get("agent_slug") != slug or turn.get("origin") not in ONE_THREAD_ORIGINS:
+            return None
+        return _parse_ts(turn.get("created_at"))
+    except Exception:  # noqa: BLE001 — the audit never fails
+        return None
+
+
+def only_this_turn(result: dict, *, since: datetime, tasks, projects, github_states) -> dict:
+    """`result` with the findings the turn that began at `since` left, and how many older ones there are.
+
+    Its own: a card or project written since then, and a card whose last issue or PR closed since
+    then, written or not. (g) stays whole: the mail this turn answers came in before it began."""
+    def ref(row):
+        return str(row.get("ext_id") or row.get("id"))
+
+    def fresh(rows):
+        return {ref(r) for r in rows or []
+                if any((at := _parse_ts(r.get(k))) and at >= since for k in ("created_at", "updated_at"))}
+
+    cards, own_projects = fresh(tasks), fresh(projects)
+    shipped = {ref(t) for t in tasks or []
+               if (closed := _last_closed(github_refs(t), github_states or {})) and closed >= since}
+    keep = {"loose_tasks": cards, "unrecorded_tasks": cards, "shipped_tasks": cards | shipped,
+            "projects_without_folder": own_projects, "name_drift": own_projects, "old_tasks": set()}
+    older = 0
+    for key, own in keep.items():
+        if found := result.get(key):
+            result[key] = [it for it in found if it["ext_id"] in own]
+            older += len(found) - len(result[key])
+    result["this_turn"] = {"since": since.isoformat(), "older": older}
+    result["closeout"] = closeout_line(result)
+    return result
+
+
 _LABELS = (
     ("loose_tasks", "loose task", "loose tasks"),
     ("projects_without_folder", "project without folder", "projects without folder"),
@@ -587,6 +636,11 @@ _LABELS = (
 
 def closeout_line(result: dict) -> str:
     """The REQUIRED turn close-out line (turn.md Step 4): `projects: clean` or a count list."""
+    line, turn = _counts_line(result), result.get("this_turn")
+    return f"{line}; {turn['older']} older on the board" if turn and turn["older"] else line
+
+
+def _counts_line(result: dict) -> str:
     parts = []
     for key, one, many in _LABELS:
         items = result.get(key)
@@ -695,6 +749,9 @@ def render(result: dict) -> str:
             lambda it: [f"{it['ext_id']} {it['title'][:80]}  (last touched {it['last'][:10]})",
                         f"  → canopy agent set --slug {s} --task-id {it['ext_id']} "
                         f"--status declined --review \"No activity for over {OLD_DAYS} days\""])
+    if turn := result.get("this_turn"):
+        lines.append(f"\nOnly what this turn left (since {turn['since'][:16]}). {turn['older']} older finding(s) are not "
+                     "its work: `--whole-board` lists them.")
     lines.append("")
     lines.append(result["closeout"])
     return "\n".join(lines)

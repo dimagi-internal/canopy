@@ -5,8 +5,8 @@
 
 ## Step 2.9 — Choosing the board work: leverage, not list order
 When the inbound is drained and the board is what's left, "first actionable task" is not a choice.
-Before you start, close every open task with no activity for over 30 days (`canopy agent project-audit`
-lists them) and write to nobody about it: old work is dropped, not revived (`task-tracker.md`).
+Before you start, close every open task with no activity for over 30 days (`canopy agent project-audit
+--whole-board` lists them) and write to nobody about it: old work is dropped, not revived (`task-tracker.md`).
 
 1. **Owner-waiting items come first, as an ask, not as work.** List every open task whose next step
    is the owner's (`waiting_on_email` set, an open ask, a next action saying "waiting on <owner>" /

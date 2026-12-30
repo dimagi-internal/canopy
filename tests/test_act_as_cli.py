@@ -886,3 +886,27 @@ def test_add_credentials_without_a_copy_of_the_key_sends_nothing(env, monkeypatc
     r = run("add-credentials", "--json-file", str(f))
     assert r.exit_code == 1 and "no copy" in r.output and "me@x.org" not in r.output
     assert not [x for x in srv.calls if x[0] == "PUT"]
+
+
+def test_a_list_refused_for_naming_no_workspace_says_the_permission_is_not_used_up(env):
+    refused = {"type": "https://canopy-web.dimagi.com/problems/workspace-required", "detail": "name one"}
+    srv = env({POST: pending(env.clock), GET: approved(env.clock),
+               ("GET", "/api/canopy-sessions/search"): (422, refused),
+               ("GET", "/api/w/dimagi/canopy-sessions/search"): (200, {"items": []})})
+    assert run("request", "--reason", "read your sessions list").exit_code == 0
+    r = run("get", "/api/canopy-sessions/search")
+    assert r.exit_code != 0 and "not used up" in r.output and "--workspace" in r.output
+    assert token_file(env.home).exists()
+    assert run("get", "/api/canopy-sessions/search", "--workspace", "dimagi").exit_code == 0
+    assert srv.calls[-1][1] == "/api/w/dimagi/canopy-sessions/search"
+
+
+def test_a_bound_list_that_names_its_workspace_is_printed_as_the_call_to_make(env):
+    named = "/api/w/dimagi/canopy-sessions/search"
+    kept = [{"kind": "route", "method": "GET", "path": "/api/canopy-sessions/search"}]
+    status, doc = pending(env.clock)
+    srv = env({POST: (status, {**doc, "bound_actions": kept})})
+    r = run("request", "--reason", "read your sessions list", "--bind", f"GET {named}", "--no-wait")
+    assert r.exit_code == 0, r.output
+    assert srv.calls[-1][3]["bound_actions"][0]["path"] == named
+    assert f"canopy act-as call GET {named}" in r.output

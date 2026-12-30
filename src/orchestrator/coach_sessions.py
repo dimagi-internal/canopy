@@ -218,7 +218,7 @@ def coachees() -> list:
 #: (`turn_asker._standing_of`). An agent's own login is no person, and a schedule's creator never changes.
 NO_PERSON = ("its schedule was set up by the agent's own login, so canopy-web shows it nobody's coaching permission. "
              "This says nothing about whether anyone turned coaching on. A person must set the schedule up again: in "
-             "the agent's Triggers on canopy-web, or by asking the agent for it in a chat")
+             "the agent's Triggers on canopy-web, or by asking the agent for it, by email or Slack as well as in a chat")
 
 
 def own_email() -> str:

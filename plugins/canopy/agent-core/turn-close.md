@@ -129,6 +129,8 @@ are dormant, not defects. **Fix what is cheap in-turn** — file a task into its
 `--drive-folder-url` of the existing folder), record the turn (`agent turn --task --session-id`;
 without `--upload` that is board bookkeeping, not publishing) — then report what is left, with the
 reason, in the line's place (e.g. `projects: 2 loose tasks — T4, T6 are single-run one-offs`).
+A turn a chat, mail or Slack message started is shown only what it left itself, with a count of the older ones: they
+are for the turns that work the board, which see the whole list.
 **A flag left standing twice in a row is a decision you keep not making:** fix it, or put the task
 where the audit stops counting it (`[MANUAL`, a `Parked:` / `[PARKED` next action, or
 `snoozed_until`). If the audit could not reach canopy-web, report that line as-is.

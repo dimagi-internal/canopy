@@ -1549,8 +1549,11 @@ def agent_project_set(slug, ref, links, append_link, **fields):
                    "Default: found from --slug.")
 @click.option("--recent-days", default=2, show_default=True, type=int,
               help="Window for check (e): open tasks touched this recently need a turn record.")
+@click.option("--whole-board", is_flag=True,
+              help="Every finding, also in a turn that answers one chat, mail or Slack thread (which is "
+                   "otherwise shown what it left itself, and a count of the rest).")
 @click.option("--json", "as_json", is_flag=True, help="Emit the full result as JSON.")
-def agent_project_audit(slug, repo, recent_days, as_json):
+def agent_project_audit(slug, repo, recent_days, whole_board, as_json):
     """Read-only audit: does the board's project model match the agent's actual work?
 
     Findings: (a) open tasks with no project that look like project work, (b) active
@@ -1563,7 +1566,9 @@ def agent_project_audit(slug, repo, recent_days, as_json):
     """
     from datetime import datetime, timezone
 
+    from orchestrator import canopy_web
     from orchestrator import project_audit as pa
+    from orchestrator.session_ownership import current_turn_id
 
     try:
         client = _client(slug)
@@ -1581,6 +1586,8 @@ def agent_project_audit(slug, repo, recent_days, as_json):
                       now=datetime.now(timezone.utc), recent_days=recent_days,
                       github_states=gh_states, github_note=gh_note,
                       mail_activity=mail, mail_note=mail_note)
+    if not whole_board and (since := pa.turn_start(slug, current_turn_id(), canopy_web.call)):
+        result = pa.only_this_turn(result, since=since, tasks=tasks, projects=projects, github_states=gh_states)
     if as_json:
         _emit(result)
     else:
