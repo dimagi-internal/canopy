@@ -343,6 +343,20 @@ refused. `canopy queue tidy --apply` cancels queue runs whose build is gone, whi
 
 **Never report "shipped" on a merge-queue repo without `state=MERGED`.**
 
+## A PR built on another open PR
+
+The queue squashes what it merges, so main gets the first PR's work as one new commit. The second PR still
+carries the old commits, conflicts with it, and loses its finished checks. Queue the second only after the
+first has merged and you have moved its own commits onto main:
+
+```bash
+old=$(git merge-base HEAD <first-branch>)            # before the first merges: where your own commits start
+git fetch origin main && git rebase --onto origin/main "$old"    # after it has merged
+git push --force-with-lease                          # then queue it with the commit named, as above
+```
+
+When the second does not need the first's code, branch it from main instead.
+
 ## Optimise what you MEASURED, not what you assumed
 
 A confident diagnosis of a slow page is cheap to disprove. Batching a loop that looked like the

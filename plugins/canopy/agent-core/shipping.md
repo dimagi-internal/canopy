@@ -58,7 +58,7 @@ Read them one per command: two together may not fit one read.
 The cases: you write a regression test (see it FAIL without the fix); a local suite fails, or its database is reused;
 a `git commit` was piped or quieted (check it made a commit); dropped events, or a version that collides after a wait; a PR or issue body is
 markdown (write it to a file, never inside an inline `python3 -c`); the repo has a merge queue (canopy and canopy-web
-do: "merged" can read wrong in three ways); you make something faster.
+do: "merged" can read wrong in three ways); a PR is built on another open one; you make something faster.
 
 ## Step 0 — is there anything to wait FOR?
 
@@ -89,6 +89,9 @@ A `merge_queue` rule means `gh pr merge <n> --auto`, no strategy flag. Repos wit
 - **New or wider access is the owner's yes, once, before the merge**: an IAM role or policy, a credential,
   a grant, a wider route. Say who gains what, and that merging puts it live. A dispatch brief is not that
   approval.
+
+**Open it with the branch named**, or gh may refuse a branch you did push:
+`gh pr create --head "$(git branch --show-current)" --title "…" --body-file <file>`.
 
 ## Step 1 — the wait: `canopy wait`
 
