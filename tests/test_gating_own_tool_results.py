@@ -451,6 +451,19 @@ def test_a_linked_note_is_not_said_to_be_missing(w, notes):
         assert refused(result) and "not a link" in result[1]
 
 
+def test_the_hint_is_true_of_a_folder_inside_and_of_one_not_made_yet(w, notes):
+    (notes / "topics").mkdir()
+    (notes / "topics" / "x.md").write_text("x")
+    code, err = w.read(notes / "topics" / "x.md")
+    assert code == 2 and "directly in it" in err and "nor in a folder inside it" in err
+    (notes / "topics" / "x.md").unlink()
+    (notes / "topics").rmdir()
+    (notes / "note.md").unlink()
+    notes.rmdir()
+    code, err = w.bash(f"F={notes}/MEMORY.md; cat $F/")
+    assert code == 2 and "by its full path as a plain word" in err
+
+
 def test_a_learning_run_is_not_told_what_is_there(w, gone):
     w.turn(brain_run={"id": 1})
     assert refused(w.read(gone))

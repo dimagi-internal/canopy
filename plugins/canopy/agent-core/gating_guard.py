@@ -1236,7 +1236,7 @@ def own_files_only(rule, tool_name, subject, payload):
         return False, ""    # not about session files
     # A rule that names a folder already decided about it.
     folders = [f for f in own_folders(payload) if os.path.basename(f) not in pattern]
-    if not folders or may_be_learning_run(payload):
+    if may_be_learning_run(payload):
         return False, ""
     rest = subject
     for folder in folders:
@@ -1244,11 +1244,13 @@ def own_files_only(rule, tool_name, subject, payload):
         rest = rest if without is None else without
     if rest != subject and not matches(rule, tool_name, rest):
         return True, ""
-    named = [f for f in folders if f in subject]
+    # A folder not made yet is named too: its files are missing, not forbidden.
+    named = [f for f in folders + [p for _h, p in _own_places(payload) if not os.path.lexists(p)]
+             if f in subject and os.path.basename(f) not in pattern]
     if not named:
         return False, ""
-    return False, (f"\nThis session's own files in {named[0]}/ are free to read: name an existing file there "
-                   "(not a link) by its full path as a plain word (Read, Grep, or `cat <path>`), with no glob, "
+    return False, (f"\nThis session's own files in {named[0]}/ are free to read: name an existing file "
+                   "directly in it (not a link, nor in a folder inside it) by its full path as a plain word (Read, Grep, or `cat <path>`), with no glob, "
                    "`..`, `cd` or variable, and no other session file in the same call.")
 
 
