@@ -190,3 +190,26 @@ def test_the_real_thing(w, tmp_path):
     assert w.bash(remove) == (0, "")
     subprocess.run(["bash", "-c", remove], check=True)
     assert not os.path.exists(out.strip() + "/wt")
+
+
+@pytest.mark.parametrize("command", [
+    "for d in {a} {b}; do git -C repo worktree remove --force $d/wt; done", "for d in {a}/wt {b}/wt; do git worktree remove --force \"$d\"; done",
+    "A={a}; B={b}; git worktree remove --force $A/wt && git worktree remove --force $B/wt",
+])
+def test_two_folders_one_call_made_may_go_in_one_command(w, command):
+    a, b = w.folder(), w.folder()
+    w.said("A=$(mktemp -d); B=$(mktemp -d); echo $A $B", f"{a} {b}\n")
+    assert w.bash(command.replace("{a}", a).replace("{b}", b)) == (0, ""), command
+
+
+@pytest.mark.parametrize("command", [
+    "for d in {a} {o}; do git worktree remove --force $d/wt; done", "for d in {a} $(ls -d /tmp/x*); do git worktree remove --force $d/wt; done",
+    "for d in {a} /tmp/tmp.*; do git worktree remove --force $d/wt; done", "for d in {a} $OTHER; do git worktree remove --force $d/wt; done",
+    "for d in {a} {b}; do git worktree remove --force $d/wt; git worktree remove --force $e/wt; done",
+    "while read d; do git worktree remove --force $d/wt; done <<EOF\n{a}\n{o}\nEOF",
+    "for d in " + "{a} " * 400 + "{o}; do git worktree remove --force $d/wt; done",
+])
+def test_a_loop_with_one_folder_not_its_own_stays_refused(w, command):
+    a, b, other = w.folder(), w.folder(), w.folder()
+    w.said("A=$(mktemp -d); B=$(mktemp -d); echo $A $B", f"{a} {b}\n")
+    assert refused(w.bash(command.replace("{a}", a).replace("{b}", b).replace("{o}", other))), command

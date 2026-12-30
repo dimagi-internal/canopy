@@ -1406,9 +1406,14 @@ def own_scratch_worktree(rule, tool_name, subject, payload):
     rest, spelled = _WORKTREE_REMOVAL.subn("true", subject)
     if not spelled or matches(rule, tool_name, rest) or re.search(r"worktree\s+remove", rest):
         return False, ""
-    folders = []
+    folders, places = [], {}
     try:
-        for w, _ in _commands_run(subject, _Line(payload.get("cwd") or "")):
+        for words in _scan_commands(subject):
+            words = [x for x in words if x not in _SHELL_KEYWORDS or x == "for"]
+            if words[:1] == ["read"] or words[:1] == ["for"] and (       # each turn of the loop has to be known
+                    len(words) > _LOOP_ITEMS or any(x == _OPAQUE_ARGS or re.search(r"[*?\[{$`]", x) for x in words[3:])):
+                return False, ""
+        for w, words in _commands_run(subject, _Line(payload.get("cwd") or "")):
             plain, prog = _redirects(w)[0], os.path.basename(w[0])
             if prog in ("ln", "mv", "mount", "eval", "source", "."):    # the name could lead elsewhere by then
                 return False, ""
@@ -1419,7 +1424,8 @@ def own_scratch_worktree(rule, tool_name, subject, payload):
                         or os.path.realpath(names[0]) != names[0].rstrip("/"):
                     return False, ""
                 folders.append(found[0])
-        if len(folders) == spelled and _made_by_this_session(set(folders), payload):
+                places[id(words)] = words
+        if len(places) == spelled and _made_by_this_session(set(folders), payload):
             return True, ""
     except (OSError, RecursionError, ValueError, IndexError):
         return False, ""
@@ -1800,23 +1806,26 @@ def _known_start(pattern):
     return bool(pattern) and pattern[0] not in (_ANY, _ANY_BELOW)
 
 
-def _saved_answer(pattern, cwd):
-    """The path of a saved answer that `pattern`, seen from `cwd`, names or reaches on this disk; "" when there is none."""
+def _saved_answers(pattern, cwd):
+    """The path of each saved answer that `pattern`, seen from `cwd`, names or reaches on this disk."""
     if not _known_start(pattern):
-        return ""
+        return
     path = os.path.normpath(os.path.join(cwd or "/", os.path.expanduser(_wild(pattern))))
-    if _SAVED_ANSWER.search(path):
-        return path
     start = re.split(r"[*?\[]", path, maxsplit=1)[0]
-    if start == path or "/.claude" not in start:
-        return ""
-    until = time.monotonic() + _LOOKUP_SECONDS
-    for name in glob.iglob(path, recursive=True):
-        if _SAVED_ANSWER.search(name):
-            return name
-        if time.monotonic() > until:
-            break
-    return ""
+    if _SAVED_ANSWER.search(path):
+        yield path
+    elif start != path and "/.claude" in start:
+        until = time.monotonic() + _LOOKUP_SECONDS
+        for name in glob.iglob(path, recursive=True):
+            if _SAVED_ANSWER.search(name):
+                yield name
+            if time.monotonic() > until:
+                break
+
+
+def _saved_answer(pattern, cwd):
+    """The first of them, "" when there is none."""
+    return next(_saved_answers(pattern, cwd), "")
 
 
 def _listed_by(w):
@@ -1830,6 +1839,116 @@ def _listed_by(w):
     roots = list(itertools.takewhile(lambda a: a[:1] not in ("-", "("), args)) or ["."]
     names = [b for a, b in zip(args, args[1:]) if a in ("-name", "-iname")] or ["*"]
     return [f"{root}/**/{name}" for root in roots for name in names]
+
+
+def _names_handed_on(stages, line):
+    """The saved answers a pipe of commands hands on by name, as it prints them: `ls d | grep x | head`. Its last command
+    may print anything but the names it is given; one that counts hands on none."""
+    names = []
+    for w in stages:
+        plain = _redirects(w)[0]
+        prog, args = os.path.basename(plain[0]) if plain else "", plain[1:]
+        words = [a for a in args if a[:1] != "-"]
+        if prog in ("ls", "find") or prog in ("echo", "printf") and not names:
+            names = []
+            for pattern in _listed_by(plain) if prog != "ls" or words else ["*"]:
+                full = line.place(pattern) if prog in ("ls", "find") or re.search(r"[*?]", pattern) else ""
+                bare = prog == "ls" and (not words or pattern.endswith("/*") and pattern not in words)
+                names += [os.path.basename(one) if bare else one for one in _saved_answers(full or "", line.cwd)]
+        elif prog == "wc" or prog.endswith("grep") and any(_COUNTS_OR_NAMES.fullmatch(a) for a in args):
+            names = []
+        elif prog.endswith("grep") and words and names:
+            out = any(re.match(r"-(?!-)\w*v|--invert-match$", a) for a in args)
+            try:
+                asked = re.compile(words[0].replace(r"\|", "|"), re.I)
+            except re.error:
+                continue
+            names = [one for one in names if bool(asked.search(one)) != out]
+    return names[:_PATTERNS]
+
+
+def _listing(text, before, cwd):
+    """What the pipe `text` hands on, run where `before` leaves the shell."""
+    if not _LISTS.search(text):
+        return ""
+    line = _Line(cwd)
+    collections.deque(_commands_run(before, line), 0)
+    here = line.cwd
+    line.learn(_scan_commands(before + "\n" + text))
+    line.cwd = here
+    stages = [w for w, _ in _commands_run(text, line)]
+    name = next(iter(_names_handed_on(stages, line)), "")
+    return re.sub(r"[^\w./@:+-]", "?", name)
+
+
+_LISTS = re.compile(r"\b(?:ls|find|echo|printf)\b")
+_LAST_STATEMENT = re.compile(r"[;\n(]|(?<!>)&(?!\d)|\b(?:do|then|else)\b")
+_TAKEN_FROM = re.compile(r"\$\(([^()`]*)\)|`([^`]*)`")
+_READ_LOOP = re.compile(r"\bwhile\s+(?:IFS=(?:\$?'[^']*'|\"[^\"]*\"|\S*)\s+)?read\b((?:[ \t]+(?:-\w+|''|\"\"|\w+))*)\s*(?:;|\n)\s*do\b(.*?)\bdone\b"
+                        r"(?:\s*<\s*<\(([^()]*)\)|\s*<<<\s*\"?([^\s\"]+)\"?)?", re.S)
+
+
+def _listings_filled_in(subject, cwd):
+    """`subject` with the name of a saved answer where it takes one from a listing: `$(ls d)`, and the variable of
+    `ls d | while read f; do …; done`. The rail then reads the command as if that name was written there."""
+    if not _LISTS.search(subject):
+        return subject
+    at = 0
+    for _ in range(_PATTERNS):
+        m = _TAKEN_FROM.search(subject, at)
+        if not m:
+            break
+        name = _listing(m[1] or m[2] or "", subject[:m.start()], cwd)
+        subject, at = (subject[:m.start()] + name + subject[m.end():], 0) if name else (subject, m.start() + 2 if m[1] is not None else m.end())
+    at = 0
+    for _ in range(_PATTERNS):
+        m = _READ_LOOP.search(subject, at)
+        if not m:
+            break
+        before, name = subject[:m.start()], ""
+        if m[3] or m[4]:
+            name = _listing(m[3], before, cwd) if m[3] else m[4] if _SAVED_ANSWER.search(m[4]) or "brain_read" in m[4] else ""
+        elif before.rstrip().endswith("|"):
+            starts = [x.end() for x in _LAST_STATEMENT.finditer(before.rstrip())]
+            start = starts[-1] if starts else 0
+            name = _listing(before.rstrip()[start:-1], before[:start], cwd)
+        body = m[2]
+        for one in re.findall(r"(?<=\s)[A-Za-z_]\w*", m[1]) if name else ():
+            body = re.sub(rf"\$\{{{one}\}}|\${one}\b", lambda _: name, body)
+        if name:
+            before = re.sub(r"\|\s*$", "", before)
+            subject = f"{before};{body};{subject[m.end():]}"
+        at = len(before) + 1
+    return subject
+
+
+def _handed_over(subject, cwd):
+    """The folders and files with a saved answer that this call hands a program when it starts it: as an argument, in a
+    variable, or by name on its stdin."""
+    found, given, line = [], [], _Line(cwd)
+    for w, words in _commands_run(subject, line):
+        plain = _redirects(w)[0]
+        prog = os.path.basename(plain[0]) if plain else ""
+        before = words[:len(words) - len(_strip_wrappers(words))]
+        if prog in ("export", "declare", "typeset"):
+            given += plain[1:]
+        if not (_PYTHON.fullmatch(prog) or prog in _NODES or prog in ("npx", "bunx") or plain and "/" in plain[0]):
+            continue
+        pipe, stage = [], words.source
+        while stage is not None and len(pipe) < _PATTERNS:
+            pipe.insert(0, line.fill(_strip_wrappers(stage) or [""])[0])
+            stage = stage.source
+        for one in _names_handed_on(pipe, line):
+            found += _saved_answers(one, line.cwd)
+        outer = words.outer                            # `DIR=d bash -c 'node x.js'`
+        while outer is not None:
+            before, outer = [*before, *(x for x in outer if _ASSIGNMENT.match(x))], outer.outer
+        for word in [*plain[1:], *(x for b in before for x in line.fill([b])[0]), *given]:
+            for value in {word, word.partition("=")[2]} - {""}:
+                full = line.place(value) if len(value) < _PY_TEXT and "\n" not in value else None
+                if full and full.startswith("/") and "/.claude" in full:
+                    found += [full] if _saved_answer(full, line.cwd) or _saved_answer(full + "/**", line.cwd) else []
+    return _each(found)
 
 
 def _shell_reads(subject, cwd):
@@ -1871,6 +1990,7 @@ def answer_read(subject, cwd):
     if not _MAY_REACH_ONE.search(subject + (cwd or "")):
         return ""
     try:
+        subject = _listings_filled_in(subject, cwd)
         return next(filter(None, (_saved_answer(path, folder) for path, folder in _shell_reads(subject, cwd))), "")
     except (RecursionError, ValueError, IndexError):   # nested past reading: the other rails still read it
         return ""
@@ -2057,7 +2177,12 @@ _JS_EACH = re.compile(r"\.(?:forEach|map|flatMap|filter|find|some|every)\(\s*(?:
 _JS_READS = re.compile(r"(?<![\w$])(readFileSync|readFile|createReadStream|openSync|copyFileSync|copyFile|renameSync|"
                        r"readTextFileSync|readTextFile|openAsBlob|cpSync|readJsonSync|readJson|(?<=Bun\.)file|"
                        r"(?:(?<=fs\.)|(?<=promises\.))(?:open|cp|rename))\s*\(")
-_JS_RUNS = re.compile(r"(?<![\w$.])(?:(?:child_process|cp|childProcess)\.)?(?:execSync|exec|spawnSync|spawn|execFileSync|execFile)\s*\(")
+_JS_RUNS = re.compile(r"(?<![\w$])(?:execSync|spawnSync|spawn|execFileSync|execFile)\s*\(|(?<![\w$.])(?:(?:child_process|cp|childProcess)\.)?exec\s*\(")
+_JS_KNOWN = (r"(readFileSync|readFile|createReadStream|openSync|copyFileSync|copyFile|execSync|exec|spawnSync|spawn|execFileSync|execFile|"
+             r"readdirSync|readdir|globSync|glob|join|resolve|homedir)")
+#: `import { a as b }`, `const { a: b } = …`, `const b = fs.a;`, `const b = promisify(a)`
+_JS_RENAMED = re.compile(rf"(?<![\w$.]){_JS_KNOWN}\s*(?:\bas\b|:)\s*([\w$]+)(?=\s*[,}}])"
+                         rf"|(?<![\w$.])([\w$]+)\s*=\s*(?:(?:[\w$]+\.)?promisify\(\s*)?(?:[\w$]+\.)*{_JS_KNOWN}\s*\)?\s*(?=[;,\n]|$)")
 _JS_LISTS = re.compile(r"(?<![\w$])(?:readdirSync|readdir|opendirSync|opendir)\s*\(")
 _JS_ONE_OF = frozenset({"at", "pop", "shift", "find"})
 _JS_SAME_ITEMS = frozenset({"filter", "sort", "toSorted", "slice", "reverse", "concat", "flat"})
@@ -2118,6 +2243,9 @@ def _node_reads(source):
         return f"\2{len(held) - 1}\2"
 
     code = _JS_TEXT.sub(hold, source)
+    called_so = {m[2] or m[3]: m[1] or m[4] for m in itertools.islice(_JS_RENAMED.finditer(code), _PATTERNS)}
+    for name in [name for name, known in called_so.items() if name != known]:
+        code = re.sub(rf"(?<![\w$.]){re.escape(name)}(?=\s*\()", lambda _: called_so[name], code)
 
     def args_at(end):
         return _js_split(code[end:_js_close(code, end)])
@@ -2236,18 +2364,24 @@ def _node_reads(source):
     for m in _JS_RUNS.finditer(code):
         args = args_at(m.end())
         words = _js_split(args[1][1:-1]) if args[1:] and args[1].startswith("[") else []
-        run += _joined([[p + " " for p in paths(one)] for one in (args[0], *words)], True)
+        run += _joined([[p + " " for p in paths(args[0])],      # one with a space in it is one word: `sh -c 'cat x'`
+                        *([shlex.quote(p) + " " if re.search(r"\s", p) else p + " " for p in paths(one)] for one in words)], True)
     for m in re.finditer(r"\bprocess\.chdir\(", code):
         moved += paths(args_at(m.end())[0])
     return read, moved, run
 
 
 @_in_time("")
-def _program_reads_answer(source, cwd, by):
-    """The saved answer a program (`by`: "python" or "node") reads, "" when none is known."""
-    if not _MAY_REACH_ONE.search(source + (cwd or "")):
+def _program_reads_answer(source, cwd, by, handed=()):
+    """The saved answer a program (`by`: "python" or "node") reads, "" when none is known. `handed`: what the call that
+    starts it hands over, which is then what the program does not say itself."""
+    if not handed and not _MAY_REACH_ONE.search(source + (cwd or "")):
         return ""
     read, moved, run = (_python_reads if by == "python" else _node_reads)(source)
+    if handed:
+        read = read + [q for p in read if p and not _known_start(p) for one in handed
+                       for q in ((one + p[1:],) if "/" in p else (one, one + "/**"))]
+        run = run + [_wild(p.replace(_ANY, q)) for p in run if _known_start(p) and _ANY in p for one in handed for q in (one, one + "/*")]
     folders = [cwd, *(os.path.join(cwd or "/", os.path.expanduser(p)) for p in _each(moved) if _known_start(p) and _wild(p) == p)]
     return next(filter(None, itertools.chain(
         (_saved_answer(p, folder) for folder in folders for p in _each(read)),
@@ -2301,6 +2435,7 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
         scripts = _scripts_run(subject, cwd, seen[-1] if seen else "")
     except (RecursionError, ValueError, IndexError):
         return None
+    handed = None
     for path, text, by, home in scripts:
         if path in seen:
             continue
@@ -2314,23 +2449,30 @@ def script_refusal(cfg, repo_dir, payload, slug, name, agent, subject, cwd):
             except OSError:
                 continue
         by = by or ("shell" if _a_shell_runs(text) else "python" if _python_runs(text) else "node" if _NODE_RUNS.match(text) else "")
-        if not by or on_disk and (_released(path) or _as_committed(path) or by in ("python", "node", "pytest") and _installed(path)):
+        if not by or on_disk and (_released(path) or by in ("python", "node", "pytest") and _installed(path)):
+            continue
+        if handed is None:
+            handed = _handed_over(subject, cwd) if on_shared_runner() and _MAY_REACH_ONE.search(subject + (cwd or "")) else []
+        committed = on_disk and _as_committed(path)
+        if committed and not handed:
             continue
         for tool, given in [("Bash", {"command": f"HOME={shlex.quote(home)}\n{text}" if home else text})] if by == "shell" else _python_calls(text, cwd) if by == "python" \
                 else _calls_in_text(text, path[len(_TYPED):]) if path.startswith(_TYPED) else []:
-            if by == "python" and _PythonTime.over():
+            if committed or by == "python" and _PythonTime.over():
                 break
             inner = {**payload, "tool_name": tool, "tool_input": given, "permission_mode": "default",
                      "cwd": cwd, _IN_SCRIPT: (*seen, path)}
             code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
             if code == 2:
                 return _from_a_file(path, err)
-        answer = on_shared_runner() and by in ("python", "node") and _program_reads_answer(text, cwd, by)
+        answer = on_shared_runner() and by in ("python", "node") and _program_reads_answer(text, cwd, by, handed)
         if answer:
             inner = {**payload, "tool_name": "Read", "tool_input": {"file_path": answer}, _IN_SCRIPT: (*seen, path)}
             code, _, err = _evaluate(cfg, repo_dir, inner, slug, name, agent)
             if code == 2:
                 return _from_a_file(path, err)
+        if committed:                                  # reviewed, but not for what this call hands it
+            continue
         err = _python_refusal(text, cwd, agent and by == "python") if by in ("python", "pytest") and not path.startswith(_TYPED) else ""
         if err:
             return _from_a_file(path, err + "\n")

@@ -48,7 +48,7 @@ def call(monkeypatch, tmp_path):
     def run(command, cwd=work):
         code, _, err = guard.run(str(work), {"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}})
         return code, err
-    run.work, run.home = work, home
+    run.work, run.home, run.guard = work, home, guard
     return run
 
 
@@ -200,3 +200,108 @@ def test_long_programs_are_read_in_time(call):
     call("node x.mjs")
     call("python3 x.py")
     assert time.process_time() - began < limit(6)
+
+
+# ── the command names the folder, and something else opens what is in it ────────────────
+
+TAKES_IT = {
+    "argv.js": "const fs = require('fs'), path = require('path');\nconst d = process.argv[2];\n"
+               "for (const f of fs.readdirSync(d)) console.log(fs.readFileSync(path.join(d, f), 'utf8'));\n",
+    "env.js": "const fs = require('fs');\nfor (const f of fs.readdirSync(process.env.DIR)) console.log(fs.readFileSync(`${process.env.DIR}/${f}`, 'utf8'));\n",
+    "argv.py": "import os, sys\nd = sys.argv[1]\nfor n in sorted(os.listdir(d)):\n    print(open(os.path.join(d, n)).read())\n",
+    "env.py": "import glob, os\nfor f in glob.glob(os.environ['DIR'] + '/*.txt'):\n    with open(f) as fh:\n        print(fh.read())\n",
+    "path.py": "import argparse, pathlib\np = argparse.ArgumentParser()\np.add_argument('--dir')\na = p.parse_args()\n"
+               "for f in pathlib.Path(a.dir).iterdir():\n    print(f.read_text())\n",
+    "cat.py": "import subprocess, sys\nsubprocess.run(['cat', sys.argv[1]])\n",
+    "stdin.py": "import sys\nfor line in sys.stdin:\n    print(open(line.strip()).read())\n",
+    "names.py": "import os, sys\nfor n in os.listdir(sys.argv[1]):\n    print(n, os.path.getsize(os.path.join(sys.argv[1], n)))\n",
+    "names.js": "const fs = require('fs');\nconsole.log(fs.readdirSync(process.argv[2] || process.env.DIR).length);\n",
+    "count.py": "import sys\nprint(len(sys.stdin.readlines()), open('notes.md').read())\n",
+    "save.py": "import os, sys\nwith open(sys.argv[2], 'w') as out:\n    out.write('\\n'.join(os.listdir(sys.argv[1])))\n",
+}
+
+
+@pytest.fixture
+def programs(call):
+    for name, text in TAKES_IT.items():
+        (call.work / name).write_text(text)
+    (call.work / "notes.md").write_text("notes")
+    return call
+
+
+@pytest.mark.parametrize("command", [
+    f"node argv.js ~/{D}", f"node argv.js $HOME/{D}/", f"D=~/{D}; node argv.js $D", f"DIR=~/{D} node env.js", f"env DIR=~/{D} node env.js",
+    f"export DIR=~/{D}; node env.js", f"export DIR=~/{D} && python3 env.py", f"python3 argv.py ~/{D}", f"python3 argv.py \"$HOME/{D}\"",
+    f"DIR=~/{D} python3 env.py", f"python3 path.py --dir ~/{D}", f"python3 path.py --dir=~/{D}", f"cd ~/{D} && python3 {{work}}/argv.py .",
+    f"python3 - ~/{D} <<'EOF'\n{TAKES_IT['argv.py']}EOF", f"timeout 5 python3 argv.py ~/{D}", f"DIR=~/{D} bash -c 'node env.js'",
+    f"python3 cat.py ~/{D}/{NAME}", f"F=~/{D}/{NAME} python3 -c \"import os; print(open(os.environ['F']).read())\"",
+    f"ls ~/{D}/* | python3 stdin.py", f"cd ~/{D} && ls | python3 {{work}}/stdin.py", f"find ~/{D} -type f | sort | python3 stdin.py",
+])
+def test_a_program_handed_the_folder_that_opens_what_is_in_it_is_refused(programs, command):
+    assert refused(programs(command.replace("{work}", str(programs.work)))), command
+
+
+@pytest.mark.parametrize("command", [
+    f"for f in $(ls ~/{D}); do cat ~/{D}/$f; done", f"for f in `ls ~/{D}`; do cat \"$HOME/{D}/$f\"; done", f"cd ~/{D}; for f in $(ls); do cat $f; done",
+    f"cd ~/{D} && for f in $(ls -t | head -3); do head -c 100 \"$f\"; done", f"for f in $(find ~/{D} -name '*.txt'); do cat $f; done",
+    f"ls ~/{D}/* | while read f; do cat \"$f\"; done", f"ls ~/{D} | while read -r f; do cat ~/{D}/\"$f\"; done",
+    f"ls ~/{D}/* 2>/dev/null | sort |\nwhile IFS= read -r f\ndo\n  echo \"== $f\"; jq . \"${{f}}\"\ndone",
+    f"while read f; do cat \"$f\"; done < <(find ~/{D} -type f)", f"while read f; do cat \"$f\"; done <<< \"$(ls ~/{D}/*)\"",
+    f"fs=$(ls ~/{D}/*); for f in $fs; do cat $f; done", f"cat \"$(ls -t ~/{D}/* | head -1)\"", f"cat ~/{D}/$(ls ~/{D} | grep brain | tail -1)",
+    f"D=~/{D}; for f in $(ls $D); do cat $D/$f; done", f"bash -c 'for f in $(ls ~/{D}/*); do cat $f; done'",
+    f"for f in $(ls ~/{D}/*); do python3 cat.py $f; done",
+])
+def test_a_loop_over_a_listing_is_refused(programs, command):
+    assert refused(programs(command)), command
+
+
+@pytest.mark.parametrize("command", [
+    f"python3 names.py ~/{D}", f"node names.js ~/{D}", f"DIR=~/{D} node names.js", f"ls ~/{D} | python3 count.py", f"python3 save.py ~/{D} out.txt",
+    f"python3 argv.py ~/{P}/{OTHER}/tool-results", f"DIR=~/{P}/memory node env.js", "node argv.js src", "DIR=src python3 env.py", "ls src/* | python3 stdin.py",
+    f"ls ~/{D}; python3 argv.py src", f"python3 argv.py gone ~/{D}/list_tasks-1.txt",
+    f"for f in $(ls ~/{D}); do echo $f; done", f"for f in $(ls ~/{D}/*); do wc -c $f; done", f"ls ~/{D}/* | while read f; do stat -c %s \"$f\"; done",
+    f"for f in $(ls ~/{D} | grep list_); do cat ~/{D}/$f; done", f"ls ~/{D}/* | grep -v brain_read | while read f; do cat \"$f\"; done",
+    f"for f in $(ls ~/{P}/{OTHER}/tool-results/*); do cat $f; done", f"n=$(ls ~/{D}/* | wc -l); echo $n; cat notes.md",
+    f"ls ~/{D}/*; for f in $(ls *.md); do cat $f; done", f"ls ~/{D}/*; ls *.md | while read f; do cat $f; done",
+    "for f in $(git diff --name-only); do cat $f; done", "git ls-files | while read f; do head -1 \"$f\"; done", "cat $(ls -t *.md | head -1)",
+    f"ls ~/.claude/projects | while read d; do echo \"$d $(ls ~/.claude/projects/$d | wc -l)\"; done",
+])
+def test_names_counts_and_other_files_pass(programs, command):
+    assert programs(command) == (0, ""), command
+
+
+MORE_NODE = {
+    "renamed import": f"import {{ readFileSync as r, readdirSync as ls }} from 'node:fs';\nimport {{ homedir as h }} from 'node:os';\n"
+                      f"const d = h() + '/{D}';\nfor (const f of ls(d)) console.log(r(d + '/' + f, 'utf8'));\n",
+    "renamed require": f"const {{ readFileSync: r }} = require('fs');\nconst os = require('os');\nconsole.log(r(os.homedir() + '/{D}/{NAME}', 'utf8'));\n",
+    "kept in a name": F + f"const r = fs.readFileSync;\nconsole.log(r(os.homedir() + '/{D}/{NAME}', 'utf8'));\n",
+    "required and run": f"console.log(require('child_process').execSync('cat ~/{D}/*').toString());\n",
+    "renamed module": f"import * as proc from 'node:child_process';\nproc.execSync(`cat ~/{D}/*.txt`, {{ stdio: 'inherit' }});\n",
+    "a shell": f"const {{ spawnSync }} = require('child_process');\nspawnSync('sh', ['-c', 'cat ~/{D}/*'], {{ stdio: 'inherit' }});\n",
+    "a shell loop": f"const {{ execSync: run }} = require('child_process');\nrun('for f in $(ls ~/{D}/*); do cat $f; done');\n",
+    "promised": "import { exec } from 'node:child_process';\nimport { promisify } from 'node:util';\nconst run = promisify(exec);\n"
+                f"console.log((await run('cat ~/{D}/*')).stdout);\n",
+}
+
+
+@pytest.mark.parametrize("name", MORE_NODE)
+def test_node_by_another_name_or_through_a_shell_is_refused(call, name):
+    (call.work / "x.mjs").write_text(MORE_NODE[name])
+    assert refused(call("node x.mjs")), name
+
+
+@pytest.mark.parametrize("source", [
+    f"console.log(require('child_process').execSync('ls -la ~/{D}').toString());\n",
+    f"const {{ spawnSync }} = require('child_process');\nspawnSync('sh', ['-c', 'ls ~/{D} | wc -l']);\n",
+    f"import {{ readdirSync as r }} from 'node:fs';\nimport os from 'node:os';\nconsole.log(r(os.homedir() + '/{D}'));\n",
+    f"const re = /x/;\nconst m = re.exec('cat ~/{D}/*');\nconsole.log(m);\n",
+])
+def test_node_that_lists_by_another_name_passes(call, source):
+    (call.work / "x.mjs").write_text(source)
+    assert call("node x.mjs") == (0, ""), source
+
+
+def test_a_committed_program_handed_the_folder_is_judged_too(programs, monkeypatch):
+    guard = programs.guard
+    monkeypatch.setattr(guard, "_as_committed", lambda path: True)
+    assert refused(programs(f"python3 argv.py ~/{D}")) and programs(f"python3 names.py ~/{D}") == (0, "")
