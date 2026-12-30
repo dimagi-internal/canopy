@@ -127,7 +127,8 @@ Carry on with the next call. They were not acknowledged, so they are due again.
 it cannot carry trouble with the reading itself. Call it once per problem, as it happens: `kind` is `read` (an
 answer did not reach you, a read was refused), `tool` (a tool or rail was in your way) or `other`;
 `detail` is one line about the run (what happened, where), never what a session said; `sources` the ids it
-concerns. It is kept on the run, shown on the target's scorecard, and tells the run's accountable person. Say it in
+concerns. When you know the open pull request that already fixes it, give its whole address as `fixed_by` (when the tool
+has it): then no agent is started to look into it again. It is kept on the run, shown on the target's scorecard, and tells the run's accountable person. Say it in
 your closing message too. Stopping because the turn or the run's budget is running low, with sessions still due, is
 §6 working as meant, not trouble: say it in the closing message only.
 
