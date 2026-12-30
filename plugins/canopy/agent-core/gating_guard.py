@@ -75,6 +75,8 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  prints blanked out, so a doc that mentions what the rail names can be written.
                  The command lines themselves stay live. In any other call, and for a python
                  program, nothing is blanked. Bash only.
+  search_text    with written_text: the quoted pattern of a `grep`, `rg` or `git grep` in such a call is
+                 blanked out too (`_without_search_patterns`); the files it searches stay live. Bash only.
   envelope_reader  for the caller-envelope rail only: it does not apply to a call that names the caller
                  folder solely as the `--caller` of an agent's own `bin/<agent>-<name>`, and writes only
                  data files named in full (`_only_names_the_envelope`). Bash only.
@@ -837,6 +839,35 @@ def _text_call(subject):
     return subject
 
 
+#: Options that take no value, or carry it in the same word: the first word that is no option is then the pattern.
+_SEARCH_OPTION = re.compile(r"-[EFGHILPRchilnoqrsvwx]+|-[ABCm]\d+|--(?:include|exclude|exclude-dir|glob|type|color)=\S+")
+
+
+def _without_search_patterns(subject, text):
+    """`text` (what `_text_call` made of `subject`) with the quoted pattern of each `grep`, `rg` and `git grep`
+    blanked out: what is searched FOR names no file. The files searched stay, and so does a pattern that cannot
+    be told from them (an option not known here, `-e`, the same words twice)."""
+    for statement in _statements(subject):
+        words = (_text_words(statement) or ([],))[0]
+        if words[:1] == ["git"]:
+            words = words[1:]
+            while words[:1] in (["-C"], ["--no-pager"]):
+                words = words[2 if words[0] == "-C" else 1:]
+        if words[:1] not in (["grep"], ["egrep"], ["fgrep"], ["rg"]):
+            continue
+        rest = words[1:]
+        while rest and _SEARCH_OPTION.fullmatch(rest[0]):
+            rest = rest[1:]
+        # `-e` or `-f` later on would make the first plain word a file.
+        if not rest or rest[0].startswith("-") or not rest[0] or any(
+                a.startswith("-") and not _SEARCH_OPTION.fullmatch(a) for a in rest[1:]):
+            continue
+        for quoted in (f"'{rest[0]}'", f'"{rest[0]}"'):
+            if text.count(quoted) == 1 and text.count(rest[0]) == 1:
+                text = text.replace(quoted, " " * len(quoted))
+    return text
+
+
 #: A caller envelope or local-turn file, by path.
 _ENVELOPE_FOLDER = re.compile(r"\.canopy/(?:caller|local)\b")
 #: An agent's own command (`bin/<agent>-<name>`) told which envelope to READ, its other arguments plain
@@ -1037,6 +1068,8 @@ def matches(rule, tool_name, subject):
                 text = None
             if text is not None and rule.get("text_call"):
                 return False
+            if text is not None and rule.get("search_text"):
+                text = _without_search_patterns(subject, text)
             subject = subject if text is None else text
         if rule.get("envelope_reader") and tool_name == "Bash":
             try:
