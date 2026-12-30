@@ -1029,12 +1029,64 @@ def build_sheet_update_command(identity: GdocIdentity, sheet_id: str, *, tab: st
                                rows: list[list[str]]) -> list[str]:
     """`gog sheets update` a tab's values. The A1 range is sized to the grid so the write
     covers exactly what we hold and never trails stale cells from a wider prior range."""
-    height = max(1, len(rows))
-    width = max(1, max((len(r) for r in rows), default=1))
-    end = _a1_col(width) + str(height)
-    return ["gog", "sheets", "update", sheet_id, f"{tab}!A1:{end}",
+    return ["gog", "sheets", "update", sheet_id, _grid_range(tab, rows),
             "--values-json", json.dumps([[_keep_yearless_date(c) for c in r] for r in rows]),
             "--account", identity.account, "--client", identity.client, "--json"]
+
+
+def _grid_range(tab: str, rows: list[list[str]]) -> str:
+    width = max(1, max((len(r) for r in rows), default=1))
+    return f"{tab}!A1:{_a1_col(width)}{max(1, len(rows))}"
+
+
+def _number(text: str) -> float | None:
+    """The number a cell plainly is, else None. "007" and "+4412" are codes, not numbers."""
+    bare = text.replace(",", "")
+    return float(bare) if re.fullmatch(r"-?(?:0|[1-9]\d*)?(?:\.\d+)?", bare) and re.search(r"\d", bare) else None
+
+
+def _shows_as_written(wrote: str, shows: str) -> bool:
+    """Whether a cell displays what we wrote, allowing a formula's result and number formatting."""
+    if wrote.startswith("="):
+        return True
+    wrote, shows = " ".join(wrote.removeprefix("'").split()), " ".join(shows.split())
+    if wrote.casefold() == shows.casefold():
+        return True
+    number = _number(wrote)
+    return number is not None and number == _number(shows)
+
+
+def changed_cells(identity: GdocIdentity, sheet_id: str, grids: list[tuple[str, list[list[str]]]],
+                  runner=subprocess.run) -> list[dict] | None:
+    """Read every tab back and list the cells Sheets shows differently from what we wrote.
+
+    Cells go in as USER_ENTERED, so Sheets may turn "3-4" into a date or "007" into 7 and
+    still report a good write. None means a tab could not be read, which is not "no changes"."""
+    changed = []
+    for tab, rows in grids:
+        r = _run_gog(["gog", "sheets", "get", sheet_id, _grid_range(tab, rows),
+                      "--account", identity.account, "--client", identity.client, "--json"], runner)
+        try:
+            shown = json.loads(r.stdout).get("values") or [] if r.returncode == 0 else None
+        except (ValueError, TypeError, AttributeError):
+            shown = None
+        if shown is None:
+            sys.stderr.write(f"note: could not read tab {tab!r} back (exit {r.returncode}), so nothing "
+                             "checked its cells. Open the sheet before sharing the link.\n")
+            return None
+        for i, row in enumerate(rows):
+            for j, wrote in enumerate(row):
+                shows = str(shown[i][j]) if i < len(shown) and j < len(shown[i]) else ""
+                if not _shows_as_written(str(wrote), shows):
+                    changed.append({"tab": tab, "cell": f"{_a1_col(j + 1)}{i + 1}",
+                                    "wrote": wrote, "shows": shows})
+    if changed:
+        sys.stderr.write(
+            f"WARNING: Sheets shows {len(changed)} cell(s) differently from what was written. Fix them "
+            "before sharing the link (a leading ' keeps a cell as text):\n"
+            + "".join(f"  - {c['tab']}!{c['cell']}: wrote {c['wrote']!r}, shows {c['shows']!r}\n"
+                      for c in changed[:20]))
+    return changed
 
 
 def _a1_col(n: int) -> str:
@@ -1114,6 +1166,8 @@ def publish_sheet(identity: GdocIdentity, *, name: str, parent: str | None,
             )
 
     result["tabs"] = [{"tab": t, "rows": len(g)} for t, g in grids]
+    # `verified` means the share landed; what Sheets did to the cells is reported apart.
+    result["changed_cells"] = changed_cells(identity, sheet_id, grids, runner)
     result["shared"] = share if share != "none" else "none"
     result["verified"] = True
     if share != "none":
