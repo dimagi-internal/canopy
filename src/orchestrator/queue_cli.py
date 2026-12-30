@@ -12,6 +12,9 @@ call in an agent's session (`agent-core/gating-baseline.json`) and names this in
         the queue runs still going whose queue build is gone. They hold test machines for a commit
         nothing will merge. --apply cancels those, and no other run. `jump` does this too when it jumped.
 
+    git push && canopy queue merge 11 [-R o/r]
+        queues exactly the commit just pushed: it waits until GitHub shows it on the PR.
+
     canopy queue merge 11 12 13 [-R o/r]
         for a repo with no merge queue. One PR at a time, in the order given: bring it up to date with its base
         branch, wait for its checks, squash-merge it, go on. Exit 3: not finished; run it again, it reads from
@@ -214,6 +217,18 @@ def _read(number: int, repo: str) -> dict:
     return pr
 
 
+def _pushed_since(dropped: str, pr: dict, repo: str) -> bool:
+    """Did the PR get its last commit after the queue dropped it? The commit's own date is when it was made, which can be
+    before the drop. What GitHub first ran or was told on it dates the push; nothing yet means it has only just come."""
+    where, sha = repo or "{owner}/{repo}", pr["headRefOid"]
+    runs = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"])
+    statuses = gh_json(["api", f"repos/{where}/commits/{sha}/status"])
+    if "workflow_runs" not in runs:         # a token that may not read them
+        return pr["commits"]["nodes"][-1]["commit"]["committedDate"] >= dropped
+    seen = [r["created_at"] for r in [*runs["workflow_runs"], *(statuses.get("statuses") or [])]]
+    return not seen or min(seen) > dropped
+
+
 def _into_queue(number: int, repo: str, pr: dict) -> tuple[str, str]:
     """The base branch has a merge queue, which does all of this itself: put the PR in, once."""
     if pr["isInMergeQueue"] or pr["autoMergeRequest"]:
@@ -227,7 +242,7 @@ def _into_queue(number: int, repo: str, pr: dict) -> tuple[str, str]:
         raise Unreadable(f"#{number}: {known}, and only GraphQL can put a PR in a merge queue. Run this again after the reset "
                          f"({pr['over_rest']})")
     dropped = next(iter((pr.get("timelineItems") or {}).get("nodes") or []), None)
-    if dropped and dropped["createdAt"] > pr["commits"]["nodes"][-1]["commit"]["committedDate"]:
+    if dropped and not _pushed_since(dropped["createdAt"], pr, repo):
         return STOPPED, f"{wait_cli._ejection(pr)}\nnothing was pushed since. Read why, then: gh pr merge {number} --auto"
     said = _gh("pr", "merge", str(number), "--auto", "--match-head-commit", pr["headRefOid"],
                *(["--repo", repo] if repo else []))
@@ -252,10 +267,15 @@ def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
     bound to it, so a push in between is refused by GitHub, never merged unchecked."""
     pr = _read(number, repo)
     head, base = pr["headRefOid"], pr["baseRefName"]
+    if pr["state"] == "MERGED":
+        return MERGED, wait_cli._last_push(number, pr, repo)[1]
     if pr["state"] != "OPEN":
-        return (MERGED, "") if pr["state"] == "MERGED" else (STOPPED, "it was closed without a merge")
+        return STOPPED, "it was closed without a merge"
     if pr["isDraft"]:
         return STOPPED, "it is a draft"
+    pushed, said = wait_cli._last_push(number, pr, repo)
+    if pushed != 0:         # right after a push GitHub may still show, and queue, the commit from before it
+        return (WAITING if pushed is None else STOPPED), said
     if pr["isMergeQueueEnabled"]:
         return _into_queue(number, repo, pr)
     verdict, text = wait_cli.read_checks(number, repo)      # a conflict too
@@ -293,7 +313,8 @@ def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
 def merge_cmd(numbers: tuple, repo: str, seconds: int):
     """Merge PRs NUMBERS one after another, each up to date with its base branch and with its checks passed.
 
-    For a repo with no merge queue; with one, they are queued instead. A PR that cannot merge (a failed or missing
+    For a repo with no merge queue; with one, they are queued instead. Right after a push it waits until GitHub shows the
+    pushed commit, so `git push && canopy queue merge N` merges that one and never the one before it. A PR that cannot merge (a failed or missing
     check, a draft, a conflict, a rule of the branch) is left alone and named, and the rest go on. It squash-merges with
     your own GitHub sign-in and never past a rule.
 
@@ -317,6 +338,8 @@ def merge_cmd(numbers: tuple, repo: str, seconds: int):
     for number, (status, why) in done.items():
         if status == STOPPED:
             click.echo("\n".join(filter(None, [f"#{number} is not merged: {why}", wait_cli._why(why)])))
+        elif status == MERGED and why:
+            click.echo(why)
     if text:
         click.echo(text)
     named = {status: ", ".join(f"#{n}" for n in numbers if done.get(n, ("",))[0] == status) for status in (MERGED, QUEUED)}
@@ -330,5 +353,5 @@ def merge_cmd(numbers: tuple, repo: str, seconds: int):
     if code == NOT_YET:
         click.echo("not finished: run this again")
     elif code == 0:
-        code = BAD if any(s == STOPPED for s, _ in done.values()) else NOT_YET if named[QUEUED] else 0
+        code = BAD if any(s == STOPPED or (s == MERGED and why) for s, why in done.values()) else NOT_YET if named[QUEUED] else 0
     raise SystemExit(code)

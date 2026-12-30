@@ -367,7 +367,7 @@
       "inert_text": true,
       "_pattern_doc": "A `git push`, then `gh pr merge --auto` in the same command. GitHub may not have taken in the push yet, so the queue is given the commit from before it and spends a whole run failing on what was just fixed. `--match-head-commit` ties the merge to the pushed commit. A pull request opened in the same command has no older commit, and a wait in between gives GitHub its time: both pass.",
       "pattern": "(?:^|[;&|(\\n])\\s*git(?:\\s+-[Cc]\\s+\\S+)*\\s+push\\b(?!(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s(?:--delete|-d|--dry-run|-n)\\b)(?:(?!\\bgh\\s+pr\\s+create\\b|\\bcanopy\\s+(?:wait|queue)\\b)[\\s\\S])*?[;&|(\\n]\\s*(?:do\\s+)?gh\\s+pr\\s+merge\\b(?=(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s--auto\\b)(?!(?:[^|;&\\n]|\\\\\\n|[<>]&|&>)*\\s--match-head-commit\\b)",
-      "message": "BLOCKED: `gh pr merge --auto` in the same command as a `git push`. GitHub may still hold the commit from before the push, and the merge queue then tests that one. Nothing in this command ran. Name the commit you pushed, and try again while GitHub has not taken it in (\"expected head oid does not match\"):\n  git push && for i in 1 2 3 4 5; do gh pr merge <n> --repo <owner/repo> --auto --match-head-commit \"$(git rev-parse HEAD)\" && break; sleep 5; done"
+      "message": "BLOCKED: `gh pr merge --auto` in the same command as a `git push`. GitHub may still hold the commit from before the push, and the merge queue then tests that one. Nothing in this command ran. Queue it with the command that waits until GitHub shows the pushed commit (exit 3 with \"Queued\" is what you want; in a repo with no merge queue it waits for the checks and merges):\n  git push && canopy queue merge <n> --repo <owner/repo>"
     },
     {
       "tool": "Bash",

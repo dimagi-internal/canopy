@@ -32,6 +32,7 @@ from orchestrator.stop_cli import stop_cmd
 from orchestrator.pr_view_cli import pr_checks, pr_list, pr_view
 from orchestrator.queue_cli import queue_group
 from orchestrator.wait_cli import wait_group
+from orchestrator.deploy_cli import deploy_cmd
 from orchestrator.people_cli import people_group
 from orchestrator.act_as_cli import act_as_group
 from orchestrator.coach_cli import coach_group
@@ -191,6 +192,7 @@ main.add_command(thread_group)
 main.add_command(turn_group)
 main.add_command(queue_group)
 main.add_command(wait_group)
+main.add_command(deploy_cmd)
 main.add_command(pr_view)
 main.add_command(pr_list)
 main.add_command(pr_checks)

@@ -783,7 +783,7 @@ def test_wake_refused_says_why_and_to_wait_here(gh, web):
     gh["answers"] = [pull(isInMergeQueue=True)]
     web["answer"] = CanopyError('POST /x -> 422: {"detail": "not a public repository"}')
     code, out = wait("pr", "5", "--merged", "--wake", "--repo", "o/r")
-    assert code == 3 and "not a public repository" in out and "Do not end the turn" in out and "without --wake" in out
+    assert code == 3 and "not a public repository" in out and "Do not end the turn" in out and "without --wake" in out and "canopy wait time" in out
 
 
 def test_wake_settled_meanwhile_is_not_called_waiting(gh, web):
@@ -937,3 +937,299 @@ def test_a_time_within_the_limit_or_below_zero_is_taken_as_given(gh):
     code, out = wait("pr", "5", "--seconds", "270")
     assert code == 3 and gh["now"] == 270 and "at most" not in out
     assert wait("pr", "5", "--seconds", "-1")[0] == 2
+
+
+# --- the commit last pushed: what is read of a PR is about that one, or it is said ------------------------------
+
+@pytest.fixture
+def branch(tmp_path, monkeypatch):
+    """A real clone on the PR's branch `fix`, one commit pushed; GitHub shows what `github` says. `git` is real."""
+    def git(*args):
+        r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=tmp_path / "clone",
+                           capture_output=True, text=True, check=True)
+        return r.stdout.strip()
+
+    origin = tmp_path / "o" / "r.git"
+    origin.mkdir(parents=True)
+    (tmp_path / "clone").mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    git("init", "-q", "-b", "fix")
+    git("remote", "add", "origin", str(origin))
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("push", "-q", "origin", "fix")
+    monkeypatch.chdir(tmp_path / "clone")
+    real, state = subprocess.run, {"git": git, "shows": git("rev-parse", "HEAD"), "checks": "SUCCESS", "now": 0.0,
+                                   "compare": None, "seen": set(), "late_until": None, "over": {}, "refused": False}
+
+    def run(cmd, **kw):
+        if cmd[0] == "git":
+            return real(cmd, **kw)
+        if state["late_until"] is not None and state["now"] >= state["late_until"]:
+            state["shows"] = git("rev-parse", "HEAD")
+        if "/compare/" in cmd[-1]:          # 404: a commit GitHub never had
+            sha = cmd[-1].split("...")[1].split("?")[0]
+            out = state["compare"] or {"status": "diverged" if sha in state["seen"] else "404"}
+        elif cmd[1] == "pr":
+            out = {"headRefOid": state["shows"], "headRefName": "fix", "headRepository": {"name": "r"},
+                   "headRepositoryOwner": {"login": "o"}, "state": "OPEN", **state["over"]}
+        elif "/actions/runs" in cmd[-1]:
+            out = {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": state["checks"].lower()}]}
+        elif cmd[-1].endswith("/status"):
+            out = {"statuses": []}
+        elif state["refused"]:
+            return subprocess.CompletedProcess(cmd, 1, "", REFUSED)
+        else:
+            out = head_checks(check("tests", state["checks"]))
+            out["data"]["repository"]["pullRequest"].update(
+                {"headRefOid": state["shows"], "headRefName": "fix", "headRepository": {"nameWithOwner": "O/r"}, **state["over"]})
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(wait_cli.subprocess, "run", run)
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__", {
+        **wait_cli.wait_until.__kwdefaults__, "clock": lambda: state["now"],
+        "sleep": lambda s: state.update(now=state["now"] + s)})
+    return state
+
+
+@pytest.mark.parametrize("refused", [False, True])          # True: a token that may not read check runs
+def test_green_checks_of_an_older_commit_are_not_good_when_the_push_was_refused(branch, refused):
+    branch["refused"] = refused
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 1 and "SUCCESS: 1" in out and "is not pushed" in out and branch["git"]("rev-parse", "HEAD")[:9] in out
+    assert "Push them" in out
+
+
+@pytest.mark.parametrize("args", [(), ("--merged",)])
+@pytest.mark.parametrize("over", [{}, {"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"}])
+def test_a_folder_from_before_a_force_push_has_nothing_unpushed(branch, over, args):
+    """The branch was rebased elsewhere. "Push them" would have put the old work over the new."""
+    git, old = branch["git"], branch["git"]("rev-parse", "HEAD")
+    git("commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
+    git("push", "-q", "--force", "origin", "fix")
+    git("reset", "-q", "--hard", old)
+    branch["seen"] = {old}           # GitHub had this commit once
+    branch["compare"], branch["shows"] = {"status": "diverged"}, "f" * 40
+    branch["over"] = {**over, "isInMergeQueue": True}
+    code, out = wait("pr", "5", "--repo", "o/r", "--seconds", "0", *args)
+    assert code == (3 if args and not over else 0), out
+    assert "not pushed" not in out and "WITHOUT" not in out
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_new_commit_on_top_of_an_old_one_never_says_to_push_over_the_newer(branch, merged):
+    branch["seen"], branch["shows"] = {branch["git"]("rev-parse", "HEAD")}, "f" * 40
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    branch["over"] = {"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"} if merged else {}
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 1 and ("WITHOUT 1 of" in out if merged else "Push them" not in out and "don't force" in out), out
+
+
+@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("old, new, want", [("SUCCESS", "SUCCESS", 0), ("FAILURE", "SUCCESS", 0)])
+def test_right_after_a_push_the_old_commits_checks_settle_nothing(branch, refused, old, new, want):
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    branch["git"]("push", "-q", "origin", "fix")
+    branch.update(refused=refused, checks=old)
+    code, out = wait("pr", "5", "--repo", "o/r", "--seconds", "0")
+    assert code == 3 and "has not taken in the last push" in out and "settled: " not in out
+    branch.update(late_until=15, checks=new)
+    assert wait("pr", "5", "--repo", "o/r")[0] == want and branch["now"] == 15
+
+
+def test_a_folder_that_is_behind_elsewhere_or_on_another_branch_changes_nothing(branch):
+    branch["shows"] = "f" * 40
+    branch["compare"] = {"status": "behind"}            # GitHub merged main in
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    branch["compare"] = {"status": "diverged"}
+    branch["over"] = {"headRepository": {"nameWithOwner": "other/r"}}
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    branch["over"] = {}
+    branch["git"]("switch", "-q", "-c", "next")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+
+
+def test_waiting_for_a_merge_says_what_it_leaves_out_and_goes_on(branch):
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "more")
+    branch["over"] = {"isInMergeQueue": True}
+    code, out = wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")
+    assert code == 3 and "in the merge queue" in out and "is not pushed" in out
+
+
+@pytest.mark.parametrize("args", [(), ("--merged",)])
+@pytest.mark.parametrize("refused", [False, True])
+def test_merged_without_this_folders_commits_is_not_good(branch, args, refused):
+    """A push was refused, the PR merged as it was, and the wait said "settled: good"."""
+    branch["refused"] = refused and not args
+    branch["over"] = {"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"}
+    assert wait("pr", "5", "--repo", "o/r", *args)[0] == 0
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    sha = branch["git"]("rev-parse", "--short", "HEAD")
+    code, out = wait("pr", "5", "--repo", "o/r", *args)
+    assert code == 1 and "merged WITHOUT 1 of this folder's commits" in out and sha in out
+    branch["over"]["mergedAt"] = "2020-01-01T00:00:00Z"            # made after the merge: the next change
+    assert wait("pr", "5", "--repo", "o/r", *args)[0] == 0
+
+
+def test_the_base_branch_merged_back_after_the_merge_is_nothing_missing(branch):
+    git, first = branch["git"], branch["shows"]
+    git("switch", "-q", "-c", "main")
+    git("commit", "-q", "--allow-empty", "-m", "somebody else's")
+    git("push", "-q", "origin", "main")
+    git("switch", "-q", "fix")
+    git("merge", "-q", "--no-ff", "-m", "main back", "main")
+    git("fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*")
+    branch.update(shows=first, over={"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"})
+    assert wait("pr", "5", "--repo", "o/r", "--merged")[0] == 0
+
+
+def test_a_folder_on_no_branch_counts_when_it_is_ahead_of_the_pr(branch):
+    git = branch["git"]
+    git("switch", "-q", "--detach")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    git("commit", "-q", "--allow-empty", "-m", "the fix")
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 1 and "is not pushed" in out
+    git("push", "-q", "origin", "HEAD:fix")
+    code, out = wait("pr", "5", "--repo", "o/r", "--seconds", "0")
+    assert code == 3 and "has not taken in the last push" in out
+    git("commit", "-q", "--allow-empty", "-m", "the next change")
+    git("push", "-q", "origin", "HEAD:refs/heads/next")                        # another PR's, built on this one
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+
+
+def test_a_branch_of_another_name_counts_when_it_tracks_the_prs(branch):
+    git = branch["git"]
+    git("switch", "-q", "-c", "work")
+    git("commit", "-q", "--allow-empty", "-m", "the fix")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0                 # the next change, built on this PR
+    git("config", "branch.work.merge", "refs/heads/fix")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 1
+
+
+@pytest.mark.parametrize("args", [(), ("--merged",)])
+def test_a_conflict_from_the_pr_it_was_built_on_names_the_commands_that_move_it(gh, args):
+    """The queue squashed the first PR, and "merge the base branch in" cost the second its checks and half an hour."""
+    def commit_of(oid, *prs):
+        return {"commit": {"oid": oid, "associatedPullRequests": {"nodes": [{"number": n, "state": s} for n, s in prs]}}}
+    conflict = pull(mergeable="CONFLICTING", baseRefName="main")
+    gh["answers"] = [conflict, pull(commits={"nodes": [commit_of("a1", (4, "MERGED")), commit_of("a2", (4, "MERGED"), (5, "OPEN")),
+                                                       commit_of("b1", (5, "OPEN"), (6, "OPEN"))]})]
+    code, out = wait("pr", "5", "--seconds", "0", *args)
+    assert code == 1 and "built on #4" in out and "git rebase --onto origin/main a2 " in out and "Merge the base" not in out
+    for commits in ([commit_of("b1", (5, "OPEN"))], [commit_of("a2", (4, "MERGED"))], "HTTP 502"):
+        gh["answers"] = [conflict, commits if isinstance(commits, str) else pull(commits={"nodes": commits})]
+        code, out = wait("pr", "5", "--seconds", "0", *args)
+        assert code == 1 and "Merge the base branch in" in out
+
+
+# --- what an agent is told at once, and a workflow run to be woken for --------------------------------------------
+
+def _took(id_, minutes):
+    return {**deploy_run(id_, "completed", "success", updated=f"2026-12-24T10:{minutes}:00Z"), "createdAt": "2026-12-24T10:00:00Z"}
+
+
+@pytest.fixture
+def slow_deploy(deploys, monkeypatch):
+    """Deploys take 17 minutes here, and the one that carries the change was asked for a minute ago."""
+    monkeypatch.setattr(wait_cli, "_now", lambda: wait_cli.datetime.fromisoformat("2026-12-24T22:41:00+00:00"))
+    monkeypatch.setattr(wait_cli, "_rest", lambda path, repo: {"private": deploys.get("private", False)})
+    deploys["mine"] = {**deploy_run(9, "in_progress", sha=NEWER), "createdAt": "2026-12-24T22:40:00Z"}
+    deploys["runs"] = [[_took(1, 16), _took(2, 17), _took(3, 25), deploys["mine"]]]
+    return deploys
+
+
+def test_an_agent_is_told_at_once_that_a_deploy_outlasts_the_call(gh, web, slow_deploy, monkeypatch):
+    """It waited four minutes to hear "not settled yet", and only then set the wake-up."""
+    code, out = wait("deploy", "7", "-R", "o/r")
+    assert code == 3 and gh["now"] == 0 and "usually takes 17 minutes" in out and "about 16 to go" in out
+    assert "canopy wait deploy 7 --wake --repo o/r" in out and "`canopy wait deploy 7 --repo o/r --seconds 240`" in out
+    assert "`canopy wait deploy 7 --workflow x.yml --repo o/r --seconds 240`" in wait("deploy", "7", "-R", "o/r", "--workflow", "x.yml")[1]
+    gh["now"] = 0.0
+    assert wait("deploy", "7", "-R", "o/r", "--seconds", "240")[0] == 3 and gh["now"] > 200      # asked for: waited
+    for change in ({"private": True}, {"runs": [slow_deploy["runs"][0][2:]]},           # no wake-up there; no usual time known
+                   {"runs": [[*slow_deploy["runs"][0][:3], {**slow_deploy["mine"], "createdAt": "2026-12-24T22:25:00Z"}]]}):
+        gh["now"], before = 0.0, dict(slow_deploy)
+        slow_deploy.update(change)
+        assert wait("deploy", "7", "-R", "o/r")[0] == 3 and gh["now"] > 200, change
+        slow_deploy.update({"private": False, **before})
+    gh["now"] = 0.0
+    monkeypatch.setattr("orchestrator.agent_dispatch.in_agent_context", lambda *a: False)
+    assert wait("deploy", "7", "-R", "o/r")[0] == 3 and gh["now"] > 200
+
+
+def test_a_deploy_listed_seconds_later_is_told_at_once_too(gh, web, slow_deploy):
+    """`canopy deploy 7; canopy wait deploy 7`: the first read had no run yet, so the call was held to its end."""
+    listed = slow_deploy["runs"][0]
+    slow_deploy["runs"] = [listed[:3], listed]
+    code, out = wait("deploy", "7", "-R", "o/r")
+    assert code == 3 and gh["now"] == wait_cli.INTERVAL and "about 16 to go" in out
+
+
+RUN = {"status": "in_progress", "conclusion": "", "workflowName": "Nightly", "workflowDatabaseId": 1, "headBranch": "main", "jobs": []}
+
+
+def test_a_workflow_run_wakes_too(gh, web):
+    """A run of 106 minutes: `--wake` was "No such option", and its result was reported to nobody."""
+    gh["answers"] = [RUN]
+    code, out = wait("run", "52373950319", "--repo", "o/r", "--wake", "--hours", "3")
+    assert code == 3 and "End your turn." in out
+    assert web["asked"] == [("POST", "/api/canopy-sessions/workflow-run-watches",
+                             {"repo": "o/r", "run_id": 52373950319, "hours": 3})]
+    assert "canopy wait run 52373950319 --wake --repo o/r" in wait("run", "52373950319", "--repo", "o/r", "--seconds", "0")[1]
+    gh["answers"] = [{**RUN, "status": "completed", "conclusion": "success"}]
+    assert wait("run", "52373950319", "--repo", "o/r", "--wake")[0] == 0 and len(web["asked"]) == 1
+
+
+@pytest.fixture
+def unread_checks(gh, monkeypatch):
+    """Auto-merge on, a token that may not read check runs, and two attempts of one workflow."""
+    state = {"runs": [], "jobs": {}, "required": ["fast checks"], "statuses": []}
+
+    def run(cmd, **kw):
+        path = cmd[-1].split("?")[0]
+        if "graphql" in cmd:
+            if "isMergeQueueEnabled" not in str(cmd):
+                return subprocess.CompletedProcess(cmd, 1, "", REFUSED)
+            out = pull(**AUTO, baseRefName="main")
+        elif cmd[1] == "pr":
+            out = {"headRefOid": "s"}
+        elif path.endswith("/jobs"):
+            out = {"jobs": state["jobs"].get(int(path.split("/")[-2]), [])}
+        elif path.endswith("/actions/runs"):
+            out = {"workflow_runs": state["runs"]}
+        elif "/rules/" in path:
+            out = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
+                {"context": c} for c in state["required"]]}}]
+        else:
+            out = {"statuses": state["statuses"]} if path.endswith("/status") else {}
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(wait_cli.subprocess, "run", run)
+    return state
+
+
+def test_a_required_status_that_failed_settles_too(unread_checks):
+    """It said "no check is running" and to switch auto-merge off and on."""
+    unread_checks.update(required=["ci/x"], statuses=[{"context": "ci/x", "state": "failure", "target_url": "https://x/9"}])
+    code, out = wait("pr", "5", "--repo", "o/r", "--merged")
+    assert code == 1 and "FAILURE (required): ci/x  https://x/9" in out and "disable-auto" not in out
+    unread_checks["required"] = ["other"]
+    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 3
+
+
+def test_a_required_job_that_failed_settles_for_a_token_that_may_not_read_checks(unread_checks):
+    """"auto-merge on, run this again", two and three times, on a PR whose required check had failed."""
+    job = {"name": "fast checks", "conclusion": "failure", "html_url": "https://x/job/2"}
+    going = {"id": 2, "workflow_id": 1, "event": "pull_request", "name": "CI", "status": "in_progress", "conclusion": None}
+    failed = {**going, "status": "completed", "conclusion": "failure"}
+    for run in (going, failed):
+        unread_checks.update(runs=[run], jobs={2: [job, {"name": "e2e", "conclusion": None}]})
+        code, out = wait("pr", "5", "--repo", "o/r", "--merged")
+        assert code == 1 and "a required check failed" in out and "FAILURE (required): fast checks  https://x/job/2" in out
+    unread_checks["required"] = ["other"]                                       # it holds nothing
+    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 3
+    unread_checks["required"] = ["fast checks"]
+    unread_checks["runs"] = [failed, {**failed, "id": 3, "conclusion": "success"}]      # run again since, and passed
+    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 3

@@ -332,9 +332,9 @@ merge already in flight.
 **Dropped from the queue?** The queue tests your PR merged with main, so the failure is not on the
 PR's own checks. `canopy wait pr <n> --merged` names the job that failed there, with its link, also
 while the PR is still queued. Read
-that job before you re-queue, and never call it a GitHub hiccup without having read it. Pushed a fix? Queue it with the
-commit named, or the queue may test the version from before the push:
-`gh pr merge <n> --repo <owner>/<repo> --auto --match-head-commit "$(git rev-parse HEAD)"`.
+that job before you re-queue, and never call it a GitHub hiccup without having read it. Pushed a fix? A plain
+`gh pr merge --auto` may give the queue the version from before the push. This one waits until GitHub shows the pushed commit:
+`git push && canopy queue merge <n> --repo <owner>/<repo>`.
 
 **A long queue is waited for, not jumped.** Moving a PR to the front throws away the builds already
 running for others. When one really cannot wait (main is red until it lands), `canopy queue jump <n>
@@ -352,8 +352,10 @@ first has merged and you have moved its own commits onto main:
 ```bash
 old=$(git merge-base HEAD <first-branch>)            # before the first merges: where your own commits start
 git fetch origin main && git rebase --onto origin/main "$old"    # after it has merged
-git push --force-with-lease                          # then queue it with the commit named, as above
+git push --force-with-lease && canopy queue merge <n> --repo <owner>/<repo>
 ```
+
+Forgot, and it conflicts now? `canopy wait pr <n>` names the first PR and prints this rebase with the commit filled in.
 
 When the second does not need the first's code, branch it from main instead.
 

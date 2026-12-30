@@ -44,16 +44,13 @@ Merging canopy-web does not deploy it, and a merged change that sits undeployed 
 the one who merged a canopy-web change deploys it straight after, and checks it is live:
 
 ```bash
-gh issue list -R dimagi-internal/canopy-web --label deploy-hold --state open   # expect empty
-gh workflow run "Deploy to Labs (AWS)" -R dimagi-internal/canopy-web --ref main \
-  -f reason="<what ships>" -f session="<agent + session/run id>"
-canopy wait deploy <pr number> --repo dimagi-internal/canopy-web
+canopy deploy <pr number> --repo dimagi-internal/canopy-web --wake     # then end your turn
 ```
 
-`canopy wait deploy` follows your change, not a run number: a newer waiting deploy cancels an older one, and
-a run ships main as it is when the run starts. If a deploy is already waiting, it will carry a merge that
-landed first, so wait for that one instead of requesting another.
-
+`canopy deploy` starts a deploy only when your change is not live and no run on its way carries it, and not while a
+`deploy-hold` issue is open. When another session started one seconds before, it cancels its own and names the other. A run ships main as it is when the run starts, so one that is already waiting carries a merge
+that landed first. With `--wake` canopy starts this conversation again when it is live; where that is refused,
+`canopy wait deploy <pr number>` waits. It follows your change, not a run number: a newer waiting deploy cancels an older one.
 
 - **An open `deploy-hold` issue means don't deploy**: say it is held and by which issue, and stop there.
 - **Live means checked, not dispatched.** About 5 minutes after the run is green, ask canopy what
