@@ -1555,10 +1555,91 @@ _RUN_IN_TEXT = re.compile(
 _RUN_IN_BACKTICKS = re.compile(r"`([^`]+)`")
 
 
+#: One piece of a JavaScript program: a gap, a string, a template (one with braces or a template inside its `${…}` is not
+#: read), a word, or any other character.
+_JS_PIECE = re.compile(
+    r"(?P<gap>\s+|//[^\n]*|/\*.*?\*/)|(?P<text>" + _A_STRING + r"|`(?:[^`\\$]|\\.|\$(?!\{)|\$\{[^`{}]*\})*`)|(?P<word>[\w$]+)|(?P<other>.)", re.S)
+_JS_REGEX = re.compile(r"/(?![*/])(?:[^\\/\[\n]|\\.|\[(?:[^\]\\\n]|\\.)*\])+/[a-z]*")
+#: After one of these a value starts, so a `/` there opens a regular expression. After anything else it may divide.
+_JS_VALUE_NEXT = re.compile(r"(?:^|[(,=:\[!&|?{;*%~^<>]|(?<!\+)\+|(?<!-)-|(?<![\w$.])(?:return|typeof|case|in|void|throw|else|do))\Z")
+#: How `_js_masked` writes a regular expression, and text.
+_JS_IS_REGEX, _JS_IS_TEXT = "\x01", "\x02"
+_JS_MAKES_REGEX = re.compile(r"(?<![\w$.])(?:new\s+)?RegExp\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)")
+#: A program that may change what `.exec` on a regular expression does.
+_JS_CHANGES_EXEC = re.compile(r"[pP]rototype|__proto__|definePropert|\bfunction\s+RegExp\b|\bexec['\"\]\s]*=(?!=)|\bRegExp\b(?!\s*\()")
+
+
+#: An open call that runs what it is given: `execSync(/x/.exec('…')[0])` runs what the search found.
+_JS_TO_A_SHELL = re.compile(r"\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|system|popen|eval)\s*\([^;)]*\Z")
+
+
+def _js_masked(source):
+    """(`source` with its regular expressions, texts and comments painted over, each place kept; was all of it read?)."""
+    out, at, before = [], 0, ""                        # before: the last pieces that are not a gap
+    while at < len(source):
+        m = _JS_PIECE.match(source, at)
+        kind, piece = m.lastgroup, m.group()
+        if piece == "/" and _JS_VALUE_NEXT.search(before):
+            m = _JS_REGEX.match(source, at)
+            kind = "regex"
+        if not m or piece in ("'", '"', "`"):          # one that is never closed, or not read
+            return "".join(out) + _JS_IS_TEXT * (len(source) - at), False
+        piece, at = m.group(), m.end()
+        fill = {"regex": _JS_IS_REGEX, "text": _JS_IS_TEXT}.get(kind)
+        shown = fill * len(piece) if fill else re.sub(r"\S", " ", piece) if kind == "gap" else piece
+        out.append(shown)
+        if kind != "gap":
+            # A word that only a gap parts from the one before it is a word of its own.
+            before = (before + (" " if kind == "word" and before[-1:] not in (".", "") else "") + shown)[-16:]
+    masked = _JS_MAKES_REGEX.sub(lambda m: _JS_IS_REGEX * len(m.group()), "".join(out))
+    for m in list(re.finditer(r"\(\s*\x01+\s*\)", masked)):    # `(/x/)`, but not the call `f(/x/)`
+        if _JS_VALUE_NEXT.search(masked[max(0, m.start() - 200):m.start()].rstrip()):
+            masked = masked[:m.start()] + _JS_IS_REGEX * len(m.group()) + masked[m.end():]
+    return masked, True
+
+
+def _js_always_regex(name, masked):
+    """Is `name` only ever declared as a regular expression, and otherwise only asked for its members?"""
+    declared = False
+    for m in re.finditer(r"(?<![\w$])" + re.escape(name) + r"(?![\w$])", masked):
+        before = masked[max(0, m.start() - 200):m.start()]
+        if re.search(r"(?<!\.)\.\s*\Z", before):       # a member of something else, unless it is set: `globalThis.re = …`
+            if re.match(r"\s*=(?!=)", masked[m.end():m.end() + 200]):
+                return False
+            continue
+        if re.match(r"\s*=\s*\x01+\s*(?:[;,}]|\Z)|\s*=\s*\x01+[^\S\n]*\n\s*[\w$]", masked[m.end():]) \
+                and re.search(r"(?<![\w$.])(?:const|let|var)\s(?:[^;(){}\[\]]*,)?\s*\Z", before):
+            declared = True
+        elif not re.match(r"\s*(?:\?\.|\.)\s*[A-Za-z]", masked[m.end():m.end() + 200]):
+            return False
+    return declared
+
+
+def _js_text_searches(source):
+    """Where in a node program `exec` is a regular expression's own, which searches a text and runs nothing. What cannot
+    be told is left out, so it still counts as a command."""
+    places = [m.start() for m in re.finditer(r"\bexec\b", source)]
+    if not places or _JS_CHANGES_EXEC.search(source):
+        return set()
+    masked, whole = _js_masked(source)
+    found, names = set(), {}
+    for at in places:
+        on = re.search(r"(?:(\x01)|(?<![\w$.\x01\x02])([A-Za-z_$][\w$]*))\s*(?:\?\.|\.)\s*\Z", masked[max(0, at - 200):at])
+        if on and on[2] and on[2] not in names:
+            names[on[2]] = whole and _js_always_regex(on[2], masked)
+        start = max(0, at - 200) + on.start() if on else 0
+        if on and (on[1] or names[on[2]] and not masked[max(0, start - 200):start].rstrip().endswith(".")) \
+                and not _JS_TO_A_SHELL.search(masked[max(0, start - 200):start]):
+            found.add(at)
+    return found
+
+
 def _calls_in_text(source, prog):
     """The commands a program in another language hands to a shell as plain text."""
     source = source[:20_000]
-    found = [" ".join(x[1:-1] for x in re.findall(_A_STRING, strings)) or tick or qx for strings, tick, qx in _RUN_IN_TEXT.findall(source)]
+    searches = _js_text_searches(source) if prog in _NODES else ()
+    found = [" ".join(x[1:-1] for x in re.findall(_A_STRING, m[1] or "")) or m[2] or m[3]
+             for m in _RUN_IN_TEXT.finditer(source) if m.start() not in searches]
     if prog != "node":                                 # there a backtick is a string
         found += _RUN_IN_BACKTICKS.findall(source)
     return [("Bash", {"command": _unescaped(text)}) for text in dict.fromkeys(found[:_LOOP_ITEMS]) if text]
