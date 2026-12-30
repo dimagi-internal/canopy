@@ -7,7 +7,7 @@
 #   scripts/test-docs.sh -k budget  # extra pytest arguments pass through
 #   CANOPY_WEB_PATH=~/src/canopy-web scripts/test-docs.sh   # also check canopy-web labels (the one variable passed through)
 #
-# Needs `uv` on PATH. Takes about 15 s once the uv cache is warm.
+# Needs `uv` on PATH. Takes about 25 s once the uv cache is warm.
 set -euo pipefail
 
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -20,20 +20,8 @@ uv_cache="${UV_CACHE_DIR:-$("$uv_bin" cache dir)}"
 home="$(mktemp -d "${TMPDIR:-/tmp}/canopy-test-home.XXXXXX")"
 trap 'rm -rf "$home"' EXIT
 
-TESTS=(
-  tests/test_claude_md_budget.py          # CLAUDE.md size and history
-  tests/test_cli_text_is_current.py       # --help text and CLI module docstrings: no dates, PRs, names
-  tests/test_docs_sync_check.py           # the docs-sync PR gate
-  tests/test_docs_commands_check.py       # commands shown in end-user pages exist
-  tests/test_docs_ui_labels.py            # canopy-web labels the pages name
-  tests/test_docs_ignore.py               # .docs-ignore, and the regen scripts on the repo's docs
-  tests/test_version_bump.py              # version bump rules
-  tests/test_cli_version.py
-  tests/skills/test_doc_regeneration_scripts.py
-  tests/test_old_address_in_docs.py
-  tests/test_coach_skills.py              # sentences and commands the coach pages must keep
-  tests/test_hermetic_env.py              # proves this script's own promise
-)
+# One test file a line. A test that opens a page and is not on the list fails (tests/docs_reads.py).
+TESTS=($(sed 's/#.*//' tests/docs_tests.txt))
 
 run() {
   env -i \

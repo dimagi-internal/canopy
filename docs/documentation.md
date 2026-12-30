@@ -49,7 +49,8 @@ because the code is hard to follow, fix the code (a module docstring, a comment,
 8. **False positives of the regeneration scripts are named once.** `.docs-ignore` lists what
    `check_refs.py` and `find_history.py` must not flag, each with a reason; `tests/test_docs_ignore.py`
    runs both scripts on the repo's docs and fails on a flag or on an entry nothing matches.
-9. **The docs tests run in a clean environment.** `scripts/test-docs.sh` (see `CONTRIBUTING.md`).
+9. **The docs tests run in a clean environment.** `scripts/test-docs.sh` (see `CONTRIBUTING.md`) runs every
+   test that reads a page; `tests/docs_reads.py` fails one that is missing from its list, `tests/docs_tests.txt`.
 10. **History docs do not exist.** `tests/test_docs_ignore.py` fails when a specs, plans or archive directory under
     `docs/`, or a `CHANGELOG.md`, is present, and runs `find_history.py` (dates, PR numbers, history phrases)
     and `check_refs.py` over `README.md`, `CONTRIBUTING.md`, every `docs/*.md` and

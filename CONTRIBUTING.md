@@ -118,9 +118,9 @@ scripts/test-docs.sh            # seconds once the uv cache is warm
 scripts/test-docs.sh -k budget  # extra arguments go to pytest
 ```
 
-Runs only the docs-related tests (CLAUDE.md budget, version-bump rules, the doc-regeneration
-scripts and `.docs-ignore`, `--help` text history, the `docs-commands` gate, the canopy-web labels
-the pages name) and then the `docs-commands` check itself. It uses a throwaway `HOME` and an
+Runs the test files listed in `tests/docs_tests.txt` (the checks on the docs themselves, and every test
+that reads a page at the root, in `docs/` or in `plugins/`) and then the `docs-commands` check itself.
+A test that opens such a page and is not on the list fails and says to add it (`tests/docs_reads.py`). It uses a throwaway `HOME` and an
 environment holding only `PATH` and the uv cache location, so your real tokens, device keys and
 `CANOPY_*` / `GH_*` variables are never read; `tests/test_hermetic_env.py` fails the run if that
 stops being true. Use it before pushing a docs change. The full suite is still `uv run pytest`
