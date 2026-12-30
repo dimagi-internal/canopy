@@ -247,6 +247,9 @@ went in as a direct edit (`src/orchestrator/gdoc_suggest.py`). `--dry-run` here 
 the doc and prints the batch. If it reports the Developer Preview error, the account isn't
 enrolled. **Do not fall back to direct edits on someone else's doc** — ask.
 
+**A doc you handed over counts as theirs.** Once its link is out, people edit it. Text in it that
+is not in what you published is somebody's words, not your typo: leave it, or suggest.
+
 **Raw `gog docs` edits:**
 - **No `--dry-run`.** gog's `--dry-run` on a docs write verb performs the write, so a
   dry-run-then-run pair applies it twice. It is a fleet deny rail (`gws` channel in
