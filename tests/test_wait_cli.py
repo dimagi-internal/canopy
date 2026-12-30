@@ -529,7 +529,7 @@ def test_an_ended_run_whose_jobs_are_not_there_yet_may_carry_the_change(deploys,
 def test_a_waiting_deploy_that_has_not_picked_its_commit_is_not_settled(deploys):
     deploys["runs"] = [[deploy_run(1, "queued")]]
     code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
-    assert code == 3 and "not known yet whether it carries it" in out
+    assert code == 3 and "may carry it" in out
 
 
 def test_a_failed_deploy_of_the_change_is_named(deploys):
