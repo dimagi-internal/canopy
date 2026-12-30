@@ -1296,6 +1296,11 @@
     "operationId": "get_output"
    }
   },
+  "/api/brain/outputs/{output_id}/apart": {
+   "post": {
+    "operationId": "keep_outputs_apart"
+   }
+  },
   "/api/brain/outputs/{output_id}/fix": {
    "get": {
     "operationId": "get_output_fix_plan"
@@ -1322,6 +1327,11 @@
   "/api/brain/outputs/{output_id}/status": {
    "post": {
     "operationId": "set_output_status"
+   }
+  },
+  "/api/brain/outputs/{output_id}/task": {
+   "post": {
+    "operationId": "add_output_task"
    }
   },
   "/api/brain/outputs/{output_id}/uncount": {
@@ -1577,6 +1587,11 @@
     "operationId": "purge_session_noise"
    }
   },
+  "/api/canopy-sessions/own-chat-notes": {
+   "post": {
+    "operationId": "leave_note_in_own_chat"
+   }
+  },
   "/api/canopy-sessions/pull-request-watches": {
    "post": {
     "operationId": "watch_pull_request"
@@ -1603,6 +1618,11 @@
   "/api/canopy-sessions/reset": {
    "post": {
     "operationId": "reset_sessions"
+   }
+  },
+  "/api/canopy-sessions/schedule-results": {
+   "post": {
+    "operationId": "post_schedule_result"
    }
   },
   "/api/canopy-sessions/search": {
@@ -1666,6 +1686,11 @@
   "/api/canopy-sessions/transfer-requests/{request_id}/decline": {
    "post": {
     "operationId": "decline_transfer_request"
+   }
+  },
+  "/api/canopy-sessions/wake-up": {
+   "post": {
+    "operationId": "wake_me_later"
    }
   },
   "/api/canopy-sessions/{session_id}": {
@@ -1844,6 +1869,11 @@
   "/api/canopy-sessions/{session_id}/notify": {
    "put": {
     "operationId": "set_session_notify"
+   }
+  },
+  "/api/canopy-sessions/{session_id}/own-chat-notes": {
+   "get": {
+    "operationId": "list_own_chat_notes"
    }
   },
   "/api/canopy-sessions/{session_id}/ownership": {
@@ -5288,6 +5318,16 @@
     "operationId": "get_site_sign_off"
    }
   },
+  "/api/sites/usage": {
+   "post": {
+    "operationId": "site_usage"
+   }
+  },
+  "/api/sites/usage/records": {
+   "post": {
+    "operationId": "site_usage_records"
+   }
+  },
   "/api/slack-config/{workspace}": {
    "get": {
     "operationId": "get_config"
@@ -6610,6 +6650,16 @@
   "/api/workspaces/{slug}/test-people/{user_id}/token": {
    "post": {
     "operationId": "issue_test_person_token"
+   }
+  },
+  "/api/workspaces/{slug}/usage": {
+   "get": {
+    "operationId": "workspace_usage"
+   }
+  },
+  "/api/workspaces/{slug}/usage/records": {
+   "get": {
+    "operationId": "workspace_usage_records"
    }
   },
   "/api/workspaces/{slug}/vaults": {
