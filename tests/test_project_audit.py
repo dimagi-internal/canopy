@@ -549,6 +549,7 @@ def test_a_turn_that_left_nothing_closes_clean():
 
 @pytest.mark.parametrize("turn_row, scoped", [
     ({"agent_slug": "ada", "origin": "email"}, True), ({"agent_slug": "ada", "origin": "canopy_web_chat"}, True),
+    ({"agent_slug": "ada", "origin": "ace_web"}, True),
     ({"agent_slug": "ada", "origin": "canopy_scheduler"}, False), ({"agent_slug": "ada", "origin": "api"}, False),
     ({"agent_slug": "hal", "origin": "email"}, False)])
 def test_only_this_agents_turn_for_one_conversation_is_scoped(turn_row, scoped):

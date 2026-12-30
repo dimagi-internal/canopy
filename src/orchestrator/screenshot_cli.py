@@ -70,6 +70,9 @@ def canopy_login(url: str) -> str | None:
 
 #: What canopy-web shows, with a good status, at an address it has no page for (`components/NotFound.tsx`).
 NO_PAGE = "There’s nothing at this address."
+#: The lines it shows, also with a good status, for an agent or a session this login cannot open
+#: (`pages/AgentWorkspacePage.tsx`, `components/chat/SessionUnavailable.tsx`).
+_NOT_FOUND = re.compile(r"^\s*(agent '[^'\n]+' not found|Agent not found|This session isn[’']t available)\s*$", re.M)
 _IN_WORKSPACE = re.compile(r"^/w/([^/]+)(/.*)$")
 
 
@@ -137,6 +140,9 @@ def screenshot_cmd(page, out, phone, width, height, viewport_only, expect, stora
         click.echo(f"warning: {warning}", err=True)
     if login and NO_PAGE in (got.get("page_text") or ""):
         click.echo("warning: canopy says it has no page at this address; the picture shows that", err=True)
+    if login and (missing := _NOT_FOUND.search(got.get("page_text") or "")):
+        click.echo(f"warning: the picture shows canopy's \"{missing[1]}\", not the page: it does not exist, or your "
+                   "login cannot open it there", err=True)
     if login and (said := picked_workspace(shot["url"], got.get("landed_url"))):
         click.echo(f"warning: {said}", err=True)
     click.echo(str(out))

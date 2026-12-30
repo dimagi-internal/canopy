@@ -394,3 +394,31 @@ def test_children_says_when_it_could_not_look_at_the_other_turns(monkeypatch):
     _conversation(monkeypatch, [], turn=(500, {"detail": "down"}))
     r = CliRunner().invoke(main, ["sessions", "children"])
     assert r.exit_code == 0 and "Could not look for children of this conversation's other turns" in r.output
+
+
+def test_children_of_a_mail_turn_are_looked_for_under_its_thread_too(monkeypatch):
+    """A mail turn runs in one session; its children are filed under its mail thread's."""
+    thread = "d0c1a2e0-0000-4000-8000-00000000000d"
+    calls = []
+    monkeypatch.setattr(so, "current_turn_id", lambda: TURN)
+    _patch(monkeypatch, calls, {
+        ("GET", f"/turns/{TURN}/caller-context"): (200, {"envelope": {"conversation": {"session_id": thread}}}),
+        ("GET", f"/turns/{TURN}"): (200, {"canopy_session_id": CONVERSATION, "origin": "email"}),
+        ("GET", f"parent_session={CONVERSATION}"): (200, [_other(KID2)]),
+        ("GET", f"parent_session={thread}"): (200, [_other(KID, parent_session_id=thread)])})
+    out = json.loads(CliRunner().invoke(main, ["sessions", "children", "--json-output"]).output)
+    assert {k["id"] for k in out["open_from_other_turns"]} == {KID, KID2}
+
+
+@pytest.mark.parametrize("log, says", [
+    ([_event("closed", "2026-12-30T01:00:00Z", "ada"), _event("closed", "2026-12-30T01:05:00Z", "ada")],
+     "a close was already asked for at 2026-12-30 01:00 UTC, by ada"),
+    ([_event("created", "2026-12-30T00:00:00Z", "ada"), _event("closed", "2026-12-30T01:05:00Z", "ada")],
+     "relayed to its runner, which"),
+    ([], "relayed to its runner, which"),
+])
+def test_a_relayed_close_says_when_one_was_already_asked_for(monkeypatch, log, says):
+    _patch(monkeypatch, [], {CLOSE: (200, {"ok": True, "closing": True, "reason": ""}),
+                             ("GET", f"{KID}/info"): (200, {"ownership_log": log})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code == 0 and f"Closing {KID}: {says}" in r.output, r.output

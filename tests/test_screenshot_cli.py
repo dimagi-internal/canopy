@@ -128,3 +128,14 @@ def test_one_organisation_gets_no_remark(capture, login, monkeypatch, tmp_path):
 def test_canopys_own_not_found_page_is_named(capture, login, tmp_path):
     said = _shoot(capture, tmp_path, "/w/x/nothing", "/w/x/nothing", page_text=f"Page not found\n{screenshot_cli.NO_PAGE}")
     assert "no page at this address" in said
+
+
+@pytest.mark.parametrize("line", ["agent 'ada' not found", "Agent not found", "This session isn’t available"])
+def test_an_agent_or_session_canopy_cannot_show_is_named(capture, login, tmp_path, line):
+    said = _shoot(capture, tmp_path, "/w/x/agents/ada", "/w/x/agents/ada", page_text=f"Agents\n{line}\nBack")
+    assert f'the picture shows canopy\'s "{line}"' in said
+
+
+def test_a_page_that_mentions_a_missing_agent_gets_no_remark(capture, login, tmp_path):
+    said = _shoot(capture, tmp_path, "/w/x/sessions/1", "/w/x/sessions/1", page_text="It said agent 'ada' not found today.")
+    assert "warning" not in said

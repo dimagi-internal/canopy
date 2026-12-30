@@ -14,7 +14,8 @@ handoff | take-over` commands. Every canopy-web call goes through `canopy_web.ca
 
   GET  /api/canopy-sessions/?parent_turn=<turn>[&ownership=]   this turn's children
   GET  /api/canopy-sessions/?parent_session=<conversation>     its other turns' children
-  GET  /api/canopy-sessions/<id>/info                          who closed it, when it was closed already
+  GET  /api/harness/turns/<turn>/caller-context                a mail turn's thread session
+  GET  /api/canopy-sessions/<id>/info                          who closed it, or asked for that, before
   POST /api/canopy-sessions/<id>/close                         {ok, closing, reason}
   POST /api/canopy-sessions/<id>/ownership  {ownership, handoff_to?, reason}
 
@@ -184,16 +185,30 @@ def list_children(turn_id: str, *, ownership: str = "",
 
 def open_from_other_turns(turn_id: str, not_read: Optional[list] = None) -> list[dict]:
     """The open children other turns of `turn_id`'s conversation started, newest first as served: a person who says
-    "close the sub-sessions" means the conversation's, and a chat runs one turn per message."""
+    "close the sub-sessions" means the conversation's, and a chat runs one turn per message.
+
+    A mail turn has two sessions: the one it ran in, and its mail thread's, which canopy-web files its children under."""
     from orchestrator import canopy_web
 
-    turn = canopy_web.call("GET", f"/api/harness/turns/{quote(turn_id)}") or {}
-    conversation = str(turn.get("canopy_session_id") or "").lower() if isinstance(turn, dict) else ""
-    if not conversation:
+    path = f"/api/harness/turns/{quote(turn_id)}"
+    turn = canopy_web.call("GET", path) or {}
+    if not isinstance(turn, dict):
         return []
-    rows = _read_everywhere(urlencode({"parent_session": conversation, "state": "all"}), not_read)
-    return [r for r in rows if str(r.get("parent_session_id") or "").lower() == conversation
-            and str(r.get("parent_turn_id") or "").lower() != turn_id.lower() and is_open(r)]
+    ids = [turn.get("canopy_session_id")]
+    if turn.get("origin") == "email":
+        envelope = (canopy_web.call("GET", f"{path}/caller-context") or {}).get("envelope") or {}
+        ids.append((envelope.get("conversation") or {}).get("session_id"))
+    rows, missed = {}, {}
+    for conversation in dict.fromkeys(str(i).lower() for i in ids if i):
+        unread: list = []
+        for r in _read_everywhere(urlencode({"parent_session": conversation, "state": "all"}), unread):
+            if (str(r.get("parent_session_id") or "").lower() == conversation
+                    and str(r.get("parent_turn_id") or "").lower() != turn_id.lower() and is_open(r)):
+                rows.setdefault(str(r.get("id")), r)
+        missed.update(unread)
+    if not_read is not None:
+        not_read.extend(missed.items())
+    return sorted(rows.values(), key=lambda r: str(r.get("created_at") or ""), reverse=True)
 
 
 def closed_here(turn_id: str) -> set:
@@ -347,19 +362,20 @@ def children_cmd(turn_id, current, ownership, as_json):
                    "ends: canopy sessions close <id> | canopy sessions handoff <id> --reason ...")
 
 
-def _closed_before(sid: str, asked_at: datetime) -> str:
+def _closed_before(sid: str, asked_at: Optional[datetime] = None) -> str:
     """" at <when>, by <who>" of a session closed before `asked_at`, from its ownership log, or "" when canopy-web does
-    not say. A close that arrives late is logged too, so ours is left out and the oldest of the last run is the one."""
+    not say. A close that arrives late is logged too, so ours is left out and the oldest of the last run is the one.
+    Without `asked_at` ours was just taken, so it is the log's last entry."""
     from orchestrator import canopy_web
 
     try:
         log = (canopy_web.call("GET", f"{SESSIONS_PATH}{quote(sid)}/info") or {}).get("ownership_log") or []
         first = None
-        for event in reversed(log):
+        for event in reversed(log if asked_at else log[:-1]):
             if event.get("kind") not in ("closed", "reaped", "settled"):
                 break
             at = datetime.fromisoformat(str(event.get("at")).replace("Z", "+00:00"))
-            if at < asked_at:
+            if asked_at is None or at < asked_at:
                 first = (at, event.get("actor"))
     except (canopy_web.CanopyError, RuntimeError, ValueError, TypeError, AttributeError):
         return ""
@@ -394,7 +410,11 @@ def close_cmd(session_ref, even_if_in_use):
     if out.get("reason") == "already_closed":
         click.echo(f"{sid} was already closed{_closed_before(sid, asked_at)}. Nothing changed.")
     elif out.get("closing"):
-        click.echo(f"Closing {sid}: relayed to its runner, which deletes it on its next report.")
+        if before := _closed_before(sid):
+            click.echo(f"Closing {sid}: a close was already asked for{before}, and its runner has not reported it "
+                       "gone yet. Relayed again.")
+        else:
+            click.echo(f"Closing {sid}: relayed to its runner, which deletes it on its next report.")
     else:
         click.echo(f"Closed {sid}.")
     for report in out.get("reports") or []:

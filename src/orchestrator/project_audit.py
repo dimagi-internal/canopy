@@ -578,8 +578,8 @@ def audit(*, slug: str, tasks, projects, turns, folders, drive_note: str = "",
     return result
 
 
-#: Turns a person's message started: a chat, a mail, a Slack thread, a message on a host site.
-ONE_THREAD_ORIGINS = ("canopy_web_chat", "email", "slack", "site_message")
+#: Turns a person's message started: a chat (here or on ace-web), a mail, a Slack thread, a message on a host site.
+ONE_THREAD_ORIGINS = ("canopy_web_chat", "ace_web", "email", "slack", "site_message")
 
 
 def turn_start(slug: str, turn_id: str, read) -> datetime | None:
