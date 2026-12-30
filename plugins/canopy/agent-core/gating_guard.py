@@ -1734,7 +1734,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             "~/.claude/plugins/installed_plugins.json), then retry.\n")
 
     baseline = rails or []
-    trains = _merge_trains(subject) if tool_name in SHELL_TOOLS else ""
+    stand_ins = _stand_ins(subject) if tool_name in SHELL_TOOLS else ""
     for i, rule in enumerate(baseline + cfg.get("deny", [])):
         if rule.get("requires_path") and not (repo_dir and os.path.exists(
             os.path.join(repo_dir, rule["requires_path"])
@@ -1744,7 +1744,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             continue
         if rule.get("zsh_only") and payload.get(_IN_SCRIPT):    # a script names its own shell
             continue
-        if matches(rule, tool_name, subject) or (trains and matches(rule, tool_name, trains)):
+        if matches(rule, tool_name, subject) or (stand_ins and matches(rule, tool_name, stand_ins)):
             hint = ""
             if i >= len(baseline):
                 passes, hint = own_files_only(rule, tool_name, subject, payload)
@@ -1804,7 +1804,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
                 return _with_input(filled)
 
     for rule in cfg.get("approve", []):
-        if matches(rule, tool_name, subject) or (trains and matches(rule, tool_name, trains)):
+        if matches(rule, tool_name, subject) or (stand_ins and matches(rule, tool_name, stand_ins)):
             return 0, json.dumps({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -1983,7 +1983,7 @@ OWN_REPO_PERMISSION = "agent_edit"
 _PRIVILEGED_RELATIONSHIPS = frozenset({"owner", "admin", "system"})
 _UUIDISH = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 _NAMEISH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
-_PREFILTER = re.compile(r"\bgit\b|\bgh\b|\bcurl\b|\bwget\b|\bcanopy\s+queue\b")
+_PREFILTER = re.compile(r"\bgit\b|\bgh\b|\bcurl\b|\bwget\b|\bcanopy\s+(?:queue|deploy)\b")
 _GITHUB_REPO = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s?#]+?)(?:\.git)?/*(?:[?#].*)?$", re.I)
 _PLAIN_REPO = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?$")
 # The shell keywords a command can follow on its own line (`then gh pr merge 3`) count too.
@@ -4101,19 +4101,27 @@ def _remote_url_set(words, start):
     return (args[1], args[2]) if len(args) >= 3 and args[0] in ("add", "set-url") else None
 
 
-def _merge_train(words):
-    """The `gh pr merge` that a `canopy queue merge <n>...` command makes for its PRs, as words, or []."""
+def _stands_for(words):
+    """The gh command a canopy one makes, as words, or []: `canopy queue merge <n>...` is a `gh pr merge` of its PRs, and
+    `canopy deploy <n>` a `gh workflow run`."""
     for k, word in enumerate(words):
-        if os.path.basename(word) == "canopy" and words[k + 1:k + 3] == ["queue", "merge"]:
-            return [] if "--help" in words else ["gh", "pr", "merge", *words[k + 3:]]
+        if os.path.basename(word) != "canopy" or "--help" in words:
+            continue
+        if words[k + 1:k + 3] == ["queue", "merge"]:
+            return ["gh", "pr", "merge", *words[k + 3:]]
+        if words[k + 1:k + 2] == ["deploy"]:
+            rest = words[k + 2:]
+            named = next((rest[i + 1] if a == "--workflow" else a.partition("=")[2] for i, a in enumerate(rest)
+                          if a.startswith("--workflow=") or (a == "--workflow" and i + 1 < len(rest))), "deploy-labs.yml")
+            return ["gh", "workflow", "run", named, *rest]
     return []
 
 
-def _merge_trains(subject):
-    """Those of a whole command, one per line, for the rules an agent has about `gh pr merge`."""
-    if "canopy" not in subject or "queue" not in subject:
+def _stand_ins(subject):
+    """Those of a whole command, one per line, for the rules an agent has about the gh ones."""
+    if "canopy" not in subject or ("queue" not in subject and "deploy" not in subject):
         return ""
-    return "\n".join(" ".join(m) for m in map(_merge_train, _scan_commands(subject)) if m)
+    return "\n".join(" ".join(m) for m in map(_stands_for, _scan_commands(subject)) if m)
 
 
 def _gh_parts(words):
@@ -4579,8 +4587,8 @@ def _violation(cmds, cwd, own, depth):
         if w[0] == "cd":
             cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
             continue
-        train = _merge_train(w)
-        w = train or w
+        stands_for = _stands_for(w)
+        w = stands_for or w
         prog = os.path.basename(w[0])
         if prog in _SHELLS and depth < 3:
             for k, a in enumerate(w[1:-1], 1):
@@ -4641,7 +4649,7 @@ def _violation(cmds, cwd, own, depth):
                     continue                     # an org's or a user's, not the repo's
                 target = repo_key(repo_flag) or _origin_key(cwd)
                 if target in own:
-                    return f"`gh {group} {action}` on {target}"
+                    return f"`{'canopy deploy' if stands_for else f'gh {group} {action}'}` on {target}"
             elif (group, action) and (
                     (group == "pr" and action in _GH_PR_WRITES)
                     or (group == "repo" and action in _GH_REPO_WRITES)
@@ -4667,7 +4675,7 @@ def _violation(cmds, cwd, own, depth):
                         owner = target.split("/")[0]
                         if ":" in head and head.split(":", 1)[0].lower() != owner:
                             continue                 # a PR from a fork: a suggestion
-                    return f"`{'canopy queue merge' if train else f'gh {group} {action}'}` on {target}"
+                    return f"`{'canopy queue merge' if stands_for else f'gh {group} {action}'}` on {target}"
     return ""
 
 
