@@ -1,7 +1,7 @@
 """`canopy wait`: one bounded call, a state table, and an exit code that says settled or not."""
 import json
 import subprocess
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from click.testing import CliRunner
@@ -1457,6 +1457,11 @@ def turn(gh, web, tmp_path, monkeypatch):
     at = {"now": datetime.now(timezone.utc)}
     monkeypatch.setattr(wait_cli, "_now", lambda: at["now"])
 
+    def now_is(when):       # for GitHub answers with fixed dates
+        at["now"] = datetime.fromisoformat(when)
+        monkeypatch.setattr(wait_cli, "_now", lambda: at["now"])
+        calls(main_file)
+
     def calls(path, command="canopy wait pr 5 --merged", answered=False, **over):
         use = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}
         rows = [{"timestamp": at["now"].isoformat(), "message": {"content": [use]}, **over}]
@@ -1468,12 +1473,13 @@ def turn(gh, web, tmp_path, monkeypatch):
     calls(main_file)
     gh["answers"] = [pull(isInMergeQueue=True)]
     return {"at": at, "calls": calls, "main": main_file, "helper": main_file.with_suffix("") / "subagents" / "agent-a1.jsonl",
-            "web": web, "gh": gh}
+            "web": web, "gh": gh, "now_is": now_is}
 
 
-def again(turn, *args):
-    """(exit code, what it printed, seconds waited, what canopy-web was asked) of one more call."""
+def again(turn, *args, after=30):
+    """(exit code, what it printed, seconds waited, what canopy-web was asked) of one more call, ``after`` seconds later."""
     turn["gh"]["now"], turn["web"]["asked"][:] = 0.0, []
+    turn["at"]["now"] += timedelta(seconds=after)
     code, out = wait(*(args or ("pr", "5", "--merged", "--repo", "o/r")))
     return code, out, turn["gh"]["now"], [body for _, _, body in turn["web"]["asked"]]
 
@@ -1484,15 +1490,93 @@ MERGED_5 = {"repo": "o/r", "number": 5, "until": "merged", "hours": 6}
 def test_a_second_wait_on_one_merge_sets_the_wake_up_and_returns_at_once(turn):
     code, _, waited, asked = again(turn)
     assert code == 3 and waited > 200 and not asked
-    for how in ("it set the wake-up", "it kept the wake-up"):      # canopy-web keeps one per pull request and conversation
+    for how, asks in (("it set the wake-up", [MERGED_5]), ("it kept the wake-up", []), ("it kept the wake-up", [])):
         code, out, waited, asked = again(turn)
-        assert code == 3 and waited == 0 and asked == [MERGED_5]        # 3: `&& <next>` does not go on
+        assert code == 3 and waited == 0 and asked == asks          # 3: `&& <next>` does not go on
         assert HELD in out and how in out and "end your turn" in out and "run this again" not in out
         assert "https://github.com/o/r/pull/5: canopy waits for it until 2026-01-02T03:04:05Z\n" in out     # read by open_pr_guard
     assert again(turn, "pr", "5", "--merged", "--repo", "o/r", "--seconds", "240")[2] == 0      # no way round it by --seconds
 
 
+def a_loop_is_paced(turn, *args):
+    again(turn, *args)
+    for _ in range(3):
+        code, out, waited, asked = again(turn, *args, after=1)
+        assert code == 3 and waited > 200 and not asked and HELD not in out
+    assert again(turn, *args)[2] == 0 and len(turn["web"]["asked"]) == 1       # an agent that comes back to it
+    for _ in range(3):
+        _, _, waited, asked = again(turn, *args, after=1)
+        assert waited > 200 and not asked
+
+
+def test_a_loop_round_a_wait_is_paced_and_asks_canopy_for_nothing(turn):
+    """`until canopy wait pr 5 --merged; do :; done` asked for 24 wake-ups in eight seconds."""
+    a_loop_is_paced(turn, "pr", "5", "--merged", "--repo", "o/r")
+
+
+def test_a_loop_round_a_deploy_that_outlasts_the_call_is_paced_too(turn, slow_deploy):
+    turn["now_is"]("2026-12-24T22:41:00+00:00")
+    a_loop_is_paced(turn, "deploy", "7", "-R", "o/r")
+
+
+def test_a_deploy_that_failed_is_answered_and_not_waited_for_again(turn, deploys):
+    """Right after the merge a run may be listed late, so the first wait does not call it over."""
+    turn["now_is"]("2026-12-24T22:52:00+00:00")
+    deploys["runs"] = [[deploy_run(9, "completed", "failure", sha=NEWER)]]
+    code, out, _, asked = again(turn, "deploy", "7", "-R", "o/r")
+    assert code == 3 and "run 9: failure" in out
+    code, out, waited, asked = again(turn, "deploy", "7", "-R", "o/r")
+    assert code == 1 and waited <= wait_cli.INTERVAL and not asked
+    assert "run 9: failure" in out and "start a deploy" in out and "not known yet" not in out
+
+
+@pytest.mark.parametrize("answer", [ValueError("Expecting value: line 1 column 1"), {}, [], {"watching": True}, {"watching": False}])
+def test_an_answer_from_canopy_web_that_says_nothing_is_a_refusal(turn, answer):
+    """A 200 with a web page ended in a traceback and exit 1, "settled: not good"."""
+    turn["web"]["answer"] = answer
+    code, out, _, _ = again(turn, "pr", "5", "--merged", "--wake", "--repo", "o/r")
+    assert code == 3 and "will NOT start" in out and "cannot be read" in out
+    again(turn)
+    code, out, waited, asked = again(turn)
+    assert code == 3 and waited > 200 and asked and "cannot be read" in out and HELD not in out
+    code, out, waited, asked = again(turn)
+    assert code == 3 and waited > 200 and not asked         # one request per target and turn
+
+
+@pytest.mark.parametrize("answer", [ValueError("Expecting value: line 1 column 1"), {}])
+def test_a_time_answered_with_nothing_is_a_refusal(gh, web, answer):
+    web["answer"] = answer
+    code, out = wait("time", "15")
+    assert code == 3 and "Do not end the turn" in out
+
+
+def test_a_first_wait_is_still_told_at_once_when_the_deploy_is_listed_late(turn, slow_deploy):
+    turn["now_is"]("2026-12-24T22:41:00+00:00")
+    listed = slow_deploy["runs"][0]
+    slow_deploy["runs"] = [[*listed[:3], deploy_run(8, "queued", sha=NEWER)]] * 2 + [listed]
+    code, out, waited, _ = again(turn, "deploy", "7", "-R", "o/r")
+    assert code == 3 and waited == 2 * wait_cli.INTERVAL and "about 16 to go" in out
+
+
+@pytest.mark.parametrize("reads,second", [(1, False), (3, True)])
+def test_a_first_wait_that_was_killed_counts_once_it_has_waited(turn, monkeypatch, reads, second):
+    class Killed(BaseException):
+        pass
+
+    def sleep(seconds, left=[reads]):
+        left[0] -= 1
+        if not left[0]:
+            raise Killed
+    whole = wait_cli.wait_until.__kwdefaults__
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__", {**whole, "sleep": sleep})
+    with pytest.raises(Killed):
+        CliRunner().invoke(main, ["wait", "pr", "5", "--merged", "--repo", "o/r"])
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__", whole)
+    assert (again(turn)[2] == 0) is second
+
+
 def test_a_second_wait_on_a_deploy_does_too_also_after_not_waited_for(turn, slow_deploy):
+    turn["now_is"]("2026-12-24T22:41:00+00:00")
     assert again(turn, "deploy", "7", "-R", "o/r")[2:] == (0, [])       # "not waited for: a deploy here usually takes ..."
     code, out, waited, asked = again(turn, "deploy", "7", "-R", "o/r", "--seconds", "240")
     assert (code, waited) == (3, 0) and HELD in out
@@ -1585,12 +1669,15 @@ def test_a_pull_request_canopy_says_is_over_is_read_on_here(turn):
 
 def test_a_wake_up_set_by_the_agent_stays_the_one_it_set(turn, monkeypatch):
     assert again(turn, "pr", "5", "--merged", "--wake", "--repo", "o/r", "--hours", "3")[3] == [{**MERGED_5, "hours": 3}]
-    assert again(turn)[2:] == (0, [{**MERGED_5, "hours": 3}])
+    code, out, waited, asked = again(turn)
+    assert (code, waited, asked) == (3, 0, []) and "kept the wake-up" in out
     # canopy-web has one wait per pull request: one for the merge would take the place of the one for the deploy.
     monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "PR #5: OPEN"))
     deployed = {**MERGED_5, "until": "deployed", "workflow": "ship.yml"}
     assert again(turn, "deploy", "5", "--wake", "--workflow", "ship.yml", "--repo", "o/r")[3] == [deployed]
-    assert again(turn)[2:] == (0, [deployed])
+    assert again(turn)[2:] == (0, [])
+    monkeypatch.setenv("CANOPY_TURN_ID", "turn-2")          # the next turn cannot know whether it is still there
+    assert again(turn)[2] > 200 and again(turn)[2:] == (0, [deployed])
 
 
 def test_a_look_that_finds_it_settled_ends_the_first_wait_too(turn):

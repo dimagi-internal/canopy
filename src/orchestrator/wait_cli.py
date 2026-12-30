@@ -1102,6 +1102,8 @@ def _wake_hint(command: str, repo: str) -> str:
 
 #: A first wait longer ago than this does not make the next one a second.
 FORGOTTEN_AFTER = timedelta(hours=1)
+#: Seconds after an answer in which only a shell loop asks the same again.
+LOOPS_WITHIN = 5
 #: No Bash call runs longer, so one without an answer that began before is not running.
 _LONGEST_CALL = timedelta(minutes=10)
 _TRANSCRIPT_TAIL = 2 * 1024 * 1024
@@ -1155,17 +1157,20 @@ def _main_conversation() -> str:
 class Held:
     """A merge or deploy that this turn's main conversation waits for in the foreground, once. Agents told that it was not
     settled, and to use --wake, ran the same wait again, four minutes at a time. So the second call reads once and, when
-    that settles nothing, sets the wake-up itself. Whatever cannot be told or kept leaves the wait as it is."""
+    that settles nothing, sets the wake-up itself: one request a turn for each merge or deploy. A repeat right after the
+    answer is a shell loop, which has nothing but the wait to pace it, so it waits. Whatever cannot be told or kept leaves the wait as it is."""
 
     def __init__(self, repo: str, seconds: int = MAX_WAIT, **asked):
-        self.repo, self.asked = repo, asked
-        self.looked = seconds < INTERVAL        # a single look: neither a first wait nor a second
-        self.counts = not self.looked
-        self.was_set = False
+        self.repo, self.asked, self.began = repo, asked, _now().timestamp()
+        self.counts = seconds >= INTERVAL       # less is a single look: neither a first wait nor a second
+        self.looked = False
+        self.session: Optional[str] = None
+        self.earlier: Optional[dict] = None
 
     def _file(self) -> Optional[Path]:
-        session = _main_conversation()
-        return Path.home() / ".canopy" / "waits" / f"{session}.json" if session else None
+        if self.session is None:
+            self.session = _main_conversation()
+        return Path.home() / ".canopy" / "waits" / f"{self.session}.json" if self.session else None
 
     def _name(self, **other) -> str:
         """What is waited for. Raises Unreadable when the folder's repo cannot be told."""
@@ -1173,85 +1178,115 @@ class Held:
         asked = {**self.asked, **other}
         return " ".join(filter(None, [f"{self.repo.lower()}#{asked['number']}", asked["until"], asked.get("workflow")]))
 
-    @staticmethod
-    def _kept(file: Path) -> dict:
-        """What this session waited for lately, by name."""
+    def _kept(self) -> dict:
+        """What this session waited for lately, by name; empty when that cannot be read."""
         try:
-            kept = json.loads(file.read_text(encoding="utf-8"))
+            kept = json.loads(self._file().read_text(encoding="utf-8")) if self._file() else {}
             return {name: row for name, row in kept.items() if row["until"] > _now().timestamp()}
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return {}
 
-    def keep(self, code: int, wake: Optional[dict] = None) -> None:
-        """Remember a wait that ended not settled, or (``wake``) what canopy was asked to wait for; forget a settled one."""
+    def _mine(self, row: Optional[dict]) -> dict:
+        from orchestrator import cred_resolve
+
+        return row if row and row.get("turn") == cred_resolve.current_turn_id() else {}
+
+    def before(self) -> dict:
+        """What was kept of an earlier wait for the same in this turn when this one began, or {}."""
+        if self.earlier is None:
+            try:
+                row = self._mine(kept.get(self._name())) if self.counts and (kept := self._kept()) else {}
+            except (Unreadable, KeyError):
+                row = {}
+            self.earlier = row if row and self.began - row["at"] < FORGOTTEN_AFTER.total_seconds() else {}
+        return self.earlier
+
+    def loops(self) -> bool:
+        before = self.before()
+        return bool(before) and self.began - before["at"] < LOOPS_WITHIN
+
+    def keep(self, code: int, **more) -> bool:
+        """Remember a wait that is not settled, with ``more`` about its wake-up; forget a settled one. False when it could not."""
         from orchestrator import cred_resolve
 
         if code == UNREADABLE or (code == NOT_YET and not self.counts):
-            return
+            return False
         try:
             if not (file := self._file()) or (code != NOT_YET and not file.exists()):
-                return
-            kept, name = self._kept(file), self._name()
-            before = kept.pop(name, {})
+                return False
+            kept, name, now = self._kept(), self._name(), _now().timestamp()
+            row = kept.pop(name, {})
             if code == NOT_YET:
-                wake = wake or before.get("wake")
-                lasts = timedelta(hours=wake["hours"]) if wake else FORGOTTEN_AFTER
-                kept[name] = {"turn": cred_resolve.current_turn_id(), "at": _now().timestamp(), "wake": wake,
-                              "until": (_now() + lasts).timestamp()}
+                row = {"wake": row.get("wake"), "wake_at": row.get("wake_at", 0), "until": row.get("until", 0), **self._mine(row), **more}
+                kept[name] = {**row, "turn": cred_resolve.current_turn_id(), "at": now,
+                              "until": max(row["until"], now + FORGOTTEN_AFTER.total_seconds())}
             file.parent.mkdir(parents=True, exist_ok=True)
             new = file.with_suffix(f".{os.getpid()}")
             new.write_text(json.dumps(kept), encoding="utf-8")
             new.replace(file)
+            return True
         except (OSError, Unreadable, KeyError):
-            pass
+            return False
 
-    def _to_ask(self) -> Optional[dict]:
-        """What to ask canopy when this turn waited for the same before, else None. canopy keeps one wake-up per pull
-        request, so one the agent set itself is asked for again as it was: also the one for the deploy, which comes after the merge."""
-        from orchestrator import cred_resolve
-
-        try:
-            if not (file := self._file()) or not file.exists():
-                return None
-            kept, name = self._kept(file), self._name()
-        except (OSError, Unreadable, KeyError):
-            return None
-        before = kept.get(name) or {}
-        if before.get("turn") != cred_resolve.current_turn_id() or _now().timestamp() - before["at"] >= FORGOTTEN_AFTER.total_seconds():
-            return None
-        covers = (name, self._name(until="deployed")) if self.asked["until"] == "merged" else (name,)
-        wakes = [row["wake"] for other, row in kept.items() if row.get("wake") and other.startswith(covers)]
-        self.was_set = bool(wakes)
-        return wakes[-1] if wakes else {**self.asked, "hours": WAKE_HOURS}
+    def woken(self, asked: dict, said: dict) -> None:
+        """canopy waits for it: what it was asked, and what it said."""
+        now = _now().timestamp()
+        until = now + asked["hours"] * 3600
+        self.keep(NOT_YET, requested=True, wake=asked, wake_at=now, until=until,
+                  set={"link": said["link"], "expires_at": said["expires_at"], "until": until})
 
     def unsettled(self, text: str) -> None:
-        """After a read that settled nothing: the second wait ends here, with the wake-up set. Else the wait goes on."""
+        """After each read that settled nothing. The second wait ends at its first, with the wake-up set; else the wait goes on."""
+        if not self.counts:
+            return
         if self.looked:
+            self.keep(NOT_YET)      # now, not at the end: a shorter Bash limit may kill this call before it
             return
         self.looked = True
-        if not (ask := self._to_ask()):
+        before = self.before()
+        if not before or self.loops():
+            return
+        # canopy keeps one wake-up per pull request, so one for its deploy, which comes after the merge, is left in place.
+        names = (self._name(), self._name(until="deployed")) if self.asked["until"] == "merged" else (self._name(),)
+        rows = sorted((row for name, row in self._kept().items() if name.startswith(names) and row.get("wake")),
+                      key=lambda row: row["wake_at"])
+        is_set = [row["set"] for row in map(self._mine, rows) if row.get("set") and row["set"]["until"] > _now().timestamp()]
+        if is_set:
+            self.keep(NOT_YET)
+            self._leave(text, is_set[-1], "kept the wake-up that was set already")
+        ask = rows[-1]["wake"] if rows else {**self.asked, "hours": WAKE_HOURS}
+        if before.get("requested") or not self.keep(NOT_YET, requested=True):
             return
         try:
             said = _ask_to_wake(self.repo, _WAKE_PATH, ask)
         except (RuntimeError, OSError, Unreadable) as exc:
             click.echo(f"canopy cannot start this conversation again for this, so this call waits: {exc}")
             return
-        if not said["watching"]:        # canopy sees it over already: the next read here says how
-            return
+        if said["watching"]:        # else canopy sees it over already: the next read here says how
+            self.woken(ask, said)
+            self._leave(text, said, "set the wake-up, as --wake does")
+
+    @staticmethod
+    def _leave(text: str, said: dict, did: str) -> None:
         _answer_now()
         click.echo(f"{text}\n{said['link']}: canopy waits for it until {said['expires_at']}")
-        did = "kept the wake-up that was set already" if self.was_set else "set the wake-up, as --wake does"
         click.echo(f"You waited for this in this turn already, so it did not wait a second time: it {did}. canopy starts this "
                    "conversation again when it is over. Do the other work that is left, say in your reply what is still coming, "
                    "and end your turn. Don't wait for it again.")
-        self.keep(NOT_YET, wake=ask)
         raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
 def _ask_to_wake(repo: str, path: str, asked: dict) -> dict:
+    """canopy-web's answer to a wait being set. A 200 that does not say what it did (a web page, nothing) is a refusal."""
     from orchestrator import canopy_web
 
-    return canopy_web.call("POST", path, {"repo": repo, **asked})
+    try:
+        said = canopy_web.call("POST", path, {"repo": repo, **asked})
+        if all(said[key] is not None for key in ("watching", "link", "note", "expires_at" if said["watching"] else "outcome")):
+            return said
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise RuntimeError("canopy-web's answer cannot be read")
 
 
 def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **asked) -> None:
@@ -1276,8 +1311,7 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     if not said["watching"]:
         click.echo("run this again, without --wake, to read it")
     elif path == _WAKE_PATH:
-        hours = asked.pop("hours")
-        Held(repo, **asked).keep(NOT_YET, wake={**asked, "hours": hours})
+        Held(repo, **{k: v for k, v in asked.items() if k != "hours"}).woken(asked, said)
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
@@ -1413,9 +1447,12 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     def read():         # asked at every read: a deploy just started is not listed at the first
         deploys = Deploys(number, repo, workflow)
         verdict, text = deploys.reading(workflow)
+        if verdict is None and held.before() and deploys.unlisted and deploys.failed:
+            deploys.unlisted = False        # a whole wait ago no newer run was listed either: it failed
+            verdict, text = deploys.reading(workflow)
         if verdict is None:
             held.unsettled(text)
-        if verdict is None and may_leave and (why := _too_long_to_hold(deploys, repo, seconds)):
+        if verdict is None and may_leave and not held.loops() and (why := _too_long_to_hold(deploys, repo, seconds)):
             left.append(why)
             return 0, text + why        # ends the wait
         if deploys.unlisted:
@@ -1451,7 +1488,9 @@ def wait_time(minutes: int):
 
     try:
         said = canopy_web.call("POST", _TIME_PATH, {"minutes": minutes})
-    except (RuntimeError, OSError) as exc:      # refused, no login, canopy-web not reached
+        if not isinstance(said, dict) or not said.get("note"):
+            raise ValueError("canopy-web's answer cannot be read")
+    except (RuntimeError, OSError, ValueError) as exc:      # refused, no login, canopy-web not reached, a web page
         _answer_now()
         click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. Look again "
                    "yourself, in calls of at most 270 s that loop a check with short sleeps inside")
