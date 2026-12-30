@@ -824,6 +824,28 @@ def test_a_workflow_runs_number_is_not_looked_up_as_a_pull_request(gh, args):
     assert code == 2 and "canopy wait run 52373950319 --repo o/r" in out and not gh["calls"]
 
 
+# --- `time`: end the turn, and canopy starts this conversation again then ---------------------------------------
+
+def test_a_time_is_set_and_nothing_after_it_runs(gh, web):
+    web["answer"] = {"at": "2026-01-02T03:04:05Z", "note": "End your turn."}
+    code, out = wait("time", "15")
+    assert web["asked"] == [("POST", "/api/canopy-sessions/wake-up", {"minutes": 15})] and not gh["calls"]
+    assert code == 3 and "2026-01-02T03:04:05Z" in out and "End your turn." in out
+
+
+def test_a_time_taken_back_is_done(gh, web):
+    web["answer"] = {"at": None, "note": "No time is set now."}
+    code, out = wait("time", "0")
+    assert code == 0 and "No time is set" in out
+
+
+def test_a_time_refused_says_not_to_end_the_turn(gh, web):
+    from orchestrator.canopy_web import CanopyError
+    web["answer"] = CanopyError('POST /x -> 409: {"detail": "twelve times in a day"}')
+    code, out = wait("time", "15")
+    assert code == 3 and "twelve times" in out and "Do not end the turn" in out
+
+
 # --- `plugin`: what is installed on this machine ----------------------------------------------------------------
 
 @pytest.fixture

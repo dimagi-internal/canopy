@@ -134,6 +134,8 @@ def test_every_layer_names_the_wait_that_ends_the_turn():
     turn = (ROOT / "plugins/canopy/agent-core/turn.md").read_text()
     shipping = (ROOT / "plugins/canopy/agent-core/shipping.md").read_text()
     step1 = shipping[shipping.index("## Step 1 "):shipping.index("## Step 2")]
+    for text in (one_shot.ONE_SHOT_POLL, turn):
+        assert "canopy wait time <minutes>" in text
     for text in (one_shot.ONE_SHOT_POLL, open_pr.REASON, turn, step1):
         assert "--merged --wake" in text, text[:200]
     assert "canopy wait deploy <n> --repo <owner>/<repo> --wake" in step1

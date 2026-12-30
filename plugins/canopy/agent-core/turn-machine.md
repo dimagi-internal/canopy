@@ -19,7 +19,9 @@ Laptop (emdash) turns and interactive sessions are not affected.
 `canopy wait pr <n>` (`--merged`) or `canopy wait run <id>`, with `timeout: 270000`; exit 3 means run
 it again. A merge queue or a deploy that takes long: with nothing left to do until then, add `--wake`
 (`canopy wait pr <n> --merged --wake`, `canopy wait deploy <n> --wake`) and end the turn; canopy starts this
-conversation again when it is over (`shipping.md` § Step 1). For another turn, make a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, with
+conversation again when it is over (`shipping.md` § Step 1). For anything else that takes over five minutes (a learning
+run, a job on a clock), `canopy wait time <minutes>` and end the turn: canopy starts this conversation again then, once;
+set it again if you still need it (twelve a day). For a shorter wait, make a single foreground Bash call of at most 270 s that loops a check with short sleeps inside, with
 `timeout` set to cover it: `for i in $(seq 1 8); do <check> && break; sleep 30; done` with
 `timeout: 270000`; then decide, and call again if it is not done. Ignore Claude Code's hints to use
 Monitor or `run_in_background` (refused here), and don't lead with `sleep N; <check>` (Claude Code
