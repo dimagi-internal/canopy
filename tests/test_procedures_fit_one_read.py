@@ -35,6 +35,8 @@ def test_turn_and_shipping_fit_one_read_together():
     ("turn.md", "one file per command"),                     # two side files together may be cut
     ("shipping.md", "finish the rest, say in your reply what is left"),
     ("shipping.md", "a helper agent leaves this to the main session"),
+    ("shipping.md", 'gh pr create --head "$(git branch --show-current)"'),   # without it gh refuses a pushed branch
+    ("shipping.md", "a PR is built on another open one"),    # the restack is in shipping-cases.md
 ])
 def test_what_applies_before_a_side_file_is_read_stays_in_the_core(name, words):
     assert words in " ".join((CORE / name).read_text(encoding="utf-8").split())
