@@ -117,6 +117,17 @@ A reply you post on your OWN card — a note, or an answer to your own question 
 (canopy-web skips it, so a turn that replies cannot loop) — record your own progress with
 `set --append-notes`.
 
+## Work that needs a person's own computer
+
+Some work can only be done on one person's own machine: a sign-in only it holds, a file on it. Do not leave
+that as a sentence in a chat. File the task (assigned to you, with every step in `next_action` and `notes`), then
+have it wait for that computer: `PUT /api/tasks/{key}/computer` with its `runner_id`. That works only in a turn
+its owner asked for. The computer shows them a dialog, and Start runs you there, with the card's words as they
+stood when you put it there: if you change the card, put it there again.
+
+**A card with `computer` set is not yours to work from any other machine.** Leave it, in a drain and in a
+scheduled turn alike, until it starts there or a person takes it off.
+
 ## The human why — their words, not your reading of them
 
 `rationale` is YOUR inference. It does not say who wanted the work, and a reader cannot tell a
