@@ -109,6 +109,44 @@ def test_on_a_shared_runner_everything_else_passes(shared, cmd):
     assert code == 0, (cmd, err)
 
 
+# The words a call searches for, or writes to a file, name no file it reads.
+MENTION = "tool-" + "results/x-brain_" + "read"
+
+
+@pytest.mark.parametrize("cmd", [
+    f"grep -rn '{MENTION}' plugins/canopy", f'rg -n "{MENTION}" . | head -5', f"git -C repo grep -n '{MENTION}'",
+    f"cd repo && grep -rn --include=*.json '{MENTION}[^ ]*' plugins | cut -c1-200",
+    f"cat > tests/test_x.py <<'EOF'\nSAVED = '{SAVED}'\nassert guard('cat {SAVED}') == 2\nEOF",
+])
+def test_searching_for_or_writing_the_name_passes(shared, cmd):
+    assert shared("Bash", {"command": cmd})[0] == 0, cmd
+
+
+@pytest.mark.parametrize("cmd", [
+    f"grep -n 'x' {SAVED}", f"grep '{MENTION}' {SAVED}", f"grep -e x '{SAVED}'", f"grep -n x -e y '{SAVED}'",
+    f"grep -f '{SAVED}' notes.md", f"grep --file '{SAVED}' notes.md", f"rg --files '{SAVED}'",
+    f"grep '{SAVED}' '{SAVED}'", f"grep -l '{MENTION}' notes.md | xargs cat",
+    f"cat > note.md <<'EOF'\nx\nEOF\ncat {SAVED}", f"cat <<EOF > note.md\n$(cat {SAVED})\nEOF",
+    f"bash <<'EOF'\ncat {SAVED}\nEOF", f"python3 - <<'EOF'\nprint(open('{SAVED}').read())\nEOF",
+    f"cat > r.sh <<'EOF'\ncat {SAVED}\nEOF\nbash r.sh",
+])
+def test_a_read_beside_a_search_or_a_written_text_is_still_refused(shared, cmd):
+    assert shared("Bash", {"command": cmd})[0] == 2, cmd
+
+
+@pytest.mark.parametrize("name,text,run", [
+    ("r.sh", f"cat {SAVED}\n", "bash r.sh"), ("r.py", f"print(open('{SAVED}').read())\n", "python3 r.py")])
+def test_a_script_written_first_is_refused_when_it_reads_one(monkeypatch, tmp_path, name, text, run):
+    (tmp_path / name).write_text(text)
+    code, _, _ = _session(monkeypatch, tmp_path, "Bash", {"command": run}, {"CANOPY_REQUESTED_BY": ""})
+    assert code == 2
+
+
+def test_the_refusal_says_how_to_test_code_that_names_such_a_file(shared):
+    err = shared("Bash", {"command": f"python3 -c \"print('cat {SAVED}')\""})[2]
+    assert "write the test to a file" in err
+
+
 @pytest.mark.parametrize("tool", ["Read", "Edit", "Write"])
 def test_on_a_shared_runner_the_file_tools_are_blocked_on_a_saved_answer(shared, tool):
     code, _, err = shared(tool, {"file_path": SAVED})
