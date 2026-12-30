@@ -79,6 +79,14 @@ workflows that keep failing on the default branch, which no PR shows.
 **Know the merge latency too, not just the shape.** Time the first merge on a repo; a poll interval
 longer than the merge costs more than the thing it waits on.
 
+## Also check the org: an empty answer from `gh`
+
+`gh … -R` against the wrong org answers `[]` / "no results" with **exit 0** — and an empty answer
+is exactly the shape of "nothing to worry about." When a `gh` query returns nothing and the
+conclusion you're about to draw is *"clear to proceed"*, confirm the repo first:
+`gh repo view -R <owner>/<name> --json name` errors loudly where `pr list` stays quiet.
+(canopy-web is `dimagi-internal/canopy-web`, not `jjackson/…`.)
+
 ## Step 1 — the wait: `canopy wait`
 
 ```bash

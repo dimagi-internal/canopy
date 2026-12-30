@@ -27,3 +27,14 @@ def test_turn_and_shipping_fit_one_read_together():
     sizes = {name: len((CORE / name).read_text(encoding="utf-8")) for name in ("turn.md", "shipping.md")}
     assert sum(sizes.values()) <= ONE_READ, (f"{sizes} is {sum(sizes.values())} characters together, over the {ONE_READ} one "
                                              "read returns. Move the detail of a step to a file named at that step.")
+
+
+@pytest.mark.parametrize("name, words", [
+    ("turn.md", "what yes and no each do"),                  # a question asked mid-turn never reaches turn-close.md
+    ("turn.md", "the whole command, one you know works today"),
+    ("turn.md", "one file per command"),                     # two side files together may be cut
+    ("shipping.md", "finish the rest, say in your reply what is left"),
+    ("shipping.md", "a helper agent leaves this to the main session"),
+])
+def test_what_applies_before_a_side_file_is_read_stays_in_the_core(name, words):
+    assert words in " ".join((CORE / name).read_text(encoding="utf-8").split())

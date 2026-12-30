@@ -5,7 +5,7 @@
 > your stub.
 
 Branch → commit → PR → wait → merge → **verify it landed** → say so. The expensive part is the
-**wait**; the mechanics live here so no agent re-invents them.
+**wait**.
 
 Applies to every repo an agent ships into: its own, canopy, canopy-web, and any product repo.
 
@@ -29,9 +29,7 @@ you (canopy-web `AgentDelegation`): `GH_TOKEN`/`GITHUB_TOKEN`, a git credential 
   first=${CANOPY_REQUESTED_BY%% *}; case "$first" in ''|*@*) ;; *) echo "Requested-by: $first";; esac
   ```
 
-  On a laptop turn (no variable), take the first name from the caller envelope (`who_is_asking`) when
-  someone other than your owner caused the work. Nobody in particular (a schedule, your own backlog), or
-  no name = no trailer. A shared rail refuses an address on this line in `git commit` and `gh` posts.
+  No name = no trailer. A laptop turn has no variable → `shipping-cases.md` § `Requested-by:` on a laptop. A shared rail refuses an address on this line in `git commit` and `gh` posts.
 
 ## Public repos — what never goes in commits, PR titles or PR bodies
 
@@ -49,10 +47,12 @@ The only exceptions are the git author the runner sets and the first name after 
 
 ## The detail is in three files beside this one
 
+Read them one per command: two together may not fit one read.
+
 | When | Read |
 |---|---|
 | A repo is new to you, you ask which checks fire or whether a canopy merge is live on this machine, a PR shows no checks, a wait ends oddly, you need a check's log, you merge several PRs, a `gh` command errored | [`shipping-wait.md`](shipping-wait.md) |
-| You merge canopy-web, a merge is refused as `not mergeable`, you say a page works, or production needs a change now, not after the queue (that gives you no approval you did not have) | [`shipping-live.md`](shipping-live.md) |
+| You merge canopy-web, a merge is refused as `not mergeable`, you shipped into a plugin you are running (update, or quit and reopen), you say a page works, or production needs a change now, not after the queue (that gives you no approval you did not have) | [`shipping-live.md`](shipping-live.md) |
 | One of the cases listed below | [`shipping-cases.md`](shipping-cases.md), the matching section |
 
 The cases: you write a regression test (see it FAIL without the fix); a local suite fails, or its database is reused;
@@ -107,7 +107,9 @@ its reset time: stop reading until then).
 
 **A merge queue or a deploy that takes long: end your turn, don't hold it open.** With `--wake`
 (`canopy wait pr <n> --repo <owner>/<repo> --merged --wake`, `canopy wait deploy <n> --repo <owner>/<repo> --wake`) canopy
-starts this conversation again when it is over: say in your reply what is left, and end the turn. Refused → wait as above.
+starts this conversation again when it is over. When it says canopy waits, finish the rest, say in your reply what is left,
+and end the turn. Refused → wait as above. It is the conversation that is started, so a helper agent leaves this to the main
+session.
 
 **Merge in one Bash call, wait in the next.** **Don't write the polling loop by hand**, and not `gh pr checks --watch`:
 its exit 0 does not mean every check passed. **If you cannot point at a state table, you have not verified CI.** The same
@@ -135,9 +137,6 @@ before you "fix" anything (`shipping-live.md`).
 **After a squash-merge, merge `origin/main` back before the next commit** — a long-lived turn
 branch plus squash merges otherwise conflicts with your own squashed history on every subsequent
 PR. When resolving, `grep -c '<<<<<<<' <file>` (expect 0) BEFORE committing.
-
-**Shipped into a plugin you are running?** `/canopy:update` after a canopy merge, your own agent's update command after your
-repo merges; a change to MCP server code needs quit and reopen (`shipping-live.md`).
 
 ### Merge and deploy are one decision, and it is yours
 
@@ -188,8 +187,5 @@ and must never be the last word. Why → `shipping-cases.md` § Step 3.
 
 ## Also check the org
 
-`gh … -R` against the wrong org answers `[]` / "no results" with **exit 0** — and an empty answer
-is exactly the shape of "nothing to worry about." When a `gh` query returns nothing and the
-conclusion you're about to draw is *"clear to proceed"*, confirm the repo first:
-`gh repo view -R <owner>/<name> --json name` errors loudly where `pr list` stays quiet.
-(canopy-web is `dimagi-internal/canopy-web`, not `jjackson/…`.)
+`gh … -R` against the wrong org answers `[]` with **exit 0**. Before an empty answer means "clear to proceed", run
+`gh repo view -R <owner>/<name> --json name`, which errors loudly.

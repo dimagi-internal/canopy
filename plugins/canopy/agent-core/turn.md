@@ -7,7 +7,7 @@
 
 **Re-read this doc at the start of every turn and follow it in order.** Running a turn from
 memory is how steps get dropped under load. It holds every step; the detail of a step is in the file it
-names, beside this one, **read at that step, whole** (each fits one read):
+names, beside this one, **read at that step, whole, one file per command** (each fits one read, two may not):
 
 | When | Read |
 |---|---|
@@ -148,10 +148,10 @@ Read `turn-inbox.md` before the first item, and `turn-asker.md` for who may stee
    reply waiting for approval → leave the thread UNREAD and put the full draft on its task card.
 
 ### Step 2.9 — Choosing the board work: leverage, not list order
-When the inbound is drained and the board is what's left, "first actionable task" is not a choice.
-Read `turn-board.md`, then in order: close every open task with no activity for over 30 days, and write to nobody
-about it; re-check each owner-waiting item and put the ones still theirs first, as asks; rank the top three candidates
-by what each moves for the owner; do the step the winner names, to its end.
+When the inbound is drained and the board is what's left, read `turn-board.md`, then in order: close every open task
+with no activity for over 30 days, and write to nobody about it; re-check each owner-waiting item and put the ones
+still theirs first, as asks; rank the top three candidates by what each moves for the owner; do the step the winner
+names, to its end.
 **A card is a claim, not a fact**: never promote its text to a wait unchecked. **Never write "nothing waiting on you"
 while a task waits on the owner**: check the list, don't recall it.
 
@@ -169,8 +169,9 @@ Answer out loud and report (how to act on each → `turn-close.md` § Step 3):
 Read `turn-close.md` and do what it says, in this order:
 
 1. **One summary, answer first**: the first lines say whether it is done and what needs them. Lead with what you DID, with
-   links; write in their words, not task ids; never invent a name; make each recommendation a call with a default. Check a
-   question's facts before you ask it, and a command before you hand it over.
+   links; write in their words, not task ids; never invent a name; make each recommendation a call with a default. A
+   question carries what the thing is, what yes and no each do, and what you recommend, with its facts checked first. A step for
+   a person carries its full link or the whole command, one you know works today.
 2. **Required lines**: skill self-check; `projects:` (the last line of `canopy agent project-audit --slug <slug>`);
    `people:` (record a correction or a durable fact now with `hcp_addPreference`, or say nothing new / memory off).
 3. **Child sessions**: `canopy sessions children`; close each managed one you have the result of.

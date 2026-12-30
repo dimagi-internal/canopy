@@ -366,3 +366,9 @@ Armed-but-stuck is indistinguishable from merged to whoever reads
 the report next, so the caller either re-polls by hand (defeating the point of backgrounding) or
 silently builds on unmerged work. This is `agent-turn-review` § B applied to shipping: a done-claim
 gets **verified, not asserted**.
+
+## `Requested-by:` on a laptop turn, or with no name
+
+On a laptop turn (no variable), take the first name from the caller envelope (`who_is_asking`) when
+someone other than your owner caused the work. Nobody in particular (a schedule, your own backlog), or
+no name = no trailer.
