@@ -1781,7 +1781,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         refusal = own_repo_refusal(subject, payload, slug, repo_dir)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
-        refusal = merge_right_after_push_refusal(subject, cwd)
+        # Typed commands only: a landing script has its own steps between its push and its merge.
+        refusal = "" if payload.get(_IN_SCRIPT) else merge_right_after_push_refusal(subject, cwd)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
         refusal = merge_before_checks_refusal(subject, cwd)

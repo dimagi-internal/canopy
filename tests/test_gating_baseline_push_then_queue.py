@@ -94,3 +94,9 @@ def test_without_a_merge_queue_or_when_that_is_not_known_the_plain_merge_runs(ru
     f"git commit -m 'git push; {PLAIN}'", f"echo \"bash -c 'git push && {QUEUE}'\"", f"cat > n.md <<'EOF'\ngit push\n{PLAIN}\nEOF"])
 def test_everything_else_runs_and_asks_github_nothing(rules, command):
     assert guard.merge_right_after_push_refusal(command, "/") == "" and not rules["asked"]
+
+
+def test_a_landing_script_with_its_own_steps_in_between_runs(rules, tmp_path):
+    script = tmp_path / "land.sh"
+    script.write_text(f"push() {{ git push --quiet; }}\npush\nwait_for_checks\n{QUEUE} || true\n")
+    assert judge(f"bash {script}")[0] == 0
