@@ -6,13 +6,13 @@
     "url": "https://github.com/dimagi-internal"
   },
   "metadata": {
-    "version": "0.2.1237"
+    "version": "0.2.1238"
   },
   "plugins": [
     {
       "name": "canopy",
       "source": "./plugins/canopy",
-      "version": "0.2.1237",
+      "version": "0.2.1238",
       "description": "Self-improving AI workflow skills \u2014 session analysis, PM supervision, autonomous development"
     },
     {
