@@ -762,8 +762,9 @@ def _contains(sha: str, commit: str, where: str) -> bool:
     return gh_json(["api", f"repos/{where}/compare/{commit}...{sha}?per_page=1"]).get("status") == "ahead"
 
 
-def _shipped_sha(run_id: int, where: str) -> str:
-    """The commit a started run says it ships, from its first job's log; "" when it does not say (yet)."""
+def _shipped_sha(run_id: int, where: str) -> Optional[str]:
+    """The commit a started run says it ships, from its first job's log: "" when it does not say (yet), None when GitHub did
+    not give the log of a job that has ended, as it may not for a moment after the end."""
     jobs = gh_json(["api", f"repos/{where}/actions/runs/{run_id}/jobs"]).get("jobs") or []
     if not jobs or jobs[0].get("status") != "completed":
         return ""       # GitHub has no log for a job before it ends
@@ -772,8 +773,19 @@ def _shipped_sha(run_id: int, where: str) -> str:
                            capture_output=True, text=True, errors="replace", timeout=60)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise Unreadable(str(exc)) from exc
+    if r.returncode:
+        said = (r.stderr or r.stdout or "").strip()
+        if _BAD_TOKEN in said:
+            raise SignInRefused()
+        if _is_rate_limit(said):
+            raise RateLimited(said)
+        return None
     found = _SHIPS.search(r.stdout or "")
     return found.group(1) if found else ""
+
+
+#: How long after a run's end a log GitHub does not give may still come, in seconds. Later it is gone for good.
+LOG_COMES = 600
 
 
 class Deploys:
@@ -788,6 +800,8 @@ class Deploys:
         self.state, self.base, self.title = pr["state"], pr["baseRefName"], pr.get("title") or ""
         #: The run that put it live, those that failed with it, and those still to end: (the run, does it carry it).
         self.live, self.failed, self.going, self.usual = None, [], [], None
+        #: Runs that just ended and whose log, which says what they shipped, GitHub does not give yet.
+        self.unread: list = []
         if self.state != "MERGED":
             self.head = f"PR #{number}: {self.state}, not merged, so no deploy can carry it"
             return
@@ -807,6 +821,9 @@ class Deploys:
             if not carries and run["status"] in ("completed", "in_progress"):
                 ships = _shipped_sha(run["databaseId"], where)
                 carries = bool(ships) and _contains(ships, commit, where)
+                if ships is None and done and _since(run["updatedAt"], _now()) < LOG_COMES:
+                    self.unread.append(run)     # it may be the one that has it: not a reason to say none does
+                    continue
                 if not carries and (done or ships):
                     continue        # it started before the merge: it ships without this change
             if not done:
@@ -823,8 +840,10 @@ class Deploys:
         if self.live:
             return 0, f"{self.head}\nrun {self.live['databaseId']} deployed it"
         failed = [f"run {run['databaseId']}: {run['conclusion']}, and it carried this change" for run in self.failed]
-        if self.going:
+        if self.going or self.unread:
             return None, "\n".join([self.head, *failed, *(
+                f"run {run['databaseId']}: ended ({run['conclusion']}), may carry it: GitHub does not give its log yet"
+                for run in self.unread), *(
                 f"run {run['databaseId']}: {run['status']}, " + ("carries it" if carries else "may carry it: not known until it starts")
                 for run, carries in self.going)])
         return BAD, "\n".join([self.head, *failed, f"no {workflow} run carries it now: start a deploy (canopy deploy)"])

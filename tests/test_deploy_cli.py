@@ -2,6 +2,7 @@
 import base64
 import json
 import subprocess
+from datetime import datetime, timezone
 
 import pytest
 from click.testing import CliRunner
@@ -58,6 +59,8 @@ def github(monkeypatch):
         elif path.endswith("/jobs"):
             out = {"jobs": [{"id": 1, "status": "completed" if state["now"] >= 15 and state["ships"] else "in_progress"}]}
         elif path.endswith("/logs"):
+            if state.get("no_log"):
+                return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)")
             return subprocess.CompletedProcess(cmd, 0, f"Deploying main tip {state['ships']['sha']}.", "")
         else:
             raise AssertionError(cmd)
@@ -109,6 +112,13 @@ def test_a_run_that_just_began_is_asked_what_it_ships(github):
     assert deploy()[0] == 0 and not github["started"]
     github.update(now=0.0, ships={"sha": OLDER})
     assert deploy()[0] == 0 and len(github["started"]) == 1
+
+
+def test_a_run_that_just_ended_and_whose_log_is_not_there_yet_is_not_doubled(github, monkeypatch):
+    monkeypatch.setattr(wait_cli, "_now", lambda: datetime(2026, 12, 24, 22, 51, tzinfo=timezone.utc))
+    github.update(runs=[(3, "completed", "success", OLDER)], ships={"sha": MINE}, no_log=True, now=20.0)
+    code, out = deploy()
+    assert code == 3 and "does not give its log yet" in out and not github["started"]
 
 
 OURS, FIRST = (50, "pending", "", MINE), (49, "in_progress", "", MINE)
