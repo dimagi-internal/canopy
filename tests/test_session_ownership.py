@@ -315,3 +315,110 @@ def test_take_over_refuses_when_it_cannot_name_you(monkeypatch):
     _patch(monkeypatch, calls, {("GET", "/api/me/"): (200, {})})
     r = CliRunner().invoke(main, ["sessions", "take-over", KID])
     assert r.exit_code != 0 and not [c for c in calls if c[0] == "POST"]
+
+
+# --- a close that changed nothing, and the children of a conversation's other turns -----
+
+CLOSE = ("POST", "/close?take_reports=true")
+AGAIN = (200, {"ok": False, "closing": False, "reason": "already_closed"})
+
+
+def _event(kind, at, actor):
+    return {"kind": kind, "at": at, "actor": actor}
+
+
+@pytest.mark.parametrize("log, says", [
+    ([_event("closed", "2026-12-30T01:00:00Z", "ada")], " at 2026-12-30 01:00 UTC, by ada"),
+    ([_event("created", "2026-12-29T09:00:00Z", "ada"), _event("reaped", "2026-12-29T15:09:25Z", "system:reaper")],
+     " at 2026-12-29 15:09 UTC, by system:reaper"),
+    # Closed, opened again and closed again: the last time. A second close logged late: the first.
+    ([_event("closed", "2026-12-28T01:00:00Z", "ada"), _event("take_over", "2026-12-28T02:00:00Z", "pat"),
+      _event("settled", "2026-12-28T03:00:00Z", "system:settle"), _event("closed", "2026-12-28T04:00:00Z", "hal")],
+     " at 2026-12-28 03:00 UTC, by system:settle"),
+    # Only this very close is on record, or nothing is: when and who are not made up.
+    ([_event("closed", "2999-01-01T00:00:00Z", "ada")], ""),
+    ([], ""),
+])
+def test_closing_a_closed_session_says_so_and_when(monkeypatch, log, says):
+    _patch(monkeypatch, [], {CLOSE: AGAIN, ("GET", f"{KID}/info"): (200, {"ownership_log": log})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code == 0, r.output
+    assert f"{KID} was already closed{says}. Nothing changed." in r.output and "Closed" not in r.output
+
+
+def test_closing_a_closed_session_it_cannot_read_still_says_already_closed(monkeypatch):
+    _patch(monkeypatch, [], {CLOSE: AGAIN, ("GET", f"{KID}/info"): (404, {"detail": "no"})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code == 0 and "was already closed. Nothing changed." in r.output
+
+
+CONVERSATION = "c0c1a2e0-0000-4000-8000-000000000009"
+EARLIER = "a0c1a2e0-0000-4000-8000-00000000000a"
+
+
+def _other(sid, **kw):
+    return {**_row(sid), "parent_session_id": CONVERSATION, "parent_turn_id": EARLIER, **kw}
+
+
+def _conversation(monkeypatch, rows, calls=None, turn=None):
+    monkeypatch.setattr(so, "current_turn_id", lambda: TURN)
+    _patch(monkeypatch, [] if calls is None else calls, {
+        ("GET", f"/api/harness/turns/{TURN}"): turn or (200, {"canopy_session_id": CONVERSATION}),
+        ("GET", f"parent_session={CONVERSATION}"): (200, rows)})
+
+
+def test_children_names_those_earlier_turns_left_open(monkeypatch):
+    closed = "5f0c1a2e-0000-4000-8000-000000000003"
+    _conversation(monkeypatch, [_other(KID), _other(closed, status="archived"),
+                                _other(KID2, parent_turn_id=TURN),
+                                _other("5f0c1a2e-0000-4000-8000-000000000004", parent_session_id="someone-else")])
+    r = CliRunner().invoke(main, ["sessions", "children"])
+    assert r.exit_code == 0, r.output
+    assert "1 still open from other turns of this conversation" in r.output
+    assert KID in r.output and f"started by turn {EARLIER}" in r.output and closed not in r.output
+    out = json.loads(CliRunner().invoke(main, ["sessions", "children", "--json-output"]).output)
+    assert [(k["id"], k["turn_id"]) for k in out["open_from_other_turns"]] == [(KID, EARLIER)]
+    # What the Stop hook reads is this turn's own, as before.
+    assert out["children"] == [] and out["needs_action"] == []
+
+
+def test_children_of_a_named_turn_are_that_turns_alone(monkeypatch):
+    calls = []
+    _conversation(monkeypatch, [_other(KID)], calls)
+    r = CliRunner().invoke(main, ["sessions", "children", "--turn", TURN])
+    assert r.exit_code == 0 and KID not in r.output
+    assert not [u for _, u, _ in calls if "parent_session" in u or "/turns/" in u]
+
+
+def test_children_says_when_it_could_not_look_at_the_other_turns(monkeypatch):
+    _conversation(monkeypatch, [], turn=(500, {"detail": "down"}))
+    r = CliRunner().invoke(main, ["sessions", "children"])
+    assert r.exit_code == 0 and "Could not look for children of this conversation's other turns" in r.output
+
+
+def test_children_of_a_mail_turn_are_looked_for_under_its_thread_too(monkeypatch):
+    """A mail turn runs in one session; its children are filed under its mail thread's."""
+    thread = "d0c1a2e0-0000-4000-8000-00000000000d"
+    calls = []
+    monkeypatch.setattr(so, "current_turn_id", lambda: TURN)
+    _patch(monkeypatch, calls, {
+        ("GET", f"/turns/{TURN}/caller-context"): (200, {"envelope": {"conversation": {"session_id": thread}}}),
+        ("GET", f"/turns/{TURN}"): (200, {"canopy_session_id": CONVERSATION, "origin": "email"}),
+        ("GET", f"parent_session={CONVERSATION}"): (200, [_other(KID2)]),
+        ("GET", f"parent_session={thread}"): (200, [_other(KID, parent_session_id=thread)])})
+    out = json.loads(CliRunner().invoke(main, ["sessions", "children", "--json-output"]).output)
+    assert {k["id"] for k in out["open_from_other_turns"]} == {KID, KID2}
+
+
+@pytest.mark.parametrize("log, says", [
+    ([_event("closed", "2026-12-30T01:00:00Z", "ada"), _event("closed", "2026-12-30T01:05:00Z", "ada")],
+     "a close was already asked for at 2026-12-30 01:00 UTC, by ada"),
+    ([_event("created", "2026-12-30T00:00:00Z", "ada"), _event("closed", "2026-12-30T01:05:00Z", "ada")],
+     "relayed to its runner, which"),
+    ([], "relayed to its runner, which"),
+])
+def test_a_relayed_close_says_when_one_was_already_asked_for(monkeypatch, log, says):
+    _patch(monkeypatch, [], {CLOSE: (200, {"ok": True, "closing": True, "reason": ""}),
+                             ("GET", f"{KID}/info"): (200, {"ownership_log": log})})
+    r = CliRunner().invoke(main, ["sessions", "close", KID])
+    assert r.exit_code == 0 and f"Closing {KID}: {says}" in r.output, r.output

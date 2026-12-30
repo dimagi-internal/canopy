@@ -502,3 +502,99 @@ def test_a_card_untouched_for_over_30_days_is_listed_to_close():
     result = pa.audit(slug="hal", tasks=[card("T1", past)], projects=[], turns=[], folders=[], now=NOW)
     assert result["closeout"] == "projects: 1 card over 30 days old to close"
     assert "--task-id T1 --status declined" in pa.render(result)
+
+
+# only what this turn left --------------------------------------------------------------
+
+SINCE = datetime(2026, 10, 4, 22, 0, tzinfo=timezone.utc)
+FRESH, STALE = "2026-10-04T22:30:00Z", "2026-10-04T09:00:00Z"
+
+
+def _board():
+    pr = "https://github.com/o/r/pull/"
+    tasks = [task("OLD", links=2, updated=STALE), task("NEW", links=2, updated=FRESH),
+             task("MERGED", updated=STALE, link_urls=[pr + "1"]), task("LONG", updated=STALE, link_urls=[pr + "2"]),
+             {**task("AGED", updated="2026-07-01T00:00:00Z"), "created_at": "2026-07-01T00:00:00Z"}]
+    projects = [{**project("P1", "Before"), "updated_at": STALE}, {**project("P2", "Now"), "created_at": FRESH}]
+    states = {"o/r#1": {"state": "MERGED", "closed_at": FRESH}, "o/r#2": {"state": "MERGED", "closed_at": STALE}}
+    return tasks, projects, states
+
+
+def _audit_board():
+    tasks, projects, states = _board()
+    return pa.audit(slug="ada", tasks=tasks, projects=projects, turns=[], folders=[], now=NOW, github_states=states)
+
+
+def test_a_one_conversation_turn_is_shown_only_what_the_conversation_left():
+    tasks, projects, states = _board()
+    whole = _audit_board()
+    out = pa.only_this_conversation(_audit_board(), since=SINCE, tasks=tasks, projects=projects, github_states=states)
+
+    def ids(result, key):
+        return [i["ext_id"] for i in result[key]]
+    assert ids(out, "loose_tasks") == ["NEW"] and ids(out, "unrecorded_tasks") == ["NEW"]
+    # Merged during this turn, its card not touched: this turn's to close.
+    assert ids(whole, "shipped_tasks") == ["MERGED", "LONG"] and ids(out, "shipped_tasks") == ["MERGED"]
+    assert ids(out, "projects_without_folder") == ["P2"] and out["old_tasks"] == []
+    gone = sum(len(whole[k] or []) - len(out[k] or []) for k, _, _ in pa._LABELS)
+    assert out["this_conversation"]["older"] == gone > 0
+    assert out["closeout"].endswith(f"; {gone} older on the board") and "--whole-board" in pa.render(out)
+
+
+def test_a_turn_that_left_nothing_closes_clean():
+    tasks, projects, states = _board()
+    out = pa.only_this_conversation(_audit_board(), since=NOW, tasks=tasks, projects=projects, github_states=states)
+    assert out["closeout"].startswith("projects: clean; ")
+
+
+@pytest.mark.parametrize("turn_row, scoped", [
+    ({"agent_slug": "ada", "origin": "email"}, True), ({"agent_slug": "ada", "origin": "canopy_web_chat"}, True),
+    ({"agent_slug": "ada", "origin": "ace_web"}, True),
+    ({"agent_slug": "ada", "origin": "canopy_scheduler"}, False), ({"agent_slug": "ada", "origin": "api"}, False),
+    ({"agent_slug": "hal", "origin": "email"}, False)])
+def test_only_this_agents_turn_for_one_conversation_is_scoped(turn_row, scoped):
+    at = pa.conversation_start("ada", "t1", lambda method, path: {**turn_row, "created_at": FRESH})
+    assert (at == datetime(2026, 10, 4, 22, 30, tzinfo=timezone.utc)) is scoped
+
+
+def test_a_turn_that_cannot_be_read_shows_the_whole_board():
+    def down(method, path):
+        raise RuntimeError("down")
+    assert pa.conversation_start("ada", "t1", down) is None and pa.conversation_start("ada", "", down) is None
+
+
+def test_the_command_scopes_a_chat_turn_unless_asked_for_the_whole_board(monkeypatch):
+    from orchestrator import agent_cli, canopy_web, session_ownership
+    tasks, projects, states = _board()
+
+    class Client:
+        list_tasks, list_projects, list_turns = lambda s: tasks, lambda s: projects, lambda s: []
+    monkeypatch.setattr(agent_cli, "_client", lambda slug: Client())
+    monkeypatch.setattr(pa, "own_checkout", lambda slug: None)
+    monkeypatch.setattr(pa, "list_project_folders", lambda repo, slug: ([], ""))
+    monkeypatch.setattr(pa, "fetch_mail_activity", lambda *a: ({}, ""))
+    monkeypatch.setattr(pa, "fetch_github_states", lambda refs: (states, ""))
+    monkeypatch.setattr(session_ownership, "current_turn_id", lambda: "t1")
+    monkeypatch.setattr(canopy_web, "call", lambda *a: {"agent_slug": "ada", "origin": "email", "created_at": FRESH})
+    args = ["agent", "project-audit", "--slug", "ada"]
+    assert "older on the board" in CliRunner().invoke(main, args).output
+    assert "older on the board" not in CliRunner().invoke(main, [*args, "--whole-board"]).output
+
+
+@pytest.mark.parametrize("origin, start", [("canopy_web_chat", "2026-10-04T21:00:00Z"), ("email", "2026-10-03T08:00:00Z")])
+def test_it_counts_from_the_start_of_the_conversation_not_of_the_message(origin, start):
+    """What the message before this one left is this conversation's; a mail's goes back to its thread's start."""
+    answers = {
+        "/api/harness/turns/t1": {"agent_slug": "ada", "origin": origin, "created_at": FRESH, "canopy_session_id": "ran-in"},
+        "/api/harness/turns/t1/caller-context": {"envelope": {"conversation": {"session_id": "thread"}}},
+        "/api/canopy-sessions/ran-in/info": {"session": {"created_at": "2026-10-04T21:00:00Z"}},
+        "/api/canopy-sessions/thread/info": {"session": {"created_at": "2026-10-03T08:00:00Z"}}}
+    assert pa.conversation_start("ada", "t1", lambda method, path: answers[path]) == pa._parse_ts(start)
+
+
+def test_a_conversation_whose_start_cannot_be_read_shows_the_whole_board():
+    def read(method, path):
+        if "canopy-sessions" in path:
+            raise RuntimeError("404")
+        return {"agent_slug": "ada", "origin": "slack", "created_at": FRESH, "canopy_session_id": "s"}
+    assert pa.conversation_start("ada", "t1", read) is None

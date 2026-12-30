@@ -13,6 +13,9 @@ This module holds the shared click flags every child-creating command takes
 handoff | take-over` commands. Every canopy-web call goes through `canopy_web.call`:
 
   GET  /api/canopy-sessions/?parent_turn=<turn>[&ownership=]   this turn's children
+  GET  /api/canopy-sessions/?parent_session=<conversation>     its other turns' children
+  GET  /api/harness/turns/<turn>/caller-context                a mail turn's thread session
+  GET  /api/canopy-sessions/<id>/info                          who closed it, or asked for that, before
   POST /api/canopy-sessions/<id>/close                         {ok, closing, reason}
   POST /api/canopy-sessions/<id>/ownership  {ownership, handoff_to?, reason}
 
@@ -26,6 +29,7 @@ import json
 import os
 import re
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote, urlencode
@@ -179,6 +183,37 @@ def list_children(turn_id: str, *, ownership: str = "",
     return out
 
 
+def conversation_ids(turn_id: str, turn: dict, read) -> list[str]:
+    """The sessions `turn`'s conversation is filed under. A mail turn has two: the one it ran in, and its mail
+    thread's, which canopy-web files its children under."""
+    ids = [turn.get("canopy_session_id")]
+    if turn.get("origin") == "email":
+        envelope = (read("GET", f"/api/harness/turns/{quote(turn_id)}/caller-context") or {}).get("envelope") or {}
+        ids.append((envelope.get("conversation") or {}).get("session_id"))
+    return list(dict.fromkeys(str(i).lower() for i in ids if i))
+
+
+def open_from_other_turns(turn_id: str, not_read: Optional[list] = None) -> list[dict]:
+    """The open children other turns of `turn_id`'s conversation started, newest first as served: a person who says
+    "close the sub-sessions" means the conversation's, and a chat runs one turn per message."""
+    from orchestrator import canopy_web
+
+    turn = canopy_web.call("GET", f"/api/harness/turns/{quote(turn_id)}") or {}
+    if not isinstance(turn, dict):
+        return []
+    rows, missed = {}, {}
+    for conversation in conversation_ids(turn_id, turn, canopy_web.call):
+        unread: list = []
+        for r in _read_everywhere(urlencode({"parent_session": conversation, "state": "all"}), unread):
+            if (str(r.get("parent_session_id") or "").lower() == conversation
+                    and str(r.get("parent_turn_id") or "").lower() != turn_id.lower() and is_open(r)):
+                rows.setdefault(str(r.get("id")), r)
+        missed.update(unread)
+    if not_read is not None:
+        not_read.extend(missed.items())
+    return sorted(rows.values(), key=lambda r: str(r.get("created_at") or ""), reverse=True)
+
+
 def closed_here(turn_id: str) -> set:
     """Children this machine already closed for `turn_id` (still listed while a box deletes
     them)."""
@@ -257,6 +292,12 @@ def _call(method: str, path: str, body=None):
         raise click.ClickException(str(e))
 
 
+def _echo_child(k: dict, flag: str) -> None:
+    who = (f"handoff → {k['handoff_to'] or '(the person this turn runs for)'}"
+           if k["ownership"] == "handoff" else k["ownership"] or "(no mode)")
+    click.echo(f"  {k['id']}  {k['state']:<8} {who:<28} {k['agent_slug']:<8} {str(k['title'])[:48]}{flag}")
+
+
 @click.command("children")
 @click.option("--turn", "turn_id", default="", help="The parent turn's id.")
 @click.option("--current", is_flag=True,
@@ -265,7 +306,8 @@ def _call(method: str, path: str, body=None):
               help="Only children of this mode.")
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
 def children_cmd(turn_id, current, ownership, as_json):
-    """The sessions this turn started, with who owns each and what state it is in.
+    """The sessions this turn started, with who owns each and what state it is in, and those
+    earlier turns of its conversation left open (not with --turn).
 
     \b
     Every managed child that is idle or waiting must be closed (`canopy sessions close <id>`)
@@ -273,7 +315,8 @@ def children_cmd(turn_id, current, ownership, as_json):
     ends; a running one may be left, and canopy-web's reaper owns it after your turn."""
     if turn_id and current:
         raise click.UsageError("pass --turn <id> or --current, not both")
-    turn_id = (turn_id or "").strip() or current_turn_id()
+    named = (turn_id or "").strip()
+    turn_id = named or current_turn_id()
     if not turn_id:
         raise click.ClickException("no turn: this session is not running a canopy turn — pass "
                                    "--turn <id>")
@@ -284,30 +327,65 @@ def children_cmd(turn_id, current, ownership, as_json):
         rows = list_children(turn_id, ownership=ownership or "", not_read=not_read)
     except (canopy_web.CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
+    earlier, earlier_unread = [], ""
+    if not named:
+        try:
+            missed: list = []
+            earlier = [r for r in open_from_other_turns(turn_id, missed)
+                       if not ownership or r.get("ownership") == ownership]
+            not_read += [m for m in missed if m[0] not in {ws for ws, _ in not_read}]
+        except (canopy_web.CanopyError, RuntimeError) as e:
+            earlier_unread = str(e)
     closed = closed_here(turn_id)
     kids = [summarize(r, closed) for r in rows]
+    earlier = [{**summarize(r, closed), "turn_id": r.get("parent_turn_id")} for r in earlier]
     todo = [k for k in kids if needs_action(k)]
     if as_json:
-        click.echo(json.dumps({"turn_id": turn_id, "children": kids,
+        click.echo(json.dumps({"turn_id": turn_id, "children": kids, "open_from_other_turns": earlier,
                                "needs_action": [k["id"] for k in todo],
                                "not_read": [ws for ws, _ in not_read]}, indent=2, default=str))
         return
     for ws, why in not_read:
         click.echo(f"Not looked in: {ws} ({why[:200]}). A child there is not listed.")
+    if earlier_unread:
+        click.echo(f"Could not look for children of this conversation's other turns ({earlier_unread[:200]}).")
     if not kids:
         click.echo(f"Turn {turn_id}: no child sessions"
                    f"{' where it could look' if not_read else ''}.")
-        return
-    click.echo(f"Turn {turn_id}: {len(kids)} child session(s)")
+    else:
+        click.echo(f"Turn {turn_id}: {len(kids)} child session(s)")
     for k in kids:
-        who = (f"handoff → {k['handoff_to'] or '(the person this turn runs for)'}"
-               if k["ownership"] == "handoff" else k["ownership"] or "(no mode)")
-        flag = "  ← close or hand off" if needs_action(k) else ""
-        click.echo(f"  {k['id']}  {k['state']:<8} {who:<28} {k['agent_slug']:<8} "
-                   f"{str(k['title'])[:48]}{flag}")
+        _echo_child(k, "  ← close or hand off" if needs_action(k) else "")
+    if earlier:
+        click.echo(f"{len(earlier)} still open from other turns of this conversation:")
+    for k in earlier:
+        _echo_child(k, f"  started by turn {k['turn_id']}" if k["turn_id"] else "")
     if todo:
         click.echo(f"\n{len(todo)} managed child(ren) to close or hand off before this turn "
                    "ends: canopy sessions close <id> | canopy sessions handoff <id> --reason ...")
+
+
+def _closed_before(sid: str, asked_at: Optional[datetime] = None) -> str:
+    """" at <when>, by <who>" of a session closed before `asked_at`, from its ownership log, or "" when canopy-web does
+    not say. A close that arrives late is logged too, so ours is left out and the oldest of the last run is the one.
+    Without `asked_at` ours was just taken, so it is the log's last entry."""
+    from orchestrator import canopy_web
+
+    try:
+        log = (canopy_web.call("GET", f"{SESSIONS_PATH}{quote(sid)}/info") or {}).get("ownership_log") or []
+        first = None
+        for event in reversed(log if asked_at else log[:-1]):
+            if event.get("kind") not in ("closed", "reaped", "settled"):
+                break
+            at = datetime.fromisoformat(str(event.get("at")).replace("Z", "+00:00"))
+            if asked_at is None or at < asked_at:
+                first = (at, event.get("actor"))
+    except (canopy_web.CanopyError, RuntimeError, ValueError, TypeError, AttributeError):
+        return ""
+    if first is None:
+        return ""
+    at, who = first
+    return f" at {at:%Y-%m-%d %H:%M} UTC" + (f", by {who}" if who else "")
 
 
 @click.command("close")
@@ -320,6 +398,7 @@ def close_cmd(session_ref, even_if_in_use):
 
     canopy-web refuses an agent a session somebody is using, unless the agent manages it."""
     sid = _session_id(session_ref)
+    asked_at = datetime.now(timezone.utc)
     out = _call("POST", f"{SESSIONS_PATH}{quote(sid)}/close?take_reports=true"
                         + ("&even_if_in_use=true" if even_if_in_use else "")) or {}
     if not out.get("ok") and out.get("reason") != "already_closed":
@@ -331,8 +410,14 @@ def close_cmd(session_ref, even_if_in_use):
         raise click.ClickException(f"canopy-web did not close {sid}: "
                                    f"{out.get('detail') or out.get('reason') or 'no reason given'}")
     remember_closed(current_turn_id(), sid)
-    if out.get("closing"):
-        click.echo(f"Closing {sid}: relayed to its runner, which deletes it on its next report.")
+    if out.get("reason") == "already_closed":
+        click.echo(f"{sid} was already closed{_closed_before(sid, asked_at)}. Nothing changed.")
+    elif out.get("closing"):
+        if before := _closed_before(sid):
+            click.echo(f"Closing {sid}: a close was already asked for{before}, and its runner has not reported it "
+                       "gone yet. Relayed again.")
+        else:
+            click.echo(f"Closing {sid}: relayed to its runner, which deletes it on its next report.")
     else:
         click.echo(f"Closed {sid}.")
     for report in out.get("reports") or []:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -67,6 +68,31 @@ def canopy_login(url: str) -> str | None:
         return None
 
 
+#: What canopy-web shows, with a good status, at an address it has no page for (`components/NotFound.tsx`).
+NO_PAGE = "There’s nothing at this address."
+#: The lines it shows, also with a good status, for an agent or a session this login cannot open
+#: (`pages/AgentWorkspacePage.tsx`, `components/chat/SessionUnavailable.tsx`).
+_NOT_FOUND = re.compile(r"^\s*(agent '[^'\n]+' not found|Agent not found|This session isn[’']t available)\s*$", re.M)
+_IN_WORKSPACE = re.compile(r"^/w/([^/]+)(/.*)$")
+
+
+def picked_workspace(asked: str, landed: str | None) -> str | None:
+    """What to say when a canopy address named no workspace and canopy-web opened it in one of several, else None:
+    the page of an agent in another one then shows "not found"."""
+    got = _IN_WORKSPACE.match(urllib.parse.urlsplit(landed or "").path)
+    if got is None or urllib.parse.urlsplit(asked).path.startswith("/w/"):
+        return None
+    try:
+        others = sorted({pin for pins in canopy_web.organisation_pins() for pin in pins} - {got[1]})
+    except Exception:  # noqa: BLE001 — the picture is saved; this is only a remark
+        return None
+    if not others:
+        return None
+    base = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(asked))
+    return (f"the address names no workspace, so canopy opened it in {got[1]}. If that is not the one: "
+            + " or ".join(f"{base}/w/{ws}{got[2]}" for ws in others))
+
+
 @click.command("screenshot")
 @click.argument("page")
 @click.argument("out", type=click.Path(dir_okay=False, path_type=Path))
@@ -112,4 +138,11 @@ def screenshot_cmd(page, out, phone, width, height, viewport_only, expect, stora
         raise click.ClickException(f"no picture saved ({err.get('kind', 'failed')}): {err.get('message', '')}")
     for warning in got.get("warnings") or []:
         click.echo(f"warning: {warning}", err=True)
+    if login and NO_PAGE in (got.get("page_text") or ""):
+        click.echo("warning: canopy says it has no page at this address; the picture shows that", err=True)
+    if login and (missing := _NOT_FOUND.search(got.get("page_text") or "")):
+        click.echo(f"warning: the picture shows canopy's \"{missing[1]}\", not the page: it does not exist, or your "
+                   "login cannot open it there", err=True)
+    if login and (said := picked_workspace(shot["url"], got.get("landed_url"))):
+        click.echo(f"warning: {said}", err=True)
     click.echo(str(out))

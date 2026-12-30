@@ -95,3 +95,47 @@ def test_without_a_login_a_canopy_page_opens_signed_out_and_says_so(capture, log
 def test_the_turn_procedure_names_it():
     turn = Path(__file__).parent.parent / "plugins" / "canopy" / "agent-core" / "turn.md"
     assert "canopy screenshot" in turn.read_text(encoding="utf-8")
+
+
+@pytest.fixture
+def two_organisations(monkeypatch):
+    monkeypatch.setattr(screenshot_cli.canopy_web, "organisation_pins", lambda: [["home"], ["other"]])
+
+
+def _shoot(capture, tmp_path, path, landed, **result):
+    capture["result"] = {"ok": True, "warnings": [], "error": None, "landed_url": f"https://canopy.example{landed}",
+                         **result}
+    got = CliRunner().invoke(main, ["screenshot", f"https://canopy.example{path}", str(tmp_path / "s.png")])
+    assert got.exit_code == 0, got.output
+    return got.output
+
+
+def test_a_page_canopy_opened_in_a_workspace_nobody_named_says_which(capture, login, two_organisations, tmp_path):
+    said = _shoot(capture, tmp_path, "/agents/ada", "/w/other/agents/ada")
+    assert "opened it in other" in said and "https://canopy.example/w/home/agents/ada" in said
+
+
+@pytest.mark.parametrize("path, landed", [("/w/other/agents/ada", "/w/other/agents/ada"), ("/home", "/home")])
+def test_a_named_workspace_or_a_page_of_no_workspace_gets_no_remark(capture, login, two_organisations, tmp_path, path, landed):
+    assert "warning" not in _shoot(capture, tmp_path, path, landed)
+
+
+def test_one_organisation_gets_no_remark(capture, login, monkeypatch, tmp_path):
+    monkeypatch.setattr(screenshot_cli.canopy_web, "organisation_pins", lambda: [["home"]])
+    assert "warning" not in _shoot(capture, tmp_path, "/agents/ada", "/w/home/agents/ada")
+
+
+def test_canopys_own_not_found_page_is_named(capture, login, tmp_path):
+    said = _shoot(capture, tmp_path, "/w/x/nothing", "/w/x/nothing", page_text=f"Page not found\n{screenshot_cli.NO_PAGE}")
+    assert "no page at this address" in said
+
+
+@pytest.mark.parametrize("line", ["agent 'ada' not found", "Agent not found", "This session isn’t available"])
+def test_an_agent_or_session_canopy_cannot_show_is_named(capture, login, tmp_path, line):
+    said = _shoot(capture, tmp_path, "/w/x/agents/ada", "/w/x/agents/ada", page_text=f"Agents\n{line}\nBack")
+    assert f'the picture shows canopy\'s "{line}"' in said
+
+
+def test_a_page_that_mentions_a_missing_agent_gets_no_remark(capture, login, tmp_path):
+    said = _shoot(capture, tmp_path, "/w/x/sessions/1", "/w/x/sessions/1", page_text="It said agent 'ada' not found today.")
+    assert "warning" not in said

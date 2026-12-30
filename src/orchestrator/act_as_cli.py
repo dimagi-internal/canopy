@@ -576,7 +576,7 @@ def act_as_group():
                    "credential you made (an account you signed up for) in your own vault.")
 @click.option("--bind", "binds", multiple=True, metavar="'METHOD /api/path'",
               help="Bind the request to ONLY this exact route (repeatable). Unlocks nothing a "
-                   "general request cannot reach.")
+                   "general request cannot reach. A list names its workspace: /api/w/<workspace>/….")
 @click.pass_context
 def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, binds):
     """Ask the person to let this turn act as them; print the link they approve at.
@@ -649,6 +649,10 @@ def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, b
             click.echo("It is BOUND. The person's approval page says, above the passkey button:")
             click.echo(f"  Only this: {doc.get('bound_summary') or _local_summary(bound)}")
             click.echo("Once approved it can do exactly that and nothing else; anything else is refused.")
+            for raw in binds:  # as asked: canopy-web keeps the route without the workspace it named
+                method, path = raw.split()
+                if path.startswith(canopy_web.PINNED_PREFIX):
+                    click.echo(f"Then: canopy act-as call {method.upper()} {path}")
         click.echo("SHOW THIS LINK TO THE PERSON — they approve with their passkey:")
         click.echo(f"\n  Approve at: {doc['approve_url']}\n")
     url = doc.get("approve_url") or ""
@@ -808,6 +812,10 @@ def as_person(method: str, path: str, body, workspace: Optional[str]) -> "tuple[
             "ended (stopped, expired, or the turn finished). Deleted the local copy.")
     if status == 403:
         raise click.ClickException(f"refused as the person: {_detail(text)}")
+    if canopy_web.is_workspace_required(status, text):
+        raise click.ClickException(
+            f"{method} {path} -> {status}: {_detail(text)}\nThe permission is not used up: it still holds until "
+            f"{doc.get('expires_at')}. Make the same call again with `--workspace <slug>` before you `canopy act-as stop`.")
     if not (200 <= status < 300):
         raise click.ClickException(f"{method} {path} -> {status}: {_detail(text)}")
     return _json(text), text
