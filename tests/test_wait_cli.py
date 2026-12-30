@@ -1,6 +1,7 @@
 """`canopy wait`: one bounded call, a state table, and an exit code that says settled or not."""
 import json
 import subprocess
+from datetime import datetime, timezone
 
 import pytest
 from click.testing import CliRunner
@@ -341,6 +342,9 @@ def deploys(gh, monkeypatch):
         elif "/compare/" in path:
             out = {"status": "ahead" if f"{MINE}...{NEWER}" in path else "behind"}
         elif path.endswith("/logs"):
+            if state.get("no_log", 0) > 0:
+                state["no_log"] -= 1
+                return subprocess.CompletedProcess(cmd, 1, "", "gh: Not Found (HTTP 404)")
             sha = state["ships"].get(int(path.split("/")[-2]), "")
             return subprocess.CompletedProcess(cmd, 0, f"x\nDeploying main tip {sha}.\n", "")
         else:
@@ -376,6 +380,17 @@ def test_a_deploy_that_started_without_the_change_never_counts(deploys):
     deploys["runs"], deploys["ships"] = [[deploy_run(1, "completed", "success")]], {1: OLDER}
     code, out = wait("deploy", "7", "-R", "o/r")
     assert code == 1 and "start a deploy" in out and "run 1" not in out
+
+
+@pytest.mark.parametrize("ended, code, says", [("2026-12-24T22:49:00Z", 0, "run 1 deployed it"),
+                                               ("2026-12-24T20:00:00Z", 1, "start a deploy")])
+def test_a_deploy_whose_log_cannot_be_read_yet_is_not_said_to_lack_the_change(deploys, monkeypatch, ended, code, says):
+    """A good deploy was reported as none carrying the change. A log missing long after the end stays missing."""
+    monkeypatch.setattr(wait_cli, "_now", lambda: datetime(2026, 12, 24, 22, 50, tzinfo=timezone.utc))
+    deploys["pr"]["mergedAt"] = "2026-12-24T19:00:00Z"
+    deploys["runs"], deploys["ships"], deploys["no_log"] = [[deploy_run(1, "completed", "success", updated=ended)]], {1: NEWER}, 2
+    got, out = wait("deploy", "7", "-R", "o/r")
+    assert (got, says in out) == (code, True), out
 
 
 def test_a_waiting_deploy_that_has_not_picked_its_commit_is_not_settled(deploys):
