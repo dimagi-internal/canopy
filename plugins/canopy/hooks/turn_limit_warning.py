@@ -8,20 +8,17 @@ the session shows the limit, so this says it after a tool call, twice: with an h
 minutes left (a quarter and an eighth of the limit when that is less). The main agent and each helper
 are told once each time.
 
-Only for a turn canopy's scheduler started, on a one-shot runner. A chat has no such limit, and a
-laptop's session stays open. The limit is asked of canopy-web once, then again before each warning, as
-a person may have changed it. No answer means no warning, never a refused tool call.
+Only for a turn that names a schedule (`origin_ref.schedule_id`: a fired slot, a "Run now", a learning
+run, whatever its origin is called), on a one-shot runner. A chat has no such limit, and a laptop's
+session stays open. canopy-web is asked once, then again before each warning, as a person may have
+changed the limit. No answer means no warning, never a refused tool call.
 
 Stdlib only (system python3, like every canopy hook).
 """
-import datetime
 import json
 import os
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -29,6 +26,7 @@ from one_shot_turn_guard import one_shot_turn  # noqa: E402
 
 #: How long to leave canopy-web alone after it gave no answer.
 RETRY_SECONDS = 600
+NO_LIMIT = (0, 0)
 
 WORDS = (
     "canopy: this scheduled turn is released in about {left} minutes, {limit} minutes after it started. Its canopy "
@@ -39,20 +37,9 @@ LAST = "Record what you have now, write down what is left, and close the turn."
 HELPER = "Finish the piece you are on, start no new one, and report what you have to the agent that started you."
 
 
-def scheduled(env) -> bool:
-    raw = str(env.get("CANOPY_CALLER") or "").strip()
-    try:
-        if raw.startswith("{"):
-            doc = json.loads(raw)
-        else:
-            with open(raw, encoding="utf-8") as fh:
-                doc = json.load(fh)
-        return doc["trigger"]["origin"] == "canopy_scheduler"
-    except (OSError, ValueError, KeyError, TypeError):
-        return False
-
-
 def _get(path: str):
+    import shutil          # here, not above: nearly every call ends before it needs them
+    import subprocess
     exe = shutil.which("canopy")
     if not exe:
         return None
@@ -64,17 +51,20 @@ def _get(path: str):
 
 
 def look_up(turn_id: str):
-    """(when the turn is released, its limit in minutes), or None when canopy-web did not say."""
+    """(when the turn is released, its limit in minutes), NO_LIMIT, or None when canopy-web did not say."""
+    import datetime
     turn = _get(f"/api/harness/turns/{turn_id}")
+    if isinstance(turn, dict) and turn.get("id") == turn_id and not (turn.get("origin_ref") or {}).get("schedule_id"):
+        return NO_LIMIT
     try:
         began = datetime.datetime.fromisoformat(turn["claimed_at"].replace("Z", "+00:00")).timestamp()
-        wanted, slug = turn["origin_ref"]["schedule_id"], turn["agent_slug"]
+        wanted, slug = turn["origin_ref"]["schedule_id"], turn["agent_slug"] or os.environ.get("CANOPY_AGENT", "")
         rows = _get(f"/api/agents/{slug}/schedules/")
         rows = rows if isinstance(rows, list) else rows["items"]
-        limit = next(float(row["grace_minutes"]) for row in rows if row["id"] == wanted)
-    except (KeyError, TypeError, ValueError, AttributeError, StopIteration):
+        limit = next((float(row["grace_minutes"]) for row in rows if row["id"] == wanted), 0)
+    except (KeyError, TypeError, ValueError, AttributeError):
         return None
-    return (began + limit * 60, limit) if limit > 0 else None
+    return (began + limit * 60, limit) if limit > 0 else NO_LIMIT
 
 
 def step(left: float, limit: float) -> int:
@@ -110,6 +100,7 @@ def warning(turn_id: str, who: str, now: float, folder: str) -> str:
     found = look_up(turn_id)
     if found:
         end, limit = found
+        again = 0 if end else now + 10 * 365 * 86400       # none to wait for: never asked again
     else:
         again = now + RETRY_SECONDS
     due = step((end - now) / 60, limit) if end else 0
@@ -127,9 +118,9 @@ def main() -> int:
     try:
         data = json.load(sys.stdin)
         turn_id = os.environ.get("CANOPY_TURN_ID", "").strip()
-        if not re.fullmatch(r"[\w-]{1,64}", turn_id) or not one_shot_turn() or not scheduled(os.environ):
+        if not re.fullmatch(r"[\w-]{1,64}", turn_id) or not one_shot_turn():
             return 0
-        said = warning(turn_id, str(data.get("agent_id") or ""), time.time(), tempfile.gettempdir())
+        said = warning(turn_id, str(data.get("agent_id") or ""), time.time(), os.environ.get("TMPDIR") or "/tmp")
     except Exception:  # a reminder never breaks a tool call
         return 0
     if said:

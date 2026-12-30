@@ -29,6 +29,7 @@ class Box:
         exe.chmod(0o755)
         self.env = {**os.environ, "PATH": f"{tmp_path}/bin{os.pathsep}{os.environ['PATH']}", "TMPDIR": str(tmp_path / "t"),
                     "CANOPY_TURN_ID": TURN, "CANOPY_ONE_SHOT_TURN": "1", "CANOPY_CALLER": str(tmp_path / "caller.json")}
+        self.env.pop("CANOPY_REQUESTED_BY", None)
         self.origin("canopy_scheduler")
 
     def origin(self, origin):
@@ -37,7 +38,7 @@ class Box:
     def left(self, minutes, limit=360):
         began = time.time() - (limit - minutes) * 60
         (self.tmp / "turn.json").write_text(json.dumps({
-            "agent_slug": "eva", "origin_ref": {"schedule_id": 7},
+            "id": TURN, "agent_slug": "eva", "origin_ref": {"schedule_id": 7},
             "claimed_at": datetime.datetime.fromtimestamp(began, datetime.timezone.utc).isoformat().replace("+00:00", "Z")}))
         (self.tmp / "schedules.json").write_text(json.dumps([{"id": 6, "grace_minutes": 1}, {"id": 7, "grace_minutes": limit}]))
         for known in (self.tmp / "t").glob("canopy-turn-limit-*"):       # as if the time had passed
@@ -98,17 +99,40 @@ def test_a_limit_a_person_raised_meanwhile_is_believed(box):
 
 
 @pytest.mark.parametrize("change", [
-    {"CANOPY_ONE_SHOT_TURN": "0"}, {"CANOPY_TURN_ID": ""}, {"CANOPY_TURN_ID": "../x"}, {"CANOPY_CALLER": ""}, {"CANOPY_CALLER": "/none"}])
+    {"CANOPY_ONE_SHOT_TURN": "0"}, {"CANOPY_TURN_ID": ""}, {"CANOPY_TURN_ID": "../x"}, {"CANOPY_ONE_SHOT_TURN": ""}])
 def test_other_sessions_are_not_told_and_ask_nothing(box, change):
     box.left(20)
     box.env.update(change)
     assert box.call() == "" and box.asked() == 0
 
 
-def test_a_chat_is_not_told(box):
+@pytest.mark.parametrize("origin", ["api", "canopy_web_chat", None])
+def test_a_learning_run_has_the_same_limit_whatever_its_origin_is_called(box, origin):
+    """Canopy Brain starts its runs in a conversation: the turn names its schedule, and its origin is `api`."""
+    box.origin(origin) if origin else (box.tmp / "caller.json").unlink()
+    box.left(50)
+    turn = json.loads((box.tmp / "turn.json").read_text())
+    (box.tmp / "turn.json").write_text(json.dumps({**turn, "origin": origin, "origin_ref": {**turn["origin_ref"], "manual": True}}))
+    assert "50 minutes" in box.call()
+
+
+@pytest.mark.parametrize("ref", [{}, None, {"thread_key": "x"}, {"schedule_id": 99}])
+def test_a_turn_without_a_schedule_is_not_told_and_asks_once(box, ref):
     box.left(20)
-    box.origin("chat")
-    assert box.call() == "" and box.asked() == 0
+    turn = json.loads((box.tmp / "turn.json").read_text())
+    (box.tmp / "turn.json").write_text(json.dumps({**turn, "origin_ref": ref}))
+    assert box.call() == ""
+    asked = box.asked()
+    assert box.call() == "" and box.call(agent_id="a1") == "" and box.asked() == asked <= 2
+
+
+def test_a_turn_not_claimed_yet_is_asked_about_again(box):
+    box.left(20)
+    turn = json.loads((box.tmp / "turn.json").read_text())
+    (box.tmp / "turn.json").write_text(json.dumps({**turn, "claimed_at": None}))
+    assert box.call() == ""
+    known = next((box.tmp / "t").glob("canopy-turn-limit-*"))
+    assert 0 < json.loads(known.read_text())["again"] < time.time() + 3600
 
 
 def test_no_answer_says_nothing_and_is_not_asked_after_every_call(box):

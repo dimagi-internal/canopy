@@ -20,7 +20,7 @@ WARNING = "LOWER BOUND"
 class Box:
     def __init__(self, tmp):
         self.tmp, self.turns, self.ids = tmp, [], []
-        self.answers = True
+        self.answers, self.closed = True, False
 
     def session(self, sid, folder, words="hello", more=""):
         d = self.tmp / "projects" / folder
@@ -40,8 +40,13 @@ class Box:
         exe = self.tmp / "canopy"
         exe.write_text("#!/usr/bin/env python3\nimport json, sys, urllib.parse as u\n"
                        + ("" if self.answers else "sys.exit(1)\n")
-                       + "q = dict(u.parse_qsl(u.urlsplit(sys.argv[2]).query))\n"
-                       f"rows = json.load(open({str(self.tmp / 'turns.json')!r}))\n"
+                       + f"rows = json.load(open({str(self.tmp / 'turns.json')!r}))\n"
+                       "path = u.urlsplit(sys.argv[2]).path\n"
+                       "if path.endswith('/info'):\n"
+                       f"    if {self.closed}: sys.exit('404')\n"
+                       "    mine = [r for r in rows if r['canopy_session_id'] == path.split('/')[-2]]\n"
+                       "    print(json.dumps({'session': {}, 'turns': mine})); sys.exit()\n"
+                       "q = dict(u.parse_qsl(u.urlsplit(sys.argv[2]).query))\n"
                        "print(json.dumps([r for r in rows if r['agent_slug'] == q['agent'] and q.get('status', r['status']) == r['status']]))\n")
         exe.chmod(0o755)
         env = {**os.environ, "CLAUDE_PROJECTS_DIR": str(self.tmp / "projects"), "CANOPY_LIVE_TURNS_SESSION_IDS": " ".join(self.ids),
@@ -78,12 +83,36 @@ def test_a_chat_folder_named_by_its_canopy_session_is_placed(box):
     assert r.returncode == 0 and WARNING not in r.stdout and CHAT not in r.stdout
 
 
-def test_a_scheduled_turn_is_placed_and_one_canopy_knows_nothing_of_is_not(box):
+@pytest.mark.parametrize("ref", [{"schedule_id": 7}, {"dispatched_by": "ada", "task_title": "x"}, {}, None])
+def test_a_turn_canopy_knows_that_has_no_thread_is_not_on_this_one(box, ref):
     box.session(CHAT, f"-w-agents-hal-{T_CHAT[:8]}")
-    box.turn(T_CHAT, "", schedule=7)
-    assert WARNING not in box.run(*ASK).stdout
-    box.turns[-1]["origin_ref"] = {}
+    box.turn(T_CHAT)
+    box.turns[-1]["origin_ref"] = ref
+    r = box.run(*ASK)
+    assert r.returncode == 0 and WARNING not in r.stdout and CHAT not in r.stdout, r.stdout
+
+
+def test_a_turn_whose_thread_canopy_keeps_from_us_is_still_warned_about(box):
+    box.session(CHAT, f"-w-agents-hal-{T_CHAT[:8]}")
+    box.turn(T_CHAT)
+    box.turns[-1]["content_hidden"] = True
     assert WARNING in box.run(*ASK).stdout
+
+
+@pytest.mark.parametrize("key,code", [(ELSEWHERE, 0), ("", 0), (REF, 3)])
+def test_a_chat_of_another_agent_is_looked_up_by_its_own_id(box, key, code):
+    box.session(CHAT, f"-w-sessions-{OTHER}")
+    box.turn(T_CHAT, key, slug="eva", chat=OTHER)
+    r = box.run(*ASK)
+    assert r.returncode == code and WARNING not in r.stdout and (CHAT in r.stdout) == bool(code), r.stdout
+
+
+def test_a_chat_this_login_may_not_read_is_still_warned_about(box):
+    box.session(CHAT, f"-w-sessions-{OTHER}")
+    box.turn(T_CHAT, ELSEWHERE, slug="eva", chat=OTHER)
+    box.closed = True
+    r = box.run(*ASK)
+    assert r.returncode == 0 and WARNING in r.stdout and CHAT in r.stdout
 
 
 def test_a_session_canopy_has_on_this_thread_counts(box):

@@ -361,16 +361,19 @@ for line in sys.stdin:
     chat = re.search(r"-sessions-([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})$", folder.strip())
     if turn or chat:
         where[sid] = (turn and turn[1], turn and turn[2], chat and chat[1])
-def ask(who, more=""):
+def ask(path):
     try:
-        said = subprocess.run([os.environ["CANOPY_BIN"], "api", f"/api/harness/turns/?agent={who}&limit=100{more}"],
-                              stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
-        return [row for row in json.loads(said.stdout) if isinstance(row, dict)] if said.returncode == 0 else []
-    except (OSError, ValueError, TypeError, subprocess.SubprocessError):
+        said = subprocess.run([os.environ["CANOPY_BIN"], "api", path], stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=15)
+        doc = json.loads(said.stdout) if said.returncode == 0 else []
+        return [row for row in (doc["turns"] if isinstance(doc, dict) else doc) if isinstance(row, dict)]
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         return []
 asked = sorted({s for s, _, _ in where.values() if s} | ({slug} if re.fullmatch("[a-z0-9-]+", slug) else set()))[:8]
 with concurrent.futures.ThreadPoolExecutor(8) as pool:
-    got = list(pool.map(lambda one: ask(*one), [(who, more) for who in asked for more in ("", "&status=running")]))
+    got = list(pool.map(ask, [f"/api/harness/turns/?agent={who}&limit=100{more}" for who in asked for more in ("", "&status=running")]))
+    seen = {str(row.get("canopy_session_id")) for part in got for row in part}
+    # A chat of another agent, or an old one: by its own id, if this login may read it.
+    got += pool.map(ask, [f"/api/canopy-sessions/{chat}/info" for chat in sorted({c for _, _, c in where.values() if c} - seen)[:24]])
 rows = {str(row.get("id")): row for part in got for row in part}
 def on(row, *names):
     origin = row.get("origin_ref") or {}
@@ -382,10 +385,10 @@ for sid, (who, head, chat) in where.items():
     chats = {c for r in its for c in on(r, "chat_session_id")}
     its += [r for r in rows.values() if chats & set(on(r, "chat_session_id"))]     # later turns of the same chat
     here |= {str(r.get("id")) for r in its}
-    items = [on(r, "thread_key", "thread_id", "chat_session_id", "schedule_id") for r in its]
+    items = [on(r, "thread_key", "thread_id", "chat_session_id") for r in its]
     if ref and any(ref in one for one in items):
         print("onref", sid, its[0].get("agent_slug"))
-    elif any(items):
+    elif its and all(one or not r.get("content_hidden") for one, r in zip(items, its)):   # no thread is not this thread
         print("placed", sid, its[0].get("agent_slug"))
 for i, r in rows.items():
     if i in here or r.get("status") not in ("claimed", "running"):
