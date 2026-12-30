@@ -105,7 +105,9 @@ the supervisor feed and the phone tell "your move: it asks" from "your move: fin
 parsing your prose, so a person working their list top to bottom can trust it. Say `asks` whenever
 your last message holds a question, even alongside a report: a question shown as "finished" is the
 worst miss this signal can make. Saying nothing is safe (the session reads plain "your move"); a
-wrong `finished` is not. **A session set to close when finished** (`close_when_finished`: a finding's Fix
+wrong `finished` is not. **It is for a chat, an email, or a session set to close when finished.** Any other
+turn (a schedule, work another agent sent) has no person to hand back to: skip it. Called there anyway, it answers
+`recorded: false` and marks nothing; that is not a fault, so do not retry it or mention it. **A session set to close when finished** (`close_when_finished`: a finding's Fix
 conversation, or any session its starter set it on) closes itself at the end of the turn in which you say
 `finished` and its work is done; without `finished` it stays open, and with `asks` it goes to its person.
 So do not leave an optional offer in the last message of finished work: put what they should know where

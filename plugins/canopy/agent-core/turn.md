@@ -177,7 +177,8 @@ Read `turn-close.md` and do what it says, in this order:
 3. **Child sessions**: `canopy sessions children`; close each managed one you have the result of.
 4. **A PR you opened** has a read merge state (`gh pr view <n> --json state`) and a next step (`shipping.md`).
 5. **Publishing to canopy-web is MANUAL**, only when the human asks; the exception is the auto-mode turn record.
-6. **Hand back**: `set_handback` with `asks` when you need an answer, `finished` when the work is done.
+6. **Hand back**, in a chat, on an email or in a session set to close when finished: `set_handback` with `asks` when you
+   need an answer, `finished` when the work is done.
 7. **The status line**, last, in an UNATTENDED turn only: "✅ Session complete — safe to close.", which is a claim that nothing
    you said you would do is undone; or, in manual mode, "⏸ Session paused — waiting on you for: `<the one thing>`", and only for
    something that is genuinely theirs to decide.
