@@ -158,6 +158,13 @@ def test_it_starts_one_when_none_ran_however_fresh_the_merge(github, monkeypatch
     assert code == 0 and len(github["started"]) == 1 and out.count(ANSWER) == 1
 
 
+def test_it_starts_one_after_a_failed_one_however_fresh_the_merge(github, monkeypatch):
+    monkeypatch.setattr(wait_cli, "_now", lambda: datetime(2026, 12, 24, 22, 53, tzinfo=timezone.utc))
+    github["runs"] = [(3, "completed", "failure", MINE)]
+    code, out = deploy()
+    assert code == 0 and "run 3: failure" in out and len(github["started"]) == 1
+
+
 def test_a_log_that_cannot_be_read_starts_nothing_however_old(github):
     github.update(runs=[(3, "completed", "success", OLDER)], ships={"sha": MINE}, log="gh: HTTP 502", now=20.0)
     code, out = deploy()

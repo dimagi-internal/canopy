@@ -798,8 +798,8 @@ def _shipped_sha(run_id: int, where: str, done: bool) -> Optional[str]:
 #: How long after a run's end a log GitHub does not have may still come, in seconds. Later it is gone for good.
 LOG_COMES = 600
 #: How long after a merge, in seconds, a run that is in neither of GitHub's lists may be missing rather than never started.
-#: A run was missing from one 20 minutes after it was asked for, and 3 after its end.
-LISTED_LATE = 1800
+#: A run was missing from one 3 minutes after its end, and a deploy may be asked for long after the merge.
+LISTED_LATE = 7200
 
 
 class Deploys:
@@ -816,7 +816,7 @@ class Deploys:
         self.live, self.failed, self.going, self.usual = None, [], [], None
         #: (a run, why) for each that may have carried it, but what it shipped could not be read.
         self.unread: list = []
-        #: No run has it, and the merge is so recent that one may be missing from GitHub's lists.
+        #: No run has it but those that failed, and the merge is so recent that one may be missing from GitHub's lists.
         self.unlisted = False
         self.number, self.repo, self.merged_at = number, repo, pr.get("mergedAt")
         #: Why it is not known that no run carries it: GitHub's second answer could not be read.
@@ -847,7 +847,7 @@ class Deploys:
                 newest[run["databaseId"]] = run
         if list(newest.values()) != runs:
             self._judge(list(newest.values()), commit, pr["mergedAt"], where)
-        self.unlisted = (not (self.live or self.going or self.unread or self.failed)
+        self.unlisted = (not (self.live or self.going or self.unread)
                          and _since(pr["mergedAt"], _now()) < LISTED_LATE)
 
     def _judge(self, runs: list, commit: str, merged_at: str, where: str) -> None:
@@ -906,8 +906,10 @@ class Deploys:
                 f"run {run['databaseId']}: {run['status']}, " + ("carries it" if carries else "may carry it: not known until it starts")
                 for run, carries in self.going)]
             if self.unread and not self.going:
-                run = self.unread[-1][0]["databaseId"]
-                lines.append(f"If it stays like this, look at what is live, or at the commit in `gh run view {run} --log`. When the change "
+                still = [run["databaseId"] for run, _ in self.unread if run["status"] != "completed"]
+                run = still[-1] if still else self.unread[-1][0]["databaseId"]
+                lines.append(f"Wait for that run first: canopy wait run {run}" + (f" --repo {self.repo}" if self.repo else "")
+                             if still else f"If it stays like this, look at what is live, or at the commit in `gh run view {run} --log`. When the change "
                              f"is not in it: gh workflow run {workflow} --ref {self.base}")
             return None, "\n".join(lines)
         if self.unsure:
@@ -915,9 +917,10 @@ class Deploys:
                                                         f"runs could not be read a second time ({self.unsure}). Run this again"])
         if self.unlisted:
             minutes = max(0, int(_since(self.merged_at, _now()) // 60))
-            return None, (f"{self.head}\nnot known yet: no {workflow} run that carries it is listed, but it merged {minutes} minutes "
-                          f"ago and GitHub may list a run late. If you know of none: {again} (it looks again, and starts one only "
-                          "when none is there)")
+            what = f"whether a {'newer ' if failed else ''}{workflow} run carries it: none"
+            return None, "\n".join([self.head, *failed, (
+                f"not known yet {what} is listed, but it merged {minutes} minutes ago and GitHub may list a run late. If you know of "
+                f"none: {again} (it looks again, and starts one only when none is there)")])
         return BAD, "\n".join([self.head, *failed, f"no {workflow} run carries it now: start a deploy ({again})"])
 
     def left(self) -> int:

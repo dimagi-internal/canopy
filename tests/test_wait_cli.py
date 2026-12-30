@@ -504,10 +504,27 @@ def test_no_run_soon_after_the_merge_is_not_known_yet_and_says_what_to_do(gh, ju
     assert wait("deploy", "7", "-R", "o/r")[0] == 3 and gh["now"] == wait_cli.INTERVAL      # not held to the end of the call
 
 
-def test_a_failed_deploy_soon_after_the_merge_is_not_good(just_merged):
-    just_merged["runs"] = [[deploy_run(1, "completed", "failure", sha=MINE)]]
+@pytest.mark.parametrize("now, code", [("2026-12-25T00:30:00+00:00", 3), ("2026-12-25T00:32:00+00:00", 1)])
+@pytest.mark.parametrize("failed", [False, True])
+def test_for_two_hours_after_the_merge_a_missing_run_may_only_be_listed_late(deploys, monkeypatch, now, code, failed):
+    """Six of 26 good deploys were over half an hour past the merge when they ended. A failed one may have been tried again."""
+    monkeypatch.setattr(wait_cli, "_now", lambda: datetime.fromisoformat(now))
+    deploys["runs"] = [[deploy_run(1, "completed", "failure", sha=MINE)] if failed else []]
+    got, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert got == code and "canopy deploy 7 --repo o/r" in out and "settled: good" not in out
+    assert ("run 1: failure, and it carried this change" in out) == failed
+    assert ("not known yet" in out) == (code == 3) and ("a newer" in out) == (failed and code == 3)
+
+
+@pytest.mark.parametrize("status", ["in_progress", "queued"])
+@pytest.mark.parametrize("bad", [{"compare": {"message": "Server Error", "status": "500"}}, {"log": (1, "", "gh: HTTP 502")}])
+def test_a_deploy_still_going_that_cannot_be_read_is_waited_for_first(deploys, status, bad):
+    deploys["runs"], deploys["ships"] = [[deploy_run(1, status)]], {1: NEWER}
+    deploys.update(bad)
     code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
-    assert code == 1 and "run 1: failure" in out and "canopy deploy 7" in out
+    assert code == 3 and "gh workflow run" not in out
+    if "compare" in bad or status == "in_progress":
+        assert "Wait for that run first: canopy wait run 1 --repo o/r" in out
 
 
 def test_a_run_over_without_a_conclusion_is_not_known_yet(gh):
