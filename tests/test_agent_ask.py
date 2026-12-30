@@ -132,6 +132,7 @@ def test_the_hint_is_only_for_an_agent_not_found():
 
 def test_what_the_agent_says_beside_its_answer_is_printed(http):
     doubt = "The last week's counts may be wrong."
-    http[1][READ] = [(200, {**TASK, "status": "done", "result": {"answer": "7"}, "notes": doubt})]
+    done = [(200, {**TASK, "status": "done", "result": {"answer": "7"}, "notes": doubt})]
+    http[1].update({READ: done, ("GET", "agent-tasks/t1"): done})
     for args in (("--slug", "eva", "--ask", "q", "--wait"), ("--id", "t1", "--wait")):
         assert json.loads(_run(*args).output.splitlines()[-1])["notes"] == doubt
