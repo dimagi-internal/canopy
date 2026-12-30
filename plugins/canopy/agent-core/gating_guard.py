@@ -1158,11 +1158,14 @@ def _own_places(payload):
     return [(home, os.path.join(home, *parts)) for home, parts in places]
 
 
+def _by_no_link(home, path):
+    """No part of `path` below the project folder `home` is a link; true of a path not made yet too."""
+    return os.path.realpath(path) == os.path.join(os.path.realpath(home), os.path.relpath(path, home))
+
+
 def own_folders(payload):
     """The `_own_places` that are really there (not a link in their place)."""
-    return [path for home, path in _own_places(payload)
-            if os.path.isdir(path)
-            and os.path.realpath(path) == os.path.join(os.path.realpath(home), os.path.relpath(path, home))]
+    return [path for home, path in _own_places(payload) if os.path.isdir(path) and _by_no_link(home, path)]
 
 
 def may_be_learning_run(payload, env=None):
@@ -1245,7 +1248,7 @@ def own_files_only(rule, tool_name, subject, payload):
     if rest != subject and not matches(rule, tool_name, rest):
         return True, ""
     # A folder not made yet is named too: its files are missing, not forbidden.
-    named = [f for f in folders + [p for _h, p in _own_places(payload) if not os.path.lexists(p)]
+    named = [f for f in folders + [p for h, p in _own_places(payload) if not os.path.lexists(p) and _by_no_link(h, p)]
              if f in subject and os.path.basename(f) not in pattern]
     if not named:
         return False, ""
@@ -1262,18 +1265,17 @@ def own_file_not_there(rule, tool_name, subject, payload):
     if "projects" not in pattern or may_be_learning_run(payload):
         return ""
     missing, rest = [], subject
-    there = own_folders(payload)
-    for _home, folder in _own_places(payload):
-        if os.path.basename(folder) in pattern or (os.path.lexists(folder) and folder not in there):
-            continue    # the rule decided about it, or a link stands in its place
+    for home, folder in _own_places(payload):
+        if os.path.basename(folder) in pattern or not _by_no_link(home, folder):
+            continue    # the rule decided about it, or a link leads elsewhere
         found = []
         without = _without_own_files(tool_name, rest, folder, found)
         if without is not None:
             rest, missing = without, missing + found
     if not missing or matches(rule, tool_name, rest):
         return ""
-    return (f"Nothing to read: there is no {' and no '.join(missing)}. Do not try it again. Notes and saved results "
-            "that exist there are free to read; to add a note, use the Write tool.")
+    return (f"This did not run: there is no {' and no '.join(missing)}, so there is nothing to read. Do not try it "
+            "again. Notes and saved results that exist there are free to read; to add a note, use the Write tool.")
 
 
 def without_dropped(rule, tool_name, payload, subject):

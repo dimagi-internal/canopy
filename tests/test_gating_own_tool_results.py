@@ -464,6 +464,17 @@ def test_the_hint_is_true_of_a_folder_inside_and_of_one_not_made_yet(w, notes):
     assert code == 2 and "by its full path as a plain word" in err
 
 
+def test_a_link_above_the_folder_tells_nothing_of_where_it_leads(w):
+    w.file.unlink()
+    w.folder.rmdir()
+    (w.project / OWN).rmdir()
+    (w.project / OWN).symlink_to(w.project / OTHER)
+    there = w.read(w.file)
+    (w.project / OTHER / "tool-results" / "big.txt").unlink()
+    (w.project / OTHER / "tool-results").rmdir()
+    assert refused(there) and w.read(w.file) == there
+
+
 def test_a_learning_run_is_not_told_what_is_there(w, gone):
     w.turn(brain_run={"id": 1})
     assert refused(w.read(gone))
