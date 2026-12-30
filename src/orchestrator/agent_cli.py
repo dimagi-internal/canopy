@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import shlex
 import stat
 import sys
 import uuid
@@ -1736,6 +1737,9 @@ def _no_such_task(ref):
                    "page; this is what turn-board.md means by 'set waiting_on_email'. "
                    "Needs --ask, unless the card's ask is already open. "
                    "Pass \"\" to clear it once they have answered.")
+@click.option("--keep-waiting", is_flag=True,
+              help="With a new --next-action or --assigned: the card still waits on the same person, and what "
+                   "they were asked stays open. Without it, either one ends the wait.")
 @click.option("--ask", "ask_body", default=None,
               help="The one thing you ask the person the card waits on, in words they can answer "
                    "in a line without opening anything else. New words open the ask again. "
@@ -1793,7 +1797,7 @@ def _no_such_task(ref):
 @click.option("--quote-url", default="", help="Where they said it: the thread, doc comment or session.")
 @click.option("--quote-at", default="", help="When they said it (ISO date or datetime).")
 def agent_set(slug, task_id, links, append_link, append_notes, project, parent, append_quote,
-              quote_by, quote_url, quote_at, withdraw_ask, **fields):
+              quote_by, quote_url, quote_at, withdraw_ask, keep_waiting, **fields):
     """Patch a task (store rationale/source/plan/status/score/review/links/…).
 
     Score a task WHEN you mark it done (--status done --score --review) so a manager
@@ -1809,6 +1813,9 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
         if any(fields.get(k) is not None for k in ("ask_body", "ask_kind", "waiting_on_email", "notes")):
             raise click.ClickException("--withdraw-ask ends the ask and its wait and adds a note: it does not go with "
                                        "--ask, --ask-kind, --waiting-on-email or --notes")
+    if keep_waiting and (fields.get("waiting_on_email") is not None or withdraw_ask is not None):
+        raise click.ClickException("--keep-waiting keeps the card's wait as it is: it does not go with "
+                                   "--waiting-on-email or --withdraw-ask")
     # Same caps, same rejection, as `agent add` — checked before the network call so the
     # caller gets the field name and the overage instead of the server's 422.
     for name, value in list(fields.items()):
@@ -1816,6 +1823,8 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
             fields[name] = check_task_field(name, value)
     if fields.get("status") is not None:
         fields["status"] = check_task_status(fields["status"])
+    if keep_waiting and fields.get("status") in ("done", "declined"):
+        raise click.ClickException("a finished card waits on nobody: leave out --keep-waiting")
     if fields.get("due") is not None:
         fields["due"] = check_due_date(fields["due"])
     try:
@@ -1849,14 +1858,26 @@ def agent_set(slug, task_id, links, append_link, append_notes, project, parent, 
             # The dispatch's own placeholder is over once the card is done; a step somebody wrote stays.
             if client.get_task(task_id).get("next_action") == DISPATCH_NEXT_ACTION:
                 fields["next_action"] = ""
+        ends_wait = fields.get("waiting_on_email") is None and any(
+            fields.get(k) is not None for k in ("next_action", "assigned"))
+        before = client.get_task(task_id) if keep_waiting or ends_wait else {}
+        if keep_waiting:
+            fields["waiting_on_email"] = before.get("waiting_on_email")
+            if not fields["waiting_on_email"]:
+                raise click.ClickException(f"{task_id} waits on nobody, so there is no wait to keep: nothing was changed")
         answer = client.patch_task(task_id, **fields)
         _emit(_short_row(answer))
         if answer.get("stopped_waiting_on"):
             who = answer["stopped_waiting_on"]
-            click.echo(f"{task_id} no longer waits on {who}: a new next step or --assigned ends the wait. Still "
-                       f"their move? canopy agent set --slug {slug} --task-id {task_id} --waiting-on-email {who} "
-                       f"--ask \"<what they should answer>\"",
-                       err=True)
+            restore = ["canopy", "agent", "set", "--slug", slug, "--task-id", task_id, "--waiting-on-email", who]
+            took_off = ""
+            if before.get("ask_open") and not answer.get("ask_open"):
+                restore += ["--ask", str(before.get("ask_body") or "")]
+                took_off = ", and took their open question off the card"
+            elif not answer.get("ask_open"):
+                restore += ["--ask", "<what they should answer>"]
+            click.echo(f"{task_id} no longer waits on {who}: a new next step or --assigned ends the wait{took_off} "
+                       f"(--keep-waiting keeps both). Still their move? {shlex.join(restore)}", err=True)
     except CanopyError as e:
         if f"/tasks/{task_id}/ -> 404" in str(e):
             raise _no_such_task(task_id)
