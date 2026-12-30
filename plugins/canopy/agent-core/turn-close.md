@@ -181,4 +181,5 @@ verify it landed → state the merge state. Read it (via your `shipping` stub) r
 improvising. The one turn-specific rule: **a turn that opened a PR does not close without a read
 merge state** (`MERGED` / `OPEN` / `CLOSED`, from `gh pr view <n> --json state`) and the next planned
 action; "auto-merge armed" / "checks running" / "PR queued" is not a close. `plugins/canopy/hooks/open_pr_guard.py`
-holds the stop once for a PR you opened that is still open, not a draft and not in the merge queue.
+holds the stop once for a PR you opened that is still open, not a draft and not in the merge queue,
+unless canopy waits for it (`canopy wait pr … --wake`).
