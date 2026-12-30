@@ -226,14 +226,11 @@ def _folder(pr: dict) -> Optional[tuple[str, str, str]]:
     return None if others and f"refs/heads/{branch}" not in others else (mine, remote[1], "HEAD")
 
 
-def _in_it(number: int, head: str, mine: str, repo: str) -> bool:
-    """Has the PR, at ``head``, all of the commit ``mine``?"""
-    if mine == head:
-        return True
-    compared = gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/compare/{head}...{mine}?per_page=1"])
-    if compared.get("status") not in ("identical", "behind", "ahead", "diverged", "404"):      # 404: GitHub never saw it
-        raise Unreadable(f"PR #{number} against this folder's commit: {compared.get('message') or 'no answer'}")
-    return compared["status"] in ("identical", "behind")
+def _compared(head: str, sha: str, repo: str) -> str:
+    """How GitHub relates ``sha`` to the PR's head: "behind" when the PR contains it, "404" when GitHub never had it. Only
+    that last one proves it was not pushed: a commit GitHub knows and the PR lacks may be from before the branch was
+    rewritten elsewhere, and pushing it would put old work over newer."""
+    return str(gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/compare/{head}...{sha}?per_page=1"]).get("status"))
 
 
 def _last_push(number: int, pr: dict, repo: str) -> Reading:
@@ -247,30 +244,41 @@ def _last_push(number: int, pr: dict, repo: str) -> Reading:
     pushed = ((pr.get("headRef") or {}).get("target") or {}).get("oid") or head
     if pushed != head and state != "MERGED":
         return None, late + pushed[:9]
-    if not (folder := _folder(pr)) or _in_it(number, head, folder[0], repo):
+    if not (folder := _folder(pr)) or folder[0] == head:
         return 0, ""
     mine, remote, name = folder
-    if state == "MERGED":
-        return _left_out(number, pr, remote)
-    if _git("ls-remote", remote, f"refs/heads/{pr['headRefName']}").split()[:1] == [mine]:
+    if (how := _compared(head, mine, repo)) in ("behind", "identical"):
+        return 0, ""
+    if state != "MERGED" and _git("ls-remote", remote, f"refs/heads/{pr['headRefName']}").split()[:1] == [mine]:
         return None, late + mine[:9]
+    if how != "404":
+        return 0, ""
+    if state == "MERGED":
+        return _left_out(number, pr, remote, repo)
+    what = ("Push them" if _git("merge-base", head, mine) == head else
+            "The PR has commits this folder lacks, so don't force: fetch its branch and put yours on top")
     return BAD, (f"PR #{number} is at {head[:9]}, and this folder's {name} at {mine[:9]}, which is not pushed (was the push "
-                 "refused?): this is not about your last commits. Push them. To go on with the PR as it is, run this in "
+                 f"refused?): this is not about your last commits. {what}. To go on with the PR as it is, run this in "
                  "another folder, with --repo")
 
 
-def _left_out(number: int, pr: dict, remote: str) -> Reading:
-    """This folder's commits a merged PR went without. Not those made after the merge, nor what came from the base branch."""
+def _left_out(number: int, pr: dict, remote: str, repo: str) -> Reading:
+    """This folder's newest commits, never sent to GitHub, that a merged PR went without. Not those made after the merge, nor what came from the base branch."""
     known = [ref for ref in (pr["headRefOid"], f"refs/remotes/{remote}/{pr.get('baseRefName')}")
              if _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")]
     merged = datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")).timestamp() if pr.get("mergedAt") else 0
-    rows = [line.split() for line in _git("log", "--no-merges", "--format=%h %ct", "HEAD", *(["--not", *known] if known else ["-1"])
+    rows = [line.split() for line in _git("log", "--no-merges", "--format=%H %ct", "HEAD", *(["--not", *known] if known else ["-1"])
                                           ).splitlines()]
-    missing = [sha for sha, made in rows if int(made) <= merged]
+    missing = []
+    for sha, made in rows[:20]:
+        if _compared(pr["headRefOid"], sha, repo) != "404":
+            break       # what is below a commit GitHub has, it has too
+        if int(made) <= merged:
+            missing.append(sha)
     if not missing:
         return 0, ""
     return BAD, (f"PR #{number} merged WITHOUT {len(missing)} of this folder's commits, which never reached it (was the push refused?): "
-                 f"{', '.join(missing[:5])}. Put them on a new branch from the base and open another PR")
+                 f"{', '.join(sha[:9] for sha in missing[:5])}. Put them on a new branch from the base and open another PR")
 
 
 def _bucket(state: str) -> str:
@@ -963,7 +971,7 @@ def _wake_hint(command: str, repo: str) -> str:
     return ("a merge queue, a deploy or a long run can take an hour, so don't ask again and again. Do other work that does not need "
             f"it, then `canopy wait {command} --wake{f' --repo {repo}' if repo else ''}` and end your turn: canopy starts "
             "this conversation again when it is over. Only where --wake says it cannot, or in a helper agent, wait with "
-            f"`canopy wait {command} --seconds {DEFAULT_WAIT}`")
+            f"`canopy wait {command}{f' --repo {repo}' if repo else ''} --seconds {DEFAULT_WAIT}`")
 
 
 def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **asked) -> None:

@@ -65,7 +65,7 @@ def rules(monkeypatch):
     def gh_json(args, cwd):
         says["asked"] += 1
         if args[0] == "pr":
-            return {"baseRefName": "main", "url": "https://github.com/o/r/pull/7"}
+            return {"baseRefName": "main", "headRefName": "fix", "url": "https://github.com/o/r/pull/7"}
         return says["rules"] if "/rules/branches/main" in args[1] else None
     monkeypatch.setattr(guard, "_gh_json", gh_json)
     return says
@@ -100,3 +100,17 @@ def test_a_landing_script_with_its_own_steps_in_between_runs(rules, tmp_path):
     script = tmp_path / "land.sh"
     script.write_text(f"push() {{ git push --quiet; }}\npush\nwait_for_checks\n{QUEUE} || true\n")
     assert judge(f"bash {script}")[0] == 0
+
+
+@pytest.mark.parametrize("command", [
+    f"git push origin :old-branch; {PLAIN}", f"git push origin +:old; {PLAIN}", f"git -C /usr push && {PLAIN}",
+    f"cd /usr && git push && cd /tmp && {PLAIN}", f'cd "$A" && git push && cd "$B" && {PLAIN}', f"git push && gh pr checks 7 --watch && {PLAIN}",
+    f"git push && gh run watch 5 && {PLAIN}", f"git push; sleep 20; {PLAIN}", f"git push origin other && {PLAIN}",
+    f"git push origin fix:other && {PLAIN}"])
+def test_a_push_of_something_else_or_long_before_does_not_hold_the_merge(rules, command):
+    assert judge(command)[0] == 0
+
+
+@pytest.mark.parametrize("push", ["git push origin fix", "git push -u origin HEAD", "git push origin HEAD:refs/heads/fix", "git push origin +fix"])
+def test_a_push_of_its_own_branch_does(rules, push):
+    assert judge(f"{push} && {PLAIN}")[0] == 2

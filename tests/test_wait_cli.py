@@ -959,15 +959,16 @@ def branch(tmp_path, monkeypatch):
     git("push", "-q", "origin", "fix")
     monkeypatch.chdir(tmp_path / "clone")
     real, state = subprocess.run, {"git": git, "shows": git("rev-parse", "HEAD"), "checks": "SUCCESS", "now": 0.0,
-                                   "compare": {"status": "ahead"}, "late_until": None, "over": {}, "refused": False}
+                                   "compare": None, "seen": set(), "late_until": None, "over": {}, "refused": False}
 
     def run(cmd, **kw):
         if cmd[0] == "git":
             return real(cmd, **kw)
         if state["late_until"] is not None and state["now"] >= state["late_until"]:
             state["shows"] = git("rev-parse", "HEAD")
-        if "/compare/" in cmd[-1]:
-            out = state["compare"]
+        if "/compare/" in cmd[-1]:          # 404: a commit GitHub never had
+            sha = cmd[-1].split("...")[1].split("?")[0]
+            out = state["compare"] or {"status": "diverged" if sha in state["seen"] else "404"}
         elif cmd[1] == "pr":
             out = {"headRefOid": state["shows"], "headRefName": "fix", "headRepository": {"name": "r"},
                    "headRepositoryOwner": {"login": "o"}, "state": "OPEN", **state["over"]}
@@ -995,10 +996,34 @@ def test_green_checks_of_an_older_commit_are_not_good_when_the_push_was_refused(
     branch["refused"] = refused
     assert wait("pr", "5", "--repo", "o/r")[0] == 0
     branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
-    for compare in ({"status": "404", "message": "Not Found"}, {"status": "diverged"}):
-        branch["compare"] = compare
-        code, out = wait("pr", "5", "--repo", "o/r")
-        assert code == 1 and "SUCCESS: 1" in out and "is not pushed" in out and branch["git"]("rev-parse", "HEAD")[:9] in out
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 1 and "SUCCESS: 1" in out and "is not pushed" in out and branch["git"]("rev-parse", "HEAD")[:9] in out
+    assert "Push them" in out
+
+
+@pytest.mark.parametrize("args", [(), ("--merged",)])
+@pytest.mark.parametrize("over", [{}, {"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"}])
+def test_a_folder_from_before_a_force_push_has_nothing_unpushed(branch, over, args):
+    """The branch was rebased elsewhere. "Push them" would have put the old work over the new."""
+    git, old = branch["git"], branch["git"]("rev-parse", "HEAD")
+    git("commit", "-q", "--amend", "--allow-empty", "-m", "rewritten")
+    git("push", "-q", "--force", "origin", "fix")
+    git("reset", "-q", "--hard", old)
+    branch["seen"] = {old}           # GitHub had this commit once
+    branch["compare"], branch["shows"] = {"status": "diverged"}, "f" * 40
+    branch["over"] = {**over, "isInMergeQueue": True}
+    code, out = wait("pr", "5", "--repo", "o/r", "--seconds", "0", *args)
+    assert code == (3 if args and not over else 0), out
+    assert "not pushed" not in out and "WITHOUT" not in out
+
+
+@pytest.mark.parametrize("merged", [False, True])
+def test_a_new_commit_on_top_of_an_old_one_never_says_to_push_over_the_newer(branch, merged):
+    branch["seen"], branch["shows"] = {branch["git"]("rev-parse", "HEAD")}, "f" * 40
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    branch["over"] = {"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"} if merged else {}
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 1 and ("WITHOUT 1 of" in out if merged else "Push them" not in out and "don't force" in out), out
 
 
 @pytest.mark.parametrize("refused", [False, True])
@@ -1119,7 +1144,9 @@ def test_an_agent_is_told_at_once_that_a_deploy_outlasts_the_call(gh, web, slow_
     """It waited four minutes to hear "not settled yet", and only then set the wake-up."""
     code, out = wait("deploy", "7", "-R", "o/r")
     assert code == 3 and gh["now"] == 0 and "usually takes 17 minutes" in out and "about 16 to go" in out
-    assert "canopy wait deploy 7 --wake --repo o/r" in out and "--seconds 240" in out
+    assert "canopy wait deploy 7 --wake --repo o/r" in out and "`canopy wait deploy 7 --repo o/r --seconds 240`" in out
+    assert "`canopy wait deploy 7 --workflow x.yml --repo o/r --seconds 240`" in wait("deploy", "7", "-R", "o/r", "--workflow", "x.yml")[1]
+    gh["now"] = 0.0
     assert wait("deploy", "7", "-R", "o/r", "--seconds", "240")[0] == 3 and gh["now"] > 200      # asked for: waited
     for change in ({"private": True}, {"runs": [slow_deploy["runs"][0][2:]]},           # no wake-up there; no usual time known
                    {"runs": [[*slow_deploy["runs"][0][:3], {**slow_deploy["mine"], "createdAt": "2026-12-24T22:25:00Z"}]]}):

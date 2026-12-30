@@ -5603,19 +5603,24 @@ def merge_right_after_push_refusal(subject, cwd):
                     if hit:
                         return pushed, hit
             elif prog == "git":
-                i, _ = _global_git_cwd(w, cwd)
+                i, there = _global_git_cwd(w, cwd)
                 if i < len(w) and w[i] == "push" and not {"--delete", "-d", "--dry-run", "-n"} & set(w[i:]):
-                    pushed = True
+                    refs = [a.lstrip("+") for a in w[i + 1:] if not a.startswith("-")][1:]
+                    sent = {r.rpartition(":")[2].removeprefix("refs/heads/") for r in refs if not r.startswith(":")}
+                    if there and (sent or not refs):            # `:old` only deletes
+                        pushed = there, sent
+            elif prog == "sleep":
+                pushed = False
             elif prog == "canopy" and w[1:2] in (["wait"], ["queue"]):
                 pushed = False                      # it gave GitHub its time
             elif prog == "gh":
                 repo, pos = _gh_parts(w)
-                if pos[:2] == ["pr", "create"]:
-                    pushed = False                  # a new pull request has no older commit
-                if not pushed or pos[:2] != ["pr", "merge"] or {"--disable-auto", "--help", "-h"} & set(w) \
+                if pos[:2] in (["pr", "create"], ["pr", "checks"], ["run", "watch"]):
+                    pushed = False                  # a new pull request has no older commit; the others take their time
+                if not pushed or pushed[0] != cwd or pos[:2] != ["pr", "merge"] or {"--disable-auto", "--help", "-h"} & set(w) \
                         or any(a.startswith("--match-head-commit") for a in w):
                     continue
-                if "--auto" in w or _merges_through_a_queue(repo, pos[2:3], cwd):
+                if "--auto" in w or _queues_what_was_pushed(repo, pos[2:3], cwd, pushed[1]):
                     n, to = (pos[2:3] or ["<n>"])[0], f" --repo {repo}" if repo else ""
                     return pushed, (
                         "BLOCKED: `gh pr merge` in the same command as a `git push`. GitHub may still hold the commit from "
@@ -5627,11 +5632,14 @@ def merge_right_after_push_refusal(subject, cwd):
     return walk(_scan_commands(subject), os.path.abspath(cwd) if cwd else None, False, 0)[1]
 
 
-def _merges_through_a_queue(repo, which, cwd):
-    """Whether the base branch of this pull request has a merge queue. False when it cannot be read."""
+def _queues_what_was_pushed(repo, which, cwd, sent):
+    """Whether this pull request's base branch has a merge queue and its own branch is among ``sent``, the branches a push
+    named (none: the current one). False when it cannot be read."""
     if not repo and not (cwd and os.path.isdir(cwd)):
         return False
-    pr = _gh_json(["pr", "view", *which, *(["--repo", repo] if repo else []), "--json", "baseRefName,url"], cwd) or {}
+    pr = _gh_json(["pr", "view", *which, *(["--repo", repo] if repo else []), "--json", "baseRefName,headRefName,url"], cwd) or {}
+    if sent and not sent & {"HEAD", "@", pr.get("headRefName")}:
+        return False
     where = re.match(r"https://[^/]+/([^/]+/[^/]+)/pull/", pr.get("url") or "")
     rules = where and _gh_json(["api", f"repos/{where[1]}/rules/branches/{pr.get('baseRefName')}?per_page=100"], cwd)
     return isinstance(rules, list) and any(r.get("type") == "merge_queue" for r in rules)
