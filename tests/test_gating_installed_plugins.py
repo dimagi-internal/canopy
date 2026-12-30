@@ -300,3 +300,41 @@ def test_without_github_or_main_the_rails_here_are_still_recorded(repo, monkeypa
     repo("remote", "remove", "origin")
     assert sweep_rails.main([]) == 0 and "not tried merged with main" in capsys.readouterr().out
     assert sweep_rails.untried() == ""
+
+
+@pytest.mark.parametrize("broken", ["return (2, \"\"", "0, \"\", \"\")\n", "FIRST = 0"])
+def test_another_change_that_crashes_does_not_stop_this_sweep(repo, capsys, broken):
+    """Everybody's sweep died with a traceback, and recorded nothing, while one open change did not load or run."""
+    with_ = {"return (2, \"\"": "return ((2, \"\"", "0, \"\", \"\")\n": "0, \"\", nobody)\n", "FIRST = 0": "raise SystemExit(3)"}[broken]
+    repo("checkout", "-qb", "other")
+    repo.guard.write_text(repo.guard.read_text().replace(broken, with_))
+    repo("commit", "-qam", "other")
+    repo("push", "-q", "origin", "other:refs/pull/1/head")
+    repo.opened.append("other")
+    change(repo, "b", "SECOND = 0", "SECOND = 0.0")
+    out = capsys.readouterr().out
+    assert "merged with main and #1 crash" in out and "not recorded" in out
+    assert sweep_rails.untried() == ""
+
+
+def test_two_changes_that_only_crash_together_are_said_and_not_recorded(repo, capsys):
+    """One renames a helper that the other starts to call."""
+    repo.guard.write_text(GUARD.replace("#\n#\n#\n", "#\n\n\ndef old():\n    return 0\n\n\n#\n#\n#\n"))
+    assert sweep_rails.main([]) == 0
+    repo("add", "-A")
+    repo("commit", "-qm", "helper")
+    repo("push", "-q", "origin", "main")
+    change(repo, "a", "def old", "def new")
+    change(repo, "b", "(0, \"\", \"\")", "(old(), \"\", \"\")")
+    out = capsys.readouterr().out
+    assert "merged with main and #1 crash" in out and "NameError" in out
+    assert sweep_rails.untried() == ""
+    merge(repo, "a", "b")
+    assert "not tried" in sweep_rails.untried()
+
+
+@pytest.mark.parametrize("file, text", [("gating_guard.py", "def ("), ("gating-baseline.json", "{")])
+def test_rails_here_that_crash_or_have_no_baseline_record_nothing(repo, capsys, file, text):
+    (repo.guard.parent / file).write_text(text)
+    assert sweep_rails.main([]) == 1 and "the rails as they are here crash" in capsys.readouterr().out
+    assert not repo("status", "--porcelain", "tests")

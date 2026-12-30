@@ -48,6 +48,7 @@ COMMAND = "python3 scripts/sweep_rails.py"
 BASE = "main"
 #: Open pull requests tried in every combination. Each one more doubles the sweeps, of some seven seconds each.
 TOGETHER = 3
+NOT_TOGETHER = "not recorded. Yours passes without it: whichever merges second must be put right first, and CI is red until it is"
 
 
 def fingerprint(plugin: Path = PLUGIN) -> str:
@@ -240,14 +241,24 @@ def results(work: Path, say=print) -> list[tuple[str, dict]]:
     return out
 
 
+class Crashed(Exception):
+    """Rails that do not load, or that break on a script."""
+
+
 def try_rails(rails: dict, work: Path) -> tuple[str, int, list[str]]:
-    """(the fingerprint, how many scripts were tried, those the rails stop)."""
+    """(the fingerprint, how many scripts were tried, those the rails stop), or Crashed."""
     plugin = work / "plugin"
     (plugin / "agent-core").mkdir(parents=True)
     for name in RAILS:
         (plugin / name).write_bytes(rails[name])
-    with looking_in(plugin):
-        return (fingerprint(plugin), *sweep(load_guard(plugin), CACHE, work))
+    try:
+        json.loads(rails[RAILS[1]])         # rails without a baseline let everything through
+        with looking_in(plugin):
+            with time_limit(SLOW):
+                guard = load_guard(plugin)
+            return (fingerprint(plugin), *sweep(guard, CACHE, work))
+    except (Exception, SystemExit, TooSlow) as exc:     # another change's code may do anything
+        raise Crashed(f"{type(exc).__name__}: {exc}"[:300]) from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -266,12 +277,17 @@ def main(argv: list[str] | None = None) -> int:
             done[key] = ""
             work = Path(tmp) / str(i)
             work.mkdir()
-            print_, tried, stopped = try_rails(rails, work)
+            try:
+                print_, tried, stopped = try_rails(rails, work)
+            except Crashed as exc:
+                print(f"the rails {what} crash ({exc}): " + ("nothing recorded" if i < 2 else NOT_TOGETHER))
+                if i < 2:
+                    return 1
+                continue
             if stopped:
                 print("\n".join(stopped))
                 print(f"\nthe rails {what} stop {len(stopped)} of {tried} scripts agents run: "
-                      + ("nothing recorded" if i < 2 else "not recorded. Each change is fine alone: whichever merges second must "
-                                                          "be put right first, and CI is red until it is"))
+                      + ("nothing recorded" if i < 2 else NOT_TOGETHER))
                 if i < 2:
                     return 1
                 continue
