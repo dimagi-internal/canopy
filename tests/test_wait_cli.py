@@ -1492,30 +1492,61 @@ MERGED_5 = {"repo": "o/r", "number": 5, "until": "merged", "hours": 6}
 def test_a_second_wait_on_one_merge_sets_the_wake_up_and_returns_at_once(turn):
     code, _, waited, asked = again(turn)
     assert code == 3 and waited > 200 and not asked
-    for _ in range(3):          # canopy-web keeps one per pull request and conversation: asking again is no second one
+    for _ in range(2):          # canopy-web keeps one per pull request and conversation: asking again is no second one
         code, out, waited, asked = again(turn)
         assert code == 3 and waited == 0 and asked == [MERGED_5]        # 3: `&& <next>` does not go on
         assert HELD in out and "end your turn" in out and "run this again" not in out
         assert "https://github.com/o/r/pull/5: canopy waits for it until 2026-01-02T03:04:05Z\n" in out     # read by open_pr_guard
-    assert again(turn, "pr", "5", "--merged", "--repo", "o/r", "--seconds", "240")[2] == 0      # no way round it by --seconds
+    assert again(turn, "pr", "5", "--merged", "--repo", "o/r", "--seconds", "240", after=120)[2] == 0      # no way round it by --seconds
 
 
 def a_loop_is_paced(turn, *args):
     again(turn, *args)
-    for pause in (15, 30, 60, 120, 225, 225):
+    for pause in (15, 30, 60, 120, 150, 150):
         code, out, waited, asked = again(turn, *args, after=1)
         assert (code, waited, len(asked)) == (3, pause, 1) and HELD in out
-    assert again(turn, *args)[2] == 0           # an agent that comes back to it
-    assert again(turn, *args, after=1)[2] == 225
+    assert again(turn, *args, after=120)[2] == 0           # an agent that comes back to it
+    assert again(turn, *args, after=1)[2] == 150
     turn["web"]["answer"] = RuntimeError("not a public repository")
     for _ in range(2):
         code, out, waited, asked = again(turn, *args, after=1)
-        assert code == 3 and 225 <= waited <= 240 and len(asked) == 1 and HELD not in out
+        assert code == 3 and 150 <= waited <= 240 and len(asked) == 1 and HELD not in out
 
 
 def test_a_loop_round_a_wait_is_paced(turn):
     """`until canopy wait pr 5 --merged; do :; done` asked for 24 wake-ups in eight seconds."""
     a_loop_is_paced(turn, "pr", "5", "--merged", "--repo", "o/r")
+
+
+def test_a_loop_with_a_sleep_in_it_is_paced_from_the_third_ask_on(turn):
+    """With `sleep 10` in the loop each pass asked canopy-web: nine requests in 110 seconds."""
+    again(turn)
+    for pause in (0, 0, 15, 30, 60, 120, 150):
+        assert again(turn, after=10)[2:] == (pause, [MERGED_5])
+    assert again(turn, after=119)[2] == 150 and again(turn, after=120)[2] == 0
+
+
+@pytest.mark.parametrize("seconds", ["240", "270"])
+def test_a_paced_call_ends_in_time_when_nobody_answers(turn, monkeypatch, seconds):
+    """canopy-web takes the connection and never answers: a login, a read tried twice and the request each run out."""
+    from orchestrator import canopy_web
+    args = ("pr", "5", "--merged", "--repo", "o/r", "--seconds", seconds)
+    for _ in range(7):
+        again(turn, *args, after=1)
+    read = wait_cli.subprocess.run
+
+    def slow_read(*a, **kw):
+        turn["gh"]["now"] += 25
+        return read(*a, **kw)
+
+    def silent(*a, **kw):
+        turn["gh"]["now"] += 4 * canopy_web.request_timeout(None) + 1
+        raise canopy_web.CanopyNetworkError("no answer")
+    monkeypatch.setattr(wait_cli.subprocess, "run", slow_read)
+    monkeypatch.setattr(canopy_web, "call", silent)
+    code, out, waited, _ = again(turn, *args, after=1)
+    assert code == 3 and "no answer" in out and 150 < waited < 270
+    assert canopy_web.request_timeout(None) == canopy_web.DEFAULT_TIMEOUT       # for this request only
 
 
 def test_a_loop_round_a_deploy_that_outlasts_the_call_is_paced_too(turn, slow_deploy):
@@ -1562,7 +1593,7 @@ def test_a_failed_pull_request_is_confirmed_within_the_time_after_a_pause(turn):
         again(turn, after=1)
     turn["gh"]["answers"] = [pull()]        # out of the queue
     code, _, waited, _ = again(turn, after=1)
-    assert code == 1 and waited == 240
+    assert code == 1 and waited == 165
 
 
 @pytest.mark.parametrize("answer", [ValueError("Expecting value: line 1 column 1"), {}])

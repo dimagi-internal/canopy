@@ -28,6 +28,7 @@ import os
 import re
 import subprocess
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -993,7 +994,7 @@ def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = Fal
     The first read failing ends the wait, and so does a refused sign-in or a used-up allowance; any other later failure is a
     blip, retried until the time is up."""
     start = clock()
-    deadline = start + seconds
+    deadline = start + (min(seconds, DEFAULT_WAIT) if pause > 0 else seconds)
     text, last_bad = "", False
     if pause > 0:
         sleep(pause)
@@ -1106,6 +1107,11 @@ def _wake_hint(command: str, repo: str) -> str:
 FORGOTTEN_AFTER = timedelta(hours=1)
 #: A repeat this many seconds after an answer pauses first (`Held.pause`).
 LOOPS_WITHIN = 5
+#: The same once the wake-up was asked for twice in the turn: a loop with a `sleep` in it.
+ASKS_WITHIN = 120
+#: The longest pause, and the limit on each of canopy-web's answers after it: with slow reads too, a call ends within 270 s.
+MAX_PAUSE = 150
+ASK_TIMEOUT = 10
 #: No Bash call runs longer, so one without an answer that began before is not running.
 _LONGEST_CALL = timedelta(minutes=10)
 _TRANSCRIPT_TAIL = 2 * 1024 * 1024
@@ -1204,16 +1210,16 @@ class Held:
         return self.earlier
 
     def pause(self, seconds: int) -> int:
-        """Seconds to wait before the first read, out of ``seconds``. A repeat right after an answer may be a shell loop with
-        nothing else to slow it down, so each one of those in a turn pauses twice as long as the last."""
+        """Seconds to wait before the first read, out of ``seconds``. A repeat soon after an answer may be a shell loop with
+        little else to slow it down, so each one of those in a turn pauses twice as long as the last."""
         before = self.before()
-        if not before or self.began - before["at"] >= LOOPS_WITHIN:
+        if not before or self.began - before["at"] >= (ASKS_WITHIN if before.get("asks", 0) >= 2 else LOOPS_WITHIN):
             return 0
         times = before.get("quick", 0)
         self.keep(NOT_YET, quick=times + 1)
-        pause = min(INTERVAL * 2 ** min(times, 4), seconds - INTERVAL)      # leaves time to confirm a bad answer
+        pause = min(INTERVAL * 2 ** min(times, 4), MAX_PAUSE, seconds - INTERVAL)      # leaves time to confirm a bad answer
         if pause > 0:
-            click.echo(f"asked again within seconds, so this call first pauses {pause} s")
+            click.echo(f"asked again so soon, so this call first pauses {pause} s")
         return pause
 
     def keep(self, code: int, **more) -> bool:
@@ -1252,14 +1258,16 @@ class Held:
             self.keep(NOT_YET)      # now, not at the end: a shorter Bash limit may kill this call before it
             return
         self.looked = True
-        if not self.before() or not self.keep(NOT_YET):
+        before = self.before()
+        if not before or not self.keep(NOT_YET, asks=before.get("asks", 0) + 1):
             return
         # canopy keeps one wake-up per pull request, so one for its deploy, which comes after the merge, is asked for again.
         names = (self._name(), self._name(until="deployed")) if self.asked["until"] == "merged" else (self._name(),)
         rows = [row for name, row in self._kept().items() if name.startswith(names) and row.get("wake")]
         ask = max(rows, key=lambda row: row["wake_at"])["wake"] if rows else {**self.asked, "hours": WAKE_HOURS}
         try:
-            said = _ask_to_wake(self.repo, _WAKE_PATH, ask)
+            with _answers_within(ASK_TIMEOUT):
+                said = _ask_to_wake(self.repo, _WAKE_PATH, ask)
         except (RuntimeError, OSError, Unreadable) as exc:
             click.echo(f"canopy cannot start this conversation again for this, so this call waits: {exc}")
             return
@@ -1273,6 +1281,20 @@ class Held:
                    "(one that was there stays the only one). canopy starts this conversation again when it is over. Do the other "
                    "work that is left, say in your reply what is still coming, and end your turn. Don't wait for it again.")
         raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
+
+
+@contextmanager
+def _answers_within(seconds: int):
+    """Every request to canopy-web in here, the sign-in too, gives up after ``seconds`` without an answer."""
+    before = os.environ.get("CANOPY_WEB_TIMEOUT")
+    os.environ["CANOPY_WEB_TIMEOUT"] = str(seconds)
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["CANOPY_WEB_TIMEOUT"]
+        else:
+            os.environ["CANOPY_WEB_TIMEOUT"] = before
 
 
 def _ask_to_wake(repo: str, path: str, asked: dict) -> dict:
