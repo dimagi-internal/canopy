@@ -68,7 +68,7 @@ def ask(slug, question, schema, name, timeout_s, wait, task_id):
 
     Use this, not email to the agent's mailbox. The agent reads and answers only: it
     takes no outbound action for an ask. To hand it WORK, use `canopy agent dispatch`.
-    Prints one JSON object {id, status, result, error, turn_id}; exits 1 when the ask
+    Prints one JSON object {id, status, result, notes, error, turn_id}; exits 1 when the ask
     failed or was cancelled.
     """
     from orchestrator import canopy_web  # noqa: PLC0415 — lazy, like the group's other commands
@@ -95,7 +95,7 @@ def ask(slug, question, schema, name, timeout_s, wait, task_id):
         except (CanopyError, RuntimeError) as e:
             # The ask stands: say how to read it, or the next move is to ask again.
             raise click.ClickException(f"{e}\nThe ask was made. Read it with: canopy agent ask --id {task['id']} --wait")
-    click.echo(json.dumps({k: task.get(k) for k in ("id", "status", "result", "error", "turn_id")}))
+    click.echo(json.dumps({k: task.get(k) for k in ("id", "status", "result", "notes", "error", "turn_id")}))
     if task.get("status") in OPEN:
         click.echo(f"Not answered yet. Read it with: canopy agent ask --id {task.get('id')} --wait", err=True)
     elif task.get("status") != "done":
