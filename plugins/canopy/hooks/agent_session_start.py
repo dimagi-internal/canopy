@@ -286,6 +286,23 @@ def hide_call_log_values(env_file: str) -> None:
         print(f"canopy: Playwright errors may print live cookies in this session ({e})")
 
 
+def log_reading_profile(canopy: str) -> None:
+    """Give a cloud machine the AWS CLI profile that reads the server logs. A fresh machine has none, and an agent that
+    may read them takes that to mean it may not. The profile holds no keys: canopy-web decides at each use."""
+    path = os.environ.get("AWS_CONFIG_FILE") or os.path.join(os.path.expanduser("~"), ".aws", "config")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            if "[profile labs-read]" in fh.read():
+                return
+    except (OSError, ValueError):
+        pass
+    try:
+        subprocess.run([canopy, "aws", "profile", "--role", "labs-read"], stdin=subprocess.DEVNULL,
+                       capture_output=True, timeout=20)
+    except (OSError, subprocess.SubprocessError):
+        pass
+
+
 def main() -> int:
     slug = os.environ.get("CANOPY_AGENT", "").strip()
     env_file = os.environ.get("CLAUDE_ENV_FILE", "").strip()
@@ -316,6 +333,8 @@ def main() -> int:
         tell_often_refused()
     if on_runner and not confined:
         tell_gaps(slug)
+        if canopy and "CANOPY_REQUESTED_BY" in os.environ:   # set on every cloud machine's turn, and nowhere else
+            log_reading_profile(canopy)
     if canopy and not confined and not on_runner:
         stage_delegated(canopy, slug)
     if canopy and not confined:

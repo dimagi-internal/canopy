@@ -541,15 +541,24 @@ def write_profile(role: str, config_path: Optional[Path] = None) -> bool:
     """Add `[profile <role>]` to ~/.aws/config unless a profile of that name exists.
     Returns whether it wrote. Never edits an existing profile."""
     config_path = config_path or Path(os.environ.get("AWS_CONFIG_FILE") or Path.home() / ".aws" / "config")
+    has_it = re.compile(rf"^\[profile {re.escape(role)}\]\s*$", re.M)
     try:
-        text = config_path.read_text(encoding="utf-8")
+        if has_it.search(config_path.read_text(encoding="utf-8")):
+            return False                    # asked first, so a file that may only be read is no error
     except OSError:
-        text = ""
-    if re.search(rf"^\[profile {re.escape(role)}\]\s*$", text, re.M):
-        return False
+        pass
     config_path.parent.mkdir(parents=True, exist_ok=True)
-    sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
+    # Sessions start together and each adds this. The AWS CLI reads nothing from a file that names a profile twice.
     with open(config_path, "a", encoding="utf-8") as fh:
+        try:
+            import fcntl
+            fcntl.flock(fh, fcntl.LOCK_EX)
+        except (ImportError, OSError):      # Windows, or a file system without locks
+            pass
+        text = config_path.read_text(encoding="utf-8")
+        if has_it.search(text):
+            return False
+        sep = "" if not text or text.endswith("\n\n") else ("\n" if text.endswith("\n") else "\n\n")
         fh.write(sep + profile_block(role))
     return True
 
@@ -744,6 +753,7 @@ def requests_cmd(role: str, agent: str, as_json: bool):
         return
     if not rows:
         click.echo(f"{agent}: no AWS role requests")
-        return
     for card in rows:
         click.echo(describe_request(card))
+    click.echo("A role an agent holds for good is not listed here. To see whether you may read the server logs: "
+               "`canopy aws profile --role labs-read`, then `aws sts get-caller-identity --profile labs-read`.")
