@@ -5,9 +5,13 @@
     python3 scripts/sweep_rails.py --check    # were the rails as they are now tried? (what CI asks)
 
 CI has no plugin but canopy's own, and canopy is public while most agents' repos are not, so CI cannot try the rails on
-their scripts. It can tell that somebody did: a clean sweep writes the rails' fingerprint to `tests/rails_swept.json`,
-and a pull request whose rails do not match it fails. The record holds the fingerprint and nothing about the plugins.
-Two changes to the rails that merge into something neither was tried as fail the same way: sweep the merged rails.
+their scripts. It can tell that somebody did: a clean sweep leaves a file in `tests/rails_swept/`, named by the
+fingerprint of the rails it tried and holding nothing about the plugins, and rails without one fail.
+
+What merges is seldom what one branch holds, so a sweep also tries these rails merged with main and with every open pull
+request that changes the rails, in each combination, and records each. Whichever merges first, the other's result was
+then tried already. Each is a file of its own, so two changes never conflict in the record. Rails that merge into
+something nobody tried still fail: sweep again, there is no need to merge main first.
 """
 from __future__ import annotations
 
@@ -15,9 +19,11 @@ import argparse
 import hashlib
 import importlib.machinery
 import importlib.util
+import itertools
 import json
 import os
 import signal
+import subprocess
 import sys
 import tempfile
 import time
@@ -26,7 +32,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "canopy"
-RECORD = ROOT / "tests" / "rails_swept.json"
+#: One file for each version of the rails that was tried, named by its fingerprint.
+RECORDS = ROOT / "tests" / "rails_swept"
 RAILS = ("agent-core/gating_guard.py", "agent-core/gating-baseline.json")
 CACHE = Path.home() / ".claude" / "plugins" / "cache"
 #: The hook is stopped long after this; a script that takes more on a quiet machine is one a rail stumbles on. It is
@@ -38,6 +45,9 @@ ENOUGH = 100
 #: are right to refuse them.
 NOT_FOR_AGENTS = {"hal": {"cloud-session-start.sh", "cloud-setup.sh"}}
 COMMAND = "python3 scripts/sweep_rails.py"
+BASE = "main"
+#: Open pull requests tried in every combination. Each one more doubles the sweeps, of some seven seconds each.
+TOGETHER = 3
 
 
 def fingerprint(plugin: Path = PLUGIN) -> str:
@@ -136,17 +146,108 @@ def sweep(guard, cache: Path, work: Path, slow: float = SLOW) -> tuple[int, list
     return tried, stopped
 
 
-def untried(record: Path = RECORD, plugin: Path = PLUGIN) -> str:
+def untried(records: Path | None = None, plugin: Path | None = None) -> str:
     """Why the rails as they are now do not count as tried, or ""."""
-    try:
-        recorded = json.loads(record.read_text(encoding="utf-8"))["rails_sha256"]
-    except (OSError, ValueError, KeyError, TypeError):
-        recorded = None
-    if recorded == fingerprint(plugin):
+    records = records or RECORDS
+    if (records / fingerprint(plugin or PLUGIN)).is_file():
         return ""
-    return (f"the rails ({', '.join(RAILS)}) changed and were not tried on the scripts agents' plugins ship. On a machine "
-            f"that has those plugins (a runner, or a laptop that runs agents), after merging main: `{COMMAND}`, then commit "
-            f"{RECORD.relative_to(ROOT)}. It takes seconds and names each script the rails would stop.")
+    return (f"the rails ({', '.join(RAILS)}) as they are here were not tried on the scripts agents' plugins ship: they changed, "
+            "or merged with another change nobody tried them with. On a machine that has those plugins (a runner, or a laptop "
+            f"that runs agents): `{COMMAND}`, then commit tests/rails_swept/. It tries them merged with main too, so "
+            "there is no need to merge main first. It takes a minute at most and names each script the rails would stop.")
+
+
+class NotMerged(Exception):
+    """Another version of the rails could not be read, or does not merge with these."""
+
+
+def _run(*args: str) -> bytes:
+    try:
+        r = subprocess.run(args, capture_output=True, cwd=ROOT, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise NotMerged(str(exc)) from exc
+    if r.returncode:
+        raise NotMerged((r.stderr or r.stdout).decode("utf-8", "replace").strip()[:200] or f"{args[0]} exited {r.returncode}")
+    return r.stdout
+
+
+def _at(commit: str) -> dict:
+    """The rails at a commit."""
+    return {name: _run("git", "show", f"{commit}:{(PLUGIN / name).relative_to(ROOT).as_posix()}") for name in RAILS}
+
+
+def merged(ours: dict, base: dict, theirs: dict, work: Path) -> dict:
+    """``ours`` with what changed from ``base`` to ``theirs`` put in, as git merges it."""
+    out = {}
+    for name in RAILS:
+        files = []
+        for side, rails in (("ours", ours), ("base", base), ("theirs", theirs)):
+            files.append(work / side)
+            files[-1].write_bytes(rails[name].replace(b"\r\n", b"\n"))
+        out[name] = _run("git", "merge-file", "-p", "--quiet", *map(str, files))
+    return out
+
+
+def open_rail_changes() -> list[tuple[str, str]]:
+    """(what to call it, its commit) of each other open pull request that changes the rails, oldest first. Only from this
+    repository's own branches: trying rails runs them, and anybody may open a pull request from a fork."""
+    found = json.loads(_run("gh", "pr", "list", "--state", "open", "--base", BASE, "--limit", "100", "--json",
+                            "number,headRefName,headRefOid,isCrossRepository,files"))
+    here = _run("git", "branch", "--show-current").decode().strip()
+    paths = {(PLUGIN / name).relative_to(ROOT).as_posix() for name in RAILS}
+    return [(f"#{pr['number']}", pr["headRefOid"]) for pr in sorted(found, key=lambda pr: pr["number"])
+            if not pr["isCrossRepository"] and pr["headRefName"] != here and paths & {f["path"] for f in pr["files"]}]
+
+
+def results(work: Path, say=print) -> list[tuple[str, dict]]:
+    """(what it is, the rails) of what a merge of these may give: these as they are, merged with main, and that with each
+    combination of the other open changes. One that cannot be made is said, and left to the check in CI."""
+    ours = {name: (PLUGIN / name).read_bytes() for name in RAILS}
+    out = [("as they are here", ours)]
+    try:
+        _run("git", "fetch", "--quiet", "origin", BASE)
+        main = _run("git", "rev-parse", "FETCH_HEAD").decode().strip()
+        fork = _run("git", "merge-base", "HEAD", main).decode().strip()
+        on_main = merged(ours, _at(fork), _at(main), work)
+    except NotMerged as exc:
+        say(f"not tried merged with {BASE}: {exc or 'they conflict'}")
+        return out
+    out.append((f"merged with {BASE}", on_main))
+    try:
+        others = open_rail_changes()
+    except (NotMerged, ValueError) as exc:
+        say(f"not tried with the other open changes to the rails, which could not be listed: {exc}")
+        return out
+    if len(others) > TOGETHER:
+        say(f"not tried with {', '.join(name for name, _ in others[TOGETHER:])}: more than {TOGETHER} open changes to the rails")
+    changes = []
+    for name, head in others[:TOGETHER]:
+        try:
+            _run("git", "fetch", "--quiet", "origin", f"refs/pull/{name[1:]}/head")
+            changes.append((name, _at(_run("git", "merge-base", main, head).decode().strip()), _at(head)))
+        except NotMerged as exc:
+            say(f"not tried with {name}: {exc}")
+    for size in range(1, len(changes) + 1):
+        for some in itertools.combinations(changes, size):
+            what, rails = " and ".join(name for name, _, _ in some), on_main
+            try:
+                for _, base, theirs in some:
+                    rails = merged(rails, base, theirs, work)
+            except NotMerged:
+                say(f"not tried with {what}: they conflict, so whichever merges second is merged by hand and swept again")
+                continue
+            out.append((f"merged with {BASE} and {what}", rails))
+    return out
+
+
+def try_rails(rails: dict, work: Path) -> tuple[str, int, list[str]]:
+    """(the fingerprint, how many scripts were tried, those the rails stop)."""
+    plugin = work / "plugin"
+    (plugin / "agent-core").mkdir(parents=True)
+    for name in RAILS:
+        (plugin / name).write_bytes(rails[name])
+    with looking_in(plugin):
+        return (fingerprint(plugin), *sweep(load_guard(plugin), CACHE, work))
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -156,22 +257,41 @@ def main(argv: list[str] | None = None) -> int:
         why = untried()
         print(why or "these rails were tried")
         return 1 if why else 0
-    before = fingerprint()
-    with tempfile.TemporaryDirectory() as work, looking_in(PLUGIN):
-        tried, stopped = sweep(load_guard(), CACHE, Path(work))
-    if stopped:
-        print("\n".join(stopped))
-        print(f"\nthe rails stop {len(stopped)} of {tried} scripts agents run: nothing recorded")
-        return 1
-    if tried < ENOUGH:
-        print(f"only {tried} scripts from agents' plugins here, under {ENOUGH}: nothing recorded. Run it on a machine that "
-              "runs the fleet's agents.")
-        return 1
-    if fingerprint() != before:
+    done: dict = {}
+    with tempfile.TemporaryDirectory() as tmp:
+        for i, (what, rails) in enumerate(results(Path(tmp))):
+            key = tuple(rails[name].replace(b"\r\n", b"\n") for name in RAILS)
+            if key in done:
+                continue
+            done[key] = ""
+            work = Path(tmp) / str(i)
+            work.mkdir()
+            print_, tried, stopped = try_rails(rails, work)
+            if stopped:
+                print("\n".join(stopped))
+                print(f"\nthe rails {what} stop {len(stopped)} of {tried} scripts agents run: "
+                      + ("nothing recorded" if i < 2 else "not recorded. Each change is fine alone: whichever merges second must "
+                                                          "be put right first, and CI is red until it is"))
+                if i < 2:
+                    return 1
+                continue
+            if tried < ENOUGH:
+                print(f"only {tried} scripts from agents' plugins here, under {ENOUGH}: nothing recorded. Run it on a machine that "
+                      "runs the fleet's agents.")
+                return 1
+            done[key] = print_
+            print(f"the rails {what} let all {tried} scripts run")
+    prints = set(filter(None, done.values()))
+    if fingerprint(PLUGIN) not in prints:
         print("the rails changed while they were being tried: nothing recorded, run it again")
         return 1
-    RECORD.write_text(json.dumps({"rails_sha256": before}, indent=2) + "\n", encoding="utf-8")
-    print(f"the rails let all {tried} scripts run. Recorded in {RECORD.relative_to(ROOT)}: commit it with the change")
+    RECORDS.mkdir(parents=True, exist_ok=True)
+    for old in RECORDS.iterdir():
+        if old.name not in prints:
+            old.unlink()
+    for name in prints:     # git takes files that say the same for one that moved, so each says its own name
+        (RECORDS / name).write_text(name + "\n", encoding="utf-8")
+    print(f"Recorded in {RECORDS.relative_to(ROOT).as_posix()}/: commit it with the change")
     return 0
 
 
