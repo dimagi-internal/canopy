@@ -124,13 +124,18 @@ def deploy_cmd(ctx: click.Context, number: int, reason: str, workflow: str, wake
         if ships_tip and (waiting := [run for run, _ in deploys.going if run["status"] != "in_progress"]):
             return 0, (f"{deploys.head}\nrun {waiting[-1]['databaseId']}: {waiting[-1]['status']}, and it ships "
                        f"{deploys.base} as it is when it starts, so it will carry this")
-        if deploys.unread or any(run["status"] == "in_progress" for run, _ in deploys.going):
+        if deploys.unread or deploys.unsure or any(run["status"] == "in_progress" for run, _ in deploys.going):
+            return None, deploys.reading(workflow)[1]
+        if not found.get("looked"):     # GitHub may list a run late: another look after a pause, before a second one is started
+            found["looked"] = True
             return None, deploys.reading(workflow)[1]
         found["start"] = True
         return 0, "\n".join([deploys.head, *(f"run {run['databaseId']}: {run['conclusion']}, and it carried this change"
                                              for run in deploys.failed)])
 
-    code, text = wait_cli.wait_until(read, _SAYS_WITHIN)
+    code, text = wait_cli.wait_until(wait_cli._first_say(read), _SAYS_WITHIN)
+    if not code and not found["deploys"].live:
+        wait_cli._answer_now()
     click.echo(text)
     if code:
         raise SystemExit(code)
