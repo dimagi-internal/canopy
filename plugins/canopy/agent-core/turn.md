@@ -7,13 +7,14 @@
 
 **Re-read this doc at the start of every turn and follow it in order.** Running a turn from
 memory is how steps get dropped under load. It holds every step; the detail of a step is in the file it
-names, beside this one, **read at that step, whole** (each fits one read):
+names, beside this one, **read at that step, whole, one file per command** (each fits one read, two may not):
 
 | When | Read |
 |---|---|
 | A person or a message started the turn | [`turn-asker.md`](turn-asker.md): who may steer you, turn mode |
 | You handle any inbound item | [`turn-inbox.md`](turn-inbox.md): the sweep, duplicates, triage, read-state |
 | You write anything that goes to a person | [`turn-reply.md`](turn-reply.md): review, reply quality, sending |
+| The inbound is done, and you pick board work or name what waits on the owner | [`turn-board.md`](turn-board.md): owner-waiting items, ranking |
 | You ask, dispatch or start another agent or session | [`turn-sessions.md`](turn-sessions.md): managed or handoff |
 | You must wait, run tests, picture a page, or a login fails | [`turn-machine.md`](turn-machine.md) |
 | You ship code | [`shipping.md`](shipping.md) |
@@ -71,8 +72,6 @@ becomes PRESENT). `caller_context` prints it on every prompt (`- presence: PRESE
 Mode still applies on top: a manual turn with the person present still shows a draft and waits for
 their yes. Presence never widens access; it only stops the unattended rules (never ask, record
 instead of pause, end on "Session complete") from running in front of a person who is right there.
-`hooks/status_line_guard.py` blocks a stop that carries "Session complete" / "Session paused" while
-presence is PRESENT.
 
 **Never end a reply on work you have not started.** A reply that closes on "next I'll…" or "I'm
 now…" leaves the person waiting on nothing: once it ends, only their next message resumes you, or a
@@ -140,8 +139,8 @@ Read `turn-inbox.md` before the first item, and `turn-asker.md` for who may stee
      out which one is theirs, or ask.
    - Decide ONE action (Reply / File / Remember / Escalate), then present it (manual) or self-review and act (auto).
      **Never reason about two counterparts in one step**, and never quote one conversation into another: the cardinal rule.
-6. **Before every reply** read `turn-reply.md`, run your own `<slug>:agent-turn-review` by full name, and take the receipt for that
-   exact body (`canopy email review-receipt`; the send refuses without it). Verify To and Cc from the
+6. **Before every reply** read `turn-reply.md`, run your own `<slug>:agent-turn-review` by full name (never the fleet
+   `canopy:agent-turn-review`), and take the receipt for that exact body (`canopy email review-receipt`; the send refuses without it). Verify To and Cc from the
    structured reader. Re-read the thread, and every artifact the draft makes claims about, right before you
    send. Email goes out ONLY via `bin/<slug>-email`. When the only recipient is the human in this session, answer in
    chat instead and mark the thread read.
@@ -149,53 +148,22 @@ Read `turn-inbox.md` before the first item, and `turn-asker.md` for who may stee
    reply waiting for approval → leave the thread UNREAD and put the full draft on its task card.
 
 ### Step 2.9 — Choosing the board work: leverage, not list order
-When the inbound is drained and the board is what's left, "first actionable task" is not a choice.
-Before you start, close every open task with no activity for over 30 days (`canopy agent project-audit`
-lists them) and write to nobody about it: old work is dropped, not revived (`task-tracker.md`).
-
-1. **Owner-waiting items come first, as an ask, not as work.** List every open task whose next step
-   is the owner's (`waiting_on_email` set, an open ask, a next action saying "waiting on <owner>" /
-   "needs <owner>'s OK"). Each goes at the top of your summary, written for someone who has not seen
-   the task: what it is, why they'd care, exactly what to do, and what happens if they do nothing.
-   Answer that last one before you write the ask: **if nothing breaks and nothing waits, it is not an
-   ask**, so drop the wait and leave it out. More than three left? Lead with the three that cost most
-   to leave, then one line with the count and the link to the rest.
-   **A card is a claim, not a fact: re-check each one before you repeat it.** Run its `done_when`
-   when it has one, read the PR, page or state it names, and look at `canopy agent tasks --slug
-   <slug> --stale` (work ran after the card was last reported on, or it has waited for days). Already
-   done? Close it with the evidence (`set --status done --verified pass --verified-note …`). The
-   owner's part done? Drop the wait (`--waiting-on-email ""`) and carry on. Still really theirs?
-   Only then set `waiting_on_email` on one that says so only in text, with `--ask "<the one thing they
-   should answer>"` (canopy-web refuses a wait with no question), so it reaches their page, and
-   record what you checked (`--verified-note`). Never promote a card's text to a wait unchecked: that
-   is how finished work sat on an owner's page as an ask. **Never write "nothing waiting on you"
-   while such a task is open**: check the list, don't recall it.
-2. **Rank the top three candidates by what each moves for the owner** (a launch it unblocks, a person
-   it unsticks, a risk it closes) over effort. Skip `[MANUAL` and parked/snoozed tasks. Pick the
-   winner and say in one line in the summary why it beat the other two.
-3. **Do the step the task names, to its end.** A precursor question in it ("first find out why X") is
-   a TIMEBOX: answer it, record the answer, then do the named work. An optimisation or cleanup found
-   on the way becomes its own task (`agent add`, finding as rationale) unless it is minutes of work.
-   At the close: **did the task's named next step get done? If not, why was what you did instead
-   worth more?** Say it.
+When the inbound is drained and the board is what's left, read `turn-board.md`, then in order: close every open task
+with no activity for over 30 days, and write to nobody about it; re-check each owner-waiting item and put the ones
+still theirs first, as asks; rank the top three candidates by what each moves for the owner; do the step the winner
+names, to its end.
+**A card is a claim, not a fact**: never promote its text to a wait unchecked. **Never write "nothing waiting on you"
+while a task waits on the owner**: check the list, don't recall it.
 
 ## Step 3 — Skill-development self-check (every turn, explicitly)
-Answer out loud and report:
+Answer out loud and report (how to act on each → `turn-close.md` § Step 3):
 1. **Did I create or improve a skill this turn?** Name it.
-2. **Did I hand-repeat a multi-step pattern that SHOULD be a skill?** If so, build it now (or say why
-   it is genuinely one-off).
-3. **Did friction this turn suggest a fix to my own skills?** (A stale checklist step, a wrong command
-   in a SKILL.md, a missing rail, a gap in the stack.) Fix it where it lives, this turn.
-   **Fleet-process fixes go to canopy's `agent-core/` (a PR); agent-local fixes go in
-   your own repo.**
-4. **Did a human give behavioral feedback this turn — "always X", "next time Y", "you should have
-   Z"?** If it changes how a task a skill governs should be done, it goes in **that skill's
-   procedure** THIS turn; **a memory note is NOT a substitute** (memory is passive recall, a skill
-   edit is enforcement). Name the skill you edited. Park it in memory only if no skill owns the
-   behavior, and say why.
-5. **Did I EXPRESS that evolution to the people I'm replying to, with exact links?** If a skill
-   changed and the reply goes to internal stakeholders, surface it in the reply (the "Show the team
-   how you evolved" rule in `turn-reply.md`). Skip it for external comms.
+2. **Did I hand-repeat a multi-step pattern that SHOULD be a skill?** If so, build it now.
+3. **Did friction this turn suggest a fix to my own skills?** Fix it where it lives, this turn: a fleet process in
+   canopy's `agent-core/` (a PR), an agent-local one in your own repo.
+4. **Did a human give behavioral feedback this turn — "always X", "next time Y", "you should have Z"?** It goes in
+   **that skill's procedure** THIS turn; **a memory note is NOT a substitute**. Name the skill you edited.
+5. **Did I EXPRESS that evolution to the people I'm replying to, with exact links?** Internal stakeholders only.
 
 ## Step 4 — Close the turn
 Read `turn-close.md` and do what it says, in this order:
@@ -206,8 +174,7 @@ Read `turn-close.md` and do what it says, in this order:
    a person carries its full link or the whole command, one you know works today.
 2. **Required lines**: skill self-check; `projects:` (the last line of `canopy agent project-audit --slug <slug>`);
    `people:` (record a correction or a durable fact now with `hcp_addPreference`, or say nothing new / memory off).
-3. **Child sessions**: `canopy sessions children`; close each managed one you have the result of. Every child you start
-   says who owns it, `--managed` or `--handoff --handoff-reason "…"`.
+3. **Child sessions**: `canopy sessions children`; close each managed one you have the result of.
 4. **A PR you opened** has a read merge state (`gh pr view <n> --json state`) and a next step (`shipping.md`).
 5. **Publishing to canopy-web is MANUAL**, only when the human asks; the exception is the auto-mode turn record.
 6. **Hand back**: `set_handback` with `asks` when you need an answer, `finished` when the work is done.
@@ -218,18 +185,10 @@ Read `turn-close.md` and do what it says, in this order:
 
 ## Spawning sessions: managed or handoff
 Decide who owns a session before you start it: `--managed` (an agent drives it to done, it reports back, you close it) or
-`--handoff` (a person must act in it). Never leave a managed child idle, push unfinished work to a branch before you stop
-to wait, and stay under 8 open children. The rules → `turn-sessions.md`.
+`--handoff --handoff-reason "…"` (a person must act in it). Never leave a managed child idle, push unfinished work to a
+branch before you stop to wait, and stay under 8 open children. The rules → `turn-sessions.md`.
 
 ## Related skills
-- `<slug>:agent-turn-review` — YOUR wrapper, by full name; gates every outbound reply. Invoke the
-  wrapper, never the fleet `canopy:agent-turn-review` directly.
-- `shipping` — the ship loop (`agent-core/shipping.md` via your stub).
-- `task-tracker` — durable multi-turn state (`agent-core/task-tracker.md` via your stub); drain the
-  actions people took on your tasks at turn start, package advanced tasks at close.
-- `deliverables` — the fleet filing standard for Drive deliverables (`agent-core/deliverables.md`);
-  your `gdoc-writer` stub implements it.
-- `handoff` — taking a project over from another agent (`agent-core/handoff.md`): `canopy agent
-  handoff` finds the source sessions and opens the project; read them before acting.
-- canopy plugin (installed alongside every agent) — `create-agent`, `agent-publish`, `improve` and
-  the fleet self-improvement loop. Use them.
+- `task-tracker`: drain the actions people took on your tasks at turn start, package advanced tasks at close.
+- `deliverables` (filing in Drive), `handoff` (taking a project over from another agent; read its sessions before acting).
+  All three are `agent-core/<name>.md`; more → `turn-close.md` § Related skills.

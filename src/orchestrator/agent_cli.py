@@ -1733,7 +1733,7 @@ def _no_such_task(ref):
 @click.option("--waiting-on-email", default=None, metavar="EMAIL",
               help="The person whose move the next step is: puts the card on THEIR "
                    "'Waiting on you' page. --assigned is a label and reaches nobody's "
-                   "page; this is what turn.md Step 2.9 means by 'set waiting_on_email'. "
+                   "page; this is what turn-board.md means by 'set waiting_on_email'. "
                    "Needs --ask, unless the card's ask is already open. "
                    "Pass \"\" to clear it once they have answered.")
 @click.option("--ask", "ask_body", default=None,

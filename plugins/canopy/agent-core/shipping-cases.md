@@ -260,7 +260,7 @@ EOF
 
 # --head: a `--depth 1` clone tracks only main, so without it gh aborts with "you must first push".
 gh pr create --head "$(git branch --show-current)" --title "…" --body-file /tmp/.../body.md
-# or, over REST when GraphQL is browning out (Step 1b):
+# or, over REST when GraphQL is browning out (shipping-wait.md, Step 1b):
 python3 -c "import json,subprocess; body=open('/tmp/.../body.md').read(); ..."
 ```
 
@@ -342,3 +342,33 @@ running for others. When one really cannot wait (main is red until it lands), `c
 refused. `canopy queue tidy --apply` cancels queue runs whose build is gone, which hold test machines for nothing.
 
 **Never report "shipped" on a merge-queue repo without `state=MERGED`.**
+
+## Optimise what you MEASURED, not what you assumed
+
+A confident diagnosis of a slow page is cheap to disprove. Batching a loop that looked like the
+culprit can make its own path many times faster and move the page not at all, because the time was
+somewhere else (here: a per-item helper re-reading the same file every iteration;
+memoising it was the cure). **When the part you are optimising cannot account for the time** (time it in
+isolation: if its floor is a small fraction of the total, it is not the bill), **stop and profile
+the real path against real data.** A wrapper that counts calls and seconds per method is usually a
+few lines and it ends the argument. Read the deploy workflow before blaming the pipeline for a
+stale image.
+
+## Step 3: the shape of the ship line, and why "auto-merge armed" is not a close
+
+```
+Ship: PR #<n> state=MERGED mergedAt=<timestamp>
+Live: <what I did, and what it did> | not yet tried live: <what>
+Next: /ace:update run in-session; no MCP change, so no restart needed.
+```
+
+Armed-but-stuck is indistinguishable from merged to whoever reads
+the report next, so the caller either re-polls by hand (defeating the point of backgrounding) or
+silently builds on unmerged work. This is `agent-turn-review` § B applied to shipping: a done-claim
+gets **verified, not asserted**.
+
+## `Requested-by:` on a laptop turn, or with no name
+
+On a laptop turn (no variable), take the first name from the caller envelope (`who_is_asking`) when
+someone other than your owner caused the work. Nobody in particular (a schedule, your own backlog), or
+no name = no trailer.
