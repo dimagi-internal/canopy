@@ -759,15 +759,18 @@ def _contains(sha: str, commit: str, where: str) -> bool:
     """Is ``commit`` in ``sha``'s history?"""
     if sha == commit:
         return True
-    return gh_json(["api", f"repos/{where}/compare/{commit}...{sha}?per_page=1"]).get("status") == "ahead"
+    said = gh_json(["api", f"repos/{where}/compare/{commit}...{sha}?per_page=1"])
+    if said.get("status") not in ("ahead", "behind", "identical", "diverged"):      # a refusal, not a no
+        raise Unreadable(f"whether {sha[:9]} contains {commit[:9]}: {str(said.get('message') or 'no answer')[:200]}")
+    return said["status"] in ("ahead", "identical")
 
 
-def _shipped_sha(run_id: int, where: str) -> Optional[str]:
+def _shipped_sha(run_id: int, where: str, done: bool) -> Optional[str]:
     """The commit a started run says it ships, from its first job's log: "" when it does not say (yet), None when GitHub did
-    not give the log of a job that has ended, as it may not for a moment after the end."""
+    not give the log of a job that has ended, or the job of a run that is ``done``, as it may not for a moment after the end."""
     jobs = gh_json(["api", f"repos/{where}/actions/runs/{run_id}/jobs"]).get("jobs") or []
     if not jobs or jobs[0].get("status") != "completed":
-        return ""       # GitHub has no log for a job before it ends
+        return None if done else ""       # GitHub has no log for a job before it ends
     try:
         r = subprocess.run(["gh", "api", "--allow-escape-sequences", f"repos/{where}/actions/jobs/{jobs[0]['id']}/logs"],
                            capture_output=True, text=True, errors="replace", timeout=60)
@@ -780,7 +783,9 @@ def _shipped_sha(run_id: int, where: str) -> Optional[str]:
         if _is_rate_limit(said):
             raise RateLimited(said)
         return None
-    found = _SHIPS.search(r.stdout or "")
+    if not (r.stdout or "").strip():
+        return None
+    found = _SHIPS.search(r.stdout)
     return found.group(1) if found else ""
 
 
@@ -802,24 +807,51 @@ class Deploys:
         self.live, self.failed, self.going, self.usual = None, [], [], None
         #: Runs that just ended and whose log, which says what they shipped, GitHub does not give yet.
         self.unread: list = []
+        #: Why it is not known that no run carries it: GitHub's second answer could not be read.
+        self.unsure = ""
         if self.state != "MERGED":
             self.head = f"PR #{number}: {self.state}, not merged, so no deploy can carry it"
             return
         commit = pr["mergeCommit"]["oid"]
         self.head = f"PR #{number}: merged as {commit[:9]}"
-        runs = gh_json(["run", "list", "--workflow", workflow, "--branch", self.base, "--limit", "30",
-                        "--json", "databaseId,status,conclusion,headSha,createdAt,updatedAt", *in_repo])
+        listing = ["run", "list", "--workflow", workflow, "--limit", "30",
+                   "--json", "databaseId,status,conclusion,headSha,headBranch,createdAt,updatedAt", *in_repo]
+        runs = gh_json([*listing, "--branch", self.base])
+        self._judge(runs, commit, pr["mergedAt"], where)
+        if self.live or self.going or self.unread:
+            return
+        # GitHub's listing by branch left out a run that had ended well minutes before. So "no run carries it" is only
+        # said when the listing of every branch's runs, which GitHub finds another way, has none either.
+        try:
+            again = [run for run in gh_json(listing) if run.get("headBranch", self.base) == self.base]
+        except (SignInRefused, RateLimited):
+            raise
+        except Unreadable as exc:
+            self.unsure = str(exc)
+            return
+        newest = {run["databaseId"]: run for run in runs}
+        for run in again:
+            if newest.get(run["databaseId"], run)["status"] != "completed" or run["status"] == "completed":
+                newest[run["databaseId"]] = run
+        if list(newest.values()) != runs:
+            self._judge(list(newest.values()), commit, pr["mergedAt"], where)
+
+    def _judge(self, runs: list, commit: str, merged_at: str, where: str) -> None:
+        """Sort these runs into `live`, `failed`, `going` and `unread`."""
+        self.live, self.failed, self.going, self.unread = None, [], [], []
         took = sorted(_since(r["createdAt"], r["updatedAt"]) for r in runs if r["conclusion"] == "success" and r.get("createdAt"))
         #: Seconds a deploy usually takes from its request to its end.
         self.usual = took[len(took) // 2] if len(took) >= 3 else None
         self.listed = {run["databaseId"] for run in runs}
         for run in sorted(runs, key=lambda r: r["databaseId"]):
+            if run["status"] == "completed" and not run["conclusion"]:
+                run = {**run, "status": "in_progress"}      # over, and GitHub does not say yet how it ended
             done = run["status"] == "completed"
-            if run["conclusion"] in ("cancelled", "skipped") or (done and run["updatedAt"] < pr["mergedAt"]):
+            if run["conclusion"] in ("cancelled", "skipped") or (done and run["updatedAt"] < merged_at):
                 continue
             carries = _contains(run["headSha"], commit, where)
             if not carries and run["status"] in ("completed", "in_progress"):
-                ships = _shipped_sha(run["databaseId"], where)
+                ships = _shipped_sha(run["databaseId"], where, done)
                 carries = bool(ships) and _contains(ships, commit, where)
                 if ships is None and done and _since(run["updatedAt"], _now()) < LOG_COMES:
                     self.unread.append(run)     # it may be the one that has it: not a reason to say none does
@@ -846,6 +878,9 @@ class Deploys:
                 for run in self.unread), *(
                 f"run {run['databaseId']}: {run['status']}, " + ("carries it" if carries else "may carry it: not known until it starts")
                 for run, carries in self.going)])
+        if self.unsure:
+            return None, "\n".join([self.head, *failed, f"not known yet whether a {workflow} run carries it: GitHub's list of "
+                                                        f"runs could not be read a second time ({self.unsure})"])
         return BAD, "\n".join([self.head, *failed, f"no {workflow} run carries it now: start a deploy (canopy deploy)"])
 
     def left(self) -> int:
@@ -981,11 +1016,19 @@ _RUN_PATH = "/api/canopy-sessions/workflow-run-watches"
 _TIME_PATH = "/api/canopy-sessions/wake-up"
 
 
-def _wake_hint(command: str, repo: str) -> str:
-    """For an agent whose merge or deploy is not over: the same wait without holding its turn open."""
+#: What an agent forgets while it waits: it held a ready answer for a small follow-up deploy.
+_ANSWER_NOW = "If what was asked for already works, answer the person now and name what is still coming."
+
+
+def _in_agents_turn() -> bool:
     from orchestrator import agent_dispatch
 
-    if not agent_dispatch.in_agent_context():
+    return agent_dispatch.in_agent_context()
+
+
+def _wake_hint(command: str, repo: str) -> str:
+    """For an agent whose merge or deploy is not over: the same wait without holding its turn open."""
+    if not _in_agents_turn():
         return ""
     return ("a merge queue, a deploy or a long run can take an hour, so don't ask again and again. Do other work that does not need "
             f"it, then `canopy wait {command} --wake{f' --repo {repo}' if repo else ''}` and end your turn: canopy starts "
@@ -1008,12 +1051,14 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     except (RuntimeError, OSError, Unreadable) as exc:      # refused, no login, canopy-web or GitHub not reached
         click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. "
                    f"Run the same command without --wake, with --seconds {DEFAULT_WAIT}, and again while it exits 3. "
-                   "For a long one in a private repo: `canopy wait time <minutes>`, and look then")
+                   f"For a long one in a private repo: `canopy wait time <minutes>`, and look then\n{_ANSWER_NOW}")
         raise SystemExit(NOT_YET) from None
     click.echo(f"{said['link']}: " + (f"canopy waits for it until {said['expires_at']}" if said["watching"]
                                       else said["outcome"]))
     click.echo(said["note"])
-    if not said["watching"]:
+    if said["watching"]:
+        click.echo(_ANSWER_NOW)
+    else:
         click.echo("run this again, without --wake, to read it")
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
@@ -1027,14 +1072,16 @@ def _too_long_to_hold(deploys: Deploys, repo: str, seconds: int) -> str:
             f"{round(left / 60)} to go")
 
 
-def _finish(code: int, text: str, hint: str = "", not_yet: str = "not settled yet: run this again") -> None:
+def _finish(code: int, text: str, hint: str = "", not_yet: str = "") -> None:
     click.echo(text)
     if code == BAD and (why := _why(text)):
         click.echo(why)
-    click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: "not settled yet" if hint else not_yet,
+    click.echo({0: "settled: good", BAD: "settled: not good", NOT_YET: not_yet or ("not settled yet" if hint else "not settled yet: run this again"),
                 UNREADABLE: "GitHub could not be read"}[code])
     if code == NOT_YET and hint:
         click.echo(hint)
+    if code == NOT_YET and not not_yet and _in_agents_turn():
+        click.echo(_ANSWER_NOW)
     raise SystemExit(code)
 
 

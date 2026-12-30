@@ -328,8 +328,8 @@ MINE, OLDER, NEWER = "a" * 40, "b" * 40, "c" * 40
 
 @pytest.fixture
 def deploys(gh, monkeypatch):
-    """GitHub with pull request seven merged as MINE. `runs` is one listing per read (the last repeats); `ships` is the commit
-    a run's log says it ships."""
+    """GitHub with pull request seven merged as MINE. `runs` is one listing per read (the last repeats); `every` is what the
+    listing of all branches says, when it says something else; `ships` is the commit a run's log says it ships."""
     state = {"runs": [[]], "ships": {}, "pr": {"state": "MERGED", "mergeCommit": {"oid": MINE},
                                               "mergedAt": "2026-12-24T22:31:00Z", "baseRefName": "main"}}
 
@@ -337,10 +337,14 @@ def deploys(gh, monkeypatch):
         path = cmd[-1]
         if cmd[1] == "pr":
             out = state["pr"]
+        elif cmd[1] == "run" and "--branch" not in cmd:
+            out = state.get("every", state["last"])
+            if isinstance(out, str):
+                return subprocess.CompletedProcess(cmd, 1, "", out)
         elif cmd[1] == "run":
-            out = state["runs"].pop(0) if len(state["runs"]) > 1 else state["runs"][0]
+            out = state["last"] = state["runs"].pop(0) if len(state["runs"]) > 1 else state["runs"][0]
         elif "/compare/" in path:
-            out = {"status": "ahead" if f"{MINE}...{NEWER}" in path else "behind"}
+            out = state.get("compare") or {"status": "ahead" if f"{MINE}...{NEWER}" in path else "behind"}
         elif path.endswith("/logs"):
             if state.get("no_log", 0) > 0:
                 state["no_log"] -= 1
@@ -391,6 +395,58 @@ def test_a_deploy_whose_log_cannot_be_read_yet_is_not_said_to_lack_the_change(de
     deploys["runs"], deploys["ships"], deploys["no_log"] = [[deploy_run(1, "completed", "success", updated=ended)]], {1: NEWER}, 2
     got, out = wait("deploy", "7", "-R", "o/r")
     assert (got, says in out) == (code, True), out
+
+
+GOOD = deploy_run(3, "completed", "success", sha=MINE)
+
+
+@pytest.mark.parametrize("by_branch, every", [
+    ([], [GOOD]),                                                                               # listed late
+    ([deploy_run(2, "completed", "success", sha=OLDER, updated="2026-12-24T20:00:00Z")], [GOOD]),
+    ([deploy_run(4, "completed", "cancelled", sha=MINE)], [GOOD, deploy_run(4, "completed", "cancelled", sha=MINE)]),
+    ([], [{**GOOD, "headSha": NEWER}]),                                                         # a later commit that has it
+    ([deploy_run(2, "completed", "failure", sha=MINE)], [deploy_run(2, "in_progress", sha=MINE), GOOD])])
+def test_a_good_deploy_that_one_listing_left_out_is_found(deploys, by_branch, every):
+    """A deploy of exactly the merged commit had ended well three minutes before, and one read said that no run carries it."""
+    deploys["runs"], deploys["every"] = [by_branch], every
+    code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert code == 0 and "run 3 deployed it" in out and "settled: good" in out
+
+
+def test_a_run_that_only_the_second_listing_has_and_is_still_going_is_not_settled(deploys):
+    deploys["every"] = [deploy_run(3, "in_progress", sha=MINE)]
+    code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert code == 3 and "run 3: in_progress, carries it" in out and "not good" not in out
+
+
+def test_a_run_of_another_branch_never_counts(deploys):
+    deploys["every"] = [{**GOOD, "headBranch": "try-it"}]
+    assert wait("deploy", "7", "-R", "o/r", "--seconds", "0")[0] == 1
+
+
+def test_a_second_listing_that_cannot_be_read_is_not_known_yet(deploys):
+    deploys["every"] = "HTTP 502"
+    code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert code == 3 and "not known yet" in out and "HTTP 502" in out and "start a deploy" not in out and "not good" not in out
+
+
+def test_a_run_that_is_over_without_saying_how_is_not_settled(deploys):
+    deploys["runs"] = [[{**GOOD, "conclusion": ""}]]
+    code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert code == 3 and "not good" not in out
+
+
+def test_a_comparison_github_refused_is_not_a_deploy_without_the_change(deploys):
+    deploys["runs"], deploys["compare"] = [[{**GOOD, "headSha": NEWER}]], {"message": "Server Error", "status": "500"}
+    code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert code == 4 and "Server Error" in out and "start a deploy" not in out
+
+
+def test_an_ended_run_whose_jobs_are_not_there_yet_may_carry_the_change(deploys, monkeypatch):
+    monkeypatch.setattr(wait_cli, "_now", lambda: datetime(2026, 12, 24, 22, 51, tzinfo=timezone.utc))
+    deploys["runs"] = [[deploy_run(1, "completed", "success")]]
+    code, out = wait("deploy", "7", "-R", "o/r", "--seconds", "0")
+    assert code == 3 and "may carry it" in out
 
 
 def test_a_waiting_deploy_that_has_not_picked_its_commit_is_not_settled(deploys):
@@ -1143,6 +1199,31 @@ def test_a_conflict_from_the_pr_it_was_built_on_names_the_commands_that_move_it(
 
 def _took(id_, minutes):
     return {**deploy_run(id_, "completed", "success", updated=f"2026-12-24T10:{minutes}:00Z"), "createdAt": "2026-12-24T10:00:00Z"}
+
+
+ANSWER = "If what was asked for already works, answer the person now and name what is still coming."
+
+
+@pytest.mark.parametrize("args", [("deploy", "7", "--wake"), ("deploy", "7"), ("deploy", "7", "--seconds", "0"), ("pr", "7", "--merged"),
+                                  ("pr", "7", "--merged", "--wake"), ("run", "7"), ("run", "7", "--wake"), ("pr", "7")])
+@pytest.mark.parametrize("refused", [False, True])
+def test_an_unsettled_wait_says_once_to_give_an_answer_that_is_ready(gh, web, monkeypatch, args, refused):
+    """Agents held a ready answer until a small follow-up deploy was over."""
+    if refused:
+        web["answer"] = RuntimeError("not a public repository")
+    monkeypatch.setattr(wait_cli, "Deploys", lambda *a: type("D", (), {
+        "reading": lambda self, w: (None, "run 3: in_progress, carries it"), "left": lambda self: 0})())
+    gh["answers"] = [RUN if args[0] == "run" else head_checks(check("b", "IN_PROGRESS")) if args == ("pr", "7") else pull(isInMergeQueue=True)]
+    code, out = wait(*args, "--repo", "o/r")
+    assert code == 3 and out.count(ANSWER) == 1, out
+
+
+def test_a_settled_wait_or_a_persons_own_does_not_talk_of_answering(gh, web, monkeypatch):
+    gh["answers"] = [{**RUN, "status": "completed", "conclusion": "success"}]
+    assert ANSWER not in wait("run", "7", "--repo", "o/r")[1]
+    monkeypatch.setattr("orchestrator.agent_dispatch.in_agent_context", lambda *a: False)
+    gh["answers"] = [RUN]
+    assert ANSWER not in wait("run", "7", "--repo", "o/r", "--seconds", "0")[1]
 
 
 @pytest.fixture

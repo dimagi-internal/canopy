@@ -37,7 +37,9 @@ def github(monkeypatch):
             out = {"state": state["pr"], "mergeCommit": {"oid": MINE} if merged else None, "baseRefName": "main",
                    "mergedAt": "2026-12-24T22:31:00Z" if merged else None, "title": "A fix"}
         elif cmd[1:3] == ["run", "list"]:
-            if state.get("listings"):
+            if "--branch" not in cmd and state.get("second") == "unread":
+                return subprocess.CompletedProcess(cmd, 1, "", "HTTP 502")
+            if state.get("listings") and "--branch" in cmd:
                 state["runs"] = state["listings"].pop(0) if len(state["listings"]) > 1 else state["listings"][0]
             out = [{"databaseId": i, "status": s, "conclusion": c, "headSha": sha, "createdAt": "2026-12-24T22:30:00Z",
                     "updatedAt": "2026-12-24T22:50:00Z"} for i, s, c, sha in state["runs"]]
@@ -119,6 +121,12 @@ def test_a_run_that_just_ended_and_whose_log_is_not_there_yet_is_not_doubled(git
     github.update(runs=[(3, "completed", "success", OLDER)], ships={"sha": MINE}, no_log=True, now=20.0)
     code, out = deploy()
     assert code == 3 and "does not give its log yet" in out and not github["started"]
+
+
+def test_nothing_is_started_when_a_second_look_at_the_runs_fails(github):
+    github["second"] = "unread"
+    code, out = deploy()
+    assert code == 3 and "not known yet" in out and not github["started"]
 
 
 OURS, FIRST = (50, "pending", "", MINE), (49, "in_progress", "", MINE)
