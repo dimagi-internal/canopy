@@ -53,8 +53,8 @@ Tasks taken off the agent's queue — a `[MANUAL — …]` or `Parked:` next act
 until a time still ahead — are skipped by (a), (e), (f) and (h) (task-tracker.md vocabulary).
 (g) skips only `[MANUAL`: new mail is exactly what a parked card is waiting to hear.
 
-A turn that answers ONE conversation (`ONE_THREAD_ORIGINS`) is shown what it left itself
-(`only_this_turn`); older leftovers are one count, and the whole list is for the other turns.
+A turn that answers ONE conversation (`ONE_THREAD_ORIGINS`) is shown what that conversation left
+(`only_this_conversation`); older leftovers are one count, and the whole list is for the other turns.
 Listed in every close, they were waved through each time as "not from this turn".
 """
 from __future__ import annotations
@@ -582,25 +582,31 @@ def audit(*, slug: str, tasks, projects, turns, folders, drive_note: str = "",
 ONE_THREAD_ORIGINS = ("canopy_web_chat", "ace_web", "email", "slack", "site_message")
 
 
-def turn_start(slug: str, turn_id: str, read) -> datetime | None:
-    """When turn `turn_id` began, when it is `slug`'s own and answers one conversation; else None,
-    also when it cannot be read: then the audit shows the whole board, as outside a turn."""
+def conversation_start(slug: str, turn_id: str, read) -> datetime | None:
+    """When the conversation turn `turn_id` answers began, when the turn is `slug`'s own; else None, also when it
+    cannot be read: then the audit shows the whole board, as outside a turn. A chat runs one turn per message, so
+    the turn's own start would call what the message before it left somebody else's."""
+    from orchestrator.session_ownership import conversation_ids
+
     if not turn_id:
         return None
     try:
         turn = read("GET", f"/api/harness/turns/{turn_id}") or {}
         if turn.get("agent_slug") != slug or turn.get("origin") not in ONE_THREAD_ORIGINS:
             return None
-        return _parse_ts(turn.get("created_at"))
+        starts = [_parse_ts(turn.get("created_at"))]
+        for sid in conversation_ids(turn_id, turn, read):
+            starts.append(_parse_ts(read("GET", f"/api/canopy-sessions/{sid}/info")["session"]["created_at"]))
+        return min(starts)
     except Exception:  # noqa: BLE001 — the audit never fails
         return None
 
 
-def only_this_turn(result: dict, *, since: datetime, tasks, projects, github_states) -> dict:
-    """`result` with the findings the turn that began at `since` left, and how many older ones there are.
+def only_this_conversation(result: dict, *, since: datetime, tasks, projects, github_states) -> dict:
+    """`result` with the findings the conversation that began at `since` left, and how many older ones there are.
 
     Its own: a card or project written since then, and a card whose last issue or PR closed since
-    then, written or not. (g) stays whole: the mail this turn answers came in before it began."""
+    then, written or not. (g) stays whole: the mail it answers came in before it began."""
     def ref(row):
         return str(row.get("ext_id") or row.get("id"))
 
@@ -618,7 +624,7 @@ def only_this_turn(result: dict, *, since: datetime, tasks, projects, github_sta
         if found := result.get(key):
             result[key] = [it for it in found if it["ext_id"] in own]
             older += len(found) - len(result[key])
-    result["this_turn"] = {"since": since.isoformat(), "older": older}
+    result["this_conversation"] = {"since": since.isoformat(), "older": older}
     result["closeout"] = closeout_line(result)
     return result
 
@@ -636,7 +642,7 @@ _LABELS = (
 
 def closeout_line(result: dict) -> str:
     """The REQUIRED turn close-out line (turn.md Step 4): `projects: clean` or a count list."""
-    line, turn = _counts_line(result), result.get("this_turn")
+    line, turn = _counts_line(result), result.get("this_conversation")
     return f"{line}; {turn['older']} older on the board" if turn and turn["older"] else line
 
 
@@ -749,8 +755,8 @@ def render(result: dict) -> str:
             lambda it: [f"{it['ext_id']} {it['title'][:80]}  (last touched {it['last'][:10]})",
                         f"  → canopy agent set --slug {s} --task-id {it['ext_id']} "
                         f"--status declined --review \"No activity for over {OLD_DAYS} days\""])
-    if turn := result.get("this_turn"):
-        lines.append(f"\nOnly what this turn left (since {turn['since'][:16]}). {turn['older']} older finding(s) are not "
+    if turn := result.get("this_conversation"):
+        lines.append(f"\nOnly what this conversation left (since {turn['since'][:16]}). {turn['older']} older finding(s) are not "
                      "its work: `--whole-board` lists them.")
     lines.append("")
     lines.append(result["closeout"])

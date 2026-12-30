@@ -183,23 +183,26 @@ def list_children(turn_id: str, *, ownership: str = "",
     return out
 
 
-def open_from_other_turns(turn_id: str, not_read: Optional[list] = None) -> list[dict]:
-    """The open children other turns of `turn_id`'s conversation started, newest first as served: a person who says
-    "close the sub-sessions" means the conversation's, and a chat runs one turn per message.
-
-    A mail turn has two sessions: the one it ran in, and its mail thread's, which canopy-web files its children under."""
-    from orchestrator import canopy_web
-
-    path = f"/api/harness/turns/{quote(turn_id)}"
-    turn = canopy_web.call("GET", path) or {}
-    if not isinstance(turn, dict):
-        return []
+def conversation_ids(turn_id: str, turn: dict, read) -> list[str]:
+    """The sessions `turn`'s conversation is filed under. A mail turn has two: the one it ran in, and its mail
+    thread's, which canopy-web files its children under."""
     ids = [turn.get("canopy_session_id")]
     if turn.get("origin") == "email":
-        envelope = (canopy_web.call("GET", f"{path}/caller-context") or {}).get("envelope") or {}
+        envelope = (read("GET", f"/api/harness/turns/{quote(turn_id)}/caller-context") or {}).get("envelope") or {}
         ids.append((envelope.get("conversation") or {}).get("session_id"))
+    return list(dict.fromkeys(str(i).lower() for i in ids if i))
+
+
+def open_from_other_turns(turn_id: str, not_read: Optional[list] = None) -> list[dict]:
+    """The open children other turns of `turn_id`'s conversation started, newest first as served: a person who says
+    "close the sub-sessions" means the conversation's, and a chat runs one turn per message."""
+    from orchestrator import canopy_web
+
+    turn = canopy_web.call("GET", f"/api/harness/turns/{quote(turn_id)}") or {}
+    if not isinstance(turn, dict):
+        return []
     rows, missed = {}, {}
-    for conversation in dict.fromkeys(str(i).lower() for i in ids if i):
+    for conversation in conversation_ids(turn_id, turn, canopy_web.call):
         unread: list = []
         for r in _read_everywhere(urlencode({"parent_session": conversation, "state": "all"}), unread):
             if (str(r.get("parent_session_id") or "").lower() == conversation
