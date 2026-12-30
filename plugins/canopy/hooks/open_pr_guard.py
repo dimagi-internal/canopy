@@ -6,6 +6,8 @@ conflicts. `agent-core/turn.md` says a turn that opened a PR does not close with
 state read. This Stop hook reads the session's transcript for the PRs `gh pr create` made, asks
 GitHub about each, and blocks the stop once when one is open, not a draft and not in the merge
 queue. Auto-merge alone is not enough: it waits for checks that may fail after the turn is gone.
+With `canopy wait pr <n> --merged --wake` set it is: canopy starts the conversation again when the PR merges, fails or
+gets stuck, so a PR it still waits for is not held (`waited_for`), and the person is not told the same thing twice.
 
 A turn that ends by asking a person who is in the conversation whether to merge or publish it, or by
 telling them it waits for their word, is not held (`pr_words.told`): they already have what the reminder asks for, and
@@ -25,6 +27,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from managed_children_guard import current_turn  # noqa: E402
@@ -36,6 +39,12 @@ MAX_READ = 3
 _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
 #: `gh pr create` prints the new PR's address on a line of its own.
 _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s*$", re.M)
+_WAKE = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b[^\n;&|]*\s--wake\b")
+#: What `canopy wait … --wake` prints once canopy waits for the PR (`src/orchestrator/wait_cli.py`).
+_WAITS = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): canopy waits for it until (\S+)\s*$", re.M)
+#: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`).
+_WAIT_OVER = re.compile(r"Automatic message from canopy: the wait you set here is over\. "
+                        r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 _QUERY = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
           "{pullRequest(number:$p){state isDraft isInMergeQueue headRefOid}}}")
 
@@ -81,6 +90,42 @@ def opened(lines) -> list:
             elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                 prs += [m for m in _PR_LINE.findall(_text(b.get("content"))) if m not in prs]
     return prs
+
+
+def _same(owner, repo, number) -> tuple:
+    return owner.lower(), repo.lower(), number   # canopy-web keeps a repository's name in lower case
+
+
+def _is_ahead(when: str) -> bool:
+    try:
+        return datetime.fromisoformat(when.replace("Z", "+00:00")) > datetime.now(timezone.utc)
+    except (ValueError, TypeError):
+        return False
+
+
+def waited_for(lines) -> set:
+    """The PRs canopy will start this conversation again for: a wait was set here, and has neither ended nor run out."""
+    calls, waits = set(), {}
+    for line in lines:
+        if "canopy" not in line and "tool_result" not in line:
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        blocks = _blocks(rec)
+        for b in blocks:
+            if b.get("type") == "tool_use":
+                ti = b.get("input")
+                if isinstance(ti, dict) and _WAKE.search(str(ti.get("command") or "")):
+                    calls.add(b.get("id"))
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                waits.update((_same(*m[:3]), m[3]) for m in _WAITS.findall(_text(b.get("content"))))
+        if waits and not any(b.get("type") == "tool_result" for b in blocks):
+            for said in written([line]):
+                for m in _WAIT_OVER.findall(said):
+                    waits.pop(_same(*m), None)
+    return {pr for pr, until in waits.items() if _is_ahead(until)}
 
 
 def written(lines) -> list:
@@ -160,7 +205,8 @@ def decide(data: dict):
         lines = fh.readlines()
     prs = opened(lines)
     seen = _seen(sid)
-    fresh = [pr for pr in reversed(prs) if name_of(pr) not in seen]
+    carried = waited_for(lines) if prs else set()
+    fresh = [pr for pr in reversed(prs) if name_of(pr) not in seen and _same(*pr) not in carried]
     text = last_assistant_text(data) if fresh else ""
     people = written(lines) if fresh else []
     # The commit of each PR whose pass still stands: nobody has answered about it since, and nothing is called done.

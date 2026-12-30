@@ -477,3 +477,30 @@ def test_a_go_for_one_pr_leaves_the_other_one_in_its_line_forgotten(stop):
     both = CREATED + _call("gh pr create -f", "https://github.com/o/r/pull/8", "t2")
     held = stop(both, last_assistant_message='What I need from you:\n- "go" to merge #7; I am still fixing #8.')
     assert "o/r#8" in held["reason"]
+
+
+WAKE = "gh pr merge 7 --auto; canopy wait pr 7 --merged --wake --repo o/r"
+WAITS = "PR 7: OPEN\nhttps://github.com/o/r/pull/7: canopy waits for it until 2999-01-01T00:00:00Z\nEnd your turn now.\n"
+OVER = [{"type": "user", "message": {"role": "user", "content": (
+    "Automatic message from canopy: the wait you set here is over. https://github.com/o/r/pull/7 has a failed check")}}]
+
+
+def test_a_pr_canopy_waits_for_is_carried_and_gets_no_second_message(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED + _call(WAKE, WAITS, "t2"), last_assistant_message="PR 7 is merging.") is None
+    # The wait ended and nothing carries the PR any more, so it is held then, and passes again once a new wait is set.
+    ended = CREATED + _call(WAKE, WAITS, "t2") + OVER
+    assert stop(ended + _call(WAKE, WAITS, "t3")) is None
+    assert "o/r#7" in stop(ended)["reason"]
+
+
+@pytest.mark.parametrize("cmd,said", [
+    (WAKE, "canopy will NOT start this conversation again: not a public repository"),
+    (WAKE, WAITS.replace("2999", "2020")),
+    (WAKE, WAITS.replace("pull/7", "pull/8")),
+    ("cat notes.md", WAITS),
+])
+def test_a_wait_that_was_refused_is_over_or_is_another_prs_carries_nothing(stop, cmd, said):
+    stop.prs["7"] = {}
+    assert stop(CREATED + _call(cmd, said, "t2"))["decision"] == "block"
