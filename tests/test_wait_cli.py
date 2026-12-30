@@ -937,3 +937,114 @@ def test_a_time_within_the_limit_or_below_zero_is_taken_as_given(gh):
     code, out = wait("pr", "5", "--seconds", "270")
     assert code == 3 and gh["now"] == 270 and "at most" not in out
     assert wait("pr", "5", "--seconds", "-1")[0] == 2
+
+
+# --- the commit last pushed: what is read of a PR is about that one, or it is said ------------------------------
+
+@pytest.fixture
+def branch(tmp_path, monkeypatch):
+    """A real clone on the PR's branch `fix`, one commit pushed; GitHub shows what `github` says. `git` is real."""
+    def git(*args):
+        r = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=tmp_path / "clone",
+                           capture_output=True, text=True, check=True)
+        return r.stdout.strip()
+
+    origin = tmp_path / "o" / "r.git"
+    origin.mkdir(parents=True)
+    (tmp_path / "clone").mkdir()
+    subprocess.run(["git", "init", "-q", "--bare", str(origin)], check=True)
+    git("init", "-q", "-b", "fix")
+    git("remote", "add", "origin", str(origin))
+    git("commit", "-q", "--allow-empty", "-m", "one")
+    git("push", "-q", "origin", "fix")
+    monkeypatch.chdir(tmp_path / "clone")
+    real, state = subprocess.run, {"git": git, "shows": git("rev-parse", "HEAD"), "checks": "SUCCESS", "now": 0.0,
+                                   "compare": {"status": "ahead"}, "late_until": None, "over": {}, "refused": False}
+
+    def run(cmd, **kw):
+        if cmd[0] == "git":
+            return real(cmd, **kw)
+        if state["late_until"] is not None and state["now"] >= state["late_until"]:
+            state["shows"] = git("rev-parse", "HEAD")
+        if "/compare/" in cmd[-1]:
+            out = state["compare"]
+        elif cmd[1] == "pr":
+            out = {"headRefOid": state["shows"], "headRefName": "fix", "headRepository": {"name": "r"},
+                   "headRepositoryOwner": {"login": "o"}}
+        elif "/actions/runs" in cmd[-1]:
+            out = {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": state["checks"].lower()}]}
+        elif cmd[-1].endswith("/status"):
+            out = {"statuses": []}
+        elif state["refused"]:
+            return subprocess.CompletedProcess(cmd, 1, "", REFUSED)
+        else:
+            out = head_checks(check("tests", state["checks"]))
+            out["data"]["repository"]["pullRequest"].update(
+                {"headRefOid": state["shows"], "headRefName": "fix", "headRepository": {"nameWithOwner": "O/r"}, **state["over"]})
+        return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
+
+    monkeypatch.setattr(wait_cli.subprocess, "run", run)
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__", {
+        **wait_cli.wait_until.__kwdefaults__, "clock": lambda: state["now"],
+        "sleep": lambda s: state.update(now=state["now"] + s)})
+    return state
+
+
+@pytest.mark.parametrize("refused", [False, True])          # True: a token that may not read check runs
+def test_green_checks_of_an_older_commit_are_not_good_when_the_push_was_refused(branch, refused):
+    branch["refused"] = refused
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    for compare in ({"status": "404", "message": "Not Found"}, {"status": "diverged"}):
+        branch["compare"] = compare
+        code, out = wait("pr", "5", "--repo", "o/r")
+        assert code == 1 and "SUCCESS: 1" in out and "is not pushed" in out and branch["git"]("rev-parse", "HEAD")[:9] in out
+
+
+@pytest.mark.parametrize("refused", [False, True])
+@pytest.mark.parametrize("old, new, want", [("SUCCESS", "SUCCESS", 0), ("FAILURE", "SUCCESS", 0)])
+def test_right_after_a_push_the_old_commits_checks_settle_nothing(branch, refused, old, new, want):
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    branch["git"]("push", "-q", "origin", "fix")
+    branch.update(refused=refused, checks=old)
+    code, out = wait("pr", "5", "--repo", "o/r", "--seconds", "0")
+    assert code == 3 and "has not taken in the last push" in out and "settled: " not in out
+    branch.update(late_until=15, checks=new)
+    assert wait("pr", "5", "--repo", "o/r")[0] == want and branch["now"] == 15
+
+
+def test_a_folder_that_is_behind_elsewhere_or_on_another_branch_changes_nothing(branch):
+    branch["shows"] = "f" * 40
+    branch["compare"] = {"status": "behind"}            # GitHub merged main in
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    branch["compare"] = {"status": "diverged"}
+    branch["over"] = {"headRepository": {"nameWithOwner": "other/r"}}
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    branch["over"] = {}
+    branch["git"]("switch", "-q", "-c", "next")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+
+
+def test_waiting_for_a_merge_says_what_it_leaves_out_and_goes_on(branch):
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "more")
+    branch["over"] = {"isInMergeQueue": True}
+    code, out = wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")
+    assert code == 3 and "in the merge queue" in out and "is not pushed" in out
+    branch["over"] = {"state": "MERGED"}
+    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 0
+
+
+@pytest.mark.parametrize("args", [(), ("--merged",)])
+def test_a_conflict_from_the_pr_it_was_built_on_names_the_commands_that_move_it(gh, args):
+    """The queue squashed the first PR, and "merge the base branch in" cost the second its checks and half an hour."""
+    def commit_of(oid, *prs):
+        return {"commit": {"oid": oid, "associatedPullRequests": {"nodes": [{"number": n, "state": s} for n, s in prs]}}}
+    conflict = pull(mergeable="CONFLICTING", baseRefName="main")
+    gh["answers"] = [conflict, pull(commits={"nodes": [commit_of("a1", (4, "MERGED")), commit_of("a2", (4, "MERGED"), (5, "OPEN")),
+                                                       commit_of("b1", (5, "OPEN"), (6, "OPEN"))]})]
+    code, out = wait("pr", "5", "--seconds", "0", *args)
+    assert code == 1 and "built on #4" in out and "git rebase --onto origin/main a2 " in out and "Merge the base" not in out
+    for commits in ([commit_of("b1", (5, "OPEN"))], [commit_of("a2", (4, "MERGED"))], "HTTP 502"):
+        gh["answers"] = [conflict, commits if isinstance(commits, str) else pull(commits={"nodes": commits})]
+        code, out = wait("pr", "5", "--seconds", "0", *args)
+        assert code == 1 and "Merge the base branch in" in out

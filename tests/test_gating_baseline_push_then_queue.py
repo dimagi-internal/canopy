@@ -1,10 +1,6 @@
 """`git push … ; gh pr merge --auto` in one command (agent-core/gating-baseline.json): GitHub can queue the commit from
 before the push, and the merge queue then tests the old version. `--match-head-commit` binds the merge to the new one."""
 import importlib.util
-import json
-import os
-import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -33,7 +29,7 @@ def judge(command):
 ])
 def test_queueing_right_after_a_push_is_refused_with_the_bound_form(command):
     code, _, err = judge(command)
-    assert code == 2 and "--match-head-commit" in err
+    assert code == 2 and "git push && canopy queue merge" in err
 
 
 @pytest.mark.parametrize("command", [
@@ -52,19 +48,9 @@ def test_everything_else_runs(command):
     assert judge(command)[0] == 0
 
 
-def test_the_command_it_gives_runs_and_outlasts_a_github_that_is_late(tmp_path):
-    """GitHub refused the bound merge too when it had not taken in the push: the advice failed the first time."""
+def test_the_command_it_gives_runs():
+    """It gave a shell loop, and the plain bound merge before that: both met GitHub's refusal of a push it had not taken in."""
     _, _, err = judge(f"git push && {QUEUE}")
     advice = next(line.strip() for line in err.splitlines() if line.strip().startswith("git push && "))
-    command = advice.replace("<n>", "7").replace("<owner/repo>", "o/r")
-    assert judge(command)[0] == 0
-    hook = GUARD.parent.parent / "hooks" / "sleep_cap_guard.py"
-    said = subprocess.run([sys.executable, str(hook)], capture_output=True, text=True, input=json.dumps(
-        {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(tmp_path), "session_id": "s"}))
-    assert (said.returncode, said.stdout, said.stderr) == (0, "", "")
-    for name, body in {"git": "echo abc", "sleep": ":",
-                       "gh": 'echo x >> "$0.calls"; [ "$(wc -l < "$0.calls")" -ge 3 ]'}.items():
-        (tmp_path / name).write_text(f"#!/bin/sh\n{body}\n")
-        (tmp_path / name).chmod(0o755)
-    subprocess.run(["bash", "-c", command], env={**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}, check=True)
-    assert (tmp_path / "gh.calls").read_text() == "x\n" * 3      # refused twice, queued, and no more
+    assert advice == "git push && canopy queue merge <n> --repo <owner/repo>"
+    assert judge(advice.replace("<n>", "7").replace("<owner/repo>", "o/r"))[0] == 0

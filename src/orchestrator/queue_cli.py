@@ -12,6 +12,9 @@ call in an agent's session (`agent-core/gating-baseline.json`) and names this in
         the queue runs still going whose queue build is gone. They hold test machines for a commit
         nothing will merge. --apply cancels those, and no other run. `jump` does this too when it jumped.
 
+    git push && canopy queue merge 11 [-R o/r]
+        queues exactly the commit just pushed: it waits until GitHub shows it on the PR.
+
     canopy queue merge 11 12 13 [-R o/r]
         for a repo with no merge queue. One PR at a time, in the order given: bring it up to date with its base
         branch, wait for its checks, squash-merge it, go on. Exit 3: not finished; run it again, it reads from
@@ -256,6 +259,9 @@ def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
         return (MERGED, "") if pr["state"] == "MERGED" else (STOPPED, "it was closed without a merge")
     if pr["isDraft"]:
         return STOPPED, "it is a draft"
+    pushed, said = wait_cli._last_push(number, pr, repo)
+    if pushed != 0:         # right after a push GitHub may still show, and queue, the commit from before it
+        return (WAITING if pushed is None else STOPPED), said
     if pr["isMergeQueueEnabled"]:
         return _into_queue(number, repo, pr)
     verdict, text = wait_cli.read_checks(number, repo)      # a conflict too
@@ -293,7 +299,8 @@ def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
 def merge_cmd(numbers: tuple, repo: str, seconds: int):
     """Merge PRs NUMBERS one after another, each up to date with its base branch and with its checks passed.
 
-    For a repo with no merge queue; with one, they are queued instead. A PR that cannot merge (a failed or missing
+    For a repo with no merge queue; with one, they are queued instead. Right after a push it waits until GitHub shows the
+    pushed commit, so `git push && canopy queue merge N` merges that one and never the one before it. A PR that cannot merge (a failed or missing
     check, a draft, a conflict, a rule of the branch) is left alone and named, and the rest go on. It squash-merges with
     your own GitHub sign-in and never past a rule.
 

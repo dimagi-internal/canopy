@@ -166,6 +166,31 @@ def test_github_not_answering_merges_nothing(github):
     assert merge("1", "--seconds", "0")[0] == 4
 
 
+def test_right_after_a_push_the_pushed_commit_is_queued_not_the_one_before_it(github):
+    """GitHub moved the branch and not yet the PR: the queue was given the old commit, and failed on what was just fixed."""
+    github.queue_on = True
+    github.add(1)
+    plain = github._doc
+
+    def doc(number):
+        if github.now >= 30:
+            github.prs[number]["head"] = "1b"
+        return {**plain(number), "headRef": {"target": {"oid": "1b"}}}
+
+    github._doc = doc
+    code, out = merge("1", "--seconds", "0")
+    assert code == 3 and "has not taken in the last push" in out and github.did == []
+    code, out = merge("1")
+    assert code == 3 and github.did == [("queue", 1)] and github.prs[1]["head"] == "1b" and github.now == 30
+
+
+def test_commits_never_pushed_stop_it(github, monkeypatch):
+    github.add(1)
+    monkeypatch.setattr(wait_cli, "_last_push", lambda *a: (wait_cli.BAD, "which is not pushed"))
+    code, out = merge("1")
+    assert code == 1 and "not pushed" in out and github.did == []
+
+
 class RestOnly(GitHub):
     """The same repo with the GraphQL allowance used up: every `gh pr` and GraphQL call is refused, REST answers."""
 

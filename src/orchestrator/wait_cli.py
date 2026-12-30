@@ -22,6 +22,7 @@ every check the base branch requires present. A bad verdict ends with the failed
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import time
@@ -46,8 +47,11 @@ BAD, NOT_YET, UNREADABLE = 1, 3, 4
 _FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACTION_REQUIRED"}
 #: A commit status that has not reported yet. A check run still going has no conclusion at all.
 _RUNNING = {"PENDING", "EXPECTED"}
+#: Where the PR stands, and where its branch does: GitHub moves the first a moment after a push moved the second.
+_PUSHED = "headRefOid headRefName headRef{target{oid}} headRepository{nameWithOwner}"
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-                "{pullRequest(number:$number){state isDraft mergeable mergeStateStatus isMergeQueueEnabled baseRefName headRefOid isInMergeQueue "
+                "{pullRequest(number:$number){state isDraft mergeable mergeStateStatus isMergeQueueEnabled baseRefName " + _PUSHED +
+                " isInMergeQueue "
                 "autoMergeRequest{enabledAt} commits(last:1){nodes{commit{committedDate}}} "
                 "timelineItems(itemTypes:[REMOVED_FROM_MERGE_QUEUE_EVENT],last:1){nodes{"
                 "...on RemovedFromMergeQueueEvent{createdAt reason beforeCommit{statusCheckRollup{contexts(first:100){"
@@ -57,7 +61,7 @@ _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(own
 #: two places a required check is set (a ruleset, classic branch protection).
 _HEAD_CHECKS_QUERY = (
     "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
-    "{pullRequest(number:$number){state mergeable createdAt updatedAt baseRefName baseRef{refUpdateRule{requiredStatusCheckContexts} "
+    "{pullRequest(number:$number){" + _PUSHED + " state mergeable createdAt updatedAt baseRefName baseRef{refUpdateRule{requiredStatusCheckContexts} "
     "rules(first:100){nodes{parameters{...on RequiredStatusChecksParameters{requiredStatusChecks{context}}}}}} "
     "commits(last:1){nodes{commit{oid checkSuites(first:100){nodes{createdAt status workflowRun{workflow{name}}}} "
     "statusCheckRollup{state contexts(first:100){totalCount nodes{"
@@ -70,6 +74,11 @@ _QUEUE_CHECKS_QUERY = ("query($owner:String!,$name:String!,$number:Int!){reposit
                        "{pullRequest(number:$number){id commits(last:1){nodes{commit{oid committedDate}}} "
                        "mergeQueueEntry{state headCommit{committedDate statusCheckRollup{contexts(first:100){"
                        "nodes{...on CheckRun{name conclusion detailsUrl}}}}}}}}}")
+
+#: Which merged PRs brought the commits of this one.
+_BUILT_ON_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
+                   "{pullRequest(number:$number){commits(last:100){nodes{commit{oid associatedPullRequests(first:5){"
+                   "nodes{number state}}}}}}}}")
 
 #: (verdict or None while it is unsettled, the text to print)
 Reading = tuple[Optional[int], str]
@@ -153,12 +162,13 @@ def gh_json(args: list, timeout: float = 30):
 _TOKEN_REFUSED = "Resource not accessible by "
 
 
-def _rows_from_actions(number: int, repo: str) -> tuple[list, str]:
-    """The PR head's workflow runs and commit statuses, as rows, and what was read. A fine-grained token can be given both;
+def _rows_from_actions(number: int, repo: str) -> tuple[list, str, Reading]:
+    """The PR head's workflow runs and commit statuses, as rows, what was read, and `_last_push`. A fine-grained token can be given both;
     one refused the statuses still has its runs, and the answer says the statuses were not read;
     one that was not given Actions is Unreadable, never a PR with no runs. Check runs posted by other
     GitHub Apps are not in either."""
-    sha = _view(number, repo, "headRefOid")["headRefOid"]
+    pr = _view(number, repo, "headRefOid,headRefName,headRepository,headRepositoryOwner")
+    sha, push = pr["headRefOid"], _last_push(number, pr, repo)
     where = repo or "{owner}/{repo}"   # gh fills the placeholders from the checkout
     listed = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"])
     if "workflow_runs" not in listed:       # `gh api` prints a refusal as JSON on stdout
@@ -180,7 +190,46 @@ def _rows_from_actions(number: int, repo: str) -> tuple[list, str]:
         state = s.get("state") or "pending"
         bucket = {"success": "pass", "pending": "pending"}.get(state, "fail")
         rows.append({"name": s.get("context"), "state": state.upper(), "bucket": bucket})
-    return rows, read
+    return rows, read, push
+
+
+def _git(*args: str) -> str:
+    """What a git read in this folder printed; "" when it failed."""
+    try:
+        r = subprocess.run(["git", *args], capture_output=True, text=True, timeout=30,
+                           env={**os.environ, "GIT_TERMINAL_PROMPT": "0"})
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def _last_push(number: int, pr: dict, repo: str) -> Reading:
+    """Is the PR, as GitHub shows it, at the commit last pushed? What is read of it is about an older one otherwise.
+    (0, "") when it is, or nothing says it is not. None: GitHub is still taking the push in. BAD: this folder is on the
+    PR's branch, with commits that were never pushed (or whose push was refused)."""
+    head, branch = pr.get("headRefOid") or "", pr.get("headRefName") or ""
+    late = f"PR #{number}: GitHub has not taken in the last push yet: it still shows {head[:9]}, not "
+    pushed = ((pr.get("headRef") or {}).get("target") or {}).get("oid") or head
+    if pushed != head:
+        return None, late + pushed[:9]
+    source = pr.get("headRepository") or {}
+    source = source.get("nameWithOwner") or f"{(pr.get('headRepositoryOwner') or {}).get('login')}/{source.get('name')}"
+    if not branch or _git("branch", "--show-current") != branch:
+        return 0, ""
+    remote = re.search(rf"^(\S+)\t\S*[/:]{re.escape(source)}(?:\.git)?/? \(push\)$", _git("remote", "-v"), re.M | re.I)
+    mine = _git("rev-parse", "HEAD")
+    if not remote or not mine or mine == head:
+        return 0, ""
+    compared = gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/compare/{head}...{mine}?per_page=1"])
+    if compared.get("status") in ("identical", "behind"):       # the PR has all of this folder's commits, and more
+        return 0, ""
+    if compared.get("status") not in ("ahead", "diverged", "404"):      # 404: GitHub has never seen this commit
+        raise Unreadable(f"PR #{number} against this folder's commit: {compared.get('message') or 'no answer'}")
+    if _git("ls-remote", remote[1], f"refs/heads/{branch}").split()[:1] == [mine]:
+        return None, late + mine[:9]
+    return BAD, (f"PR #{number} is at {head[:9]}, and this folder's {branch} at {mine[:9]}, which is not pushed (was the push "
+                 "refused?): this is not about your last commits. Push them. To go on with the PR as it is, run this in "
+                 "another folder, with --repo")
 
 
 def _bucket(state: str) -> str:
@@ -188,12 +237,32 @@ def _bucket(state: str) -> str:
             "fail" if state in _FAILED else "pending")
 
 
-def _conflict(number: int, pr: dict) -> str:
+def _built_on(number: int, pr: dict, repo: str) -> str:
+    """For a PR that conflicts because it was built on another, merged since as one squashed commit: how to leave that
+    one's commits out. "" when it was not, or that cannot be read."""
+    try:
+        commits = ((_pull_request(_BUILT_ON_QUERY, number, repo).get("commits")) or {}).get("nodes") or []
+    except Unreadable:
+        return ""
+    last = None
+    for c in (n["commit"] for n in commits):
+        for other in (c.get("associatedPullRequests") or {}).get("nodes") or []:
+            if other["number"] != number and other["state"] == "MERGED":
+                last = other["number"], c["oid"]
+    if not last or last[1] == commits[-1]["commit"]["oid"]:
+        return ""
+    base = pr.get("baseRefName") or "main"
+    return (f"\n  It was built on #{last[0]}, which is merged as one new commit, and still carries that PR's old ones. Don't merge "
+            f"{base} in; move only its own commits over:\n  git fetch origin {base} && git rebase --onto origin/{base} {last[1]} "
+            "&& git push --force-with-lease")
+
+
+def _conflict(number: int, pr: dict, repo: str) -> str:
     """The one line for a PR that conflicts with its base, or "". GitHub starts no CI on one and never merges it."""
     if pr.get("state") in ("MERGED", "CLOSED") or pr.get("mergeable") != "CONFLICTING":
         return ""
     return (f"PR #{number}: conflicts with {pr.get('baseRefName') or 'its base branch'}, so it cannot merge and GitHub "
-            "starts no CI on it. Merge the base branch in, resolve, push")
+            "starts no CI on it. " + (_built_on(number, pr, repo).lstrip() or "Merge the base branch in, resolve, push"))
 
 
 class Head:
@@ -262,12 +331,15 @@ def _failed_line(c: dict) -> str:
 
 
 def read_checks(number: int, repo: str) -> Reading:
-    via, extra, verdict = "", [], 0
+    via, extra, verdict, push = "", [], 0, (0, "")
     try:
         pr = _pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True, rest=True)
         if not pr:
             raise Unreadable(f"PR #{number} not found")
-        if conflict := _conflict(number, pr):
+        push = _last_push(number, pr, repo) if pr.get("state") == "OPEN" else (0, "")
+        if push[0] is None:
+            return push
+        if conflict := _conflict(number, pr, repo):
             return BAD, conflict
         via = f" ({pr['over_rest']})" if pr.get("over_rest") else ""
         head = Head(pr)
@@ -292,10 +364,15 @@ def read_checks(number: int, repo: str) -> Reading:
     except Unreadable as exc:
         if _TOKEN_REFUSED not in str(exc):
             raise
-        rows, read = _rows_from_actions(number, repo)
+        rows, read, push = _rows_from_actions(number, repo)
+        if push[0] is None:
+            return push
         via = f" (from {read})"
         buckets = {row["bucket"] for row in rows}
         verdict = None if "pending" in buckets else BAD if buckets & {"fail", "cancel"} else 0
+    if push[0] == BAD:      # settled: no check of an older commit makes this one good
+        verdict = BAD
+        extra.append(push[1])
     if not rows:
         return verdict or None, "\n".join([f"PR #{number}: no checks reported (none here, or a dropped event: "
                                           "shipping.md Step 0)", *extra])
@@ -358,7 +435,8 @@ def _rest_pr(number: int, repo: str) -> dict:
     return {"state": "MERGED" if merged else pr["state"].upper(), "isDraft": pr.get("draft"),
             "mergeable": {True: "MERGEABLE", False: "CONFLICTING"}.get(pr.get("mergeable"), "UNKNOWN"),
             "mergeStateStatus": (pr.get("mergeable_state") or "").upper(), "baseRefName": pr["base"]["ref"],
-            "headRefOid": pr["head"]["sha"], "createdAt": pr.get("created_at"), "updatedAt": pr.get("updated_at"),
+            "headRefOid": pr["head"]["sha"], "headRefName": pr["head"].get("ref"),
+            "headRepository": {"nameWithOwner": (pr["head"].get("repo") or {}).get("full_name")}, "createdAt": pr.get("created_at"), "updatedAt": pr.get("updated_at"),
             "mergedAt": pr.get("merged_at"), "mergeCommit": {"oid": pr.get("merge_commit_sha")} if merged else None,
             "autoMergeRequest": pr.get("auto_merge")}
 
@@ -467,7 +545,7 @@ def _head_checks(number: int, repo: str) -> tuple[list, str, str]:
         if _TOKEN_REFUSED not in str(exc):
             return [], "", ""
         try:
-            rows, _ = _rows_from_actions(number, repo)
+            rows, _, _ = _rows_from_actions(number, repo)
         except Unreadable:
             return [], "", ""
         running = [r["name"] for r in rows if r["bucket"] == "pending"]
@@ -498,6 +576,14 @@ def read_merge(number: int, repo: str) -> Reading:
         raise Unreadable(f"PR #{number} not found")
     if pr["state"] != "OPEN":
         return (0 if pr["state"] == "MERGED" else BAD), f"PR #{number}: {pr['state']}"
+    pushed, said = _last_push(number, pr, repo)
+    if pushed is None:
+        return None, said
+    verdict, text = _read_open_merge(number, pr, repo)
+    return verdict, "\n".join(filter(None, [text, said]))      # it merges without them: told, and the wait goes on
+
+
+def _read_open_merge(number: int, pr: dict, repo: str) -> Reading:
     if pr["isInMergeQueue"]:
         # A failed job is named, not settled: the queue may test the PR again before it drops it.
         # UNMERGEABLE is settled: the queue has given up on it, yet keeps it, and refuses a push of the fix.
@@ -524,7 +610,7 @@ def read_merge(number: int, repo: str) -> Reading:
                 f"2. see that checks start on {newer}: canopy wait pr {number} (none? push an empty commit)",
                 f"3. queue it again: gh pr merge {number} --auto"])
         return None, "\n".join([head + ("; failed there so far:" if failed else ""), *failed])
-    if conflict := _conflict(number, pr):
+    if conflict := _conflict(number, pr, repo):
         return BAD, "\n".join(filter(None, [conflict, _ejection(pr), f"  then queue it again if auto-merge is off: gh pr merge {number} --auto"]))
     if pr["autoMergeRequest"]:
         failed, stuck, waiting_for = _head_checks(number, repo)
