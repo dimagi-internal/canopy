@@ -48,7 +48,7 @@ canopy deploy <pr number> --repo dimagi-internal/canopy-web --wake     # then en
 ```
 
 `canopy deploy` starts a deploy only when your change is not live and no run on its way carries it, and not while a
-`deploy-hold` issue is open. A run ships main as it is when the run starts, so one that is already waiting carries a merge
+`deploy-hold` issue is open. When another session started one seconds before, it cancels its own and names the other. A run ships main as it is when the run starts, so one that is already waiting carries a merge
 that landed first. With `--wake` canopy starts this conversation again when it is live; where that is refused,
 `canopy wait deploy <pr number>` waits. It follows your change, not a run number: a newer waiting deploy cancels an older one.
 

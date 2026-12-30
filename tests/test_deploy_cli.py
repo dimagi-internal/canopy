@@ -25,7 +25,7 @@ jobs: {guard: {steps: [{run: 'echo "Deploying main tip $TIP"'}]}}
 def github(monkeypatch):
     """A repo whose PR 7 is merged as MINE. A run is (id, status, conclusion, headSha)."""
     state = {"pr": "MERGED", "runs": [], "holds": [], "workflow": TIP, "ships": {}, "started": [], "refuses": "", "now": 0.0,
-             "unread": ""}
+             "unread": "", "after": None, "cancelled": []}
 
     def run(cmd, **kw):
         path = cmd[-1]
@@ -36,11 +36,19 @@ def github(monkeypatch):
             out = {"state": state["pr"], "mergeCommit": {"oid": MINE} if merged else None, "baseRefName": "main",
                    "mergedAt": "2026-12-24T22:31:00Z" if merged else None, "title": "A fix"}
         elif cmd[1:3] == ["run", "list"]:
+            if state.get("listings"):
+                state["runs"] = state["listings"].pop(0) if len(state["listings"]) > 1 else state["listings"][0]
             out = [{"databaseId": i, "status": s, "conclusion": c, "headSha": sha, "createdAt": "2026-12-24T22:30:00Z",
                     "updatedAt": "2026-12-24T22:50:00Z"} for i, s, c, sha in state["runs"]]
         elif cmd[1:3] == ["workflow", "run"]:
             state["started"].append(cmd[3:])
-            return subprocess.CompletedProcess(cmd, 1 if state["refuses"] else 0, "", state["refuses"])
+            if state["after"]:
+                state["listings"] = [list(runs) for runs in state["after"]]
+            return subprocess.CompletedProcess(cmd, 1 if state["refuses"] else 0, "https://github.com/o/r/actions/runs/50\n"
+                                               if state["after"] else "", state["refuses"])
+        elif cmd[1:3] == ["run", "cancel"]:
+            state["cancelled"].append(cmd[3])
+            out = {}
         elif cmd[1] == "issue":
             out = state["holds"]
         elif "/contents/" in path:
@@ -101,6 +109,35 @@ def test_a_run_that_just_began_is_asked_what_it_ships(github):
     assert deploy()[0] == 0 and not github["started"]
     github.update(now=0.0, ships={"sha": OLDER})
     assert deploy()[0] == 0 and len(github["started"]) == 1
+
+
+OURS, FIRST = (50, "pending", "", MINE), (49, "in_progress", "", MINE)
+
+
+@pytest.mark.parametrize("after", [
+    [[], [FIRST, OURS]],                                                    # listed late
+    [[(49, "queued", "", OLDER), OURS]],                                    # not begun, and it ships main as it is
+])
+def test_when_another_session_was_first_by_seconds_its_own_run_is_cancelled(github, after):
+    github["after"] = after
+    code, out = deploy()
+    assert code == 0 and github["cancelled"] == ["50"] and "run 49 was started first" in out
+
+
+@pytest.mark.parametrize("after", [
+    [[OURS]], [[OURS, (51, "pending", "", MINE)]],                          # alone, or first
+    [[(49, "pending", "", MINE), OURS], [(49, "completed", "cancelled", MINE), OURS]],      # GitHub replaced the other by ours
+    [[FIRST, (50, "in_progress", "", MINE)]], [[]], [[(50, "completed", "cancelled", MINE), (51, "pending", "", MINE)]],
+])
+def test_it_never_cancels_the_only_one_nor_anybody_elses(github, after):
+    github["after"] = after
+    code, out = deploy()
+    assert code == 0 and "started a deploy: run 50" in out and not github["cancelled"]
+
+
+def test_one_that_began_without_the_change_is_no_double(github):
+    github.update(after=[[(49, "in_progress", "", OLDER), OURS]], ships={"sha": OLDER})
+    assert deploy()[0] == 0 and not github["cancelled"]
 
 
 @pytest.mark.parametrize("state, code, says", [

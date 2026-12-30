@@ -48,7 +48,7 @@ _FAILED = {"FAILURE", "ERROR", "TIMED_OUT", "CANCELLED", "STARTUP_FAILURE", "ACT
 #: A commit status that has not reported yet. A check run still going has no conclusion at all.
 _RUNNING = {"PENDING", "EXPECTED"}
 #: Where the PR stands, and where its branch does: GitHub moves the first a moment after a push moved the second.
-_PUSHED = "headRefOid headRefName headRef{target{oid}} headRepository{nameWithOwner}"
+_PUSHED = "mergedAt headRefOid headRefName headRef{target{oid}} headRepository{nameWithOwner}"
 _MERGE_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name)"
                 "{pullRequest(number:$number){state isDraft mergeable mergeStateStatus isMergeQueueEnabled baseRefName " + _PUSHED +
                 " isInMergeQueue "
@@ -167,7 +167,7 @@ def _rows_from_actions(number: int, repo: str) -> tuple[list, str, Reading]:
     one refused the statuses still has its runs, and the answer says the statuses were not read;
     one that was not given Actions is Unreadable, never a PR with no runs. Check runs posted by other
     GitHub Apps are not in either."""
-    pr = _view(number, repo, "headRefOid,headRefName,headRepository,headRepositoryOwner")
+    pr = _view(number, repo, "state,mergedAt,baseRefName,headRefOid,headRefName,headRepository,headRepositoryOwner")
     sha, push = pr["headRefOid"], _last_push(number, pr, repo)
     where = repo or "{owner}/{repo}"   # gh fills the placeholders from the checkout
     listed = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"])
@@ -190,7 +190,7 @@ def _rows_from_actions(number: int, repo: str) -> tuple[list, str, Reading]:
     for s in statuses:
         state = s.get("state") or "pending"
         bucket = {"success": "pass", "pending": "pending"}.get(state, "fail")
-        rows.append({"name": s.get("context"), "state": state.upper(), "bucket": bucket})
+        rows.append({"name": s.get("context"), "state": state.upper(), "bucket": bucket, "url": s.get("target_url")})
     return rows, read, push
 
 
@@ -204,33 +204,73 @@ def _git(*args: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
-def _last_push(number: int, pr: dict, repo: str) -> Reading:
-    """Is the PR, as GitHub shows it, at the commit last pushed? What is read of it is about an older one otherwise.
-    (0, "") when it is, or nothing says it is not. None: GitHub is still taking the push in. BAD: this folder is on the
-    PR's branch, with commits that were never pushed (or whose push was refused)."""
+def _folder(pr: dict) -> Optional[tuple[str, str, str]]:
+    """(its commit, the remote the PR's branch is on, what to call it) when this folder holds the PR's work: it is on that
+    branch, on one that tracks it, or on no branch with commits on top of the PR's that are no other branch's. Else None:
+    a branch of another name on top of it is the next change."""
     head, branch = pr.get("headRefOid") or "", pr.get("headRefName") or ""
-    late = f"PR #{number}: GitHub has not taken in the last push yet: it still shows {head[:9]}, not "
-    pushed = ((pr.get("headRef") or {}).get("target") or {}).get("oid") or head
-    if pushed != head:
-        return None, late + pushed[:9]
     source = pr.get("headRepository") or {}
     source = source.get("nameWithOwner") or f"{(pr.get('headRepositoryOwner') or {}).get('login')}/{source.get('name')}"
-    if not branch or _git("branch", "--show-current") != branch:
-        return 0, ""
+    if not branch or not (mine := _git("rev-parse", "HEAD")):
+        return None
     remote = re.search(rf"^(\S+)\t\S*[/:]{re.escape(source)}(?:\.git)?/? \(push\)$", _git("remote", "-v"), re.M | re.I)
-    mine = _git("rev-parse", "HEAD")
-    if not remote or not mine or mine == head:
-        return 0, ""
+    if not remote:
+        return None
+    on = _git("branch", "--show-current")
+    if on:
+        tracks = _git("config", f"branch.{on}.merge")
+        return (mine, remote[1], on) if branch == on or tracks == f"refs/heads/{branch}" else None
+    if mine == head or _git("merge-base", head, mine) != head:
+        return None
+    others = [line.split("\t")[1] for line in _git("ls-remote", "--heads", remote[1]).splitlines() if line.startswith(mine)]
+    return None if others and f"refs/heads/{branch}" not in others else (mine, remote[1], "HEAD")
+
+
+def _in_it(number: int, head: str, mine: str, repo: str) -> bool:
+    """Has the PR, at ``head``, all of the commit ``mine``?"""
+    if mine == head:
+        return True
     compared = gh_json(["api", f"repos/{repo or '{owner}/{repo}'}/compare/{head}...{mine}?per_page=1"])
-    if compared.get("status") in ("identical", "behind"):       # the PR has all of this folder's commits, and more
-        return 0, ""
-    if compared.get("status") not in ("ahead", "diverged", "404"):      # 404: GitHub has never seen this commit
+    if compared.get("status") not in ("identical", "behind", "ahead", "diverged", "404"):      # 404: GitHub never saw it
         raise Unreadable(f"PR #{number} against this folder's commit: {compared.get('message') or 'no answer'}")
-    if _git("ls-remote", remote[1], f"refs/heads/{branch}").split()[:1] == [mine]:
+    return compared["status"] in ("identical", "behind")
+
+
+def _last_push(number: int, pr: dict, repo: str) -> Reading:
+    """Is the PR, as GitHub shows it, at the commit last pushed? What is read of it is about an older one otherwise.
+    (0, "") when it is, or nothing says it is not. None: GitHub is still taking the push in. BAD: this folder holds the
+    PR's work, with commits that were never pushed (or whose push was refused); for a merged PR, that it merged without."""
+    head, state = pr.get("headRefOid") or "", pr.get("state")
+    if state == "CLOSED":
+        return 0, ""
+    late = f"PR #{number}: GitHub has not taken in the last push yet: it still shows {head[:9]}, not "
+    pushed = ((pr.get("headRef") or {}).get("target") or {}).get("oid") or head
+    if pushed != head and state != "MERGED":
+        return None, late + pushed[:9]
+    if not (folder := _folder(pr)) or _in_it(number, head, folder[0], repo):
+        return 0, ""
+    mine, remote, name = folder
+    if state == "MERGED":
+        return _left_out(number, pr, remote)
+    if _git("ls-remote", remote, f"refs/heads/{pr['headRefName']}").split()[:1] == [mine]:
         return None, late + mine[:9]
-    return BAD, (f"PR #{number} is at {head[:9]}, and this folder's {branch} at {mine[:9]}, which is not pushed (was the push "
+    return BAD, (f"PR #{number} is at {head[:9]}, and this folder's {name} at {mine[:9]}, which is not pushed (was the push "
                  "refused?): this is not about your last commits. Push them. To go on with the PR as it is, run this in "
                  "another folder, with --repo")
+
+
+def _left_out(number: int, pr: dict, remote: str) -> Reading:
+    """This folder's commits a merged PR went without. Not those made after the merge, nor what came from the base branch."""
+    known = [ref for ref in (pr["headRefOid"], f"refs/remotes/{remote}/{pr.get('baseRefName')}")
+             if _git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}")]
+    merged = datetime.fromisoformat(pr["mergedAt"].replace("Z", "+00:00")).timestamp() if pr.get("mergedAt") else 0
+    rows = [line.split() for line in _git("log", "--no-merges", "--format=%h %ct", "HEAD", *(["--not", *known] if known else ["-1"])
+                                          ).splitlines()]
+    missing = [sha for sha, made in rows if int(made) <= merged]
+    if not missing:
+        return 0, ""
+    return BAD, (f"PR #{number} merged WITHOUT {len(missing)} of this folder's commits, which never reached it (was the push refused?): "
+                 f"{', '.join(missing[:5])}. Put them on a new branch from the base and open another PR")
 
 
 def _bucket(state: str) -> str:
@@ -337,7 +377,7 @@ def read_checks(number: int, repo: str) -> Reading:
         pr = _pull_request(_HEAD_CHECKS_QUERY, number, repo, checks=True, rest=True)
         if not pr:
             raise Unreadable(f"PR #{number} not found")
-        push = _last_push(number, pr, repo) if pr.get("state") == "OPEN" else (0, "")
+        push = _last_push(number, pr, repo)
         if push[0] is None:
             return push
         if conflict := _conflict(number, pr, repo):
@@ -477,7 +517,7 @@ def _required(base: str, rules: list, repo: str) -> set:
 
 
 def _required_failed(rows: list, base: str, repo: str) -> list:
-    """The failed jobs the base branch requires, as lines, among the newest run of each workflow in ``rows``. A job is
+    """The failed jobs and commit statuses the base branch requires, as lines, among the newest run of each workflow in ``rows``. A job is
     listed by the name its check has, so this needs no right to read checks."""
     newest: dict = {}
     for run in sorted((r["run"] for r in rows if r.get("run") and r["bucket"] in ("fail", "cancel", "pending")),
@@ -486,16 +526,21 @@ def _required_failed(rows: list, base: str, repo: str) -> list:
     passed = {(r["run"].get("workflow_id"), r["run"].get("event")): r["run"].get("id") or 0
               for r in rows if r.get("run") and r["bucket"] in ("pass", "skipping")}
     runs = [run for key, run in newest.items() if run.get("id") and passed.get(key, 0) < run["id"]]
-    if not base or not runs:
+    statuses = [r for r in rows if not r.get("run") and r["bucket"] == "fail"]
+    if not base or not (runs or statuses):
         return []
     try:
         base = quote(base, safe="")
         required = _required(base, _rest(f"rules/branches/{base}?per_page=100", repo), repo)
-        return [_failed_line({**job, "state": job["conclusion"].upper(), "isRequired": True, "detailsUrl": job.get("html_url")})
+        lines = [_failed_line({**r, "isRequired": True, "detailsUrl": r.get("url")}) for r in statuses if r["name"] in required]
+    except Unreadable:
+        return []
+    try:
+        return lines + [_failed_line({**job, "state": job["conclusion"].upper(), "isRequired": True, "detailsUrl": job.get("html_url")})
                 for run in runs for job in _rest_pages(f"actions/runs/{run['id']}/jobs", "jobs", repo)
                 if job["name"] in required and (job.get("conclusion") or "").upper() in _FAILED]
     except Unreadable:
-        return []
+        return lines
 
 
 def _over_rest(number: int, repo: str, *, checks: bool) -> dict:
@@ -607,9 +652,9 @@ def read_merge(number: int, repo: str) -> Reading:
     pr = _pull_request(_MERGE_QUERY, number, repo, rest=True)
     if not pr:
         raise Unreadable(f"PR #{number} not found")
-    if pr["state"] != "OPEN":
-        return (0 if pr["state"] == "MERGED" else BAD), f"PR #{number}: {pr['state']}"
     pushed, said = _last_push(number, pr, repo)
+    if pr["state"] != "OPEN":
+        return (pushed if pr["state"] == "MERGED" else BAD), "\n".join(filter(None, [f"PR #{number}: {pr['state']}", said]))
     if pushed is None:
         return None, said
     verdict, text = _read_open_merge(number, pr, repo)
@@ -745,6 +790,7 @@ class Deploys:
         took = sorted(_since(r["createdAt"], r["updatedAt"]) for r in runs if r["conclusion"] == "success" and r.get("createdAt"))
         #: Seconds a deploy usually takes from its request to its end.
         self.usual = took[len(took) // 2] if len(took) >= 3 else None
+        self.listed = {run["databaseId"] for run in runs}
         for run in sorted(runs, key=lambda r: r["databaseId"]):
             done = run["status"] == "completed"
             if run["conclusion"] in ("cancelled", "skipped") or (done and run["updatedAt"] < pr["mergedAt"]):
@@ -945,21 +991,12 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
-def _too_long_to_hold(number: int, repo: str, workflow: str, seconds: int) -> str:
-    """For an agent: how a deploy stands that will not end within this call, or "" when it may, or when canopy could not
-    wait for it (a private repo). Waiting the call out told it nothing but to use --wake."""
-    from orchestrator import agent_dispatch
-
-    if not agent_dispatch.in_agent_context():
+def _too_long_to_hold(deploys: Deploys, repo: str, seconds: int) -> str:
+    """What to say of a deploy that will not end within this call, or "" when it may, or when canopy could not wait for it
+    (a private repo). Waiting the call out told an agent nothing but to use --wake."""
+    if (left := deploys.left()) <= seconds or _rest("", repo).get("private") is not False:
         return ""
-    try:
-        deploys = Deploys(number, repo, workflow)
-        code, text = deploys.reading(workflow)
-        if code is not None or (left := deploys.left()) <= seconds or _rest("", repo).get("private") is not False:
-            return ""
-    except Unreadable:      # the ordinary wait says so
-        return ""
-    return (f"{text}\nnot waited for: a deploy here usually takes {round(deploys.usual / 60)} minutes, so this one has about "
+    return (f"\nnot waited for: a deploy here usually takes {round(deploys.usual / 60)} minutes, so this one has about "
             f"{round(left / 60)} to go")
 
 
@@ -1069,12 +1106,20 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
         _wake(lambda: read_deploy(number, repo, workflow), number=number, repo=repo, until="deployed",
               workflow=workflow, hours=hours)
     hint = _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo)
-    if ctx.get_parameter_source("seconds") is click.core.ParameterSource.DEFAULT and (
-            text := _too_long_to_hold(number, repo, workflow, seconds)):
-        _finish(NOT_YET, text, hint)
+    may_leave = bool(hint) and ctx.get_parameter_source("seconds") is click.core.ParameterSource.DEFAULT
+    left: list = []
+
+    def read():         # asked at every read: a deploy just started is not listed at the first
+        deploys = Deploys(number, repo, workflow)
+        verdict, text = deploys.reading(workflow)
+        if verdict is None and may_leave and (why := _too_long_to_hold(deploys, repo, seconds)):
+            left.append(why)
+            return 0, text + why        # ends the wait
+        return verdict, text
+
     # Confirmed, because a deploy just requested takes a moment to be listed.
-    _finish(*wait_until(lambda: read_deploy(number, repo, workflow), seconds, confirm=seconds >= INTERVAL),
-            hint)
+    code, text = wait_until(read, seconds, confirm=seconds >= INTERVAL)
+    _finish(NOT_YET if left else code, text, hint)
 
 
 #: The one repo whose version is the canopy plugin's.

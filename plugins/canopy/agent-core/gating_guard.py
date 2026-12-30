@@ -1781,6 +1781,9 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         refusal = own_repo_refusal(subject, payload, slug, repo_dir)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
+        refusal = merge_right_after_push_refusal(subject, cwd)
+        if refusal:
+            return 2, "", refusal.rstrip() + "\n"
         refusal = merge_before_checks_refusal(subject, cwd)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
@@ -4791,6 +4794,65 @@ def _changed_within(stamp, seconds):
 
 #: How long after a PR's last change GitHub may still be about to start its first run.
 _RUN_START_SECONDS = 120
+
+
+def merge_right_after_push_refusal(subject, cwd):
+    """The deny message for a `git push` and a `gh pr merge` in one command that gives a merge queue the commit from before
+    the push; "" otherwise. The baseline has the rule for a plain `--auto`; this is what a pattern cannot tell: the same
+    inside `bash -c '...'`, and without `--auto`, which queues too where the base branch has a merge queue. That one
+    is asked of GitHub, and goes through when it cannot be read: elsewhere it merges at once, and is often right."""
+    if not subject or "merge" not in subject or "push" not in subject:
+        return ""
+
+    def walk(commands, cwd, pushed, depth):
+        folders = _Folders()
+        for words in commands:
+            cwd = folders.at(words, cwd)
+            w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
+            if not w:
+                continue
+            prog = os.path.basename(w[0])
+            if prog == "cd":
+                cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
+            elif prog in _SHELLS and depth < 3:
+                k = next((k for k, a in enumerate(w[1:-1], 1) if re.fullmatch(r"-\w*c\w*", a)), 0)
+                if k:
+                    pushed, hit = walk(_scan_commands(w[k + 1]), cwd, pushed, depth + 1)
+                    if hit:
+                        return pushed, hit
+            elif prog == "git":
+                i, _ = _global_git_cwd(w, cwd)
+                if i < len(w) and w[i] == "push" and not {"--delete", "-d", "--dry-run", "-n"} & set(w[i:]):
+                    pushed = True
+            elif prog == "canopy" and w[1:2] in (["wait"], ["queue"]):
+                pushed = False                      # it gave GitHub its time
+            elif prog == "gh":
+                repo, pos = _gh_parts(w)
+                if pos[:2] == ["pr", "create"]:
+                    pushed = False                  # a new pull request has no older commit
+                if not pushed or pos[:2] != ["pr", "merge"] or {"--disable-auto", "--help", "-h"} & set(w) \
+                        or any(a.startswith("--match-head-commit") for a in w):
+                    continue
+                if "--auto" in w or _merges_through_a_queue(repo, pos[2:3], cwd):
+                    n, to = (pos[2:3] or ["<n>"])[0], f" --repo {repo}" if repo else ""
+                    return pushed, (
+                        "BLOCKED: `gh pr merge` in the same command as a `git push`. GitHub may still hold the commit from "
+                        "before the push, and the merge queue then tests that one. Nothing in this command ran. Queue it with "
+                        "the command that waits until GitHub shows the pushed commit (exit 3 with \"Queued\" is what you "
+                        f"want):\n  git push && canopy queue merge {n}{to}")
+        return pushed, ""
+
+    return walk(_scan_commands(subject), os.path.abspath(cwd) if cwd else None, False, 0)[1]
+
+
+def _merges_through_a_queue(repo, which, cwd):
+    """Whether the base branch of this pull request has a merge queue. False when it cannot be read."""
+    if not repo and not (cwd and os.path.isdir(cwd)):
+        return False
+    pr = _gh_json(["pr", "view", *which, *(["--repo", repo] if repo else []), "--json", "baseRefName,url"], cwd) or {}
+    where = re.match(r"https://[^/]+/([^/]+/[^/]+)/pull/", pr.get("url") or "")
+    rules = where and _gh_json(["api", f"repos/{where[1]}/rules/branches/{pr.get('baseRefName')}?per_page=100"], cwd)
+    return isinstance(rules, list) and any(r.get("type") == "merge_queue" for r in rules)
 
 
 def merge_before_checks_refusal(subject, cwd):

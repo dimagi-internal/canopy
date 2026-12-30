@@ -970,7 +970,7 @@ def branch(tmp_path, monkeypatch):
             out = state["compare"]
         elif cmd[1] == "pr":
             out = {"headRefOid": state["shows"], "headRefName": "fix", "headRepository": {"name": "r"},
-                   "headRepositoryOwner": {"login": "o"}}
+                   "headRepositoryOwner": {"login": "o"}, "state": "OPEN", **state["over"]}
         elif "/actions/runs" in cmd[-1]:
             out = {"workflow_runs": [{"name": "Tests", "status": "completed", "conclusion": state["checks"].lower()}]}
         elif cmd[-1].endswith("/status"):
@@ -1030,8 +1030,57 @@ def test_waiting_for_a_merge_says_what_it_leaves_out_and_goes_on(branch):
     branch["over"] = {"isInMergeQueue": True}
     code, out = wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")
     assert code == 3 and "in the merge queue" in out and "is not pushed" in out
-    branch["over"] = {"state": "MERGED"}
-    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 0
+
+
+@pytest.mark.parametrize("args", [(), ("--merged",)])
+@pytest.mark.parametrize("refused", [False, True])
+def test_merged_without_this_folders_commits_is_not_good(branch, args, refused):
+    """A push was refused, the PR merged as it was, and the wait said "settled: good"."""
+    branch["refused"] = refused and not args
+    branch["over"] = {"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"}
+    assert wait("pr", "5", "--repo", "o/r", *args)[0] == 0
+    branch["git"]("commit", "-q", "--allow-empty", "-m", "the fix")
+    sha = branch["git"]("rev-parse", "--short", "HEAD")
+    code, out = wait("pr", "5", "--repo", "o/r", *args)
+    assert code == 1 and "merged WITHOUT 1 of this folder's commits" in out and sha in out
+    branch["over"]["mergedAt"] = "2020-01-01T00:00:00Z"            # made after the merge: the next change
+    assert wait("pr", "5", "--repo", "o/r", *args)[0] == 0
+
+
+def test_the_base_branch_merged_back_after_the_merge_is_nothing_missing(branch):
+    git, first = branch["git"], branch["shows"]
+    git("switch", "-q", "-c", "main")
+    git("commit", "-q", "--allow-empty", "-m", "somebody else's")
+    git("push", "-q", "origin", "main")
+    git("switch", "-q", "fix")
+    git("merge", "-q", "--no-ff", "-m", "main back", "main")
+    git("fetch", "-q", "origin", "+refs/heads/*:refs/remotes/origin/*")
+    branch.update(shows=first, over={"state": "MERGED", "mergedAt": "2099-01-01T00:00:00Z", "baseRefName": "main"})
+    assert wait("pr", "5", "--repo", "o/r", "--merged")[0] == 0
+
+
+def test_a_folder_on_no_branch_counts_when_it_is_ahead_of_the_pr(branch):
+    git = branch["git"]
+    git("switch", "-q", "--detach")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+    git("commit", "-q", "--allow-empty", "-m", "the fix")
+    code, out = wait("pr", "5", "--repo", "o/r")
+    assert code == 1 and "is not pushed" in out
+    git("push", "-q", "origin", "HEAD:fix")
+    code, out = wait("pr", "5", "--repo", "o/r", "--seconds", "0")
+    assert code == 3 and "has not taken in the last push" in out
+    git("commit", "-q", "--allow-empty", "-m", "the next change")
+    git("push", "-q", "origin", "HEAD:refs/heads/next")                        # another PR's, built on this one
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0
+
+
+def test_a_branch_of_another_name_counts_when_it_tracks_the_prs(branch):
+    git = branch["git"]
+    git("switch", "-q", "-c", "work")
+    git("commit", "-q", "--allow-empty", "-m", "the fix")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 0                 # the next change, built on this PR
+    git("config", "branch.work.merge", "refs/heads/fix")
+    assert wait("pr", "5", "--repo", "o/r")[0] == 1
 
 
 @pytest.mark.parametrize("args", [(), ("--merged",)])
@@ -1083,6 +1132,14 @@ def test_an_agent_is_told_at_once_that_a_deploy_outlasts_the_call(gh, web, slow_
     assert wait("deploy", "7", "-R", "o/r")[0] == 3 and gh["now"] > 200
 
 
+def test_a_deploy_listed_seconds_later_is_told_at_once_too(gh, web, slow_deploy):
+    """`canopy deploy 7; canopy wait deploy 7`: the first read had no run yet, so the call was held to its end."""
+    listed = slow_deploy["runs"][0]
+    slow_deploy["runs"] = [listed[:3], listed]
+    code, out = wait("deploy", "7", "-R", "o/r")
+    assert code == 3 and gh["now"] == wait_cli.INTERVAL and "about 16 to go" in out
+
+
 RUN = {"status": "in_progress", "conclusion": "", "workflowName": "Nightly", "workflowDatabaseId": 1, "headBranch": "main", "jobs": []}
 
 
@@ -1101,7 +1158,7 @@ def test_a_workflow_run_wakes_too(gh, web):
 @pytest.fixture
 def unread_checks(gh, monkeypatch):
     """Auto-merge on, a token that may not read check runs, and two attempts of one workflow."""
-    state = {"runs": [], "jobs": {}, "required": ["fast checks"]}
+    state = {"runs": [], "jobs": {}, "required": ["fast checks"], "statuses": []}
 
     def run(cmd, **kw):
         path = cmd[-1].split("?")[0]
@@ -1119,11 +1176,20 @@ def unread_checks(gh, monkeypatch):
             out = [{"type": "required_status_checks", "parameters": {"required_status_checks": [
                 {"context": c} for c in state["required"]]}}]
         else:
-            out = {"statuses": []} if path.endswith("/status") else {}
+            out = {"statuses": state["statuses"]} if path.endswith("/status") else {}
         return subprocess.CompletedProcess(cmd, 0, json.dumps(out), "")
 
     monkeypatch.setattr(wait_cli.subprocess, "run", run)
     return state
+
+
+def test_a_required_status_that_failed_settles_too(unread_checks):
+    """It said "no check is running" and to switch auto-merge off and on."""
+    unread_checks.update(required=["ci/x"], statuses=[{"context": "ci/x", "state": "failure", "target_url": "https://x/9"}])
+    code, out = wait("pr", "5", "--repo", "o/r", "--merged")
+    assert code == 1 and "FAILURE (required): ci/x  https://x/9" in out and "disable-auto" not in out
+    unread_checks["required"] = ["other"]
+    assert wait("pr", "5", "--repo", "o/r", "--merged", "--seconds", "0")[0] == 3
 
 
 def test_a_required_job_that_failed_settles_for_a_token_that_may_not_read_checks(unread_checks):

@@ -54,3 +54,43 @@ def test_the_command_it_gives_runs():
     advice = next(line.strip() for line in err.splitlines() if line.strip().startswith("git push && "))
     assert advice == "git push && canopy queue merge <n> --repo <owner/repo>"
     assert judge(advice.replace("<n>", "7").replace("<owner/repo>", "o/r"))[0] == 0
+
+
+# --- what a pattern cannot tell: `bash -c`, and a merge without `--auto` where the branch has a merge queue ------
+
+@pytest.fixture
+def rules(monkeypatch):
+    says = {"rules": [{"type": "merge_queue"}], "asked": 0}
+
+    def gh_json(args, cwd):
+        says["asked"] += 1
+        if args[0] == "pr":
+            return {"baseRefName": "main", "url": "https://github.com/o/r/pull/7"}
+        return says["rules"] if "/rules/branches/main" in args[1] else None
+    monkeypatch.setattr(guard, "_gh_json", gh_json)
+    return says
+
+
+PLAIN = "gh pr merge 7 --repo o/r"
+
+
+@pytest.mark.parametrize("command", [
+    f"git push && {PLAIN}", f"git push; {PLAIN} --squash", f"bash -c 'git push && {PLAIN}'",
+    f"bash -lc 'git push && {QUEUE}'", f"git push && bash -c '{QUEUE}'", f"bash -c 'git push'; {PLAIN}"])
+def test_every_way_into_a_merge_queue_right_after_a_push_is_refused(rules, command):
+    code, _, err = judge(command)
+    assert code == 2 and "git push && canopy queue merge 7 --repo o/r" in err
+
+
+@pytest.mark.parametrize("found", [[], [{"type": "deletion"}], None])
+def test_without_a_merge_queue_or_when_that_is_not_known_the_plain_merge_runs(rules, found):
+    rules["rules"] = found
+    assert judge(f"git push && {PLAIN} --squash")[0] == 0
+
+
+@pytest.mark.parametrize("command", [
+    f"git push && {PLAIN} --match-head-commit abc", f"{PLAIN}; git push", f"git push -u origin b && gh pr create --fill && {PLAIN}",
+    f"git push && canopy wait pr 7 --repo o/r && {PLAIN}", f"git push origin --delete old; {PLAIN}", PLAIN,
+    f"git commit -m 'git push; {PLAIN}'", f"echo \"bash -c 'git push && {QUEUE}'\"", f"cat > n.md <<'EOF'\ngit push\n{PLAIN}\nEOF"])
+def test_everything_else_runs_and_asks_github_nothing(rules, command):
+    assert guard.merge_right_after_push_refusal(command, "/") == "" and not rules["asked"]

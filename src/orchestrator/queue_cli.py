@@ -217,6 +217,18 @@ def _read(number: int, repo: str) -> dict:
     return pr
 
 
+def _pushed_since(dropped: str, pr: dict, repo: str) -> bool:
+    """Did the PR get its last commit after the queue dropped it? The commit's own date is when it was made, which can be
+    before the drop. What GitHub first ran or was told on it dates the push; nothing yet means it has only just come."""
+    where, sha = repo or "{owner}/{repo}", pr["headRefOid"]
+    runs = gh_json(["api", f"repos/{where}/actions/runs?head_sha={sha}&per_page=100"])
+    statuses = gh_json(["api", f"repos/{where}/commits/{sha}/status"])
+    if "workflow_runs" not in runs:         # a token that may not read them
+        return pr["commits"]["nodes"][-1]["commit"]["committedDate"] >= dropped
+    seen = [r["created_at"] for r in [*runs["workflow_runs"], *(statuses.get("statuses") or [])]]
+    return not seen or min(seen) > dropped
+
+
 def _into_queue(number: int, repo: str, pr: dict) -> tuple[str, str]:
     """The base branch has a merge queue, which does all of this itself: put the PR in, once."""
     if pr["isInMergeQueue"] or pr["autoMergeRequest"]:
@@ -230,7 +242,7 @@ def _into_queue(number: int, repo: str, pr: dict) -> tuple[str, str]:
         raise Unreadable(f"#{number}: {known}, and only GraphQL can put a PR in a merge queue. Run this again after the reset "
                          f"({pr['over_rest']})")
     dropped = next(iter((pr.get("timelineItems") or {}).get("nodes") or []), None)
-    if dropped and dropped["createdAt"] > pr["commits"]["nodes"][-1]["commit"]["committedDate"]:
+    if dropped and not _pushed_since(dropped["createdAt"], pr, repo):
         return STOPPED, f"{wait_cli._ejection(pr)}\nnothing was pushed since. Read why, then: gh pr merge {number} --auto"
     said = _gh("pr", "merge", str(number), "--auto", "--match-head-commit", pr["headRefOid"],
                *(["--repo", repo] if repo else []))
@@ -255,8 +267,10 @@ def advance(number: int, repo: str, tried: set) -> tuple[str, str]:
     bound to it, so a push in between is refused by GitHub, never merged unchecked."""
     pr = _read(number, repo)
     head, base = pr["headRefOid"], pr["baseRefName"]
+    if pr["state"] == "MERGED":
+        return MERGED, wait_cli._last_push(number, pr, repo)[1]
     if pr["state"] != "OPEN":
-        return (MERGED, "") if pr["state"] == "MERGED" else (STOPPED, "it was closed without a merge")
+        return STOPPED, "it was closed without a merge"
     if pr["isDraft"]:
         return STOPPED, "it is a draft"
     pushed, said = wait_cli._last_push(number, pr, repo)
@@ -324,6 +338,8 @@ def merge_cmd(numbers: tuple, repo: str, seconds: int):
     for number, (status, why) in done.items():
         if status == STOPPED:
             click.echo("\n".join(filter(None, [f"#{number} is not merged: {why}", wait_cli._why(why)])))
+        elif status == MERGED and why:
+            click.echo(why)
     if text:
         click.echo(text)
     named = {status: ", ".join(f"#{n}" for n in numbers if done.get(n, ("",))[0] == status) for status in (MERGED, QUEUED)}
@@ -337,5 +353,5 @@ def merge_cmd(numbers: tuple, repo: str, seconds: int):
     if code == NOT_YET:
         click.echo("not finished: run this again")
     elif code == 0:
-        code = BAD if any(s == STOPPED for s, _ in done.values()) else NOT_YET if named[QUEUED] else 0
+        code = BAD if any(s == STOPPED or (s == MERGED and why) for s, why in done.values()) else NOT_YET if named[QUEUED] else 0
     raise SystemExit(code)

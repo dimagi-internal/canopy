@@ -18,6 +18,7 @@ class GitHub:
 
     def __init__(self):
         self.prs, self.did, self.now, self.queue_on, self.unreadable = {}, [], 0.0, False, False
+        self.pushed = ["2020-01-01T00:00:00Z"]      # when each run on the PR's commit was made
 
     def add(self, number, **fields):
         self.prs[number] = {"state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN",
@@ -53,6 +54,10 @@ class GitHub:
             number = int(next(a for a in cmd if a.startswith("number=")).split("=")[1])
             pr = self._doc(number) if number in self.prs else None
             out = json.dumps({"data": {"repository": {"pullRequest": pr}}})
+        elif "/actions/runs?head_sha=" in cmd[-1]:
+            out = json.dumps({"workflow_runs": [{"created_at": at} for at in self.pushed]})
+        elif cmd[-1].endswith("/status"):
+            out = json.dumps({"statuses": []})
         elif "/compare/" in cmd[-1]:
             base, head = cmd[-1].split("/compare/")[1].split("?")[0].split("...")
             assert base == "main"
@@ -156,6 +161,21 @@ def test_one_the_queue_dropped_is_not_queued_again(github):
     github.add(1, dropped={"createdAt": "2021-01-01T00:00:00Z", "reason": "failed checks", "beforeCommit": None})
     code, out = merge("1")
     assert code == 1 and "dropped it" in out and github.did == []
+
+
+@pytest.mark.parametrize("pushed", [[], ["2021-01-01T00:09:00Z", "2021-01-01T00:08:00Z"]])       # []: seconds ago
+def test_a_fix_committed_before_the_drop_and_pushed_after_it_is_queued(github, pushed):
+    github.queue_on, github.pushed = True, pushed
+    github.add(1, dropped={"createdAt": "2021-01-01T00:00:00Z", "reason": "failed checks", "beforeCommit": None})
+    code, out = merge("1")
+    assert code == 3 and github.did == [("queue", 1)], out
+
+
+def test_merged_without_this_folders_commits_is_said(github, monkeypatch):
+    github.add(1, state="MERGED")
+    monkeypatch.setattr(wait_cli, "_last_push", lambda *a: (wait_cli.BAD, "merged WITHOUT 1"))
+    code, out = merge("1")
+    assert code == 1 and "merged WITHOUT 1" in out and "merged: #1" in out
 
 
 def test_github_not_answering_merges_nothing(github):
