@@ -17,7 +17,7 @@ Laptop (emdash) turns and interactive sessions are not affected.
 
 **Waiting in a one-shot turn — one shape.** To wait for a PR's checks, its merge or a workflow run:
 `canopy wait pr <n>` (`--merged`) or `canopy wait run <id>`, with `timeout: 270000`; exit 3 means run
-it again. A merge queue or a deploy that takes long: with nothing left to do until then, add `--wake`
+it again. A merge queue or a deploy that takes long: with nothing left to do until then, add `--wake` (a second wait on it sets that itself)
 (`canopy wait pr <n> --merged --wake`, `canopy wait deploy <n> --wake`) and end the turn; canopy starts this
 conversation again when it is over (`shipping.md` § Step 1). For anything else that takes over five minutes (a learning
 run, a job on a clock), `canopy wait time <minutes>` and end the turn: canopy starts this conversation again then, once;

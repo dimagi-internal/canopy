@@ -12,6 +12,8 @@ writes the polling loop by hand. It reads, never merges.
     canopy wait pr 42 --merged --wake   (deploy and run too) end your turn instead: canopy starts this conversation again when it is over
     canopy wait time 15                 the same for anything else that takes a while: again in 15 minutes
 
+In an agent's turn a second wait on the same merge or deploy reads once and, not settled, does what `--wake` does (`Held`).
+
 Exit: 0 settled and good · 1 settled and not good (a check failed, the PR closed or fell out of the
 merge queue or is unmergeable in it, it conflicts with its base branch or must be brought up to date with it, a required check failed under
 auto-merge or never started, the run failed) · 3 not settled yet, run it again · 4 GitHub could not be read.
@@ -26,6 +28,7 @@ import os
 import re
 import subprocess
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable, Optional
@@ -983,16 +986,18 @@ def read_plugin(version: str, number: Optional[int], repo: str) -> Reading:
                          "hooks and skills it started with until it restarts: this command cannot see which it has"])
 
 
-def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False, every: int = INTERVAL,
+def wait_until(read: Callable[[], Reading], seconds: int, *, confirm: bool = False, every: int = INTERVAL, pause: int = 0,
                sleep: Callable = time.sleep, clock: Callable = time.monotonic) -> tuple[int, str]:
     """Poll ``read`` for up to ``seconds``. ``confirm``: believe a bad verdict only when the next
     read repeats it (a PR moving from auto-merge into the queue is briefly in neither). ``every``: seconds between
-    reads at first, and half as often after `SLOW_AFTER`.
+    reads at first, and half as often after `SLOW_AFTER`. ``pause``: seconds before the first read, out of ``seconds``.
     The first read failing ends the wait, and so does a refused sign-in or a used-up allowance; any other later failure is a
     blip, retried until the time is up."""
     start = clock()
-    deadline = start + seconds
+    deadline = start + (min(seconds, DEFAULT_WAIT) if pause > 0 else seconds)
     text, last_bad = "", False
+    if pause > 0:
+        sleep(pause)
     while True:
         error = ""
         try:
@@ -1054,6 +1059,8 @@ def _why(text: str) -> str:
 _WAKE_PATH = "/api/canopy-sessions/pull-request-watches"
 _RUN_PATH = "/api/canopy-sessions/workflow-run-watches"
 _TIME_PATH = "/api/canopy-sessions/wake-up"
+#: How long a wake-up waits at most, when the agent names no time.
+WAKE_HOURS = 6
 
 
 #: What an agent forgets while it waits: it held a ready answer for a small follow-up deploy.
@@ -1074,12 +1081,14 @@ def _answer_now() -> None:
         click.echo(_ANSWER_NOW)
 
 
-def _first_say(read: Callable[[], Reading]) -> Callable[[], Reading]:
-    """``read``, saying `_ANSWER_NOW` as soon as it answers that the wait is not over."""
+def _first_say(read: Callable[[], Reading], held: Optional[Held] = None) -> Callable[[], Reading]:
+    """``read``, saying `_ANSWER_NOW` as soon as it answers that the wait is not over. ``held``: it may be a second one."""
     def reading() -> Reading:
         verdict, text = read()
         if verdict is None:
             _answer_now()
+            if held:
+                held.unsettled(text)
         return verdict, text
     return reading
 
@@ -1094,11 +1103,216 @@ def _wake_hint(command: str, repo: str) -> str:
             f"`canopy wait {command}{f' --repo {repo}' if repo else ''} --seconds {DEFAULT_WAIT}`")
 
 
+#: A first wait longer ago than this does not make the next one a second.
+FORGOTTEN_AFTER = timedelta(hours=1)
+#: A repeat this many seconds after an answer pauses first (`Held.pause`).
+LOOPS_WITHIN = 5
+#: The same once the wake-up was asked for twice in the turn: a loop with a `sleep` in it.
+ASKS_WITHIN = 120
+#: The longest pause, and the limit on each of canopy-web's answers after it: with slow reads too, a call ends within 270 s.
+MAX_PAUSE = 150
+ASK_TIMEOUT = 10
+#: No Bash call runs longer, so one without an answer that began before is not running.
+_LONGEST_CALL = timedelta(minutes=10)
+_TRANSCRIPT_TAIL = 2 * 1024 * 1024
+_A_WAIT = re.compile(r"\bcanopy\s+wait\b")
+
+
+def _waiting_now(transcript: Path, *, helpers: bool) -> bool:
+    """Has this transcript a Bash call with a `canopy wait` in it that is running now: begun lately, not answered?"""
+    with open(transcript, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, fh.tell() - _TRANSCRIPT_TAIL))
+        rows = fh.read().decode("utf-8", "replace").splitlines()
+    open_calls = set()
+    for row in rows:
+        if '"tool_use' not in row:
+            continue
+        try:
+            rec = json.loads(row)
+            for part in rec["message"]["content"]:
+                if part.get("type") == "tool_result":
+                    open_calls.discard(part.get("tool_use_id"))
+                elif (part.get("type") == "tool_use" and _A_WAIT.search(str(part["input"].get("command") or ""))
+                      and (helpers or not rec.get("isSidechain")) and _since(rec["timestamp"], _now()) < _LONGEST_CALL.total_seconds()):
+                    open_calls.add(part["id"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue        # the first row, cut by the seek, or no call
+    return bool(open_calls)
+
+
+def _main_conversation() -> str:
+    """The session this command waits for in the foreground of a canopy turn, or "" when a person, a script or a helper
+    agent may have run it. A wake-up starts the session's main conversation and never a helper agent, and nothing in the
+    environment tells the two apart. The transcripts do: a call is written down, without an answer, before it runs."""
+    from orchestrator import cred_resolve
+
+    session = os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()
+    if not re.fullmatch(r"[\w-]+", session) or not cred_resolve.current_turn_id():
+        return ""
+    projects = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude") / "projects"
+    try:
+        for main in projects.glob(f"*/{session}.jsonl"):
+            lately = (_now() - _LONGEST_CALL).timestamp()
+            helpers = [f for f in main.with_suffix("").glob("subagents/**/*.jsonl") if f.stat().st_mtime > lately]
+            if _waiting_now(main, helpers=False) and not any(_waiting_now(f, helpers=True) for f in helpers):
+                return session
+    except OSError:
+        pass
+    return ""
+
+
+class Held:
+    """A merge or deploy that this turn's main conversation waits for in the foreground, once. Agents told that it was not
+    settled, and to use --wake, ran the same wait again, four minutes at a time. So the second call reads once and, when
+    that settles nothing, sets the wake-up itself. What is kept says only that this is a repeat, and how long it pauses:
+    whether a wake-up is there is canopy-web's to say, each time. Whatever cannot be told or kept leaves the wait as it is."""
+
+    def __init__(self, repo: str, seconds: int = MAX_WAIT, **asked):
+        self.repo, self.asked, self.began = repo, asked, _now().timestamp()
+        self.counts = seconds >= INTERVAL       # less is a single look: neither a first wait nor a second
+        self.looked = False
+        self.session: Optional[str] = None
+        self.earlier: Optional[dict] = None
+
+    def _file(self) -> Optional[Path]:
+        if self.session is None:
+            self.session = _main_conversation()
+        return Path.home() / ".canopy" / "waits" / f"{self.session}.json" if self.session else None
+
+    def _name(self, **other) -> str:
+        """What is waited for. Raises Unreadable when the folder's repo cannot be told."""
+        self.repo = self.repo or _rest("", "")["full_name"]
+        asked = {**self.asked, **other}
+        return " ".join(filter(None, [f"{self.repo.lower()}#{asked['number']}", asked["until"], asked.get("workflow")]))
+
+    def _kept(self) -> dict:
+        """What this session waited for lately, by name; empty when that cannot be read."""
+        try:
+            kept = json.loads(self._file().read_text(encoding="utf-8")) if self._file() else {}
+            return {name: row for name, row in kept.items() if row["until"] > _now().timestamp()}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return {}
+
+    def _mine(self, row: Optional[dict]) -> dict:
+        from orchestrator import cred_resolve
+
+        return row if row and row.get("turn") == cred_resolve.current_turn_id() else {}
+
+    def before(self) -> dict:
+        """What was kept of an earlier wait for the same in this turn when this one began, or {}."""
+        if self.earlier is None:
+            try:
+                row = self._mine(kept.get(self._name())) if self.counts and (kept := self._kept()) else {}
+            except (Unreadable, KeyError):
+                row = {}
+            self.earlier = row if row and self.began - row["at"] < FORGOTTEN_AFTER.total_seconds() else {}
+        return self.earlier
+
+    def pause(self, seconds: int) -> int:
+        """Seconds to wait before the first read, out of ``seconds``. A repeat soon after an answer may be a shell loop with
+        little else to slow it down, so each one of those in a turn pauses twice as long as the last."""
+        before = self.before()
+        if not before or self.began - before["at"] >= (ASKS_WITHIN if before.get("asks", 0) >= 2 else LOOPS_WITHIN):
+            return 0
+        times = before.get("quick", 0)
+        self.keep(NOT_YET, quick=times + 1)
+        pause = min(INTERVAL * 2 ** min(times, 4), MAX_PAUSE, seconds - INTERVAL)      # leaves time to confirm a bad answer
+        if pause > 0:
+            click.echo(f"asked again so soon, so this call first pauses {pause} s")
+        return pause
+
+    def keep(self, code: int, **more) -> bool:
+        """Remember a wait that is not settled, with ``more`` about its wake-up; forget a settled one. False when it could not."""
+        from orchestrator import cred_resolve
+
+        if code == UNREADABLE or (code == NOT_YET and not self.counts):
+            return False
+        try:
+            if not (file := self._file()) or (code != NOT_YET and not file.exists()):
+                return False
+            kept, name, now = self._kept(), self._name(), _now().timestamp()
+            row = kept.pop(name, {})
+            if code == NOT_YET:
+                row = {"wake": row.get("wake"), "wake_at": row.get("wake_at", 0), "until": row.get("until", 0), **self._mine(row), **more}
+                kept[name] = {**row, "turn": cred_resolve.current_turn_id(), "at": now,
+                              "until": max(row["until"], now + FORGOTTEN_AFTER.total_seconds())}
+            file.parent.mkdir(parents=True, exist_ok=True)
+            new = file.with_suffix(f".{os.getpid()}")
+            new.write_text(json.dumps(kept), encoding="utf-8")
+            new.replace(file)
+            return True
+        except (OSError, Unreadable, KeyError):
+            return False
+
+    def woken(self, asked: dict) -> None:
+        """canopy said it waits for it: what it was asked, to ask the same again."""
+        now = _now().timestamp()
+        self.keep(NOT_YET, wake=asked, wake_at=now, until=now + asked["hours"] * 3600)
+
+    def unsettled(self, text: str) -> None:
+        """After each read that settled nothing. The second wait ends at its first, with the wake-up set; else the wait goes on."""
+        if not self.counts:
+            return
+        if self.looked:
+            self.keep(NOT_YET)      # now, not at the end: a shorter Bash limit may kill this call before it
+            return
+        self.looked = True
+        before = self.before()
+        if not before or not self.keep(NOT_YET, asks=before.get("asks", 0) + 1):
+            return
+        # canopy keeps one wake-up per pull request, so one for its deploy, which comes after the merge, is asked for again.
+        names = (self._name(), self._name(until="deployed")) if self.asked["until"] == "merged" else (self._name(),)
+        rows = [row for name, row in self._kept().items() if name.startswith(names) and row.get("wake")]
+        ask = max(rows, key=lambda row: row["wake_at"])["wake"] if rows else {**self.asked, "hours": WAKE_HOURS}
+        try:
+            with _answers_within(ASK_TIMEOUT):
+                said = _ask_to_wake(self.repo, _WAKE_PATH, ask)
+        except (RuntimeError, OSError, Unreadable) as exc:
+            click.echo(f"canopy cannot start this conversation again for this, so this call waits: {exc}")
+            return
+        if not said["watching"]:        # the next read here says more
+            click.echo(f"canopy sets no wake-up for this ({said['outcome']}), so this call waits")
+            return
+        self.woken(ask)
+        _answer_now()
+        click.echo(f"{text}\n{said['link']}: canopy waits for it until {said['expires_at']}")
+        click.echo("You waited for this in this turn already, so it did not wait a second time: it set the wake-up, as --wake does "
+                   "(one that was there stays the only one). canopy starts this conversation again when it is over. Do the other "
+                   "work that is left, say in your reply what is still coming, and end your turn. Don't wait for it again.")
+        raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
+
+
+@contextmanager
+def _answers_within(seconds: int):
+    """Every request to canopy-web in here, the sign-in too, gives up after ``seconds`` without an answer."""
+    before = os.environ.get("CANOPY_WEB_TIMEOUT")
+    os.environ["CANOPY_WEB_TIMEOUT"] = str(seconds)
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ["CANOPY_WEB_TIMEOUT"]
+        else:
+            os.environ["CANOPY_WEB_TIMEOUT"] = before
+
+
+def _ask_to_wake(repo: str, path: str, asked: dict) -> dict:
+    """canopy-web's answer to a wait being set. A 200 that does not say what it did (a web page, nothing) is a refusal."""
+    from orchestrator import canopy_web
+
+    try:
+        said = canopy_web.call("POST", path, {"repo": repo, **asked})
+        if all(said[key] is not None for key in ("watching", "link", "note", "expires_at" if said["watching"] else "outcome")):
+            return said
+    except (ValueError, KeyError, TypeError):
+        pass
+    raise RuntimeError("canopy-web's answer cannot be read")
+
+
 def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **asked) -> None:
     """Ask canopy to start this conversation again when the PR is settled. Read here first: what is settled
     already, or will never settle (nothing will merge it), is answered now, as without --wake."""
-    from orchestrator import canopy_web
-
     code, text = wait_until(_first_say(read), INTERVAL, confirm=True)
     if code != NOT_YET:
         _finish(code, text)
@@ -1106,7 +1320,7 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     click.echo(text)
     try:
         repo = repo or _rest("", repo)["full_name"]     # `gh repo view` is GraphQL
-        said = canopy_web.call("POST", path, {"repo": repo, **asked})
+        said = _ask_to_wake(repo, path, asked)
     except (RuntimeError, OSError, Unreadable) as exc:      # refused, no login, canopy-web or GitHub not reached
         click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. "
                    f"Run the same command without --wake, with --seconds {DEFAULT_WAIT}, and again while it exits 3. "
@@ -1117,6 +1331,8 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     click.echo(said["note"])
     if not said["watching"]:
         click.echo("run this again, without --wake, to read it")
+    elif path == _WAKE_PATH:
+        Held(repo, **{k: v for k, v in asked.items() if k != "hours"}).woken(asked)
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
@@ -1158,7 +1374,7 @@ _seconds = click.option("--seconds", "--timeout", "seconds", type=_Seconds(0), d
 _repo = click.option("--repo", "-R", default="", is_eager=True, metavar="OWNER/REPO", help="Default: the current directory's repo.")
 _wake_flag = click.option("--wake", is_flag=True, help="Don't wait: end your turn, and canopy starts this conversation "
                           "again when it is over (an agent's turn, a public repo).")
-_hours = click.option("--hours", type=click.IntRange(1, 24), default=6, show_default=True,
+_hours = click.option("--hours", type=click.IntRange(1, 24), default=WAKE_HOURS, show_default=True,
                       help="With --wake: start the conversation again after this long at the latest.")
 
 
@@ -1194,15 +1410,21 @@ def wait_group():
 @_repo
 @_seconds
 def wait_pr(number: int, merged: bool, wake: bool, hours: int, repo: str, seconds: int):
-    """Wait until PR NUMBER's checks have finished, or it is merged."""
+    """Wait until PR NUMBER's checks have finished, or it is merged.
+
+    In an agent's turn a second wait on the same merge sets the wake-up instead, as --wake does.
+    """
     if wake and not merged:
         raise click.UsageError("--wake waits for the merge, not for the checks alone: add --merged")
     if wake:
         _wake(lambda: read_merge(number, repo), number=number, repo=repo, until="merged", hours=hours)
     read = read_merge if merged else read_checks
-    _finish(*wait_until(_first_say(lambda: read(number, repo)), seconds, confirm=merged and seconds >= INTERVAL,
-                        every=MERGE_INTERVAL if merged else INTERVAL),
-            _wake_hint(f"pr {number} --merged", repo) if merged else "")
+    held = Held(repo, seconds, number=number, until="merged") if merged else None
+    code, text = wait_until(_first_say(lambda: read(number, repo), held), seconds, confirm=merged and seconds >= INTERVAL,
+                            every=MERGE_INTERVAL if merged else INTERVAL, pause=held.pause(seconds) if held else 0)
+    if held:
+        held.keep(code)
+    _finish(code, text, _wake_hint(f"pr {number} --merged", repo) if merged else "")
 
 
 @wait_group.command("run")
@@ -1230,7 +1452,8 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     """Wait until a deploy that carries merged PR NUMBER has finished.
 
     Follows the change, not a run: a waiting deploy that a newer one replaces does not end the wait. In an agent's
-    turn it answers at once when the deploy usually takes longer than this call; --seconds waits all the same.
+    turn it answers at once when the deploy usually takes longer than this call; --seconds waits all the same. A second
+    wait on it there sets the wake-up instead, as --wake does.
     To start one: canopy deploy NUMBER.
     """
     if wake:
@@ -1238,13 +1461,19 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
               workflow=workflow, hours=hours)
     hint = _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo)
     may_leave = bool(hint) and ctx.get_parameter_source("seconds") is click.core.ParameterSource.DEFAULT
+    held = Held(repo, seconds, number=number, until="deployed", workflow=workflow)
     left: list = []
     missing: list = []
 
     def read():         # asked at every read: a deploy just started is not listed at the first
         deploys = Deploys(number, repo, workflow)
         verdict, text = deploys.reading(workflow)
-        if verdict is None and may_leave and (why := _too_long_to_hold(deploys, repo, seconds)):
+        if verdict is None and held.before() and deploys.unlisted and deploys.failed:
+            deploys.unlisted = False        # a whole wait ago no newer run was listed either: it failed
+            verdict, text = deploys.reading(workflow)
+        if verdict is None:
+            held.unsettled(text)
+        if verdict is None and may_leave and not held.before() and (why := _too_long_to_hold(deploys, repo, seconds)):
             left.append(why)
             return 0, text + why        # ends the wait
         if deploys.unlisted:
@@ -1257,8 +1486,10 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
         return verdict, text
 
     # Confirmed, because a deploy just requested takes a moment to be listed.
-    code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL)
-    _finish(NOT_YET if left else code, text, hint)
+    code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL, pause=held.pause(seconds))
+    code = NOT_YET if left else code
+    held.keep(code)
+    _finish(code, text, hint)
 
 
 #: The one repo whose version is the canopy plugin's.
@@ -1278,7 +1509,9 @@ def wait_time(minutes: int):
 
     try:
         said = canopy_web.call("POST", _TIME_PATH, {"minutes": minutes})
-    except (RuntimeError, OSError) as exc:      # refused, no login, canopy-web not reached
+        if not isinstance(said, dict) or not said.get("note"):
+            raise ValueError("canopy-web's answer cannot be read")
+    except (RuntimeError, OSError, ValueError) as exc:      # refused, no login, canopy-web not reached, a web page
         _answer_now()
         click.echo(f"canopy will NOT start this conversation again: {exc}\nDo not end the turn on this wait. Look again "
                    "yourself, in calls of at most 270 s that loop a check with short sleeps inside")

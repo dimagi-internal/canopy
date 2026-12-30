@@ -104,9 +104,9 @@ canopy wait deploy <n> --repo <owner>/<repo>        # until a deploy that carrie
 
 Run it in the FOREGROUND with the Bash call's `timeout: 270000`, in any kind of turn. Its exit code is the answer:
 **0** settled and good; **1** settled and not good (read the table it prints, fix); **3** not settled (checks or a run: the
-same command again; a merge or a deploy: other work, then `--wake`); **4** GitHub could not be read, which is not "no
-checks" (read the runs with Step 0's first command and merge only when every one succeeded; a used-up limit is named with
-its reset time: stop reading until then).
+same command again; a merge or a deploy: other work, then `--wake`, which a second wait in the turn sets by itself);
+**4** GitHub could not be read, which is not "no checks" (read the runs with Step 0's first command and merge only when
+every one succeeded; a used-up limit is named with its reset time: stop reading until then).
 
 **A merge queue or a deploy that takes long: end your turn, don't hold it open.** With `--wake`
 (`canopy wait pr <n> --repo <owner>/<repo> --merged --wake`, `canopy wait deploy <n> --repo <owner>/<repo> --wake`) canopy
