@@ -111,10 +111,11 @@ at most 240 s, so the prompt cache stays warm, prints the state table, and its e
 ```bash
 canopy wait pr <n> --repo <owner>/<repo> --merged --wake   # canopy starts this conversation again when it is over
 canopy wait deploy <n> --repo <owner>/<repo> --wake        # the same for the deploy; before the merge too
+canopy wait run <run-id> --repo <owner>/<repo> --wake      # the same for a workflow run you started
 ```
 
 canopy starts this conversation's next turn once, with a message that says what happened and the link: merged,
-closed, conflict, a failed check, out of the queue, deployed, deploy failed, or `--hours` (6) are over. When it says
+closed, conflict, a failed check, out of the queue, deployed, deploy failed, the run ended, or `--hours` (6) are over. When it says
 canopy waits, finish the rest, say in your reply what is left, and end the turn. When it is refused (a private repo, a
 turn that may not set up a schedule) it says so: wait as above. It is the conversation that is started, so a helper
 agent leaves this to the main session. The MCP tool is `watch_pull_request`; `stop_watching_pull_request` takes it back.
@@ -129,7 +130,7 @@ Exit 0: that version or a later one is installed, so a session that starts now l
 included, may keep the old hooks until it restarts. Exit 3: not yet. Don't poll the plugin folder or hold the turn for
 it, and there is no `--wake` for this: say in your reply what is left to check, end the turn, and run it in a later one.
 
-**Neither a pull request nor a deploy** (a learning run you started, a job on a clock): `canopy wait time <minutes>`, 5
+**Neither a pull request, a deploy nor a workflow run** (a learning run you started, a job on a clock): `canopy wait time <minutes>`, 5
 minutes to a day, then end your turn. canopy starts this conversation again then, once.
 
 **Merge in one Bash call, wait in the next.** A wait that has to be refused takes the whole call with it, so

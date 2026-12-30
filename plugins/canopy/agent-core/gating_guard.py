@@ -2588,7 +2588,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             "~/.claude/plugins/installed_plugins.json), then retry.\n")
 
     baseline = rails or []
-    trains = _merge_trains(subject) if tool_name in SHELL_TOOLS else ""
+    stand_ins = _stand_ins(subject) if tool_name in SHELL_TOOLS else ""
     for i, rule in enumerate(baseline + cfg.get("deny", [])):
         if rule.get("requires_path") and not (repo_dir and os.path.exists(
             os.path.join(repo_dir, rule["requires_path"])
@@ -2598,7 +2598,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             continue
         if rule.get("zsh_only") and payload.get(_IN_SCRIPT):    # a script names its own shell
             continue
-        if matches(rule, tool_name, subject) or (trains and matches(rule, tool_name, trains)):
+        if matches(rule, tool_name, subject) or (stand_ins and matches(rule, tool_name, stand_ins)):
             hint = ""
             if i >= len(baseline):
                 passes, hint = own_files_only(rule, tool_name, subject, payload)
@@ -2643,6 +2643,10 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         refusal = own_repo_refusal(subject, payload, slug, repo_dir)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
+        # Typed commands only: a landing script has its own steps between its push and its merge.
+        refusal = "" if payload.get(_IN_SCRIPT) else merge_right_after_push_refusal(subject, cwd)
+        if refusal:
+            return 2, "", refusal.rstrip() + "\n"
         refusal = merge_before_checks_refusal(subject, cwd)
         if refusal:
             return 2, "", refusal.rstrip() + "\n"
@@ -2666,7 +2670,7 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
                 return _with_input(filled)
 
     for rule in cfg.get("approve", []):
-        if matches(rule, tool_name, subject) or (trains and matches(rule, tool_name, trains)):
+        if matches(rule, tool_name, subject) or (stand_ins and matches(rule, tool_name, stand_ins)):
             return 0, json.dumps({
                 "hookSpecificOutput": {
                     "hookEventName": "PreToolUse",
@@ -2845,7 +2849,7 @@ OWN_REPO_PERMISSION = "agent_edit"
 _PRIVILEGED_RELATIONSHIPS = frozenset({"owner", "admin", "system"})
 _UUIDISH = re.compile(r"^[0-9a-fA-F-]{8,64}$")
 _NAMEISH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
-_PREFILTER = re.compile(r"\bgit\b|\bgh\b|\bcurl\b|\bwget\b|\bcanopy\s+queue\b")
+_PREFILTER = re.compile(r"\bgit\b|\bgh\b|\bcurl\b|\bwget\b|\bcanopy\s+(?:queue|deploy)\b")
 _GITHUB_REPO = re.compile(r"github\.com[:/]+([^/\s]+)/([^/\s?#]+?)(?:\.git)?/*(?:[?#].*)?$", re.I)
 _PLAIN_REPO = re.compile(r"^([A-Za-z0-9][A-Za-z0-9-]*)/([A-Za-z0-9._-]+?)(?:\.git)?$")
 # The shell keywords a command can follow on its own line (`then gh pr merge 3`) count too.
@@ -4963,19 +4967,27 @@ def _remote_url_set(words, start):
     return (args[1], args[2]) if len(args) >= 3 and args[0] in ("add", "set-url") else None
 
 
-def _merge_train(words):
-    """The `gh pr merge` that a `canopy queue merge <n>...` command makes for its PRs, as words, or []."""
+def _stands_for(words):
+    """The gh command a canopy one makes, as words, or []: `canopy queue merge <n>...` is a `gh pr merge` of its PRs, and
+    `canopy deploy <n>` a `gh workflow run`."""
     for k, word in enumerate(words):
-        if os.path.basename(word) == "canopy" and words[k + 1:k + 3] == ["queue", "merge"]:
-            return [] if "--help" in words else ["gh", "pr", "merge", *words[k + 3:]]
+        if os.path.basename(word) != "canopy" or "--help" in words:
+            continue
+        if words[k + 1:k + 3] == ["queue", "merge"]:
+            return ["gh", "pr", "merge", *words[k + 3:]]
+        if words[k + 1:k + 2] == ["deploy"]:
+            rest = words[k + 2:]
+            named = next((rest[i + 1] if a == "--workflow" else a.partition("=")[2] for i, a in enumerate(rest)
+                          if a.startswith("--workflow=") or (a == "--workflow" and i + 1 < len(rest))), "deploy-labs.yml")
+            return ["gh", "workflow", "run", named, *rest]
     return []
 
 
-def _merge_trains(subject):
-    """Those of a whole command, one per line, for the rules an agent has about `gh pr merge`."""
-    if "canopy" not in subject or "queue" not in subject:
+def _stand_ins(subject):
+    """Those of a whole command, one per line, for the rules an agent has about the gh ones."""
+    if "canopy" not in subject or ("queue" not in subject and "deploy" not in subject):
         return ""
-    return "\n".join(" ".join(m) for m in map(_merge_train, _scan_commands(subject)) if m)
+    return "\n".join(" ".join(m) for m in map(_stands_for, _scan_commands(subject)) if m)
 
 
 def _gh_parts(words):
@@ -5441,8 +5453,8 @@ def _violation(cmds, cwd, own, depth):
         if w[0] == "cd":
             cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
             continue
-        train = _merge_train(w)
-        w = train or w
+        stands_for = _stands_for(w)
+        w = stands_for or w
         prog = os.path.basename(w[0])
         if prog in _SHELLS and depth < 3:
             for k, a in enumerate(w[1:-1], 1):
@@ -5503,7 +5515,7 @@ def _violation(cmds, cwd, own, depth):
                     continue                     # an org's or a user's, not the repo's
                 target = repo_key(repo_flag) or _origin_key(cwd)
                 if target in own:
-                    return f"`gh {group} {action}` on {target}"
+                    return f"`{'canopy deploy' if stands_for else f'gh {group} {action}'}` on {target}"
             elif (group, action) and (
                     (group == "pr" and action in _GH_PR_WRITES)
                     or (group == "repo" and action in _GH_REPO_WRITES)
@@ -5529,7 +5541,7 @@ def _violation(cmds, cwd, own, depth):
                         owner = target.split("/")[0]
                         if ":" in head and head.split(":", 1)[0].lower() != owner:
                             continue                 # a PR from a fork: a suggestion
-                    return f"`{'canopy queue merge' if train else f'gh {group} {action}'}` on {target}"
+                    return f"`{'canopy queue merge' if stands_for else f'gh {group} {action}'}` on {target}"
     return ""
 
 
@@ -5645,6 +5657,73 @@ def _changed_within(stamp, seconds):
 
 #: How long after a PR's last change GitHub may still be about to start its first run.
 _RUN_START_SECONDS = 120
+
+
+def merge_right_after_push_refusal(subject, cwd):
+    """The deny message for a `git push` and a `gh pr merge` in one command that gives a merge queue the commit from before
+    the push; "" otherwise. The baseline has the rule for a plain `--auto`; this is what a pattern cannot tell: the same
+    inside `bash -c '...'`, and without `--auto`, which queues too where the base branch has a merge queue. That one
+    is asked of GitHub, and goes through when it cannot be read: elsewhere it merges at once, and is often right."""
+    if not subject or "merge" not in subject or "push" not in subject:
+        return ""
+
+    def walk(commands, cwd, pushed, depth):
+        folders = _Folders()
+        for words in commands:
+            cwd = folders.at(words, cwd)
+            w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
+            if not w:
+                continue
+            prog = os.path.basename(w[0])
+            if prog == "cd":
+                cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
+            elif prog in _SHELLS and depth < 3:
+                k = next((k for k, a in enumerate(w[1:-1], 1) if re.fullmatch(r"-\w*c\w*", a)), 0)
+                if k:
+                    pushed, hit = walk(_scan_commands(w[k + 1]), cwd, pushed, depth + 1)
+                    if hit:
+                        return pushed, hit
+            elif prog == "git":
+                i, there = _global_git_cwd(w, cwd)
+                if i < len(w) and w[i] == "push" and not {"--delete", "-d", "--dry-run", "-n"} & set(w[i:]):
+                    refs = [a.lstrip("+") for a in w[i + 1:] if not a.startswith("-")][1:]
+                    sent = {r.rpartition(":")[2].removeprefix("refs/heads/") for r in refs if not r.startswith(":")}
+                    if there and (sent or not refs):            # `:old` only deletes
+                        pushed = there, sent
+            elif prog == "sleep":
+                pushed = False
+            elif prog == "canopy" and w[1:2] in (["wait"], ["queue"]):
+                pushed = False                      # it gave GitHub its time
+            elif prog == "gh":
+                repo, pos = _gh_parts(w)
+                if pos[:2] in (["pr", "create"], ["pr", "checks"], ["run", "watch"]):
+                    pushed = False                  # a new pull request has no older commit; the others take their time
+                if not pushed or pushed[0] != cwd or pos[:2] != ["pr", "merge"] or {"--disable-auto", "--help", "-h"} & set(w) \
+                        or any(a.startswith("--match-head-commit") for a in w):
+                    continue
+                if "--auto" in w or _queues_what_was_pushed(repo, pos[2:3], cwd, pushed[1]):
+                    n, to = (pos[2:3] or ["<n>"])[0], f" --repo {repo}" if repo else ""
+                    return pushed, (
+                        "BLOCKED: `gh pr merge` in the same command as a `git push`. GitHub may still hold the commit from "
+                        "before the push, and the merge queue then tests that one. Nothing in this command ran. Queue it with "
+                        "the command that waits until GitHub shows the pushed commit (exit 3 with \"Queued\" is what you "
+                        f"want):\n  git push && canopy queue merge {n}{to}")
+        return pushed, ""
+
+    return walk(_scan_commands(subject), os.path.abspath(cwd) if cwd else None, False, 0)[1]
+
+
+def _queues_what_was_pushed(repo, which, cwd, sent):
+    """Whether this pull request's base branch has a merge queue and its own branch is among ``sent``, the branches a push
+    named (none: the current one). False when it cannot be read."""
+    if not repo and not (cwd and os.path.isdir(cwd)):
+        return False
+    pr = _gh_json(["pr", "view", *which, *(["--repo", repo] if repo else []), "--json", "baseRefName,headRefName,url"], cwd) or {}
+    if sent and not sent & {"HEAD", "@", pr.get("headRefName")}:
+        return False
+    where = re.match(r"https://[^/]+/([^/]+/[^/]+)/pull/", pr.get("url") or "")
+    rules = where and _gh_json(["api", f"repos/{where[1]}/rules/branches/{pr.get('baseRefName')}?per_page=100"], cwd)
+    return isinstance(rules, list) and any(r.get("type") == "merge_queue" for r in rules)
 
 
 def merge_before_checks_refusal(subject, cwd):
