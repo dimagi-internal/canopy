@@ -19,13 +19,40 @@ READERS = {
     "at_import": "TEXT = (ROOT / 'docs/a.md').read_text()\ndef test_it():\n    assert TEXT\n",
     "in_a_fixture": "@pytest.fixture(scope='module')\ndef text():\n    return (ROOT / 'docs/a.md').read_text()\ndef test_it(text):\n    assert text\n",
     "by_a_command": "def test_it():\n    subprocess.run(['cat', 'docs/a.md'], cwd=ROOT, check=True)\n",
+    "shares_a_read_at_import": "from tests.helper import TEXT\ndef test_it():\n    assert TEXT\n",
+    "shares_it_too": "def test_it():\n    from tests import helper\n    assert helper.TEXT\n",
+    "shares_it_through_another": "from .second_helper import TEXT\ndef test_it():\n    assert TEXT\n",
+    "shares_a_fixture": "def test_it(session_text):\n    assert session_text\n",
+    "shares_the_fixture_too": "def test_it(built_on_it):\n    assert built_on_it\n",
+    "in_os_system": "def test_it():\n    import os\n    assert os.system(f'grep -q a {ROOT}/docs/a.md') == 0\n",
     "in_a_shell": "def test_it():\n    subprocess.run(\"grep -q a 'docs/a.md'\", cwd=ROOT, check=True, shell=True)\n",
 }
 OTHERS = {
     "own_file": "def test_it(tmp_path):\n    (tmp_path / 'a.md').write_text('a')\n    assert (tmp_path / 'a.md').read_text()\n",
     "git_elsewhere": "def test_it(tmp_path):\n    subprocess.run(['git', '-C', str(tmp_path), 'log', '--', 'README.md'])\n",
+    "helper_that_reads_nothing": "from tests.plain_helper import ONE\ndef test_it():\n    assert ONE\n",
     "source": "def test_it():\n    assert (ROOT / 'docs/a.py').read_text()\n",
 }
+#: Read once in a process, used by several test files: every one of them is a reader.
+SHARED = {
+    "conftest.py": """from tests import docs_reads
+def pytest_configure(config):
+    config.pluginmanager.register(docs_reads)
+@pytest.fixture(scope='session')
+def session_text():
+    return (ROOT / 'docs/a.md').read_text()
+@pytest.fixture
+def built_on_it(session_text):
+    return session_text
+""",
+    "helper.py": "TEXT = (ROOT / 'docs/a.md').read_text()\n",
+    "second_helper.py": "from tests.helper import TEXT\n",
+    "plain_helper.py": "ONE = 1\n",
+    "sub/__init__.py": "",
+    "sub/conftest.py": "TEXT = (ROOT.parent / 'docs/a.md').read_text()\n",
+    "sub/test_under_a_conftest_that_reads.py": "def test_it():\n    pass\n",
+}
+UNDER_CONFTEST = "sub/test_under_a_conftest_that_reads"
 HEAD = "import subprocess\nfrom pathlib import Path\nimport pytest\nROOT = Path(__file__).resolve().parents[1]\n"
 
 
@@ -39,7 +66,9 @@ def run(tmp_path_factory):
     (repo / "tests").mkdir()
     (repo / "tests" / "__init__.py").touch()
     shutil.copy(docs_reads.__file__, repo / "tests")
-    (repo / "tests" / "conftest.py").write_text("from tests.docs_reads import *\n")
+    for name, body in SHARED.items():
+        (repo / "tests" / name).parent.mkdir(exist_ok=True)
+        (repo / "tests" / name).write_text(HEAD + body)
     for name, body in (READERS | OTHERS).items():
         (repo / "tests" / f"test_{name}.py").write_text(HEAD + body)
 
@@ -52,15 +81,15 @@ def run(tmp_path_factory):
 
 def test_a_reader_that_is_not_listed_fails_however_it_spells_the_path(run):
     out = run("# nothing listed\n")
-    failed = {line.split("::")[0].removeprefix("ERROR tests/test_").removesuffix(".py")
+    failed = {line.split("::")[0].removeprefix("ERROR tests/").removeprefix("test_").removesuffix(".py")
               for line in out.splitlines() if line.startswith("ERROR ")}
-    assert failed == set(READERS), out
+    assert failed == {*READERS, UNDER_CONFTEST}, out
     assert "tests/docs_tests.txt" in out and "docs/a.md" in out
 
 
 def test_a_listed_reader_passes(run):
-    out = run("".join(f"tests/test_{n}.py  # why\n" for n in READERS))
-    assert f"{len(READERS | OTHERS)} passed" in out and "error" not in out, out
+    out = run("".join(f"tests/test_{n}.py  # why\n" for n in READERS) + f"tests/{UNDER_CONFTEST}.py\n")
+    assert f"{len(READERS | OTHERS) + 1} passed" in out and "error" not in out, out
 
 
 def test_the_script_runs_the_list_and_every_file_on_it_exists():

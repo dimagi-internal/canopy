@@ -23,8 +23,13 @@ def missing_packages(found=importlib.util.find_spec) -> str:
 if _missing := missing_packages():
     pytest.exit(_missing, returncode=4)
 
-# A test that opens a shipped page belongs to the quick docs check; these hooks see it do so.
-from tests.docs_reads import pytest_collectstart, pytest_runtest_setup, pytest_runtest_teardown  # noqa: E402,F401
+from tests import docs_reads  # noqa: E402
+
+
+def pytest_configure(config):
+    """A test that opens a shipped page belongs to the quick docs check; this plugin sees it do so."""
+    config.pluginmanager.register(docs_reads)
+
 
 #: What a turn's own environment carries: its identity, its logins, and paths to more of them.
 _TURN_ENV = ("CANOPY_", "GOG_", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT", "AWS_", "ANTHROPIC_", "CLAUDE_CODE_", "SLACK_",
