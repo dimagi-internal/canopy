@@ -1245,6 +1245,33 @@ class Held:
         except (OSError, Unreadable, KeyError):
             return False
 
+    def over(self, code: int) -> None:
+        """The wait ended with ``code``. A good end was seen here, so the wake-up for it is taken back: it would start this
+        conversation again only to tell it the same. After a bad one it stays, since open_pr_guard counts on it."""
+        ask = self._wake_up() if code == 0 else {}
+        self.keep(code)
+        if not ask or any(ask.get(key) != self.asked.get(key) for key in ("until", "workflow")):
+            return
+        from orchestrator import canopy_web
+
+        try:
+            with _answers_within(ASK_TIMEOUT):
+                if canopy_web.call("POST", f"{_WAKE_PATH}/stop", {"repo": self.repo, "number": self.asked["number"]})["stopped"]:
+                    click.echo("The wake-up set for this is taken back: canopy does not start this conversation again for it.")
+        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
+            click.echo(f"canopy may still start this conversation again for this; nothing is left to do then: {exc}")
+
+    def _wake_up(self) -> dict:
+        """What canopy was last asked to wait for on this pull request (it keeps one), or {}."""
+        if not (kept := self._kept()):
+            return {}
+        try:
+            pull = self._name().split(" ", 1)[0] + " "
+        except (Unreadable, KeyError):
+            return {}
+        rows = [row for name, row in kept.items() if name.startswith(pull) and row.get("wake")]
+        return max(rows, key=lambda row: row["wake_at"])["wake"] if rows else {}
+
     def woken(self, asked: dict) -> None:
         """canopy said it waits for it: what it was asked, to ask the same again."""
         now = _now().timestamp()
@@ -1314,7 +1341,10 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     """Ask canopy to start this conversation again when the PR is settled. Read here first: what is settled
     already, or will never settle (nothing will merge it), is answered now, as without --wake."""
     code, text = wait_until(_first_say(read), INTERVAL, confirm=True)
+    held = Held(repo, **{k: v for k, v in asked.items() if k != "hours"}) if path == _WAKE_PATH else None
     if code != NOT_YET:
+        if held:
+            held.over(code)
         _finish(code, text)
     _answer_now()
     click.echo(text)
@@ -1331,8 +1361,8 @@ def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **a
     click.echo(said["note"])
     if not said["watching"]:
         click.echo("run this again, without --wake, to read it")
-    elif path == _WAKE_PATH:
-        Held(repo, **{k: v for k, v in asked.items() if k != "hours"}).woken(asked)
+    elif held:
+        held.woken(asked)
     raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
@@ -1423,7 +1453,7 @@ def wait_pr(number: int, merged: bool, wake: bool, hours: int, repo: str, second
     code, text = wait_until(_first_say(lambda: read(number, repo), held), seconds, confirm=merged and seconds >= INTERVAL,
                             every=MERGE_INTERVAL if merged else INTERVAL, pause=held.pause(seconds) if held else 0)
     if held:
-        held.keep(code)
+        held.over(code)
     _finish(code, text, _wake_hint(f"pr {number} --merged", repo) if merged else "")
 
 
@@ -1488,7 +1518,7 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     # Confirmed, because a deploy just requested takes a moment to be listed.
     code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL, pause=held.pause(seconds))
     code = NOT_YET if left else code
-    held.keep(code)
+    held.over(code)
     _finish(code, text, hint)
 
 
