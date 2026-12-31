@@ -173,6 +173,13 @@ Same class as a `pip install` that exits 0 through a pipe while installing nothi
 check that reports success without having done the thing.** Those are worse than no check,
 because they are trusted.
 
+## Tests, commit and push in one command
+
+Where calls run without a prompt, `git push` and `gh pr create` stop when a pytest, npm, vitest or jest run earlier in the
+same command did not pass, also behind `| tail`. A later passing run clears it. When the failure is expected, or the push is
+right all the same: `CANOPY_PUSH_ANYWAY=1 git push …` (the same in front of `gh pr create`). It does not see tests run
+inside `bash -c`, a script or `make`, and not a command that puts a job in the background: join those with `&&`.
+
 ## Dropped events — an Actions outage silently un-CIs your PR
 
 During a GitHub Actions **major outage** the branch pushes and the PR opens normally, and **zero
