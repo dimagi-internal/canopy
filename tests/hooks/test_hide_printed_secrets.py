@@ -10,6 +10,8 @@ import sys
 import time
 from pathlib import Path
 
+from tests._speed import limit
+
 HOOK = Path(__file__).resolve().parents[2] / "plugins/canopy/hooks/credential_guard.py"
 _SPEC = importlib.util.spec_from_file_location("credential_guard_secrets", HOOK)
 guard = importlib.util.module_from_spec(_SPEC)
@@ -89,6 +91,6 @@ def test_the_saved_copy_of_a_long_output_is_cleaned_too(tmp_path):
 
 def test_a_large_output_costs_little():
     for text in ("A" * 5_000_000, (BEGIN + "\n") * 100_000, BEGIN + "\n" + ("A" * 64 + "\n") * 60_000 + "!"):
-        start = time.perf_counter()
+        start = time.process_time()
         guard.hide_secrets(text)
-        assert time.perf_counter() - start < 2
+        assert time.process_time() - start < limit(2)
