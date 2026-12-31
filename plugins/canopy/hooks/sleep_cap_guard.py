@@ -568,7 +568,7 @@ def _listing(stmts, limit=4):
 
 
 def rest_of_call(cmd: str) -> str:
-    """'' when the wait is the whole call; else which statement is the wait and which ones the refusal also stopped."""
+    """'' when the wait is the whole call; else which statements the refusal also stopped."""
     try:
         stmts = top_statements(cmd)
         waits = [k for k, st in enumerate(stmts) if wait_seconds(st) > 0]
@@ -580,7 +580,7 @@ def rest_of_call(cmd: str) -> str:
     after = [st for k, st in enumerate(stmts) if k > waits[0] and k not in waits]
     if not before and not after:
         return ""
-    parts = [f" NOTHING in this call ran, not only the wait ({_listing([stmts[k] for k in waits])})"]
+    parts = [" NOTHING in this call ran, not only the wait"]
     if before:
         parts.append(f"; before the wait: {_listing(before)}")
     if after:

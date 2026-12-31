@@ -45,27 +45,31 @@ def agent(tmp_path, monkeypatch):
     return judge
 
 
+GONE = "git worktree remove"
+
+
 @pytest.mark.parametrize("command, named", [
-    (f"git add -A && git commit -qm x\n{RM}\nmake test", [RM]),
-    (f"cd x; {READ} | head -3; make b", [f"{READ} | head -3"]),
-    (f"(cd x && make a)\n{READ}\nmake b", [READ]),
-    (f"for x in a b; do {READ}; done; make", [READ]),
-    (f"{RM}\nmake\n{RM}2\nls", [RM, RM + "2"]),
-    (f"case x in\n  a) make;;\n  b|c) {READ};;\nesac", [READ]),
-    (f"case x in a) {READ};; esac", [READ]),
-    (f"(make; {READ})", [READ]),
-    (f"f() {{ {READ}; }}\nf", [READ]),
-    (f"# how it goes\n{READ}  # to see it\nmake", [READ + " # to see it"]),
-    (f"if {READ}; then make; fi", [READ]),
-    (f"env | cut -d= -f1; {READ}; make", [READ]),                # `env` alone is refused, this is not
-    (f"set -e\n{RM}\nrm -rf data", [RM]),
-    (f"cat > a.sh <<'E'\none; two\nE\n{READ}", [READ]),
-    (f"tee x <<'E'\n{READ}\nE\nmake", ["tee x <<'E'"]),       # refused for the text it is given
+    (f"git add -A && git commit -qm x\n{RM}\nmake test", [(GONE, 2)]),
+    (f"cd x; {READ} | head -3; make b", [("cat", 1)]),
+    (f"(cd x && make a)\n{READ}\nmake b", [("cat", 2)]),
+    (f"for x in a b; do {READ}; done; make", [("cat", 1)]),
+    (f"{RM}\nmake\n{RM}2\nls", [(GONE, 1), (GONE, 3)]),
+    (f"case x in\n  a) make;;\n  b|c) {READ};;\nesac", [("cat", 3)]),
+    (f"case x in a) {READ};; esac", [("cat", 1)]),
+    (f"(make; {READ})", [("cat", 1)]),
+    (f"f() {{ {READ}; }}\nf", [("cat", 1)]),
+    (f"# how it goes\n{READ}  # to see it\nmake", [("cat", 2)]),
+    (f"if {READ}; then make; fi", [("cat", 1)]),
+    (f"env | cut -d= -f1; {READ}; make", [("cat", 1)]),       # `env` alone is refused, this is not
+    (f"set -e\n{RM}\nrm -rf data", [(GONE, 2)]),
+    (f"cat > a.sh <<'E'\none; two\nE\n{READ}", [("cat", 4)]),
+    (f"tee x <<'E'\n{READ}\nE\nmake", [("tee", 1)]),         # refused for the text it is given
+    (f"make\nPIN=1234 sudo {READ}", [("cat", 2)]),
 ])
 def test_the_refused_commands_are_named_and_nothing_else_is_offered(agent, command, named):
     code, _, err = agent(command)
     assert code == 2 and "None of the commands in this call ran." in err
-    assert "Refused here: " + ", ".join(f"`{n}`" for n in named) + ". " in err
+    assert "Refused here: " + ", ".join(f"`{n}` (line {k})" for n, k in named) + ". " in err
     assert "make" not in err and "data" not in err and "does not need it" not in err and "as it is" not in err
     assert "check whether they need " in err
 
@@ -85,55 +89,37 @@ def test_nothing_is_named_where_no_command_is_refused_by_itself(agent, command):
 def test_a_command_is_judged_in_the_folder_and_with_the_variables_before_it(agent, tmp_path):
     (tmp_path / "sub").mkdir()
     (tmp_path / "sub" / "x.sh").write_text(READ + "\n")
-    assert "Refused here: `bash x.sh`." in agent("make\ncd sub\nbash x.sh\nmake 2")[2]
+    assert "Refused here: `bash` (line 3)." in agent("make\ncd sub\nbash x.sh\nmake 2")[2]
 
 
 def test_a_command_that_was_put_right_before_is_not_named(agent):
     """`tool-w land` alone is refused; after its wait it is not. The call is refused for the second one."""
     err = agent("make\ntool-w wait && tool-w land 3\ntool-w land 9\nmake")[2]
-    assert "Refused here: `tool-w land 9`." in err
+    assert "Refused here: `tool-w` (line 3)." in err
 
 
 def test_only_what_the_refusal_is_about_is_named_and_a_second_reason_is_told(agent):
     err = agent(f"make\ntool-x send a\n{RM}\nls")[2]
-    assert err.startswith("BLOCKED: removal.") and f"Refused here: `{RM}`." in err
+    assert err.startswith("BLOCKED: removal.") and f"Refused here: `{GONE}` (line 3)." in err
     assert err.endswith("Without it the call would still be refused: BLOCKED: send.\n")
     assert "still be refused" not in agent(f"make\n{RM}\nls")[2]
     # A refused text goes with its command.
     assert "still be refused" not in agent(f"make\ntee x <<'E'\n{READ}\nE\nls")[2]
 
 
+@pytest.mark.parametrize("line", [
+    READ + " hunter2", "PGPASSWORD=hunter2 " + READ, READ + " --password 'hunter2'", READ + " https://hunter2@h/x",
+    "'hunter2 x' " + READ, READ + " \\\n  -p hunter2", "git worktree remove hunter2 --force ../x", "git worktree  remove  --force hunter2",
+])
+def test_no_argument_is_repeated_as_it_can_be_a_login(agent, line):
+    code, _, err = agent(f"make\n{line}\nmake")
+    assert code == 2 and "Refused here: " in err and "hunter2" not in err
+
+
 def test_what_is_named_stays_short(agent):
     err = agent(f"cat ~/.secret/{'y/' * 500}\nmake")[2]
-    assert "..." in err and len(err) < 300
+    assert "Refused here: `cat` (line 1)." in err and len(err) < 300
     assert "and 2 more." in agent("\n".join(f"cat ~/.secret/{k}" for k in range(5)))[2]
-
-
-GH = "ghp" + "_" + "a1B2" * 9
-
-
-@pytest.mark.parametrize("secret, text", [
-    (GH, "{} x"), ("hunter2", "PGPASSWORD={} x"), ("hunter2", "--password {}"), ("hunter2", "--api-key='{}'"),
-    ("abc", "-H 'Authorization: Bearer {}'"), ("abc", '-H "Cookie: sessionid={}; csrf={}"'), ("abc", '-H "X-Api-Key: {}"'),
-    ("hunter2", "-u me:{} h"), ("hunter2", "https://me:{}@h/x"), ("hunter 2", "-d '{{\"password\": \"{}\"}}'"),
-    ("Zk3" * 12, "-d {}"), ("ab1" * 6, "{}"), ("hunter2", "; sshpass -p {} ssh h"), (GH, "y" * 45 + " {}"),
-])
-def test_what_looks_like_a_secret_is_not_repeated(agent, secret, text):
-    err = agent(f"make\n{READ} {text.format(*[secret] * 2)}\nmake")[2]
-    assert "Refused here: `cat ~/.secret/x" in err
-    assert not any(secret[:n] in err for n in (len(secret), 10))
-
-
-def test_this_session_s_own_logins_are_not_repeated(agent, monkeypatch):
-    monkeypatch.setenv("SOME_TOKEN", "only-words-and-a-9")
-    monkeypatch.setenv("OTHER_TOKEN", "a-b-c-d-e-f-g-h-i-j-k-9")
-    err = agent(f"make\n{READ} a-b-c-d-e-f-g-h-i-j-k-9\nmake")[2]
-    assert f"`{READ} [hidden]`" in err
-
-
-def test_words_that_are_no_secret_stay(agent):
-    line = f"{READ} --author me -n 20 tests/test_gating_refused_line.py key-findings a@b.org:/srv/data"
-    assert guard._shown(line[:80]) == line[:80]
 
 
 # ── it never costs the refusal ──
@@ -230,17 +216,17 @@ def test_github_is_not_asked_again(agent, monkeypatch):
     real = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda args, **k: run(args) if args[0] == "gh" else real(args, **k))
     err = agent("make\ngh pr merge 5 --repo o/r\ngh pr merge 6 --repo o/r")[2]
-    assert "#5's tests are not green" in err and "Refused here: `gh pr merge 5 --repo o/r`." in err and len(asked) == 2
+    assert "#5's tests are not green" in err and "Refused here: `gh pr merge` (line 2)." in err and len(asked) == 2
     del asked[:]
     err = agent(f"make\ngh pr merge 5 --repo o/r\n{RM}")[2]
-    assert f"Refused here: `{RM}`." in err and "still be refused" not in err and not asked
+    assert f"Refused here: `{GONE}` (line 3)." in err and "still be refused" not in err and not asked
 
 
 def test_a_person_s_session_says_it_too(monkeypatch, tmp_path):
     for name in ("CANOPY_AGENT_SLUG", "CANOPY_AGENT", "CLAUDE_PROJECT_DIR"):
         monkeypatch.delenv(name, raising=False)
     code, _, err = guard.run_session({"tool_name": "Bash", "tool_input": {"command": "ps auxww\nmake test"}, "cwd": str(tmp_path)})
-    assert code == 2 and "Refused here: `ps auxww`." in err
+    assert code == 2 and "Refused here: `ps` (line 1)." in err
 
 
 def test_other_tools_are_left_alone(agent):

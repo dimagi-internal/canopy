@@ -2762,7 +2762,6 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
 
 _NAMED_SECONDS = 1.5
 _NAMED_CALL = 4000             # characters: judging one this long takes a second or two at worst
-_NAMED_SHOWN = 80
 
 
 class _Stop(BaseException):
@@ -2892,41 +2891,29 @@ def _find_refused(command, refusal, judge, found):
             passed = _without(passed, [one])
         if alone == there == refusal:
             lines.append(one)
-    shown = [_shown(command[start:end]) for start, end, _ in lines]
+    shown = [_shown(command, start, end) for start, end, _ in lines]
     found["lines"] = list(dict.fromkeys(shown))
     if lines:
         found["next"] = judge(_without(command, lines))
 
 
-_HIDDEN = "[hidden]"
-_VALUE = r"""(?:\\?"[^"]*"|'[^']*'|[^\s"']+)"""
-_SECRETS = [(re.compile(pattern, re.I), put) for pattern, put in (
-    (r"((?:authorization|cookie)\\?[\"']?\s*[:=]\s*)[^\"']+", r"\1" + _HIDDEN),
-    (r"(\b(?:bearer|basic)\s+)" + _VALUE, r"\1" + _HIDDEN),
-    # `X_TOKEN=…`, `"password": "…"`, `--api-key …`
-    (r"((?:token|secret|pass|passw(?:or)?d|passphrase|pwd|pw|pat|credentials?|key|auth)s?\\?[\"']?\s*[:=]\s*)" + _VALUE, r"\1" + _HIDDEN),
-    (r"((?:^|\s)-[\w-]*(?:token|secret|pass|passw(?:or)?d|passphrase|pwd|pw|pat|credentials?|key|auth)\s+)(?!-)" + _VALUE, r"\1" + _HIDDEN),
-    (r"((?:^|\s)(?:-u\s*|--user[= ]\s*)[\"']?[^\s:\"']*:)[^\s\"']+", r"\1" + _HIDDEN),
-    (r"(://[^/\s:@]*:)[^/\s@]+(?=@)", r"\1" + _HIDDEN),
-    (r"(\b(?:mysql\w*|mariadb[\w-]*|sshpass)\b.*?\s-p)\s?\S+", r"\1" + _HIDDEN),
-    (r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|sk-|AKIA|ASIA|AIza|eyJ|ya29\.|cct_)[\w.+/=-]{8,}", _HIDDEN),
-    (r"(?<![\w+])(?=[a-z_+]*\d)(?=[\d_+]*[a-z])[\w+]{16,}=*", _HIDDEN),
-    (r"(?<![\w+/.~=-])(?-i:(?=[^\s\"']*\d)(?=[^\s\"']*[a-z])(?=[^\s\"']*[A-Z]))[\w+][\w+/=-]{31,}", _HIDDEN),
-)]
+#: Programs whose next words say what they do. Of any other only the name is shown: what follows can be a secret.
+_SAYS_WHAT = frozenset({"aws", "canopy", "docker", "gh", "git", "npm", "uv"})
 
 
-def _shown(line):
-    """The start of a command, on one line, without what looks like a secret in it. The rest is hidden first: a secret
-    cut in two is not known for one."""
-    import importlib.util
-    path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks", "credential_guard.py")
-    spec = importlib.util.spec_from_file_location("canopy_credential_guard", path)
-    logins = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(logins)
-    line = " ".join(logins.hide_secrets(line).split())         # a private key, and this session's own logins
-    for pattern, put in _SECRETS:
-        line = pattern.sub(put, line)
-    return line if len(line) <= _NAMED_SHOWN else line[:_NAMED_SHOWN - 3] + "..."
+def _shown(command, start, end):
+    """A command as a refusal names it: `gh pr merge` (line 3). Never its arguments, which can hold a login."""
+    words = next(iter(_scan_commands(command[start:end])), None) or [""]
+    words = _strip_wrappers(words) or words
+    name = os.path.basename(words[0])
+    if not re.fullmatch(r"[A-Za-z][\w.+-]{0,30}", name):
+        name = "the command"
+    does = [name]
+    for word in words[1:3] if name in _SAYS_WHAT else ():
+        if not re.fullmatch(r"[a-z][a-z-]{1,15}", word):
+            break
+        does.append(word)
+    return f"`{' '.join(does)}` (line {command.count(chr(10), 0, start) + 1})"
 
 
 def _judged(cfg, repo_dir, payload, slug, name, agent=True):
@@ -2958,7 +2945,7 @@ def _judged(cfg, repo_dir, payload, slug, name, agent=True):
         them = "it" if len(lines) == 1 else "them"
         if not re.search(r"\b(?:None of the commands|Nothing) in this\b", err):
             err = err.rstrip() + "\nNone of the commands in this call ran."
-        err = err.rstrip() + "\nRefused here: " + ", ".join(f"`{line}`" for line in lines[:3]) \
+        err = err.rstrip() + "\nRefused here: " + ", ".join(lines[:3]) \
             + (f" and {len(lines) - 3} more" if len(lines) > 3 else "") \
             + f". Before you send the other lines without {them}, check whether they need {them}.\n"
         if found.get("next"):

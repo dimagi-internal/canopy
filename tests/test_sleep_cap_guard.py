@@ -187,7 +187,6 @@ def test_a_one_shot_refusal_names_them_too():
     reason = g.decide("Bash", _bash("git push && sleep 400 && gh pr merge 3"),
                       env={"CANOPY_REQUESTED_BY": ""})
     assert "before the wait: `git push`" in reason and "after it: `gh pr merge 3`" in reason
-    assert "not only the wait (`sleep 400`);" in reason
 
 
 def test_a_lone_wait_or_a_poll_loop_says_nothing_extra():
