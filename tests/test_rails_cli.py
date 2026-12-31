@@ -1,0 +1,193 @@
+"""`canopy rails try`: one tool call, judged by the hooks of a chosen canopy, as an agent's session would send it."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+from click.testing import CliRunner
+
+from orchestrator import rails_cli
+from orchestrator.cli import main
+
+PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "canopy"
+REPO = "dimagi-internal/canopy"
+
+
+@pytest.fixture(autouse=True)
+def session(tmp_path, monkeypatch):
+    """A runner's turn of nobody's, with a home of its own."""
+    monkeypatch.setenv("HOME", str(tmp_path))
+    for name in ("CANOPY_AGENT", "CANOPY_TURN_ID", "CANOPY_PROFILE", "CANOPY_CALLER", "CANOPY_SLEEP_CAP_SECONDS",
+                 "CANOPY_AGENT_REPO", "CLAUDE_PROJECT_DIR", "CANOPY_AGENT_ENV_FILE"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "11111111-2222-3333-4444-555555555555")
+    monkeypatch.setenv("CANOPY_ONE_SHOT_TURN", "1")
+    monkeypatch.setenv("CANOPY_REQUESTED_BY", "")
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def fake(folder: Path, body: str, matcher="Bash", guard=False) -> Path:
+    """A canopy whose only rail is `body`; `data` is the payload it was sent."""
+    (folder / "hooks").mkdir(parents=True)
+    (folder / "hooks" / "python.sh").write_text((PLUGIN / "hooks" / "python.sh").read_text())
+    (folder / "hooks" / "rule.py").write_text(f"import json, os, sys\ndata = json.load(sys.stdin)\n{body}\n")
+    command = f'sh "${{CLAUDE_PLUGIN_ROOT}}/hooks/python.sh" {"--guard " if guard else ""}"${{CLAUDE_PLUGIN_ROOT}}/hooks/rule.py"'
+    (folder / "hooks" / "hooks.json").write_text(json.dumps(
+        {"hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [{"type": "command", "command": command}]}]}}))
+    return folder
+
+
+def run(*args):
+    return CliRunner().invoke(main, ["rails", "try", *map(str, args)])
+
+
+# ── the two reported cases, on the real rails ────────────────────────────────
+
+def test_a_row_of_sleeps_is_seen_refused_without_sleeping():
+    ready = ["--at", PLUGIN, "--with", '{"timeout": 270000}']
+    alone = run(*ready, "sleep 200")
+    assert alone.exit_code == 0, alone.output
+    third = run(*ready, "--after", 200, "sleep 200", "sleep 200")
+    assert third.exit_code == 2, third.output
+    assert "REFUSED by sleep_cap_guard.py" in third.output and "already slept 200 s" in third.output
+
+
+def test_a_helpers_row_is_read_where_a_helpers_calls_are():
+    out = run("--at", PLUGIN, "--with", '{"timeout": 270000}', "--payload", '{"agent_id": "h1"}', "--after", 200, "sleep 200", "sleep 200")
+    assert out.exit_code == 2 and "already slept 200 s" in out.output, out.output
+
+
+def test_a_call_from_a_folder_that_is_not_there_says_so():
+    out = run("--at", PLUGIN, "--payload", '{"cwd": "/nowhere/at/all"}', "ls")
+    assert out.exit_code == 1 and "no folder /nowhere/at/all" in out.output
+
+
+def test_the_call_is_sent_in_the_mode_agents_run_in(tmp_path):
+    # A hand-written payload left the mode out, and a rail that acts only in that mode looked broken.
+    plugin = fake(tmp_path / "p", "print(json.dumps({'hookSpecificOutput': {'updatedInput': {'command': data['permission_mode']}}}))")
+    assert "bypassPermissions" in run("--at", plugin, "ls").output
+    asked = run("--at", plugin, "--mode", "default", "ls")
+    assert "becomes:\n  default" in asked.output and asked.exit_code == 0
+
+
+def test_the_payload_is_the_sessions_own(tmp_path):
+    log = tmp_path / ".claude" / "projects" / "x" / "11111111-2222-3333-4444-555555555555.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text("")
+    plugin = fake(tmp_path / "p", "sys.stderr.write(json.dumps(data)); sys.exit(2)")
+    out = run("--at", plugin, "--with", '{"timeout": 5}', "--payload", '{"agent_id": "h1"}', "ls").output
+    sent = json.loads(out[out.index("{"):])
+    assert (sent["session_id"], sent["transcript_path"]) == (log.stem, str(log))
+    assert (sent["tool_name"], sent["tool_input"]) == ("Bash", {"command": "ls", "timeout": 5})
+    assert sent["agent_id"] == "h1" and sent["cwd"] == str(tmp_path) and sent["hook_event_name"] == "PreToolUse"
+
+
+# ── what a hook can answer ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize("body, guard, code, said", [
+    ("pass", False, 0, "LET THROUGH"),
+    ("sys.stderr.write('not here'); sys.exit(2)", False, 2, "not here"),
+    ("print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'deny', 'permissionDecisionReason': 'no'}}))", False, 2, "no"),
+    ("print(json.dumps({'decision': 'block', 'reason': 'old way'}))", False, 2, "old way"),
+    ("print(json.dumps({'hookSpecificOutput': {'permissionDecision': 'ask', 'permissionDecisionReason': 'sure?'}}))", False, 2, "ASKS"),
+    # Claude Code lets the call through when a hook breaks: that is no answer about the rail.
+    ("raise ValueError('oops')", False, 1, "BROKE"),
+    ("raise ValueError('oops')", True, 2, "oops"),
+])
+def test_every_answer_is_told_apart(tmp_path, body, guard, code, said):
+    out = run("--at", fake(tmp_path / "p", body, guard=guard), "ls")
+    assert (out.exit_code, said in out.output) == (code, True), out.output
+
+
+@pytest.mark.parametrize("matcher, tool, seen", [
+    ("Bash|Read", "Read", True), ("Bash|Read", "ReadMore", False), ("*", "Read", True), ("", "Read", True),
+    ("mcp__.*", "mcp__a__b", True), ("mcp__.*", "Read", False)])
+def test_only_the_hooks_for_that_tool_run(tmp_path, matcher, tool, seen):
+    plugin = fake(tmp_path / "p", "sys.exit(2)", matcher=matcher)
+    out = run("--at", plugin, "--tool", tool, '{"file_path": "/x"}')
+    assert out.exit_code == (2 if seen else 1), out.output
+
+
+def test_the_command_can_come_from_a_file(tmp_path):
+    # The rails running now read the text of the call that asks, so the command to try is not put in it.
+    plugin = fake(tmp_path / "p", "sys.stderr.write(data['tool_input']['command']); sys.exit(2)")
+    (tmp_path / "case.sh").write_text("echo 'a'\necho b\n")
+    assert "echo 'a'\n  echo b" in run("--at", plugin, "--file", tmp_path / "case.sh").output
+
+
+@pytest.mark.parametrize("args, said", [
+    ((), "Give the command"), (("ls", "--file", "case.sh"), "not both"), (("--tool", "Read", "x.py"), "JSON object"),
+    (("--with", "[1]", "ls"), "JSON object"), (("--payload", "{", "ls"), "JSON object")])
+def test_a_call_that_cannot_be_tried_says_why(tmp_path, args, said):
+    (tmp_path / "case.sh").write_text("ls")
+    out = run("--at", PLUGIN, *args)
+    assert out.exit_code in (1, 2) and said in out.output and "REFUSED" not in out.output
+    assert out.exit_code == 1
+
+
+# ── which canopy ─────────────────────────────────────────────────────────────
+
+SHA = "a" * 40
+
+
+@pytest.fixture
+def github(monkeypatch):
+    answers: dict = {}
+    monkeypatch.setattr(rails_cli, "_gh", lambda path: answers[path])
+    return answers
+
+
+def pull(repo=REPO, merged=False):
+    return {"merged": merged, "merge_commit_sha": "b" * 40, "head": {"sha": SHA, "repo": {"full_name": repo}}}
+
+
+def test_a_pull_request_is_its_branch_until_it_merged(github):
+    github[f"repos/{REPO}/pulls/7"] = pull()
+    assert rails_cli.commit_of("7") == rails_cli.commit_of("#7") == SHA
+    github[f"repos/{REPO}/pulls/7"] = pull(merged=True)
+    assert rails_cli.commit_of("7") == "b" * 40
+
+
+@pytest.mark.parametrize("repo", ["somebody/canopy", None])
+def test_code_from_a_fork_is_not_run_here(github, repo):
+    found = pull(repo)
+    if repo is None:
+        found["head"]["repo"] = None    # the fork was deleted
+    github[f"repos/{REPO}/pulls/7"] = found
+    with pytest.raises(Exception, match="fork"):
+        rails_cli.commit_of("7")
+
+
+def test_a_commit_must_be_on_main(github):
+    # GitHub serves a fork's commit from the original repo's address too.
+    github[f"repos/{REPO}/commits/{SHA[:9]}"] = {"sha": SHA}
+    github[f"repos/{REPO}/compare/main...{SHA}?per_page=1"] = {"status": "diverged"}
+    with pytest.raises(Exception, match="not on main"):
+        rails_cli.commit_of(SHA[:9])
+    github[f"repos/{REPO}/compare/main...{SHA}?per_page=1"] = {"status": "behind"}
+    assert rails_cli.commit_of(SHA[:9]) == SHA
+
+
+def test_a_branch_is_one_of_canopys_own():
+    assert rails_cli.commit_of("main") == "refs/heads/main"
+    assert rails_cli.commit_of("ada/x-1") == "refs/heads/ada/x-1"
+    for bad in ("--upload-pack=x", "refs/pull/7/head", "a b", "a..b", "x:y", ""):
+        with pytest.raises(Exception, match="not a branch"):
+            rails_cli.commit_of(bad)
+
+
+def test_the_folder_is_a_checkout_or_the_plugin_itself(tmp_path):
+    for given in (PLUGIN, PLUGIN.parents[1]):
+        with rails_cli.plugin_at(str(given)) as (plugin, name):
+            assert plugin == PLUGIN and "folder" in name
+    (tmp_path / "empty").mkdir()
+    out = run("--at", tmp_path / "empty", "ls")
+    assert out.exit_code == 1 and "no canopy plugin" in out.output
+
+
+def test_the_rails_read_their_own_baseline_not_the_installed_one(tmp_path, monkeypatch):
+    monkeypatch.setenv("CANOPY_PLUGIN_DIR", "/installed")
+    plugin = fake(tmp_path / "p", "sys.stderr.write(os.environ['CANOPY_PLUGIN_DIR'] + ' ' + os.environ['CLAUDE_PLUGIN_ROOT']); sys.exit(2)")
+    assert f"{plugin} {plugin}" in run("--at", plugin, "ls").output
