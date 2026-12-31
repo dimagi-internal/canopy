@@ -910,3 +910,128 @@ def test_a_bound_list_that_names_its_workspace_is_printed_as_the_call_to_make(en
     assert r.exit_code == 0, r.output
     assert srv.calls[-1][3]["bound_actions"][0]["path"] == named
     assert f"canopy act-as call GET {named}" in r.output
+
+
+# --- a bound approval belongs to the workspace it was asked for ------------------------------
+
+SEARCH = "/api/canopy-sessions/search"
+
+
+def pinned(ws, path=SEARCH):
+    return f"/api/w/{ws}{path.removeprefix('/api')}"
+
+
+def bound_env(env, *paths, echo=None, state="approved", more=None):
+    """This session holds act-as #7, bound to a GET of each of `paths`. `echo`: the paths canopy-web answers with,
+    when they are not the ones asked for."""
+    c = env.clock
+    kept = [{"kind": "route", "method": "GET", "path": p} for p in echo or paths]
+    srv = env({POST: bound_pending(c, kept, "; ".join(f"GET {a['path']}" for a in kept)),
+               GET: approved(c) if state == "approved" else (200, {"id": 7, "status": "pending"}), **(more or {})})
+    r = ask(*paths, wait=state == "approved")
+    assert r.exit_code == 0, r.output
+    return srv
+
+
+def ask(*paths, wait=False):
+    return run("request", "--reason", "read your sessions list", "--wait" if wait else "--no-wait",
+               *(x for p in paths for x in ("--bind", f"GET {p}")))
+
+
+def posts(srv):
+    return [c[1] for c in srv.calls if c[0] == "POST" and not c[1].endswith("/collect")]
+
+
+@pytest.mark.parametrize("state", ["approved", "pending"])
+@pytest.mark.parametrize("held,asked", [
+    (pinned("one"), pinned("two")),
+    (pinned("one"), SEARCH),
+    (SEARCH, pinned("one")),
+])
+def test_an_approval_for_another_workspace_is_not_reused_and_not_ended(env, state, held, asked):
+    srv = bound_env(env, held, state=state)
+    kept = token_file(env.home).read_text()
+    r = ask(asked)
+    assert r.exit_code == 1, r.output
+    assert "workspace" in r.output and f"GET {held}" in r.output and f"GET {asked}" in r.output
+    assert "not ended" in r.output
+    assert posts(srv) == [POST[1]], "asked or stopped something"
+    assert token_file(env.home).read_text() == kept
+
+
+@pytest.mark.parametrize("state,says", [("approved", "reusing"), ("pending", "already waiting")])
+def test_the_same_calls_in_the_same_workspaces_are_reused_in_any_order(env, state, says):
+    a, b = pinned("one"), pinned("two", "/api/people/1/")
+    srv = bound_env(env, a, b, state=state)
+    r = ask(b.rstrip("/"), a)
+    assert r.exit_code == 0 and says in r.output, r.output
+    assert posts(srv) == [POST[1]]
+    # The same routes with the two workspaces swapped are other calls.
+    assert ask(pinned("two"), pinned("one", "/api/people/1/")).exit_code == 1
+
+
+def test_the_environments_workspace_is_never_taken_for_the_one_asked(env, monkeypatch):
+    srv = bound_env(env, pinned("one"))
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "one")
+    assert ask(SEARCH).exit_code == 1
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "two")
+    assert ask(pinned("one")).exit_code == 0
+    assert posts(srv) == [POST[1]]
+
+
+def test_a_canopy_web_that_does_not_echo_the_workspace_still_holds_the_one_asked(env):
+    srv = bound_env(env, pinned("one"), echo=[SEARCH], more={("GET", pinned("one")): (200, {})})
+    assert ask(pinned("one")).exit_code == 0
+    r = ask(pinned("two"))
+    assert r.exit_code == 1 and pinned("one") in r.output, r.output
+    assert posts(srv) == [POST[1]]
+    assert run("get", SEARCH).exit_code == 0 and srv.calls[-1][1] == pinned("one")
+
+
+def test_a_canopy_web_that_binds_another_workspace_gets_the_request_stopped(env):
+    action = {"kind": "route", "method": "GET", "path": pinned("two")}
+    srv = env({POST: bound_pending(env.clock, (action,), ""), STOP: (200, {})})
+    assert ask(pinned("one")).exit_code == act_as_cli.EXIT_NO_BOUND_API
+    assert srv.calls[-1][:2] == STOP and not token_file(env.home).exists()
+
+
+def test_an_unbound_approval_is_not_reused_for_a_bound_call_and_a_call_with_it_is_as_before(env, monkeypatch):
+    srv = env({POST: pending(env.clock), GET: approved(env.clock), ("GET", SEARCH): (200, {}),
+               ("GET", pinned("env", "/api/projects/3/")): (200, {})})
+    assert run("request", "--reason", "read your sessions list").exit_code == 0
+    r = ask(pinned("one"))
+    assert r.exit_code == 1 and "a general one" in r.output and "not ended" in r.output
+    assert posts(srv) == [POST[1]]
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "env")
+    assert run("get", SEARCH).exit_code == 0 and srv.calls[-1][1] == SEARCH
+    assert run("get", "/api/projects/3/").exit_code == 0 and srv.calls[-1][1] == pinned("env", "/api/projects/3/")
+
+
+@pytest.mark.parametrize("path", [SEARCH, "/api/projects"])  # the environment pins only the second kind
+def test_a_bound_call_naming_no_workspace_goes_to_the_approved_one_not_the_environments(env, monkeypatch, path):
+    monkeypatch.setenv("CANOPY_WEB_WORKSPACE", "two")
+    srv = bound_env(env, pinned("one", path), pinned("three", "/api/people/1/"))
+    for args in (("get", path, "--param", "q=x"), ("call", "GET", f"{path}?q=x")):
+        run(*args)
+        assert srv.calls[-1][1] == pinned("one", path) + "?q=x"
+
+
+def test_a_workspace_the_caller_names_is_sent_as_named_for_canopy_web_to_judge(env):
+    srv = bound_env(env, pinned("one"))
+    for args, sent in ((("--workspace", "two"), pinned("two")), (("--param", "workspace=two"), f"{SEARCH}?workspace=two")):
+        run("get", SEARCH, *args)
+        assert srv.calls[-1][1] == sent
+
+
+def test_a_route_bound_in_two_workspaces_is_not_guessed(env):
+    srv = bound_env(env, pinned("one"), pinned("two"))
+    run("get", SEARCH)
+    assert srv.calls[-1][1] == SEARCH
+
+
+def test_a_path_and_an_option_naming_two_workspaces_send_nothing(env):
+    srv = bound_env(env, pinned("one"), more={("GET", pinned("one")): (200, {})})
+    n = len(srv.calls)
+    r = run("get", pinned("one"), "--workspace", "two")
+    assert r.exit_code != 0 and "one" in r.output and "two" in r.output and len(srv.calls) == n
+    assert run("get", pinned("one"), "--workspace", "one").exit_code == 0

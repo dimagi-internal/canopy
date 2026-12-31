@@ -25,9 +25,11 @@ exactly the named actions and nothing else; the person's approval page says "Onl
 General requests are unchanged. ``--add-credentials K1,K2`` binds ``agent_credentials_add`` for
 THIS agent (its own vault only; new keys only, never an existing one; implies write) — the one
 way an act-as permission reaches a vault. ``--bind 'PUT /api/…'`` binds one exact route and
-unlocks nothing a general permission cannot reach. A canopy-web that does not echo the bound
-actions back would have granted a GENERAL permission instead, so the request is stopped at once
-and the command fails (``EXIT_NO_BOUND_API``) — it never silently asks for more.
+unlocks nothing a general permission cannot reach. It holds for the workspace the
+route names: a held approval is reused only for the same one, and a call naming none goes there.
+A canopy-web that does not echo the bound actions back would have granted a GENERAL permission
+instead, so the request is stopped at once and the command fails (``EXIT_NO_BOUND_API``) — it
+never silently asks for more.
 The request, status and stop calls go out with the TURN's own agent login
 (:func:`canopy_web.resolve_token`, agent-strict — never a person's PAT, never the box's). A
 canopy-web chat with no agent asks with its conversation's caller token instead. Either login
@@ -87,6 +89,8 @@ POLL_SECONDS = 3.0
 DEFAULT_TIMEOUT = 240
 #: While waiting, say we are still waiting this often (stderr), so a long wait is visibly alive.
 NUDGE_SECONDS = 30
+WORKSPACE_HELP = ("Workspace slug (default: the one a --bind approval was given for, else "
+                  "$CANOPY_WEB_WORKSPACE).")
 FINAL = ("declined", "expired", "stopped")
 _KEY = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 
@@ -350,8 +354,16 @@ def _bound_writes(actions) -> bool:
     return any(a["kind"] == "agent_credentials_add" or a.get("method") != "GET" for a in actions)
 
 
-def _bound_key(actions) -> list:
-    """A comparable form (canopy-web normalizes: sorted keys, upper method, no trailing slash)."""
+def _route_of(path: str) -> "tuple[str, str]":
+    """(the workspace ``path`` names, or "", its route without that and the last slash)."""
+    named = re.match(r"/api/w/([^/]+)(/.+)", path)
+    ws, path = (named[1], "/api" + named[2]) if named else ("", path)
+    return ws, path.rstrip("/") or "/"
+
+
+def _bound_key(actions, *, workspace: bool = True) -> list:
+    """A comparable form (sorted keys, upper method, the workspace named, no trailing slash).
+    ``workspace=False`` leaves the workspace out, as an older canopy-web's echo does."""
     out = []
     for a in actions or ():
         if not isinstance(a, dict):
@@ -359,11 +371,8 @@ def _bound_key(actions) -> list:
         if a.get("kind") == "agent_credentials_add":
             out.append(("add", a.get("agent"), tuple(sorted(a.get("keys") or ()))))
         else:
-            path = str(a.get("path") or "")
-            path = path.rstrip("/") or "/"
-            if path.startswith("/api/w/"):
-                path = "/api/" + path.split("/", 4)[4] if path.count("/") >= 4 else path
-            out.append(("route", str(a.get("method") or "").upper(), path))
+            ws, route = _route_of(str(a.get("path") or ""))
+            out.append(("route", str(a.get("method") or "").upper(), route, ws if workspace else ""))
     return sorted(out)
 
 
@@ -611,9 +620,14 @@ def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, b
     if held and _bound_key(held.get("bound_actions")) != _bound_key(bound):
         what = (f"bound to: {held.get('bound_summary')}" if held.get("bound_actions")
                 else "a general one")
+        elsewhere = bound and (_bound_key(held.get("bound_actions"), workspace=False)
+                               == _bound_key(bound, workspace=False))
         raise click.ClickException(
             f"this session already holds act-as #{held.get('id')} ({held.get('status')}, {what}), "
-            "which is not what you are asking for now. `canopy act-as stop` it first, then ask again.")
+            + (f"and you asked for {_local_summary(bound)}: the same, but not in the same workspace. "
+               if elsewhere else "which is not what you are asking for now. ")
+            + "It was not ended, and nothing new was asked. Make the calls it is for first; when you no "
+            "longer need it, `canopy act-as stop` it, then ask again.")
     if held and held.get("status") == "approved" and held.get("token"):
         click.echo("already approved for this session — reusing it, nothing new was asked.")
         _say(held)
@@ -630,7 +644,11 @@ def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, b
         got = _agent_call("POST", API, body)
         if not got.get("id"):
             raise click.ClickException(f"canopy-web answered without a request id: {_public(got)}")
-        if bound and _bound_key(got.get("bound_actions")) != _bound_key(bound):
+        echoed = _bound_key(got.get("bound_actions"))
+        # An older canopy-web binds the route but leaves out the workspace it was asked for.
+        as_asked = echoed == _bound_key(bound)
+        no_workspace = not as_asked and echoed == _bound_key(bound, workspace=False)
+        if bound and not as_asked and not no_workspace:
             _withdraw(got["id"])
             raise NoBoundApi(
                 f"canopy-web did not bind act-as #{got['id']} to what you asked "
@@ -640,6 +658,8 @@ def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, b
         doc = _fresh_doc(key, got)
         doc["scope"] = doc["scope"] or scope
         doc["reason"] = reason
+        if no_workspace:  # keep what was asked, so it is reused and called only there
+            doc["bound_actions"], doc["bound_summary"] = bound, _local_summary(bound)
         doc["expires_at"] = doc["expires_at"] or _dt.datetime.fromtimestamp(
             NOW() + 1800, _dt.timezone.utc).isoformat()
         write_grant(key, doc)
@@ -647,9 +667,9 @@ def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, b
                    f"scope {scope}).")
         if bound:
             click.echo("It is BOUND. The person's approval page says, above the passkey button:")
-            click.echo(f"  Only this: {doc.get('bound_summary') or _local_summary(bound)}")
+            click.echo(f"  Only this: {got.get('bound_summary') or _local_summary(bound)}")
             click.echo("Once approved it can do exactly that and nothing else; anything else is refused.")
-            for raw in binds:  # as asked: canopy-web keeps the route without the workspace it named
+            for raw in binds:
                 method, path = raw.split()
                 if path.startswith(canopy_web.PINNED_PREFIX):
                     click.echo(f"Then: canopy act-as call {method.upper()} {path}")
@@ -791,6 +811,24 @@ def get_as_person(path: str, workspace: Optional[str] = None):
     return parsed
 
 
+def _in_workspace(doc: dict, method: str, path: str, workspace: Optional[str]) -> str:
+    """``path`` in the workspace the call is for. One the caller NAMED always reaches the server, whatever
+    the app. Naming none, a call this grant is bound to goes to the workspace it was approved for.
+    Otherwise the environment's pins only the apps `scoped_api_path` lists (an agent may live elsewhere)."""
+    bare, _, query = path.partition("?")
+    named, route = _route_of(bare)
+    if workspace:
+        if named and workspace.strip() not in ("", named):
+            raise click.UsageError(f"the path names the workspace {named} and --workspace names {workspace}: "
+                                   "name one. Nothing was sent.")
+        return canopy_web.pinned_api_path(path, workspace)
+    if not named and not urllib.parse.parse_qs(query).keys() & {"workspace", "ws"}:
+        approved = {key[3] for key in _bound_key(doc.get("bound_actions")) if key[:3] == ("route", method, route)}
+        if len(approved) == 1 and (only := approved.pop()):
+            return canopy_web.pinned_api_path(path, only)
+    return canopy_web.scoped_api_path(path)
+
+
 def as_person(method: str, path: str, body, workspace: Optional[str]) -> "tuple[object, str]":
     """One call AS THE PERSON with the held grant: ``(parsed JSON or None, raw text)``."""
     key, doc = _held_token()
@@ -799,10 +837,7 @@ def as_person(method: str, path: str, body, workspace: Optional[str]) -> "tuple[
         raise click.ClickException(
             f"this grant is read-only (scope read) — {method} is not allowed. Ask again with "
             "--scope write if the person agreed to that.")
-    # A workspace the caller NAMED always reaches the server, whatever the app; one from the
-    # environment only pins the apps `scoped_api_path` lists (an agent may live elsewhere).
-    path = _clean_path(path)
-    path = canopy_web.pinned_api_path(path, workspace) if workspace else canopy_web.scoped_api_path(path)
+    path = _in_workspace(doc, method, _clean_path(path), workspace)
     base = doc.get("base_url") or canopy_web.resolve_base_url(None)
     status, text = _send(method, path, doc["token"], body, base=base)
     if status == 401:
@@ -824,7 +859,7 @@ def as_person(method: str, path: str, body, workspace: Optional[str]) -> "tuple[
 @act_as_group.command("get")
 @click.argument("path")
 @click.option("--param", "params", multiple=True, help="Query parameter k=v (repeatable).")
-@click.option("--workspace", default=None, help="Workspace slug (default: $CANOPY_WEB_WORKSPACE).")
+@click.option("--workspace", default=None, help=WORKSPACE_HELP)
 def get_cmd(path, params, workspace):
     """GET a canopy-web path AS THE PERSON (needs an approved grant)."""
     pairs = []
@@ -846,7 +881,7 @@ def get_cmd(path, params, workspace):
 @click.option("--json-file", "body_file", type=click.File("r", encoding="utf-8"), default=None,
               help="Read the JSON body from a file, or - for stdin — so a secret value never sits on "
                    "the command line or in the transcript.")
-@click.option("--workspace", default=None, help="Workspace slug (default: $CANOPY_WEB_WORKSPACE).")
+@click.option("--workspace", default=None, help=WORKSPACE_HELP)
 def call_cmd(method, path, body, body_file, workspace):
     """Make any canopy-web request AS THE PERSON (writes need a write-scope grant)."""
     parsed = None

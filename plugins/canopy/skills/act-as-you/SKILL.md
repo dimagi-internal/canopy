@@ -147,7 +147,8 @@ refused, saying what it is bound to).
   later. Run it on a machine that runs you. Do not hand-roll it with `act-as call`.
 
 - **To narrow any request to exact routes**, `--bind 'METHOD /api/path'` (repeatable). It unlocks
-  nothing a general request cannot reach; it only promises the person less.
+  nothing a general request cannot reach; it only promises the person less. It holds for the workspace
+  the path names (`/api/w/<workspace>/…`): asking for another one does not reuse it.
 
 If canopy-web does not bind the request (an older server), `request` stops it at once and exits 5
 rather than leave a general request waiting: tell the person, and ask them to do it themselves.
