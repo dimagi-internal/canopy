@@ -1090,9 +1090,9 @@ _LOOK_TOO = re.compile(r"(?:cd|test|sed -n)\s|\[\s|\w+=[^\s$`]*$|canopy\s+(?:api
                        r"|canopy\b.*\s(?:--help|-h)\b")
 
 
-def row_sleep(tool_input: dict, env) -> float:
+def row_sleep(tool_input: dict, env, helper: bool = False) -> float:
     """The seconds a Bash call may just wait, 0 when under `ROW_FROM_S` or when it does anything but wait and look. A loop that
-    looks at something is a fair wait, except one for another conversation or a learning run. `canopy wait` says by itself what to do next."""
+    looks at something is a fair wait, except one for another conversation or a learning run (a `helper` cannot end the turn, so there it is fair too). `canopy wait` says by itself what to do next."""
     cmd = str(tool_input.get("command") or "")
     if tool_input.get("run_in_background") or not re.search(r"sleep|select\(", cmd):
         return 0.0
@@ -1108,7 +1108,7 @@ def row_sleep(tool_input: dict, env) -> float:
                 return 0.0
         elif re.match(r"(?:for|while|until)\s|(?:\S*timeout\s.*)?(?:ba|z|da)?sh\s+-c\s", stmt):
             bare = stmt.startswith("for") and all(_IDLE.fullmatch(part.strip()) for part in re.split(r";|&&|\n", stmt) if part.strip())
-            if not (bare or _SESSION_POLL.search(stmt)):
+            if not (bare or not helper and _SESSION_POLL.search(stmt)):
                 return 0.0
             slept += took
         elif re.match(r"if\s|case\s", stmt) or k and re.search(r"\|\|\s*" + re.escape(stmt), cmd):
@@ -1119,7 +1119,7 @@ def row_sleep(tool_input: dict, env) -> float:
     return slept if slept >= ROW_FROM_S else 0.0
 
 
-def _slept_before(path: str, since: datetime, own_id: str, env) -> float:
+def _slept_before(path: str, since: datetime, own_id: str, env, helper: bool = False) -> float:
     """The seconds this session's calls just waited from `since` up to its call `own_id`: no longer than each really took, so
     a refused one is none."""
     with open(path, "rb") as fh:
@@ -1142,12 +1142,12 @@ def _slept_before(path: str, since: datetime, own_id: str, env) -> float:
                     name = part["tool_use_id"]
                     took = (at - begun[name]).total_seconds()
                     # a look at another conversation that ended before its time saw what it waited for
-                    over = name in looks and took < min(slept[name], _ONE_WAIT_S) - _GRACE_S
+                    over = name in looks and took < min(slept[name], _ONE_WAIT_S) - 2
                     slept[name] = 0.0 if over or took < ROW_FROM_S else min(slept[name], took)
                 elif part.get("type") == "tool_use" and part.get("name") == "Bash":
                     if part.get("id") == own_id:
                         return sum(slept.values())
-                    slept[part["id"]], begun[part["id"]] = row_sleep(part["input"], env), at
+                    slept[part["id"]], begun[part["id"]] = row_sleep(part["input"], env, helper), at
                     if re.search(r"\b(?:for|while|until)\b", part["input"]["command"]) and _SESSION_POLL.search(part["input"]["command"]):
                         looks.add(part["id"])
         except (ValueError, KeyError, TypeError, AttributeError):
@@ -1163,17 +1163,18 @@ def slept_again(data: dict, env=None, now=None):
     cmd = tool_input.get("command") or ""
     if data.get("tool_name") != "Bash" or cap is None or not _one_shot(env):
         return None
-    mine = min(row_sleep(tool_input, env), cap)     # one over the cap is stopped there (`bounded`)
+    helper = bool(data.get("agent_id"))
+    mine = min(row_sleep(tool_input, env, helper), cap)     # one over the cap is stopped there (`bounded`)
     path = _own_transcript(data) if mine else ""
     if not path or not os.path.isfile(path):
         return None
     now = now or datetime.now(timezone.utc)
-    before = _slept_before(path, now - timedelta(seconds=ROW_WINDOW_S), str(data.get("tool_use_id") or ""), env)
+    before = _slept_before(path, now - timedelta(seconds=ROW_WINDOW_S), str(data.get("tool_use_id") or ""), env, helper)
     if not before or before + mine <= cap:
         return None
     ready = ready_command(cmd)
     loop = "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with `timeout: 270000`, which ends when the check passes"
-    if data.get("agent_id"):
+    if helper:
         then = f"Wait in one call that looks: {loop}."
     elif ready:
         then = f"Run this instead, with `timeout: 270000`: `{ready}` (exit 3: not yet, run it again)."

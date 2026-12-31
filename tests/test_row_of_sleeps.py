@@ -101,7 +101,7 @@ CHILD = "for i in $(seq 8); do canopy sessions children | grep -q finished && br
 def test_a_second_round_of_watching_another_conversation_is_refused(ask, cmd):
     assert ask(cmd, [])[0] == 0
     assert ask(cmd, [(2, cmd, 40)])[0] == 0                     # the first round ended early
-    code, said = ask(cmd, [(4, cmd, 235)])
+    code, said = ask(cmd, [(5, cmd, 241)])
     assert code == 2 and "reports back by itself" in said
 
 
@@ -136,6 +136,7 @@ def test_a_wait_cut_at_the_limit_is_one_of_the_row(ask, cmd):
 def test_a_watch_that_ended_is_not_added_to_the_next(ask):
     other = CHILD.replace("finished", "done")
     assert ask(other, [(3, CHILD, 60)])[0] == 0
+    assert ask(other, [(5, CHILD, 235)])[0] == 0
     learning = "for i in $(seq 8); do canopy api /api/w/x/brain/state/runs | grep -q closed && break; sleep 30; done"
     assert ask(learning, [(5, learning, 240)])[0] == 2
 
@@ -160,6 +161,7 @@ def test_in_the_background_it_holds_nothing(ask):
 def test_a_helper_cannot_end_the_turn_so_it_is_told_to_loop(ask):
     code, said = ask("sleep 230", [(4, "sleep 255")], helper=True)
     assert code == 2 and "&& break" in said and "end the turn" not in said
+    assert ask(CHILD, [(5, CHILD, 241)], helper=True)[0] == 0      # it has no better way
 
 
 def test_github_waits_are_given_their_own_command(ask):
