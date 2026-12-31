@@ -422,3 +422,50 @@ def test_no_command_or_reply_takes_long():
     for text in ("and the count is right " * 900, "should I " * 2000, "needs you " * 2000, "I recommend it. Shall I " * 1000):
         rc.text_problems(text), rc.unasked(text)
     assert time.time() - began < 8
+
+
+# --- third fresh reader (31 Dec 2026) ---
+
+@pytest.mark.parametrize("reply", [
+    "Needs you: nothing.", "**Needs you:** none", "**Waiting on you:** nothing", "## Needs your decision\n\nNone.", "| Needs you | 0 |",
+    "The three cards waiting on you are done, so there is nothing left.", "The new screen shows cards waiting for you first, then the rest.",
+    "The rule stays: spending over $50 needs your approval. Nothing this week came near it.",
+    "Hal's session is waiting for your answer: https://canopy.dimagi.com/w/dimagi/sessions/4e81ab70"])
+def test_an_ending_with_nothing_waiting_passes(reply):
+    assert not rc.unasked(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "The fix is a full rewrite of the scheduler, about two weeks. I recommend it. Shall I start?",
+    "I haven't started. Do you want me to fix the first one now, the second one, both?",
+    "The link is 'https://canopy.dimagi.com/w/dimagi/settings/members'. Open Settings → Members and add her."])
+def test_more_good_replies_are_not_sent_back(reply):
+    assert not rc.text_problems(reply)
+
+
+@pytest.mark.parametrize("command", [
+    "cat <<< hello\ngh pr merge 9", "n=$((1 << 3))\necho hi\ngh pr merge 9", "n=$((a << b))\ngh pr merge 9", "ssh box 'gh pr merge 9'",
+    "su bot -c 'gh pr merge 9'", 'flock /tmp/l -c "gh pr merge 9"', 'out="$(\n  gh pr merge 9 2>&1\n)"; echo $out', 'echo "the pr is $(gh pr merge 9)"',
+    'gh api "repos/$R/pulls/9/merge" -X PUT', "gh api graphql -f query='mutation { mergePullRequest(input:{}) { clientMutationId } }'"])
+def test_a_merge_after_or_inside_anything_is_seen(command):
+    assert _prs(command) == ["9"]
+
+
+@pytest.mark.parametrize("command", [
+    'canopy send --text "run $(cat f) then gh pr merge 9"', "cat > a <<A; cat > b <<B\ngh pr merge 9\nA\ngh pr merge 9\nB"])
+def test_more_mentions_are_not_merges(command):
+    assert _prs(command) == []
+
+
+def test_every_input_is_read_in_time():
+    import time
+    for text in ("sh sh <<a " * 5000, "sh <<< a " * 5000, "<<a\n" + "\n" * 49_000 + "x", "<<" + "a" * 49_000, "xxd <<< " + "0123456789abcdef" * 3000,
+                 "gh '" * 12_000, 'gh sh "' * 7000, "gh <<a\n" * 7000, "gh ssh a b c d " * 3000):
+        began = time.time()
+        for _ in range(3):
+            _prs(text + "\ngh"), rc._CREATE.search(rc._run(text))
+        assert time.time() - began < 4, text[:20]
+    for text in ("card 1 " + "needs you " * 5000, "needs your yes on card 1 and more words here. " * 1500, "x\n\n" + "\n" * 100_000, "x\n" + " \n" * 40_000):
+        began = time.time()
+        rc.text_problems(text), rc.unasked(text)
+        assert time.time() - began < 4, text[:20]

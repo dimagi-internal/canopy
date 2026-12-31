@@ -36,6 +36,8 @@ import re
 import subprocess
 import sys
 import tempfile
+from bisect import bisect_right
+from itertools import islice
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from caller_context import PRESENT_ORIGINS  # noqa: E402
@@ -69,7 +71,7 @@ _PERSONS = re.compile(r"\b(?:access|approv\w+|sign[- ]?ins?|log ?ins?|keys?|cost
                       r"e-?mails?|send|tell|messag\w+|invit\w+|publi\w+|shar(?:e|ing)|redesign|or|which|instead|scal\w+)\b|\$\d", re.I)
 # the reply says whose choice it is, or why: what it was sent back to do, or did unasked
 _SAID_THEIRS = re.compile(r"\byours\b|\byour (?:choice|call|decision)\b|\byou (?:didn['’]t|did not|only) ask|\bnew (?:scope|feature|role)\b|\bpolicy\b"
-                          r"|\boutage\b|\bundone\b|\bproduction data\b|\b(?:dollars|euros)\b", re.I)
+                          r"|\boutage\b|\brewrite\b|\bweeks\b|\bthe second one\b|\bundone\b|\bproduction data\b|\b(?:dollars|euros)\b", re.I)
 # the two made-up hosts seen, each with a page behind it: another host may be a real one (a preview, a staging copy)
 _HOST = re.compile(r"https?://((?:canopy\.dimagi-ai|canopy-web\.dimagi)\.com)(?=/(?:w|agents|tasks|sessions|huddles|settings|home)\b)", re.I)
 _GONE = re.compile(r"\b(?:dead|wrong|old|former|replaced|before|bug|errors?|redirects?|(?:does|did)(?:n['’]t| not) exist|no longer|never)\b|\bnow sends\b", re.I)
@@ -86,10 +88,10 @@ _NO_NEED = re.compile(r"(?:\b(?:nothing|no(?:body|ne)?|not|never|without|by|sent
                       r"|(?<!\bso )(?<!\band )\b(?:that|which|when|whenever|if|who|whether|what)\b[^.,;:\n]{0,25}$"
                       # or told of: something past, somebody else, a label on a screen
                       r"|\b(?:was|were|had|could|agents?|marked|if you)\b[^.,;:\n]{0,40}$|\bif you\b[^.;:\n]{0,40}$"
-                      r"|\b(?:headings?|labels?|buttons?|status line|by state|wording|transcript|words)\b[^.\n]{0,80}$", re.I)
+                      r"|\b(?:headings?|labels?|buttons?|status line|by state|wording|transcript|words|rules?|shows?)\b[^.\n]{0,80}$", re.I)
 # in the words after it: made already
-_MADE = re.compile(r"^[^.\n]{0,60}\b(?:was|were|is|are|both|all|got|has been|have been)\b[^.\n]{0,20}\b(?:answered|settled|made|given|decided)\b", re.I)
-_LISTED = re.compile(r"/tasks/|/approvals?\b|/approve\b|/alerts?\b|/attention\b|\b(?!PR-|UTF-|ISO-|SHA-|HTTP-|RFC-|GPT-)(?:[A-Z]{2,5}-|T)\d+\b"
+_MADE = re.compile(r"^\W{0,12}(?:nothing|none|no|nobody|0)\b|^[^.\n]{0,60}\b(?:was|were|is|are|both|all|got|has been|have been)\b[^.\n]{0,20}\b(?:answered|settled|made|given|decided|done)\b", re.I)
+_LISTED = re.compile(r"/tasks/|/approvals?\b|/approve\b|/alerts?\b|/attention\b|/sessions/\w|/huddles/\w|\b(?!PR-|UTF-|ISO-|SHA-|HTTP-|RFC-|GPT-)(?:[A-Z]{2,5}-|T)\d+\b"
                      r"|\bcard \d+\b|\bon (?:your|his|her|their|the) (?:home|list)\b|\brecorded on (?:the|its) finding", re.I)
 _DOC = r"[^\s`)\"']+\.(?:md|html?|pdf|docx?|pptx?|xlsx?|csv)\b"
 _DISK = re.compile(r"(?<![\w/.:])(?:/tmp/|/private/tmp/|/home/)" + _DOC + r"|\b(?:saved|sits|lives|kept|stored)\b[^.\n]{0,25}"
@@ -155,17 +157,17 @@ _QUOTED_QUESTION = re.compile(r"[\"“'‘`][^\"“”'‘’`\n]*\?[\"”'’`]
 
 def own_words(reply: str) -> str:
     """Code, and a quoted example, are not the reply's own words. A word without an end (a data link) is cut: it is only slow."""
-    return re.sub(r"```.*?```|^\s*>.*$|(?<![^\s(\[])'[^'\n]{30,}'(?!\w)|(?<![^\s(\[])[\"“][^\"“”\n]{30,}[\"”]", "", re.sub(r"(\S{300})\S+", r"\1", reply), flags=re.S | re.M)
+    return re.sub(r"```.*?```|^\s*>.*$|(?<![^\s(\[])'(?!https?:)[^'\n]{30,}'(?!\w)|(?<![^\s(\[])[\"“][^\"“”\n]{30,}[\"”]", "", re.sub(r"(\S{300})\S+", r"\1", re.sub(r"\n[ \t]*(?=\n[ \t]*\n)", "", reply)), flags=re.S | re.M)
 
 
 def unasked(reply: str) -> dict:
     """{"unasked": the words}: a decision left for a person with nothing on their list beside it. For a run nobody watches."""
     body = _QUOTED.sub("", re.sub(r"`[^`\n]*`|(?<![*\w])\*[^*\n]+\*(?!\*)", "", own_words(reply)))
-    for m in _DECIDE.finditer(body):
-        line = body.rfind("\n", 0, m.start()) + 1
+    for m in islice(_DECIDE.finditer(body), 200):
+        line = max(body.rfind("\n", 0, m.start()) + 1, m.start() - 400)
         if not _NO_NEED.search(body[line:m.start()]) and not _MADE.search(body[m.end():m.end() + 100]) \
                 and not _LISTED.search(body[line:m.end() + 700]):
-            return {"unasked": _short(body[line:].split("\n")[0])}
+            return {"unasked": _short(body[line:m.end() + 200].split("\n")[0])}
     return {}
 
 
@@ -224,24 +226,55 @@ def text_problems(reply: str) -> dict:
 _CREATE = re.compile(r"\bgh\b[^\n|;&]{0,400}\bpr\s+(?:create|merge)\b"
                      r"|\bgh\s+api\b(?=[^\n]{0,2000}(?:\s-[fF]\b|field\b|--input\b|POST\b|PUT\b|graphql))"
                      r"[^\n]{0,2000}(?:/pulls(?![\w/?])|/merge\b|PullRequest)")
-_SHELL = r"(?<![\w.-])(?:(?:ba|z)?sh|eval)\b"
+#: what runs the text it is given
+_SHELL = r"(?<![\w.-])(?:(?:ba|z)?sh|eval|ssh|su|flock|watch)\b"
+_FED = re.compile(r"(?<!<)<<(?!<)-?[ \t]{0,3}\\?(['\"]?)([A-Za-z_][\w-]{0,60})\1")
+_MUTATION = re.compile(r"\bmutation\b.{0,500}PullRequest", re.S)
 _PR = re.compile(r"(?:github\.com/|repos/)?" + WEB + r"(?:/pulls?/|#)(\d+)")
 _NUMBER = re.compile(r"\bpr\s+merge\s+(?:-\S+\s+)*(\d+)\b")
 
 
 def _run(command: str) -> str:
     """The command without what it only carries: a script it writes or feeds in, and quoted text that runs nothing."""
-    command = command[:50_000].replace("\\\n", " ")
-    command = re.sub(r"(" + _SHELL + r"[^\n;|&]{0,200})?<<-?\s*\\?(['\"]?)([\w-]+)\2([^\n]*)\n(.*?)(?:^\s*\3\s*$|\Z)",
-                     lambda m: f"{m.group(4)}\n" + (m.group(5) if m.group(1) else ""), command, flags=re.S | re.M)
-    command = re.sub(_SHELL + r"(?:\s+-?\w+){0,4}\s+(['\"])(.*?)\1", r"; \2 ;", command, flags=re.S)
-    command = re.sub(r'\\.|"(?:[^"\\]|\\.)*"|\'[^\']*\'', lambda m: m.group(0) if m.group(0)[0] == "\\" else _unquoted(m), command)
+    command = _without_fed(command[:50_000].replace("\\\n", " "))
+    command = re.sub(_SHELL + r"(?:[ \t]+[^\s'\"|;&]{1,80}){0,5}[ \t]+(['\"])(.*?)\1", r"; \2 ;", command, flags=re.S)
+    command = re.sub(r'\\.|"(?:[^"\\]|\\.)*"|\'[^\']*\'', _unquoted, command, flags=re.S)
     return re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", command)
 
 
+def _without_fed(command: str) -> str:
+    """Drops the lines a `<<WORD` feeds in, unless a shell runs them. No line that ends it: it was a shift, not that."""
+    if "<<" not in command:
+        return command
+    lines, ends = command.split("\n"), {}
+    for i, line in enumerate(lines):
+        ends.setdefault(line.strip(), []).append(i)
+    out, i = [], 0
+    while i < len(lines):
+        out.append(lines[i])
+        at = i
+        for m in _FED.finditer(lines[i][:5000]):
+            after = ends.get(m.group(2), [])
+            k = bisect_right(after, at)
+            if k < len(after):
+                if re.search(_SHELL, lines[i][:m.start()]):
+                    out += lines[at + 1:after[k]]
+                at = after[k]
+        i = at + 1
+    return "\n".join(out)
+
+
 def _unquoted(m) -> str:
-    said = m.group(0)[1:-1]
-    return said if "\n" not in said and ("$(" in said or WEB in said and " " not in said) and " pr " not in said.split("$(")[0] else "''"
+    """Of quoted text only what is still a part of the call: one word (an address), what `$(…)` runs, a merge by GraphQL."""
+    said = m.group(0)
+    if said[0] == "\\":
+        return said
+    double, said = said[0] == '"', said[1:-1]
+    if double and "$(" in said and ")" in said[said.index("$("):]:
+        return said[said.index("$("):said.rindex(")") + 1]
+    if _MUTATION.search(said[:3000]):
+        return "PullRequest"
+    return said if not re.search(r"\s", said) else "''"
 
 
 def web_prs(lines) -> list:
@@ -259,7 +292,10 @@ def web_prs(lines) -> list:
                 continue
             seen = ""
             if b.get("type") == "tool_use":
-                seen = _run(str((b.get("input") or {}).get("command") or ""))
+                seen = str((b.get("input") or {}).get("command") or "")
+                if not re.search(r"\bgh\b", seen):
+                    continue
+                seen = _run(seen)
                 if not _CREATE.search(seen):
                     continue
                 calls.add(b.get("id"))
