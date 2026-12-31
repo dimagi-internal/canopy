@@ -88,7 +88,6 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
   shared_runner_only  apply only in a turn on a shared (cloud) runner, never on a person's own
                  machine (`on_shared_runner`). For rails about what may happen on a box other
                  people's work also runs on, which a person's own laptop is not.
-An agent's own rail does not fire on the text a call only writes to a plain text or test file (`_only_written`).
 
 ## A script is read too
 
@@ -839,140 +838,6 @@ def _text_call(subject):
                 return None
         wrote = wrote or bool(written)
     for start, end in text:
-        subject = subject[:start] + re.sub(r"[^\n]", " ", subject[start:end]) + subject[end:]
-    return subject
-
-
-# ── text a call only writes to a file ──────────────────────────────────────────────────
-#
-# An agent's own rail reads the whole call, so a test or a note that quotes a refused command was refused with it.
-# `_only_written` sets that text aside, for one narrow shape: every path is known from the call itself, no file is one
-# that a program picks up by its place or name, and the call holds nothing but the writing and a few commands that
-# print. Everything it does not know is read as it always was. Widen it only with a real call at hand.
-
-#: One word whose value is certain: no expansion but `$S`, a folder the call itself set (`_SETS_A_FOLDER`).
-_SURE_WORD = re.compile(r"""(?:\$[A-Z](?=[/\s;&|]|\Z)|[\w./:=,@%+-]|'[^'\n]*'|"[^"\n$`\\!]*")+""", re.A)
-_SURE_HEREDOC = re.compile(r"""<<(['"]?)(\w+)\1(?=[\s;&|]|\Z)""", re.A)
-_SURE_JOIN = re.compile(r"&&|;(?!;)|\|(?![|&])|\n")
-_SETS_A_FOLDER = re.compile(r"""([A-Z])=(['"]?)(/[\w./@+-]+)\2""", re.A)
-_ONLY_SHOWS = frozenset({"cat", "cd", "echo", "head", "ls", "mkdir", "pwd", "tail", "tee", "true", "wc"})
-_GIVES_A_NOTE = re.compile(r"(?:pr|issue) (?:create|comment|edit|view)")
-_GH_NOTE_OPTION = re.compile(r"(?s)(?:-[RtbFBHdl]|--(?:repo|title|body|body-file|base|head|draft|label))(?:=.*)?")
-#: A folder something runs or loads from by its place, and a file loaded by its name.
-_LOADED_FOLDER = re.compile(r"(?i)\..*|.*\.(?:git|d)|git|hooks?|s?bin|libexec|scripts?|conf(?:igs?)?|etc|v?env|(?:site|dist)-packages"
-                            r"|node_modules|autostart|systemd|launch(?:agents|daemons)|cron.*|")
-_LOADED_FILE = re.compile(r"(?i)(?:site|user)customize\..*|conftest\..*|__\w+__\..*|setup\..*|package.*\.json|settings.*|hooks\..*|cmakelists\..*")
-_TEXT_FILE = re.compile(r"\w[\w.@+-]*\.(?:md|txt|rst|csv|json|ya?ml|py)", re.A)
-_TEMPORARY = r"/(?:private/)?(?:tmp|var/tmp|var/folders)/"
-_A_PERSONS_FOLDER = re.compile(_TEMPORARY + r"|/(?:home|Users)/[^/]+/")
-_TEMPORARY_NOTE = re.compile(_TEMPORARY + r".*\.(?:md|txt)")
-
-
-def _plain_text_file(path, folder):
-    """Is `path`, written by a call standing in `folder`, a text or test file that nothing loads by its place or name?"""
-    absolute = path.startswith("/")
-    parts = path.lstrip("/").split("/")
-    if not re.fullmatch(r"[\w.@+-]+(?:/[\w.@+-]+)*", "/".join(parts), re.A) or not _TEXT_FILE.fullmatch(parts[-1]) or _LOADED_FILE.fullmatch(parts[-1]) or any(map(_LOADED_FOLDER.fullmatch, parts[:-1])):
-        return False
-    for place in ["/"] if absolute else [folder, os.path.realpath(folder)]:
-        if not _A_PERSONS_FOLDER.match(os.path.join(place, path)) or place != "/" and any(
-                map(_LOADED_FOLDER.fullmatch, re.sub(r"/\.(?:claude|canopy)/worktrees(?=/)", "", place).strip("/").split("/"))):
-            return False
-    at = "/" + parts.pop(0) if absolute else folder    # `/tmp` itself is a link on a Mac
-    for part in parts:
-        at = os.path.join(at, part)
-        if os.path.islink(at):
-            return False
-    return True
-
-
-def _only_written(subject, cwd):
-    """`subject` with the heredoc text it writes to files blanked out, when it is certain that nothing in the call runs
-    or loads that text; None for every other call."""
-    if "<<" not in subject:
-        return None
-    i, n = 0, len(subject)
-    words, targets, heredoc = [], [], None             # of the command being read
-    written, folders, stands_for, texts, hands_on, commands = [], [cwd], {}, [], False, 0
-
-    def ended(join):
-        """Take in the command just read. False when it is not one of those known here."""
-        nonlocal words, targets, heredoc, hands_on, commands
-        if not words:
-            return not targets and not heredoc and join == "\n"
-        sets = _SETS_A_FOLDER.fullmatch(words[0])
-        if sets and len(words) == 1 and not targets and not heredoc and not commands and join != "|" and sets[1] not in stands_for:
-            stands_for[sets[1]] = sets[3]
-            words = []
-            return True
-        if any(w[1:2] not in stands_for for w in re.findall(r"\$[A-Z]", " ".join(re.sub(r"'[^']*'", "", w) for w in [*words, *targets]))):
-            return False
-        plain, to = ([re.sub(r"\$([A-Z])|'([^']*)'|\"([^\"]*)\"", lambda m: stands_for[m[1]] if m[1] else m[2] or m[3] or "", w)
-                      for w in some] for some in (words, targets))
-        name, args = plain[0], plain[1:]
-        if name == "tee":
-            to += [a for a in args if a != "-a"]
-        elif name == "cd":
-            if len(args) != 1 or not args[0].startswith("/") or any(map(_LOADED_FOLDER.fullmatch, args[0].strip("/").split("/"))):
-                return False
-            folders.append(args[0])
-        elif name == "gh":
-            if not _GIVES_A_NOTE.fullmatch(" ".join(args[:2])) or any(a.startswith("-") and not _GH_NOTE_OPTION.fullmatch(a) for a in args[2:]):
-                return False
-            hands_on = True
-        elif name not in _ONLY_SHOWS:
-            return False
-        if heredoc and (name not in ("cat", "tee") or not to):
-            return False
-        written.extend(to)
-        words, targets, heredoc, commands = [], [], None, commands + 1
-        return True
-
-    pending = None
-    while i < n:
-        c = subject[i]
-        if c in " \t":
-            i += 1
-        elif subject.startswith("\\\n", i) and subject[i - 1:i] in (" ", "\t") and not pending:
-            i += 2
-        elif c == "#" and (i == 0 or subject[i - 1] in " \t\n;"):
-            j = subject.find("\n", i)
-            i = n if j < 0 else j
-        elif m := re.compile(r"(?<=\s)2>(?:&1|/dev/null)(?=[\s;|]|\Z)").match(subject, i):
-            i = m.end()
-        elif m := re.compile(r">>?[ \t]*").match(subject, i):
-            word = _SURE_WORD.match(subject, m.end())
-            if not word:
-                return None
-            targets.append(word[0])
-            i = word.end()
-        elif m := _SURE_HEREDOC.match(subject, i):
-            if pending:
-                return None
-            heredoc = pending = m
-            i = m.end()
-        elif m := _SURE_JOIN.match(subject, i):
-            if not ended(m[0]):
-                return None
-            i = m.end()
-            if c == "\n" and pending:
-                end = re.compile(r"^" + pending[2] + r"$", re.M).search(subject, i)
-                if not end or not pending[1] and re.search(r"[$`\\]", subject[i:end.start()]):
-                    return None
-                texts.append((i, end.start()))
-                i, pending = end.end(), None
-        elif m := _SURE_WORD.match(subject, i):
-            words.append(m[0])
-            i = m.end()
-        else:
-            return None
-    if pending or not ended("\n") or not texts:
-        return None
-    written = [path for path in written if path != "/dev/null"]
-    if not all(_plain_text_file(path, folder) for path in written for folder in folders) \
-            or hands_on and not all(map(_TEMPORARY_NOTE.fullmatch, written)):
-        return None
-    for start, end in texts:
         subject = subject[:start] + re.sub(r"[^\n]", " ", subject[start:end]) + subject[end:]
     return subject
 
@@ -2793,10 +2658,6 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
 
     baseline = rails or []
     stand_ins = _stand_ins(subject) if tool_name in SHELL_TOOLS else ""
-    try:
-        commands = _only_written(subject, cwd) if tool_name == "Bash" and not payload.get(_IN_SCRIPT) else None
-    except Exception:  # noqa: BLE001 — a call this cannot read is judged as it is written
-        commands = None
     for i, rule in enumerate(baseline + cfg.get("deny", [])):
         if rule.get("requires_path") and not (repo_dir and os.path.exists(
             os.path.join(repo_dir, rule["requires_path"])
@@ -2809,8 +2670,6 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if matches(rule, tool_name, subject) or (stand_ins and matches(rule, tool_name, stand_ins)):
             hint = ""
             if i >= len(baseline):
-                if commands is not None and not matches(rule, tool_name, commands):
-                    continue                           # it fired on text the call only writes to a file
                 passes, hint = own_files_only(rule, tool_name, subject, payload)
                 if not passes and not hint:
                     passes, hint = own_scratch_worktree(rule, tool_name, subject, payload)
