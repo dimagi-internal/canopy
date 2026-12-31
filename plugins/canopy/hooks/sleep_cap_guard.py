@@ -72,6 +72,8 @@ round, also when the loop is in a script file the call runs or in Python (`_kept
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
 Stdlib only (system python3, like every canopy hook).
+
+Besides waits, this hook stops a search that is bound to take minutes, once (`slow_search`).
 """
 import json
 import math
@@ -801,7 +803,12 @@ def _own_transcript(data: dict) -> str:
 
 
 def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
-    """The Bash commands this session ran after `since`, oldest first, from the end of its transcript."""
+    return [cmd for cmd, _ in _recent_calls(path, since, skip_id)]
+
+
+def _recent_calls(path: str, since: datetime, skip_id: str) -> list:
+    """The Bash commands this session ran after `since`, each with the folder it ran in ("" when the transcript does not
+    say), oldest first, from the end of its transcript."""
     with open(path, "rb") as fh:
         fh.seek(0, os.SEEK_END)
         fh.seek(max(0, fh.tell() - _TRANSCRIPT_TAIL))
@@ -817,7 +824,7 @@ def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
                 continue
             for part in rec["message"]["content"]:
                 if part.get("type") == "tool_use" and part.get("name") == "Bash" and part.get("id") != skip_id:
-                    out.append(str(part["input"].get("command") or ""))
+                    out.append((str(part["input"].get("command") or ""), str(rec.get("cwd") or "")))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue  # the first row, cut by the seek, or not a tool call
     return out
@@ -1069,6 +1076,30 @@ def repeated_check(data: dict, now=None):
             "more often makes nobody's queue faster, and every session on this GitHub account shares one hourly limit.")
 
 
+#: A session was stopped for a search like this one in the last hour: it was told, and it goes through.
+SLOW_SEARCH_WINDOW_S = 3600
+
+
+def slow_search(data: dict):
+    """The one stop for a search that is bound to take minutes, or None. slow_search_guard.py says which; it is loaded
+    only for a command that names one."""
+    tool_input = data.get("tool_input") or {}
+    cmd = tool_input.get("command") or ""
+    if data.get("tool_name") != "Bash" or tool_input.get("run_in_background") or not (
+            "filter-log-events" in cmd or re.search(r"\blogs\s+tail\b", cmd) or re.search(r"\blog\b", cmd) and re.search(r"\s[\"']?-[SG]", cmd)):
+        return None
+    path = _own_transcript(data)
+    if not path or not os.path.isfile(path):
+        return None  # it could not be told apart from the second time
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import slow_search_guard
+    since = datetime.now(timezone.utc) - timedelta(seconds=SLOW_SEARCH_WINDOW_S)
+    return slow_search_guard.refusal(
+        cmd, data.get("cwd") or "", lambda: _recent_calls(path, since, str(data.get("tool_use_id") or "")))
+
+
 def decide(tool: str, tool_input: dict, env=None):
     """None to allow, else the refusal text (naming the rest of the call it also stopped)."""
     reason = _decide(tool, tool_input, env)
@@ -1144,6 +1175,11 @@ def main() -> int:
         except Exception:
             again = None  # fail open
         reason, changed = again or reason, None if again else changed
+    if not reason:
+        try:
+            reason = slow_search(data)
+        except Exception:
+            reason = None  # fail open
     if changed:
         # No permissionDecision: every permission rule still judges the command.
         print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": changed}}))
