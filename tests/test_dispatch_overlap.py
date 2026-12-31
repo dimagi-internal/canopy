@@ -1,12 +1,14 @@
 """`canopy agent dispatch` looks on GitHub for the same work, done today or going on, before it starts a turn."""
 import datetime as dt
 import json
+import threading
 import time
 
 import pytest
 from click.testing import CliRunner
 
 from orchestrator.cli import main
+from tests._speed import limit
 
 REPO = "acme/widgets"
 GUARD = "src/widgets/door_guard.py"
@@ -213,22 +215,25 @@ def test_an_answer_of_another_shape_stops_nothing(world, answer):
 
 def test_a_github_that_hangs_costs_its_budget_and_no_more(world):
     from orchestrator import dispatch_overlap
-    world.github = lambda path, timeout: time.sleep(1.5)
+    answered = threading.Event()
+    world.github = lambda path, timeout: answered.wait(60)
     began = time.monotonic()
     found = dispatch_overlap.look(BRIEF, lambda: REPO, budget=0.2)
-    assert time.monotonic() - began < 1.2 and not found.strong and found.problem
+    took = time.monotonic() - began
+    answered.set()
+    assert took < limit(2) and not found.strong and found.problem
 
 
 def test_gh_itself_is_stopped_when_the_time_is_up(monkeypatch, tmp_path):
     from orchestrator import dispatch_overlap
     gh = tmp_path / "gh"
-    gh.write_text("#!/bin/sh\nexec sleep 5\n")
+    gh.write_text("#!/bin/sh\nexec sleep 60\n")
     gh.chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}:/usr/bin:/bin")
     began = time.monotonic()
     with pytest.raises(dispatch_overlap.GithubUnread):
         dispatch_overlap.gh_get("repos/acme/widgets/pulls", 0.2)
-    assert time.monotonic() - began < 3
+    assert time.monotonic() - began < limit(3)
 
 
 # --- the weak kind ---
