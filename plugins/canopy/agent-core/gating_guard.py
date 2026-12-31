@@ -145,6 +145,7 @@ lives in its own tool venv, unreachable from this interpreter) and not a `canopy
 (its startup cost would be paid on every Bash/Edit/Write call). Do not replace either.
 """
 import collections
+import contextlib
 import fnmatch
 import functools
 import glob
@@ -2661,11 +2662,12 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             filled = with_head(tool_name, payload, subject)
             if filled is None or any(matches(rule, tool_name, subject) for rule in cfg.get("approve", [])):
                 return 2, "", refusal.rstrip() + "\n"
-            return _with_input(filled)
+            return _with_input(with_tests_noted(tool_name, payload, subject, filled))
         # A directory made or named as the command runs: the clone is looked at then.
-        if any(where is None for _, where in _headless_pr_creates(subject, cwd)) \
-                and not any(matches(rule, tool_name, subject) for rule in cfg.get("approve", [])):
-            filled = with_head(tool_name, payload, subject)
+        if not any(matches(rule, tool_name, subject) for rule in cfg.get("approve", [])):
+            filled = with_head(tool_name, payload, subject) \
+                if any(where is None for _, where in _headless_pr_creates(subject, cwd)) else None
+            filled = with_tests_noted(tool_name, payload, subject, filled)
             if filled:
                 return _with_input(filled)
 
@@ -5624,9 +5626,242 @@ def with_head(tool_name, payload, subject):
     for words in _scan_commands(subject):
         w = [x for x in words if x != _OPAQUE_ARGS]
         parts = _gh_parts(_drop_redirects(_strip_wrappers(w)))[1][:2] if w else []
+        while w and _ASSIGNMENT.match(w[0]):            # `X=1 gh pr create` runs the function
+            del w[0]
         if parts == ["pr", "create"] and w[:3] != ["gh", "pr", "create"]:
             return None
     return {**payload["tool_input"], "command": f"{_GH_WITH_HEAD}\n{subject}"}
+
+
+# ── a push after a test run that failed, in the same command ──
+#
+# Nothing in `pytest | tail -5; git commit …; git push; gh pr create` depends on the tests. The command runs, and the
+# push in it stops when they failed: shell functions named as the programs it runs note a failed run in a file (a pipe
+# or `(…)` cannot set a variable of the shell around it), and look for the note before a push.
+
+_UVX_VALUES = _UV_VALUES | {"--from"}
+#: Options with a value of python and `coverage run`, before `-m`.
+_PY_VALUES = frozenset({"-W", "-X", "--source", "--rcfile", "--data-file", "--omit", "--include", "--context", "--concurrency"})
+#: Runs in bash and zsh. `k` is what a call is: py or js (a test run, by who runs it), push, pr, or nothing. A run that
+#: passes clears the note of its kind alone. `_canopy_unrun` leaves the note before the command starts, for a run that may
+#: be skipped. A command's own `set -e`, `-u`, `-C` and IFS hold in here too.
+_TESTS_NOTED = r'''_canopy_kind() {
+  local p a
+  while [ $# -gt 0 ]; do
+    p="${1##*/}"; shift
+    case "$p" in
+    timeout) while [ $# -gt 1 ]; do case "$1" in -k|-s|--kill-after|--signal) shift 2;; -*) shift;; *) break;; esac; done
+      [ $# -eq 0 ] || shift;;
+    env) while [ $# -gt 1 ]; do case "$1" in -u|-C|--unset|--chdir) shift 2;; CANOPY_PUSH_ANYWAY=?*) anyway=1; shift;;
+      -*|*=*) shift;; *) break;; esac; done;;
+    nice) while [ $# -gt 1 ]; do case "$1" in -n|--adjustment) shift 2;; -*) shift;; *) break;; esac; done;;
+    uv|uvx) if [ "$p" = uv ]; then
+        while [ $# -gt 1 ]; do case "$1" in @UV@) shift 2;; -*) shift;; *) break;; esac; done
+        [ "${1-}" = run ] || return 0; shift; fi
+      while [ $# -gt 1 ]; do case "$1" in -m|--module) shift; break;; @UV@) shift 2;; -*) shift;; *) break;; esac; done;;
+    python*|coverage) [ "$p" != coverage ] || { [ "${1-}" = run ] || return 0; shift; }
+      a=; while [ $# -gt 1 ]; do case "$1" in -m) a=1; shift; break;; @PY@) shift 2;; -c) break;; -*) shift;; *) break;; esac; done
+      [ -n "$a" ] || return 0;;
+    npx) while [ $# -gt 1 ]; do case "$1" in -p|--package) shift 2;; -*) shift;; *) break;; esac; done;;
+    pytest|pytest@*|py.test|unittest) k=py; break;;
+    vitest|vitest@*|jest|jest@*) k=js; break;;
+    npm) while [ $# -gt 0 ]; do a="$1"; shift; case "$a" in --prefix|-C|-w|--workspace) [ $# -eq 0 ] || shift;;
+      run|run-script|-*) ;; t|tst|test|tests|test[._:-]*) k=js; break;; *) return 0;; esac; done; break;;
+    git) while [ $# -gt 0 ]; do a="$1"; shift; case "$a" in @GIT@) [ $# -eq 0 ] || shift;;
+      -*) ;; push) k=push; break;; *) return 0;; esac; done; break;;
+    gh) while [ $# -gt 0 ]; do a="$1"; shift; case "$p $a" in *" -R"|*" --repo") [ $# -eq 0 ] || shift;;
+      *" -"*) ;; "gh pr") p=pr;; "pr create"|"pr new") k=pr; break;; *) return 0;; esac; done; break;;
+    *) return 0;;
+    esac
+  done
+  for a in "$@"; do case "$k $a" in "py --co"|"py --collect-only"|"py --version"|"py --help"|"push -n"|"push --dry-run"|\
+    "push -d"|"push --delete"|"push --help"|"pr --dry-run"|"pr --help"|"pr -h") k=; break;; esac; done
+}
+_canopy_may() {
+  _canopy_kind "$@"
+  case "$k" in push|pr) ;; *) return 0;; esac
+  [ -z "${CANOPY_PUSH_ANYWAY-}$anyway" ] || return 0
+  local f failed
+  for f in @NOTE@.py @NOTE@.js; do
+    [ -s "$f" ] || continue
+    IFS= read -r failed < "$f" || :
+    case "$k" in pr) f="gh pr create";; *) f="git push";; esac
+    printf '%s\n' "BLOCKED: \`$f\` did not run, because the tests before it in this command did not pass: $failed (one that \`| head\` cuts off did not finish). What came before this did run. Fix them, run them again, then push. If they are meant to fail, or the push is right all the same: CANOPY_PUSH_ANYWAY=1 $f ..." >&2
+    return 1
+  done
+}
+_canopy_note() {
+  local line="$1"; line="${line//$'\n'/ }"
+  { printf '%s\n' "\`${line:0:200}\`$2" >| @NOTE@."$k"; } 2>/dev/null || :
+}
+_canopy_unrun() {
+  local k= anyway=
+  ! { typeset -f "$1" || alias "$1"; } >/dev/null 2>&1 || return 0
+  _canopy_kind "$@"
+  case "$k" in py|js) _canopy_note "$*" ", which did not run";; esac
+}
+_canopy_run() {
+  local k= anyway= rc=0
+  _canopy_may "$@" || return 1
+  case "$k" in py|js) ;; *) command "$@"; return;; esac
+  command "$@" || rc=$?
+  if [ $rc -ne 0 ]; then _canopy_note "$*" ", exit $rc"
+  elif [ -e @NOTE@."$k" ]; then command rm -f @NOTE@."$k" 2>/dev/null || :; fi
+  return $rc
+}'''.replace("@UV@", "|".join(sorted(_UVX_VALUES))).replace("@PY@", "|".join(sorted(_PY_VALUES))).replace("@GIT@", "|".join(sorted(_GIT_VALUE_OPTS)))
+_TEST_OR_SEND = re.compile(r"\b(?:pytest|py\.test|vitest|jest|npm|unittest)\b[\s\S]*\b(?:push|pr)\b")
+#: A test run at the end of a plain `cd x && source y && …`, where it is skipped only because one of those failed.
+_AFTER_SETUP = re.compile(r"(?:^|[;\n])\s*(?:[({]\s*)?(?:(?:cd|source|\.|export)[ \t](?:[^;&|()\n]|(?<=>)&|(?<!>)&(?=>))*&&\s*)+"
+                          r"(?P<run>(?:[^;&|()\n]|(?<=>)&|(?<!>)&(?=>))+)")
+_HOME = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/)")
+#: Before it: what may leave it out on purpose.
+_BRANCH = re.compile(r"\b(?:if|case|for|while|until|select|function)\b|[(){}]|(?:&&|\|)\s*$")
+_ONE_AMPERSAND = re.compile(r"(?<![&|<>])&(?![&>])")
+_NOTES_KEPT = 86_400
+
+
+def _test_kind(w):
+    """Whether `w`, wrappers dropped, is a test run whose result `_TESTS_NOTED` can tell: as `_canopy_kind` there reads it."""
+    prog, args = os.path.basename(w[0]), list(w[1:])
+
+    def drop_options(values, stop=()):
+        while args and args[0].startswith("-") and args[0] not in stop:
+            del args[:1 + (args[0] in values)]
+
+    if prog == "npm":
+        while args and (args[0].startswith("-") or args[0] in ("run", "run-script")):
+            del args[:1 + (args[0] in ("--prefix", "-C", "-w", "--workspace"))]
+        return bool(args) and bool(re.fullmatch(r"t|tst|tests?|test[._:-].*", args[0]))
+    if prog == "uv":
+        drop_options(_UVX_VALUES)
+    if prog in ("uv", "coverage") and args[:1] != ["run"]:
+        return False
+    del args[:prog in ("uv", "coverage")]
+    if prog in ("uv", "uvx"):
+        drop_options(_UVX_VALUES, ("-m", "--module"))
+        del args[:args[:1] in (["-m"], ["--module"])]
+    elif prog == "npx":
+        drop_options(("-p", "--package"))
+    elif prog == "coverage" or _PYTHON.fullmatch(prog):
+        drop_options(_PY_VALUES, ("-m", "-c"))
+        if args[:1] != ["-m"]:
+            return False
+        del args[0]
+    else:
+        return bool(re.fullmatch(r"(?:pytest|vitest|jest)(?:@.*)?|py\.test|unittest", prog))
+    return bool(args) and _test_kind(args)
+
+
+def _skipped_if_setup_fails(subject):
+    """The words of each test run in `subject` that a failed `cd`, `source`, `.` or `export` right before it leaves out,
+    and nothing else does. In any doubt (a branch, a loop, a function, a `[ … ] &&` before it) it is not among them."""
+    def blank(m):
+        return "_" * len(m[0])
+    text = _blank_inert(subject, None).replace("\\\n", "  ")
+    text = re.sub(r"\$\{[^{}]*\}", blank, _INNER_COMMAND.sub(blank, text))
+    return [next(iter(_scan_commands(subject[m.start("run"):m.end("run")])), []) for m in _AFTER_SETUP.finditer(text)
+            if not _BRANCH.search(text[:m.start()])]
+
+
+def _sends(w):
+    """Whether `w`, wrappers dropped, is a `git push` or `gh pr create`."""
+    prog = os.path.basename(w[0])
+    return prog == "git" and w[_global_git_cwd(w, "")[0]:][:1] == ["push"] \
+        or prog == "gh" and _gh_parts(w)[1][:2] in (["pr", "create"], ["pr", "new"])
+
+
+def _puts_aside(w):
+    """Whether `w` takes a change out of the working copy: `git stash`, or `git checkout`/`restore` that starts no branch."""
+    rest = w[_global_git_cwd(w, "")[0]:] if os.path.basename(w[0]) == "git" else []
+    return rest[:1] in (["stash"], ["restore"]) or rest[:1] == ["checkout"] and not {"-b", "-B", "--orphan"} & set(rest)
+
+
+def _named_first(words):
+    """`words` from the name the shell looks up on: without `X=1`, `if`, `!` and `time`."""
+    k = 0
+    while k < len(words) and (_ASSIGNMENT.match(words[k]) or words[k] in _SHELL_KEYWORDS or words[k] == "time"
+                              or words[k] == "-p" and words[k - 1] == "time"):
+        k += 1
+    return words[k:]
+
+
+def with_tests_noted(tool_name, payload, subject, filled=None):
+    """The same Bash call, in which a `git push` or `gh pr create` stops when a test run before it failed, or `filled`
+    (the call as `with_head` left it, None when it did not change it) where that is not possible or not needed. In
+    `bypassPermissions` mode only, as there. It never refuses: whatever goes wrong in here, the command runs as written."""
+    try:
+        return _with_tests_noted(tool_name, payload, subject, filled) or filled
+    except Exception:
+        return filled
+
+
+def _with_tests_noted(tool_name, payload, subject, filled):
+    if tool_name != "Bash" or payload.get("permission_mode") != "bypassPermissions" or not _TEST_OR_SEND.search(subject) \
+            or not hasattr(os, "getuid"):
+        return None
+    names, looked_up, tested, sends, slept = set(), set(), False, False, 0.0
+    skipped, unrun, sent, aside = _skipped_if_setup_fails(subject), [], False, False
+    for words in _scan_commands(subject):
+        named = _named_first(["$()" if x == _OPAQUE_ARGS else x for x in words])
+        named[:1] = [_HOME.sub(lambda _: os.path.expanduser("~"), x, count=1) if _HOME.match(x) else x for x in named[:1]]
+        w = _strip_wrappers(named)
+        if not w:
+            continue
+        if named[0] in ("type", "which", "whence", "hash", "unset") or named[0] == "command" and named[1:2] in (["-v"], ["-V"]):
+            looked_up.update(named[1:])
+        if w[0] == "sleep":
+            looped = re.search(r"\b(?:while|until|for)\b", subject)
+            slept += float(w[1]) if not looped and re.fullmatch(r"[\d.]+", "".join(w[1:])) else 1e9
+        sent = sent or _sends(w)
+        # A run meant to fail: `! pytest x`, or the tests again with the change put aside, to see them fail without it.
+        aside = aside or tested and _puts_aside(w)
+        if _test_kind(w) and (aside or words[0] == "!"):
+            return None
+        # A function is out of reach of `sudo`, `nohup` or `xargs`; `timeout`, `env` and `nice` are made into one.
+        within = named[0] == w[0] or os.path.basename(named[0]) in ("timeout", "env", "nice")
+        if not within or not re.fullmatch(r"[\w./+][\w./+-]*", named[0]):
+            continue
+        if _test_kind(w):
+            tested = True
+            if not sent and words in skipped:           # a push before the tests is meant to go
+                unrun.append(shlex.join(_drop_redirects(named)))
+        elif tested and _sends(w):
+            sends = True
+        else:
+            continue
+        names.add(named[0])
+    # Left alone: `command -v pytest` would find the function; `$!` of a job in the background would be the function's
+    # shell; and a long wait is changed by hooks/sleep_cap_guard.py, where only one change to a call is taken.
+    if not sends or names & looked_up or slept > 200 or _ONE_AMPERSAND.search(_blank_inert(subject)):
+        return None
+    note = _note_of_failed_tests()
+    head = "gh() { "
+    command = (filled or payload["tool_input"])["command"]
+    if filled and command.startswith(head):
+        names.discard("gh")
+        command = f'{head}local k= anyway=; _canopy_may gh "$@" || return 1; {command[len(head):]}'
+    # One the person's own shell has as a function (nvm's `npm`) stays theirs. `function`: an alias of that name is not put in.
+    unrun = "".join(f"_canopy_unrun {run}\n" for run in unrun)
+    named = "\n".join(f'typeset -f {name} >/dev/null 2>&1 || function {name} {{ _canopy_run {name} "$@"; }}' for name in sorted(names))
+    return {**(filled or payload["tool_input"]),
+            "command": f"{_TESTS_NOTED.replace('@NOTE@', shlex.quote(note))}\n{unrun}{named}\n{command}"}
+
+
+def _note_of_failed_tests():
+    """A path of its own for one command's note, in a folder nobody else writes to. Old notes there are cleared away."""
+    import secrets
+    import tempfile
+    folder = os.path.join(tempfile.gettempdir(), f"canopy-failed-tests-{os.getuid()}")
+    with contextlib.suppress(FileExistsError):
+        os.mkdir(folder, 0o700)
+    is_dir, mine = os.path.isdir(folder) and not os.path.islink(folder), os.lstat(folder).st_uid == os.getuid()
+    if not (is_dir and mine):
+        raise OSError(f"{folder} is somebody else's")
+    for old in itertools.islice(os.scandir(folder), 200):
+        if old.stat(follow_symlinks=False).st_mtime < time.time() - _NOTES_KEPT:
+            with contextlib.suppress(OSError):
+                os.unlink(old.path)
+    return os.path.join(folder, secrets.token_hex(8))
 
 
 def _gh_json(args, cwd):
