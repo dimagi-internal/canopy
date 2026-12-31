@@ -81,11 +81,13 @@ Each guard's docstring names its override variable.
   work goes in a worktree. It only sees `git` run as a Bash tool call; branch switches made by emdash
   itself bypass it.
 
-### Git hooks (opt-in; for humans)
+### Git hooks
 
-`scripts/hooks/` holds `pre-commit` (refuses a half-bump) and `pre-push` (refuses direct pushes to `main`),
-inert until `git config core.hooksPath scripts/hooks`. In emdash
-worktrees they don't fire, so the guards above are what covers the AI flow. `--no-verify` bypasses
+`scripts/hooks/` holds `pre-push` (refuses direct pushes to `main`, and changed rails that `scripts/sweep_rails.py` has
+not tried), which the first test run in a clone puts in its `.git/hooks` (`scripts/install_pre_push.py`; not where a
+hook or a `core.hooksPath` is set already), and `pre-commit` (refuses a half-bump), inert until
+`git config core.hooksPath scripts/hooks`. In emdash
+worktrees they don't fire, so the guards above are what covers that flow. `--no-verify` bypasses
 either, and is almost always the wrong call: they catch earlier what the ruleset and the required checks
 enforce server-side anyway.
 

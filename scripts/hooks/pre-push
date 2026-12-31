@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# pre-push hook: refuse a direct push to main. Changes reach main through a PR and the
+# canopy: scripts/hooks/pre-push
+# pre-push hook: refuse a direct push to main, and changed rails that were not tried on agents' scripts. Changes reach main through a PR and the
 # merge queue; the version is bumped after each merge by .github/workflows/auto-version-bump.yml.
 #
-# Bypass when truly needed: `git push --no-verify`.
+# The first test run in a clone puts it in .git/hooks (scripts/install_pre_push.py). Bypass when truly needed: `git push --no-verify`.
 set -euo pipefail
 
 remote_name="${1:-}"
@@ -17,3 +18,16 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
 done
+
+# CI fails a change to the rails nobody tried on the scripts agents' plugins ship, minutes after the push. This takes
+# no time. Only for a branch that changes them, and only a "no" stops the push, not a missing Python or main.
+rails=(plugins/canopy/agent-core/gating_guard.py plugins/canopy/agent-core/gating-baseline.json)
+if [[ -f scripts/sweep_rails.py ]] && command -v python3 >/dev/null \
+    && base="$(git merge-base origin/main HEAD 2>/dev/null)" && ! git diff --quiet "$base" HEAD -- "${rails[@]}"; then
+  code=0
+  why="$(python3 scripts/sweep_rails.py --check 2>/dev/null)" || code=$?
+  if [[ $code -eq 1 && "$why" == *"were not tried"* ]]; then
+    echo "pre-push: not pushed, CI would refuse it: $why" >&2
+    exit 1
+  fi
+fi
