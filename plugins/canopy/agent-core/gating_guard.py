@@ -5639,8 +5639,12 @@ def with_head(tool_name, payload, subject):
 # push in it stops when they failed: shell functions named as the programs it runs note a failed run in a file (a pipe
 # or `(…)` cannot set a variable of the shell around it), and look for the note before a push.
 
+_UVX_VALUES = _UV_VALUES | {"--from"}
+#: Options with a value of python and `coverage run`, before `-m`.
+_PY_VALUES = frozenset({"-W", "-X", "--source", "--rcfile", "--data-file", "--omit", "--include", "--context", "--concurrency"})
 #: Runs in bash and zsh. `k` is what a call is: py or js (a test run, by who runs it), push, pr, or nothing. A run that
-#: passes clears the note of its kind alone. A command's own `set -e`, `-u`, `-C` and IFS hold in here too.
+#: passes clears the note of its kind alone. `_canopy_unrun` leaves the note before the command starts, for a run that may
+#: be skipped. A command's own `set -e`, `-u`, `-C` and IFS hold in here too.
 _TESTS_NOTED = r'''_canopy_kind() {
   local p a
   while [ $# -gt 0 ]; do
@@ -5650,13 +5654,17 @@ _TESTS_NOTED = r'''_canopy_kind() {
       [ $# -eq 0 ] || shift;;
     env) while [ $# -gt 1 ]; do case "$1" in -u|-C|--unset|--chdir) shift 2;; CANOPY_PUSH_ANYWAY=?*) anyway=1; shift;;
       -*|*=*) shift;; *) break;; esac; done;;
-    uv|uvx) if [ "$p" = uv ]; then [ "${1-}" = run ] || return 0; shift; fi
+    nice) while [ $# -gt 1 ]; do case "$1" in -n|--adjustment) shift 2;; -*) shift;; *) break;; esac; done;;
+    uv|uvx) if [ "$p" = uv ]; then
+        while [ $# -gt 1 ]; do case "$1" in @UV@) shift 2;; -*) shift;; *) break;; esac; done
+        [ "${1-}" = run ] || return 0; shift; fi
       while [ $# -gt 1 ]; do case "$1" in -m|--module) shift; break;; @UV@) shift 2;; -*) shift;; *) break;; esac; done;;
-    python*) a=; while [ $# -gt 1 ]; do case "$1" in -m) a=1; shift; break;; -W|-X) shift 2;; -c) break;; -*) shift;; *) break;; esac; done
+    python*|coverage) [ "$p" != coverage ] || { [ "${1-}" = run ] || return 0; shift; }
+      a=; while [ $# -gt 1 ]; do case "$1" in -m) a=1; shift; break;; @PY@) shift 2;; -c) break;; -*) shift;; *) break;; esac; done
       [ -n "$a" ] || return 0;;
     npx) while [ $# -gt 1 ]; do case "$1" in -p|--package) shift 2;; -*) shift;; *) break;; esac; done;;
-    pytest|py.test) k=py; break;;
-    vitest|jest) k=js; break;;
+    pytest|pytest@*|py.test|unittest) k=py; break;;
+    vitest|vitest@*|jest|jest@*) k=js; break;;
     npm) while [ $# -gt 0 ]; do a="$1"; shift; case "$a" in --prefix|-C|-w|--workspace) [ $# -eq 0 ] || shift;;
       run|run-script|-*) ;; t|tst|test|tests|test[._:-]*) k=js; break;; *) return 0;; esac; done; break;;
     git) while [ $# -gt 0 ]; do a="$1"; shift; case "$a" in @GIT@) [ $# -eq 0 ] || shift;;
@@ -5682,18 +5690,32 @@ _canopy_may() {
     return 1
   done
 }
+_canopy_note() {
+  local line="$1"; line="${line//$'\n'/ }"
+  { printf '%s\n' "\`${line:0:200}\`$2" >| @NOTE@."$k"; } 2>/dev/null || :
+}
+_canopy_unrun() {
+  local k= anyway=
+  ! { typeset -f "$1" || alias "$1"; } >/dev/null 2>&1 || return 0
+  _canopy_kind "$@"
+  case "$k" in py|js) _canopy_note "$*" ", which did not run";; esac
+}
 _canopy_run() {
-  local k= anyway= rc=0 line
+  local k= anyway= rc=0
   _canopy_may "$@" || return 1
   case "$k" in py|js) ;; *) command "$@"; return;; esac
   command "$@" || rc=$?
-  if [ $rc -ne 0 ]; then
-    line="$*"; line="${line//$'\n'/ }"
-    { printf '%s\n' "\`${line:0:200}\`, exit $rc" >| @NOTE@."$k"; } 2>/dev/null || :
+  if [ $rc -ne 0 ]; then _canopy_note "$*" ", exit $rc"
   elif [ -e @NOTE@."$k" ]; then command rm -f @NOTE@."$k" 2>/dev/null || :; fi
   return $rc
-}'''.replace("@UV@", "|".join(sorted(_UV_VALUES))).replace("@GIT@", "|".join(sorted(_GIT_VALUE_OPTS)))
-_TEST_OR_SEND = re.compile(r"\b(?:pytest|py\.test|vitest|jest|npm)\b[\s\S]*\b(?:push|pr)\b")
+}'''.replace("@UV@", "|".join(sorted(_UVX_VALUES))).replace("@PY@", "|".join(sorted(_PY_VALUES))).replace("@GIT@", "|".join(sorted(_GIT_VALUE_OPTS)))
+_TEST_OR_SEND = re.compile(r"\b(?:pytest|py\.test|vitest|jest|npm|unittest)\b[\s\S]*\b(?:push|pr)\b")
+#: A test run at the end of a plain `cd x && source y && …`, where it is skipped only because one of those failed.
+_AFTER_SETUP = re.compile(r"(?:^|[;\n])\s*(?:[({]\s*)?(?:(?:cd|source|\.|export)[ \t](?:[^;&|()\n]|(?<=>)&|(?<!>)&(?=>))*&&\s*)+"
+                          r"(?P<run>(?:[^;&|()\n]|(?<=>)&|(?<!>)&(?=>))+)")
+_HOME = re.compile(r"(?:~|\$HOME|\$\{HOME\})(?=/)")
+#: Before it: what may leave it out on purpose.
+_BRANCH = re.compile(r"\b(?:if|case|for|while|until|select|function)\b|[(){}]|(?:&&|\|)\s*$")
 _ONE_AMPERSAND = re.compile(r"(?<![&|<>])&(?![&>])")
 _NOTES_KEPT = 86_400
 
@@ -5701,21 +5723,44 @@ _NOTES_KEPT = 86_400
 def _test_kind(w):
     """Whether `w`, wrappers dropped, is a test run whose result `_TESTS_NOTED` can tell: as `_canopy_kind` there reads it."""
     prog, args = os.path.basename(w[0]), list(w[1:])
-    if prog == "uvx" or prog == "uv" and args[:1] == ["run"]:
-        inner = _uv_python(["uv", "run", *args[prog == "uv":]])
-        return bool(inner) and _test_kind(inner)
+
+    def drop_options(values, stop=()):
+        while args and args[0].startswith("-") and args[0] not in stop:
+            del args[:1 + (args[0] in values)]
+
     if prog == "npm":
         while args and (args[0].startswith("-") or args[0] in ("run", "run-script")):
             del args[:1 + (args[0] in ("--prefix", "-C", "-w", "--workspace"))]
         return bool(args) and bool(re.fullmatch(r"t|tst|tests?|test[._:-].*", args[0]))
-    if prog == "npx" or _PYTHON.fullmatch(prog):
-        while args and args[0].startswith("-") and args[0] not in ("-m", "-c"):
-            del args[:1 + (args[0] in ("-W", "-X", "-p", "--package"))]
-        if prog != "npx" and args[:1] != ["-m"]:
+    if prog == "uv":
+        drop_options(_UVX_VALUES)
+    if prog in ("uv", "coverage") and args[:1] != ["run"]:
+        return False
+    del args[:prog in ("uv", "coverage")]
+    if prog in ("uv", "uvx"):
+        drop_options(_UVX_VALUES, ("-m", "--module"))
+        del args[:args[:1] in (["-m"], ["--module"])]
+    elif prog == "npx":
+        drop_options(("-p", "--package"))
+    elif prog == "coverage" or _PYTHON.fullmatch(prog):
+        drop_options(_PY_VALUES, ("-m", "-c"))
+        if args[:1] != ["-m"]:
             return False
-        args = args[prog != "npx":]
-        return bool(args) and args[0] in ("pytest", "vitest", "jest")
-    return prog in ("pytest", "py.test", "vitest", "jest")
+        del args[0]
+    else:
+        return bool(re.fullmatch(r"(?:pytest|vitest|jest)(?:@.*)?|py\.test|unittest", prog))
+    return bool(args) and _test_kind(args)
+
+
+def _skipped_if_setup_fails(subject):
+    """The words of each test run in `subject` that a failed `cd`, `source`, `.` or `export` right before it leaves out,
+    and nothing else does. In any doubt (a branch, a loop, a function, a `[ … ] &&` before it) it is not among them."""
+    def blank(m):
+        return "_" * len(m[0])
+    text = _blank_inert(subject, None).replace("\\\n", "  ")
+    text = re.sub(r"\$\{[^{}]*\}", blank, _INNER_COMMAND.sub(blank, text))
+    return [next(iter(_scan_commands(subject[m.start("run"):m.end("run")])), []) for m in _AFTER_SETUP.finditer(text)
+            if not _BRANCH.search(text[:m.start()])]
 
 
 def _sends(w):
@@ -5749,8 +5794,10 @@ def _with_tests_noted(tool_name, payload, subject, filled):
             or not hasattr(os, "getuid"):
         return None
     names, looked_up, tested, sends, slept = set(), set(), False, False, 0.0
+    skipped, unrun, sent = _skipped_if_setup_fails(subject), [], False
     for words in _scan_commands(subject):
         named = _named_first(["$()" if x == _OPAQUE_ARGS else x for x in words])
+        named[:1] = [_HOME.sub(lambda _: os.path.expanduser("~"), x, count=1) if _HOME.match(x) else x for x in named[:1]]
         w = _strip_wrappers(named)
         if not w:
             continue
@@ -5759,12 +5806,15 @@ def _with_tests_noted(tool_name, payload, subject, filled):
         if w[0] == "sleep":
             looped = re.search(r"\b(?:while|until|for)\b", subject)
             slept += float(w[1]) if not looped and re.fullmatch(r"[\d.]+", "".join(w[1:])) else 1e9
-        # A function is out of reach of `sudo`, `nohup` or `xargs`; `timeout` and `env` are made into one.
-        within = named[0] == w[0] or os.path.basename(named[0]) in ("timeout", "env")
+        sent = sent or _sends(w)
+        # A function is out of reach of `sudo`, `nohup` or `xargs`; `timeout`, `env` and `nice` are made into one.
+        within = named[0] == w[0] or os.path.basename(named[0]) in ("timeout", "env", "nice")
         if not within or not re.fullmatch(r"[\w./+][\w./+-]*", named[0]):
             continue
         if _test_kind(w):
             tested = True
+            if not sent and words in skipped:           # a push before the tests is meant to go
+                unrun.append(shlex.join(_drop_redirects(named)))
         elif tested and _sends(w):
             sends = True
         else:
@@ -5781,9 +5831,10 @@ def _with_tests_noted(tool_name, payload, subject, filled):
         names.discard("gh")
         command = f'{head}local k= anyway=; _canopy_may gh "$@" || return 1; {command[len(head):]}'
     # One the person's own shell has as a function (nvm's `npm`) stays theirs. `function`: an alias of that name is not put in.
+    unrun = "".join(f"_canopy_unrun {run}\n" for run in unrun)
     named = "\n".join(f'typeset -f {name} >/dev/null 2>&1 || function {name} {{ _canopy_run {name} "$@"; }}' for name in sorted(names))
     return {**(filled or payload["tool_input"]),
-            "command": f"{_TESTS_NOTED.replace('@NOTE@', shlex.quote(note))}\n{named}\n{command}"}
+            "command": f"{_TESTS_NOTED.replace('@NOTE@', shlex.quote(note))}\n{unrun}{named}\n{command}"}
 
 
 def _note_of_failed_tests():

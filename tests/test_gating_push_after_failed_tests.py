@@ -30,7 +30,7 @@ TIMEOUT = '#!/bin/bash\nwhile [ "${1#-}" != "$1" ]; do shift; done; shift; exec 
 class Shell:
     def __init__(self, tmp):
         self.tmp, self.bin = tmp, tmp / "bin"
-        for name, text in [*((n, RUNNER) for n in ("pytest", "uv", "uvx", "python", "python3", "npm", "npx")),
+        for name, text in [*((n, RUNNER) for n in ("pytest", "uv", "uvx", "python", "python3", "npm", "npx", "coverage", "nice")),
                            ("git", SENDS), ("gh", SENDS), ("timeout", TIMEOUT)]:
             self.program(f"bin/{name}", text)
 
@@ -102,6 +102,18 @@ SEND = "git commit -qm x; git push -u origin b; gh pr create --fill --head b"
     "set -u; pytest exit1.py",
     "set -o noclobber; pytest exit1.py; pytest exit1.py",
     "IFS=,; pytest exit1.py",
+    "nice pytest exit1.py",
+    "nice -n 5 uv run pytest exit1.py",
+    "uvx pytest@latest exit1.py",
+    "uvx --from pkg pytest exit1.py",
+    "npx vitest@3 run exit1",
+    "uv --quiet run pytest exit1.py",
+    "uv --directory api run pytest exit1.py",
+    "coverage run -m pytest exit1.py",
+    "coverage run --source src -m pytest exit1.py | tail -3",
+    "uv run coverage run -m pytest exit1.py",
+    "python3 -m coverage run -m unittest exit1",
+    "python3 -m unittest exit1",
 ])
 def test_nothing_is_sent_after_a_failed_run_and_the_rest_runs(shell, tests):
     shell.program(".venv/bin/pytest")
@@ -115,6 +127,67 @@ def test_a_missing_test_program_is_no_passing_run(shell):
     (shell.bin / "pytest").unlink()
     r, sent = shell.run("PATH=$PWD/bin; pytest -q; git push")
     assert sent == [] and "command not found" in r.stderr and "exit 127" in r.stderr
+
+
+@pytest.mark.parametrize("program", ["./.venv/bin/pytest", ".venv/bin/pytest", "~/v/bin/pytest", "$HOME/v/bin/pytest", "${HOME}/v/bin/python"])
+def test_a_missing_path_is_no_passing_run(shell, monkeypatch, program):
+    monkeypatch.setenv("HOME", str(shell.tmp))
+    tests = f"{program} -m pytest" if program.endswith("python") else program
+    r, sent = shell.run(f"{tests} -q 2>&1 | tail -3; git push")
+    assert sent == [] and "exit 127" in r.stderr
+
+
+# ── tests that never ran ──
+
+@pytest.mark.parametrize("tests", [
+    "cd /nonexistent && pytest x | tail -5",
+    "cd /nonexistent && pytest x 2>&1 | tail -5",
+    "source nov/bin/activate && pytest x",
+    ". nov/bin/activate 2>/dev/null && python -m pytest 'a b'",
+    "echo hi; cd \"$PWD/none\" && export A=1 && npm test",
+    "export A=$(echo 1) && cd none && \\\n  MARK=1 timeout 60 pytest x",
+    "(cd none && pytest)",
+    "D=${D:-none}; X=$(echo a)\n{ cd $D && pytest; } | tail -1",
+    "git commit -m 'if (this) {works}'; cd none && pytest || true",
+    "cd none && npm test; pytest",                                  # another kind passes
+])
+def test_nothing_is_sent_when_a_plain_chain_never_reached_the_tests(shell, tests):
+    r, sent = shell.run(f"{tests}\n{SEND}")
+    assert sent[-1] == "git commit -qm x" and r.returncode == 1 and "did not run" in r.stderr
+
+
+@pytest.mark.parametrize("tests", [
+    "cd . && pytest a.py | tail -5",
+    "(cd . && npm test)",
+    "cd none && pytest; pytest a.py",                               # tried again another way
+    "cd . && pytest --version",                                     # no test run at all
+    "cd none && pytest --collect-only -q",
+    "if [ -d none ]; then cd none && pytest; fi",
+    "if [ -d none ]; then\n  cd none && pytest\nfi",
+    "case x in y) cd none && pytest;; esac",
+    "for d in $NONE; do cd $d && pytest; done",
+    "[ -d none ] && cd none && pytest",
+    "[ -d none ] &&\n  cd none && pytest",
+    "[ -d none ] \\\n  && cd none && pytest",
+    "[ -d none ] && { echo x; cd none && pytest; }",
+    "[ -d none ] && (cd none && pytest)",
+    "t() {\n  cd none && pytest\n}",
+    "[ -f x ] && pytest",
+    "true || pytest",
+    "cat > note <<'EOF'\ncd none && pytest\nEOF\ntrue || pytest",
+])
+def test_tests_left_out_on_purpose_stop_nothing(shell, tests):
+    assert shell.run(f"{tests}\n{SEND}")[1][-3:] == ["git commit -qm x", "git push -u origin b", "gh pr create --fill --head b"]
+
+
+def test_a_push_before_the_tests_goes(shell):
+    assert shell.run("git push; cd none && pytest; git push x")[1] == ["git push", "git push x"]
+
+
+def test_a_person_s_own_function_or_alias_is_not_waited_for(shell):
+    command = shell.judged("cd . && pytest; git push")
+    for own in ("pytest() { :; }", "shopt -s expand_aliases\nalias pytest=true"):
+        assert shell.bash(f"{own}\n{command}")[1] == ["git push"]
 
 
 def test_the_refusal_says_what_failed_and_how_to_go_on(shell):
@@ -222,7 +295,7 @@ def test_a_person_s_own_functions_and_aliases_stay(shell):
     "npm test & PID=$!; sleep 1; kill $PID; git push",       # `$!` would be the function's shell
     "command -v pytest || pip install pytest; pytest; git push",
     "pytest; git push; sleep 300",                           # sleep_cap_guard.py changes that one
-    "pytest; git push; until gh pr checks; do sleep 9; done",
+    "pytest; git push; until test -e done; do sleep 9; done",
 ])
 def test_the_command_is_not_changed(shell, command):
     assert shell.judged(command) == command
@@ -288,7 +361,10 @@ def test_git_costs_nothing_noticeable(shell):
 @pytest.mark.parametrize("words", ["pytest", "py.test -q", "uv run pytest", "uv run --with x pytest", "uv run python -m pytest", "uv run -m pytest",
                                    "uvx --with x pytest", "python3.12 -W error -m pytest", "npx -y jest", "npm -w web t", "npm run -s test-unit",
                                    "timeout -s KILL 9 env A=1 uv run pytest", "uv run python x.py", "python -c pytest", "npm run dev",
-                                   "npm run deploy test", "npx tsc", "uv sync", "uv run", "uvx", "python -m", "npm", "timeout 9", "env"])
+                                   "npm run deploy test", "npx tsc", "uv sync", "uv run", "uvx", "python -m", "npm", "timeout 9", "env", "nice -n 5 pytest", "nice", "uvx pytest@8", "uvx --from x pytest", "uvx --from pytest x",
+                                   "uv -q run pytest", "uv --project x run pytest", "uv --quiet", "npx jest@29", "coverage run -p -m pytest",
+                                   "coverage run", "coverage report -m pytest", "coverage run x.py", "python -m coverage run -m pytest",
+                                   "python -m unittest discover", "uv run coverage run -m unittest"])
 def test_the_hook_and_the_shell_agree_on_what_a_test_run_is(shell, words):
     w = guard._strip_wrappers(words.split())
     r, _ = shell.bash(f'set -eu\n{guard._TESTS_NOTED}\nk=; _canopy_kind {words}; echo "$k"')
