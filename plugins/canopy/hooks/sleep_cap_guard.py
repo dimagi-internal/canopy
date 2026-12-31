@@ -650,7 +650,9 @@ def bounded(tool: str, tool_input: dict, permission_mode: str, env=None):
                          _STOP.replace("__CAP__", str(int(cap))).replace("__NEXT__", after),
                          _SLEEP.replace("__ONE__", str(_ONE_WAIT_S)).replace("__CAP__", str(int(cap))), _CANOPY.replace("__ONE__", str(_ONE_WAIT_S))))
     timeout_ms = max(_tool_timeout_s(tool_input, env), cap + _GRACE_S) * 1000
-    return {**tool_input, "command": f"{prelude}\n{cmd}", "timeout": int(timeout_ms)}
+    # Only one change to a call is taken: agent-core/gating_guard.py `with_empty_input` leaves this call to this one.
+    empty = "exec </dev/null; " if "<" in cmd else ""
+    return {**tool_input, "command": f"{empty}{prelude}\n{cmd}", "timeout": int(timeout_ms)}
 
 
 # ---------------------------------------------------------------------------------------

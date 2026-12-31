@@ -126,7 +126,8 @@ _TOOLCHAIN_BIN = re.compile(
     r"|(?:^|/)(?:\.?venv[\w.-]*|env|\.local|\.cargo|\.pyenv|\.nvm|node_modules|homebrew|usr"
     r"|opt|[\w.-]*conda[\w.-]*)/(?:\S+/)?bin/")
 _SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
-_CD = re.compile(r"^\s*cd(?:\s|$)")
+#: Or the empty input agent-core/gating_guard.py `with_empty_input` puts in front.
+_CD = re.compile(r"^\s*(?:cd(?:\s|$)|exec\s*<\s*/dev/null\s*$)")
 _ERROR_LINE = re.compile(r"error|fail|refus|denied|exception|traceback", re.IGNORECASE)
 #: A line of quoted content, never a tool's own error: a git commit body (`git log`/`git show`
 #: indent it 4 spaces), a diff line, an email-style quote. Otherwise a failed Bash line that also ran
