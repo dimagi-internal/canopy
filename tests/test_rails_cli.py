@@ -285,6 +285,27 @@ def test_a_canopy_script_reached_another_way_is_not_called_refused(tmp_path, mon
     assert run("--at", PLUGIN, "bash live-turns.sh --help").exit_code == 0
 
 
+@pytest.mark.parametrize("call", ["bash link.sh", "source ./link.sh", "bash two.sh", "bash 'my dir/link.sh'", "bash folder/scripts/live-turns.sh",
+                                  "bash wrap.sh"])
+def test_a_link_to_a_canopy_script_is_not_called_refused(tmp_path, call):
+    installed = tmp_path / ".claude/plugins/cache/canopy/canopy/0.0.1"
+    (installed / "scripts").mkdir(parents=True)
+    script = installed / "scripts" / "live-turns.sh"
+    script.write_text((PLUGIN / "scripts" / "live-turns.sh").read_text())
+    (tmp_path / ".claude/plugins/installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"canopy@canopy": [{"installPath": str(installed), "version": "0.0.1"}]}}))
+    (tmp_path / "my dir").mkdir()
+    for link, to in (("link.sh", script), ("two.sh", "link.sh"), ("my dir/link.sh", script), ("folder", installed)):
+        (tmp_path / link).symlink_to(to)
+    (tmp_path / "wrap.sh").write_text("bash link.sh --help\n")
+    out = run("--at", PLUGIN, call)
+    assert out.exit_code == 1 and "CANNOT TELL" in out.output and "REFUSED" not in out.output, out.output
+    # A link to a script of nobody's is still judged by what that holds.
+    (tmp_path / "copy.sh").write_text(script.read_text())
+    (tmp_path / "other.sh").symlink_to("copy.sh")
+    assert run("--at", PLUGIN, "bash other.sh").exit_code == 2
+
+
 def test_what_is_said_names_the_folders_that_were_typed(tmp_path):
     installed = tmp_path / ".claude/plugins/cache/canopy/canopy/0.0.1"
     installed.mkdir(parents=True)

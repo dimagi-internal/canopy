@@ -240,6 +240,14 @@ def ask(hook: dict, plugin: Path, payload: dict, start: str) -> tuple[str, str]:
     return "let through", ""
 
 
+def _names_a_file_in(folder: str, words: str) -> bool:
+    """Does a refusal name a file of `folder`, by its own path or by a link to it?"""
+    if folder + os.sep in words:
+        return True
+    named = re.findall(r"^BLOCKED: (/.+?) (?:holds|runs) a command", words, re.M) + [w.strip("`'\"(),;:.") for w in re.findall(r"/\S+", words)]
+    return any(os.path.realpath(one).startswith(os.path.realpath(folder) + os.sep) for one in named)
+
+
 def _name(hook: dict) -> str:
     return next(iter(re.findall(r"([\w-]+\.py)\b", hook["command"])), hook["command"])
 
@@ -315,8 +323,8 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
                     **({"session_id": str(uuid.uuid4())} if rail in COUNTS_ITSELF and payload["session_id"] else {})}
             kind, words = ask(hook, plugin, sent, start)
             for ours, typed in back.items():
-                # Reached through a file or a variable: a session of the version tried would have its own there, and trust it.
-                kind = "unsure" if kind == "refused" and typed + os.sep in words else kind
+                # Reached through a file, a link or a variable: a session of the version tried would have its own there, and trust it.
+                kind = "unsure" if kind == "refused" and _names_a_file_in(typed, words) else kind
                 words = words.replace(ours, typed)
             answers.append((rail, kind, words))
     click.echo(f"canopy {name}: {tool} call in {payload['permission_mode']} mode, "
