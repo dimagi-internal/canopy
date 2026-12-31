@@ -369,3 +369,25 @@ def test_the_hook_and_the_shell_agree_on_what_a_test_run_is(shell, words):
     w = guard._strip_wrappers(words.split())
     r, _ = shell.bash(f'set -eu\n{guard._TESTS_NOTED}\nk=; _canopy_kind {words}; echo "$k"')
     assert r.returncode == 0 and bool(r.stdout.strip()) is bool(w and guard._test_kind(w))
+
+
+@pytest.mark.parametrize("tests", [
+    "! pytest exit1.py && echo 'fails without the fix, as it should'",
+    "pytest ok.py && ! pytest exit1.py",
+    "pytest ok.py; git stash; pytest exit1.py; git stash pop",
+    "pytest ok.py | tail -3\ngit checkout HEAD~1 -- src.py\npytest exit1.py | tail -3\ngit checkout HEAD -- src.py",
+])
+def test_a_run_meant_to_fail_stops_nothing(shell, tests):
+    _, sent = shell.run(f"{tests}; {SEND}")
+    assert [s for s in sent if s.startswith(("git push", "gh pr create"))] == ["git push -u origin b", "gh pr create --fill --head b"]
+
+
+@pytest.mark.parametrize("tests", [
+    "git stash; pytest exit1.py",
+    "pytest exit1.py; git stash",
+    "pytest ok.py; git checkout -b other; pytest exit1.py",
+    "if ! pytest exit1.py; then echo failed; fi",
+])
+def test_one_that_only_looks_meant_to_fail_still_stops_the_push(shell, tests):
+    _, sent = shell.run(f"{tests}; {SEND}")
+    assert not [s for s in sent if s.startswith(("git push", "gh pr create"))]

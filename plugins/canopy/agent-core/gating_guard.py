@@ -5770,6 +5770,12 @@ def _sends(w):
         or prog == "gh" and _gh_parts(w)[1][:2] in (["pr", "create"], ["pr", "new"])
 
 
+def _puts_aside(w):
+    """Whether `w` takes a change out of the working copy: `git stash`, or `git checkout`/`restore` that starts no branch."""
+    rest = w[_global_git_cwd(w, "")[0]:] if os.path.basename(w[0]) == "git" else []
+    return rest[:1] in (["stash"], ["restore"]) or rest[:1] == ["checkout"] and not {"-b", "-B", "--orphan"} & set(rest)
+
+
 def _named_first(words):
     """`words` from the name the shell looks up on: without `X=1`, `if`, `!` and `time`."""
     k = 0
@@ -5794,7 +5800,7 @@ def _with_tests_noted(tool_name, payload, subject, filled):
             or not hasattr(os, "getuid"):
         return None
     names, looked_up, tested, sends, slept = set(), set(), False, False, 0.0
-    skipped, unrun, sent = _skipped_if_setup_fails(subject), [], False
+    skipped, unrun, sent, aside = _skipped_if_setup_fails(subject), [], False, False
     for words in _scan_commands(subject):
         named = _named_first(["$()" if x == _OPAQUE_ARGS else x for x in words])
         named[:1] = [_HOME.sub(lambda _: os.path.expanduser("~"), x, count=1) if _HOME.match(x) else x for x in named[:1]]
@@ -5807,6 +5813,10 @@ def _with_tests_noted(tool_name, payload, subject, filled):
             looped = re.search(r"\b(?:while|until|for)\b", subject)
             slept += float(w[1]) if not looped and re.fullmatch(r"[\d.]+", "".join(w[1:])) else 1e9
         sent = sent or _sends(w)
+        # A run meant to fail: `! pytest x`, or the tests again with the change put aside, to see them fail without it.
+        aside = aside or tested and _puts_aside(w)
+        if _test_kind(w) and (aside or words[0] == "!"):
+            return None
         # A function is out of reach of `sudo`, `nohup` or `xargs`; `timeout`, `env` and `nice` are made into one.
         within = named[0] == w[0] or os.path.basename(named[0]) in ("timeout", "env", "nice")
         if not within or not re.fullmatch(r"[\w./+][\w./+-]*", named[0]):

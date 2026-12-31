@@ -176,7 +176,7 @@ because they are trusted.
 ## Tests, commit and push in one command
 
 Where calls run without a prompt, `git push` and `gh pr create` stop when a pytest, unittest, npm, vitest or jest run earlier
-in the same command did not pass, also behind `| tail`, or never ran because the `cd x &&` or `source y &&` before it failed. A later passing run clears it. When the failure is expected, or the push is
+in the same command did not pass, also behind `| tail`, or never ran because the `cd x &&` or `source y &&` before it failed. A later passing run clears it, and `! pytest x`, or tests run again after `git stash`, count as meant to fail. When the failure is otherwise expected, or the push is
 right all the same: `CANOPY_PUSH_ANYWAY=1 git push …` (the same in front of `gh pr create`). It does not see tests run
 inside `bash -c`, a script or `make`, and not a command that puts a job in the background: join those with `&&`.
 
