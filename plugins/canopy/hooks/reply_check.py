@@ -69,6 +69,7 @@ _OWN_VIEW = re.compile(r"\bI (?:haven['’]t|have not) (?:started|changed|built|
 # a question that may be the person's after all: who may do what, money, removal, messages, or a real choice
 _PERSONS = re.compile(r"\b(?:access|approv\w+|sign[- ]?ins?|log ?ins?|keys?|costs?|spend\w*|pa(?:y|id)|delet\w+|remov\w+|drop|clos(?:e|ing)|"
                       r"e-?mails?|send|tell|messag\w+|invit\w+|publi\w+|shar(?:e|ing)|redesign|or|which|instead|scal\w+)\b|\$\d", re.I)
+_PATH = re.compile(r"\S{0,200}/\S{1,200}")      # "bin/ada-close" asks nobody to close anything
 # the reply says whose choice it is, or why: what it was sent back to do, or did unasked
 _SAID_THEIRS = re.compile(r"\byours\b|\byour (?:choice|call|decision)\b|\byou (?:didn['’]t|did not|only) ask|\bnew (?:scope|feature|role)\b|\bpolicy\b"
                           r"|\boutage\b|\brewrite\b|\bweeks\b|\bthe second one\b|\bundone\b|\bproduction data\b|\b(?:dollars|euros)\b", re.I)
@@ -183,6 +184,14 @@ def unattended(session: str, env=os.environ) -> bool:
     return bool(origin) and origin not in PRESENT_ORIGINS
 
 
+def _told_gone(body: str, m) -> bool:
+    """Does the reply say that this address is the wrong one? In its own sentence, or in the next one when that is about an address:
+    "wrong" or "before" about something else is no excuse for a dead link."""
+    after = re.split(r"(?<=[.!?])\s|\n", body[m.end():m.end() + 130].partition("\n\n")[0], maxsplit=1)
+    beside = after[1] if len(after) > 1 and re.search(r"\b(?:address|links?|hosts?|URLs?|domain)\b", after[1], re.I) else ""
+    return bool(_GONE.search(body[max(0, m.start() - 90):m.start()] + " " + after[0]) or _GONE.search(beside))
+
+
 def text_problems(reply: str) -> dict:
     """{check: the words that tripped it}, for the checks the reply alone answers."""
     found = {}
@@ -208,11 +217,11 @@ def text_problems(reply: str) -> dict:
         found["own_call"] = _short(m.group(0))
     elif m := next((m for m in _START.finditer(body) if _WORK.search(m.group(0))
                     and _OWN_VIEW.search(body[max(0, m.start() - 600):m.end() + 300])
-                    and not any(r.search(body[max(0, m.start() - 120):m.end() + 120]) for r in (_PERSONS, _OWNERS, _THEIRS))
+                    and not any(r.search(_PATH.sub("", body[max(0, m.start() - 120):m.end() + 120])) for r in (_PERSONS, _OWNERS, _THEIRS))
                     and not _SAID_THEIRS.search(body[max(0, m.start() - 600):m.end() + 300])), None):
         found["own_start"] = _short(m.group(0))
     wrong = (m.group(1) for m in _HOST.finditer(body) if m.group(1).lower() != CANOPY
-             and not _GONE.search(body[max(0, m.start() - 90):m.end() + 130]))
+             and not _told_gone(body, m))
     if host := next(wrong, None):
         found["wrong_host"] = _short(host)
     if (m := _LATER.search(body)) and not _BOOKED.search(body):

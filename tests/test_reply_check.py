@@ -337,6 +337,28 @@ def test_every_canopy_link_is_looked_at():
     assert "wrong_host" in rc.text_problems("See https://canopy-web.dimagi.com/w/dimagi")
 
 
+DEAD = "https://canopy-web.dimagi.com/w/dimagi/tasks"
+
+
+@pytest.mark.parametrize("reply", [
+    f"The board page is at {DEAD}. While reading I found that the log line names the wrong day.",
+    f"It is on {DEAD}\nThe old check failed before that.", f"See {DEAD}. It never ran."])
+def test_wrong_or_old_said_of_something_else_does_not_excuse_a_dead_address(reply):
+    assert "wrong_host" in rc.text_problems(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    f"{DEAD} does not exist.", f"I gave you {DEAD}. That address was wrong, sorry.", f"The dead link was {DEAD}.",
+    f"The page linked to {DEAD}, which is the old host.", f"Before: {DEAD}"])
+def test_a_reply_that_says_the_address_is_wrong_is_let_through(reply):
+    assert "wrong_host" not in rc.text_problems(reply)
+
+
+def test_a_word_inside_a_path_is_not_the_persons_choice():
+    assert "own_start" in rc.text_problems("The log line in bin/ada-close names the wrong day. I recommend fixing it. Shall I fix it?")
+    assert "own_start" not in rc.text_problems("It has two open cards. I recommend closing and fixing. Shall I fix it and close the card?")
+
+
 def _prs(command, answer="https://github.com/dimagi-internal/canopy-web/pull/9"):
     def line(block):
         return json.dumps({"message": {"content": [block]}})
