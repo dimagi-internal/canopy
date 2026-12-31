@@ -4,6 +4,7 @@ import sys
 import datetime as _dt
 from pathlib import Path
 import click
+from orchestrator import trial
 from orchestrator.paths import ensure_canopy_dir
 from orchestrator.pipeline import run_cycle, CycleConfig
 from orchestrator.server import run_server
@@ -107,6 +108,15 @@ def _what_exists(err: click.UsageError) -> str:
 
 class SkillHintGroup(click.Group):
     """Click group whose unknown-command error checks the installed skill catalog, then says what exists."""
+
+    def main(self, *args, **kwargs):
+        """A write held by trial mode ends the command non-zero, even where something lost the stop."""
+        before = trial.held()
+        try:
+            return super().main(*args, **kwargs)
+        finally:
+            if trial.held() > before:
+                raise trial.TrialHeld(trial.EXIT_HELD)
 
     def invoke(self, ctx):
         try:

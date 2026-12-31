@@ -485,9 +485,11 @@ def test_export_push_myself_pushes_history_then_detaches(gitsrv, tmp_path, monke
     gh = tmp_path / "gh" / "o" / "helper.git"
     subprocess.run(["git", "init", "-q", "--bare", str(gh)], check=True)
     # Route https://github.com/ to the local dir for this test's git commands only.
-    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
-    monkeypatch.setenv("GIT_CONFIG_KEY_0", f"url.{tmp_path / 'gh'}/.insteadOf")
-    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "https://github.com/")
+    # The push needs its own line: the suite's trial mode holds a push to any other machine.
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "2")
+    for n, how in enumerate(("insteadOf", "pushInsteadOf")):
+        monkeypatch.setenv(f"GIT_CONFIG_KEY_{n}", f"url.{tmp_path / 'gh'}/.{how}")
+        monkeypatch.setenv(f"GIT_CONFIG_VALUE_{n}", "https://github.com/")
     res = cli("agent", "definition", "export", "--slug", "helper", "--to-github", "o/helper",
               "--push-myself")
     assert res.exit_code == 0, res.output

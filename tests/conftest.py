@@ -49,6 +49,10 @@ def drop_turn_env(environ) -> None:
 
 
 drop_turn_env(os.environ)
+# In trial mode, offline: neither a test nor a process it starts, whatever `env` that is given, reaches
+# canopy-web or GitHub (tests/test_trial_mode.py). A test about real sending sets CANOPY_TRIAL=0.
+os.environ["CANOPY_TRIAL"] = "offline"
+import orchestrator  # noqa: E402,F401 — importing it installs the hold
 
 # `server.shutdown()` waits for the server's next look at its stop flag: half a second unless told
 # otherwise, at the end of every test that runs a fake one.
@@ -172,6 +176,7 @@ def _no_real_network(request, monkeypatch):
     non-loopback urlopen fails here the way an unreachable host does, so fail-open code
     takes its offline path. Mark a test ``real_network`` to let it out."""
     if request.node.get_closest_marker("real_network"):
+        monkeypatch.setenv("CANOPY_TRIAL", "0")
         return
     import urllib.error
     import urllib.parse

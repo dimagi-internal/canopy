@@ -1,0 +1,3 @@
+#!/bin/sh
+# Trial mode's stand-in for gog (orchestrator/trial.py).
+exec python3 -I "$(dirname "$0")/../../trial.py" gog "$@"
