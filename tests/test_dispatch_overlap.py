@@ -78,6 +78,11 @@ def world(monkeypatch):
         if "/files" in path:
             n = int(path.split("/pulls/")[1].split("/")[0])
             return [{"filename": f} for p in w.prs if p["number"] == n for f in p["_files"]]
+        if "/commits?" in path:                         # newest first, on that very path, as GitHub answers
+            q = parse_qs(path.partition("?")[2])
+            made = [p for p in w.prs if p["merged_at"] and p["merged_at"] >= q["since"][0] and q["path"][0] in p["_files"]]
+            return [{"commit": {"message": f"{p['title']} (#{p['number']})\n\nMore."}}
+                    for p in sorted(made, key=lambda p: p["merged_at"], reverse=True)]
         return [p for p in w.prs if bool(p["merged_at"]) == ("state=closed" in path)]
 
     monkeypatch.setattr(cw, "resolve_token", lambda *a, **k: "tok")
@@ -263,6 +268,29 @@ def test_an_open_one_on_the_same_file_for_another_reason_is_said_first(world, ar
     # The first line names the session, so ours is the first after it.
     assert _sent(world).startswith(first) and line in _sent(world) and BRIEF in _sent(world)
     assert _sent(world).count("PR 12 in") == 1 and "PR 11 in" in _sent(world)
+
+
+def test_one_merged_today_on_the_same_file_in_other_words_is_said(world):
+    world.prs = [_pr(merged=3, title="Handles get a colour"), _pr(13, merged=30, title="Hinges")]
+    r = _send()
+    line = f"PR 12 in acme/widgets, merged 3 h ago, changed {GUARD} (Handles get a colour): look first whether it did this"
+    assert r.exit_code == 0 and line in r.stderr.splitlines()[0] and line in _sent(world)
+    assert "PR 13" not in r.output + _sent(world)
+
+
+def test_of_those_merged_today_only_the_newest_two_are_said_and_none_twice(world):
+    world.prs = [_pr(n, merged=n - 19, title=f"Handles in colour {n}") for n in range(20, 25)] + [_pr(merged=2)]
+    r = _send(BRIEF, "--prs-seen")
+    assert r.stderr.count("merged") - r.stderr.count("(merged)") <= 3 and "PR 20 in" in r.stderr and "PR 23 in" not in r.stderr
+    world.posts = []
+    named = _send(f"{BRIEF} After #20.")
+    assert "PR 20 in" not in named.output
+
+
+def test_a_file_named_without_its_folder_asks_for_no_commits(world):
+    world.prs = [_pr(merged=3, title="Handles get a colour")]
+    _send("In the widgets repo door_guard.py says a closed door is open.")
+    assert not [a for a in world.asked if "/commits?" in a]
 
 
 def test_a_command_stays_the_first_word_of_its_brief(world):
