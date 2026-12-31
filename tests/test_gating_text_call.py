@@ -139,12 +139,3 @@ def test_a_script_naming_a_secret_may_be_written_not_run(world, cmd, refused):  
     code, err = hook(world, cmd)
     assert (code == 2) is refused, err
     assert not refused or "None of the commands in this call ran" in err
-
-
-@pytest.mark.parametrize("cmd", [
-    "cat > a.md <<'E'\nx\n E\ncat > b.md <<'Z'\nE\n" + BODY + "\nZ",
-    "cat > a.md <<\\E\ncat > b.md <<'Z'\nE\n" + BODY + "\nZ",
-])
-def test_a_heredoc_that_ends_elsewhere_in_the_shell_hides_nothing(world, cmd):  # noqa: F811
-    """Bash takes only the end word itself, alone on its line, so the line after it runs."""
-    assert denied(world, cmd)

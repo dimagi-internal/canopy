@@ -88,8 +88,7 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
   shared_runner_only  apply only in a turn on a shared (cloud) runner, never on a person's own
                  machine (`on_shared_runner`). For rails about what may happen on a box other
                  people's work also runs on, which a person's own laptop is not.
-An agent's own rails need none of these for text: whatever their options, they do not fire on the text a call only
-writes to a file, or gives to `git commit` or `gh pr create`, when nothing in the call can run it (`_written_only`).
+An agent's own rail does not fire on the text a call only writes to a plain text or test file (`_only_written`).
 
 ## A script is read too
 
@@ -754,9 +753,9 @@ def _python_only_edits_text(source):
                for n in nodes if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load))
 
 
-def _text_words(statement, commands=_TEXT_COMMANDS):
+def _text_words(statement):
     """(words, files written, ways its input is redirected) of one plain command, or None when it holds
-    anything else: a substitution, a subshell, a comment, a brace, a command not in `commands`."""
+    anything else: a substitution, a subshell, a comment, a brace, a command not in `_TEXT_COMMANDS`."""
     import shlex
     statement = statement.replace("\\\n", "")
     masked = _ESCAPED_OR_QUOTED.sub(
@@ -789,7 +788,7 @@ def _text_words(statement, commands=_TEXT_COMMANDS):
         elif not (op.endswith("&") and re.fullmatch(r"\d|-", operand[0])):
             written.append(operand[0])
         i += 2
-    if not words or words[0] not in commands:
+    if not words or words[0] not in _TEXT_COMMANDS:
         return None
     return words, written, inputs
 
@@ -800,7 +799,7 @@ def _text_call(subject):
     text, and no file it writes is an `_ENVIRONMENT_FILE`. None for every other call."""
     bodies = []
     statements = _statements(subject, bodies)
-    if not statements or not _ends_are_certain(subject, bodies):
+    if not statements:
         return None
     text, wrote = [], False
     for k, statement in enumerate(statements):
@@ -844,113 +843,138 @@ def _text_call(subject):
     return subject
 
 
-#: What an agent does with a note, message or pull request text it has just written: commit it, or hand it to GitHub.
-#: Every option is one known here: others name a program to run (`--receive-pack`, `-c`) or start an editor.
-_HANDS_TEXT_ON = {
-    "git add": r"-A|-u|-v|--all|--",
-    "git commit": r"-[aqsvn]*[mF]?|--(?:amend|no-edit|quiet|no-verify|signoff|all|only|file|message)(?:=.*)?|--",
-    "git push": r"-[qu]+|--(?:quiet|set-upstream|force-with-lease)",
-    "git switch": r"-[qc]+|--(?:quiet|create)",
-    "git checkout": r"-[qb]+|--quiet",
-    "git fetch": r"-[qp]+|--(?:quiet|prune)",
-    "git rev-parse": r"--(?:short|abbrev-ref|verify|show-toplevel)(?:=\d+)?",
-    "gh": r"-[RtbFBHdq]|--(?:repo|title|body|body-file|base|head|draft|label|json|jq|add-label|state|limit)(?:=.*)?",
-}
-_GH_TEXT = frozenset(itertools.product(("pr", "issue"), ("create", "comment", "edit", "view", "list")))
-#: No tool runs one of these by finding it, a git hook included. A test or a settings file it may.
-_NOTE_FILE = re.compile(r"(?s)(?!.*CMakeLists).*[\w-]\.(?:md|txt)|/dev/null")
-#: `S=/some/folder`, `S=$(mktemp -d)`. Never a name that means something to a program or, as `path` in zsh, to the shell.
-_NAMES_A_FOLDER = re.compile(r"(?!\w*path=)(?:[a-z_]\w*|[A-Z]\w?)=(?:\$\(mktemp -d\)|(['\"]?)[~/][\w./@+-]*\1)")
-#: The words of a commit, a title or a description. (In one that holds a `$(…)` nothing is blanked: `_text_words` reads it.)
-_MESSAGE = re.compile(r"""(?<=\s)(?:-[a-z]*m|--message|--title|--body)[ =]('[^']*'|"(?:[^"\\$`]|\\.)*")(?=\s|$)""")
-_TEXT_AS_ARGUMENT = re.compile(r"\"\$\(cat <<-?[ \t]*'(\w+)'\n(?P<text>.*?)^\1\n[ \t]*\)\"", re.S | re.M)
+# ── text a call only writes to a file ──────────────────────────────────────────────────
+#
+# An agent's own rail reads the whole call, so a test or a note that quotes a refused command was refused with it.
+# `_only_written` sets that text aside, for one narrow shape: every path is known from the call itself, no file is one
+# that a program picks up by its place or name, and the call holds nothing but the writing and a few commands that
+# print. Everything it does not know is read as it always was. Widen it only with a real call at hand.
+
+#: One word whose value is certain: no expansion but `$S`, a folder the call itself set (`_SETS_A_FOLDER`).
+_SURE_WORD = re.compile(r"""(?:\$[A-Z](?=[/\s;&|]|\Z)|[\w./:=,@%+-]|'[^'\n]*'|"[^"\n$`\\!]*")+""", re.A)
+_SURE_HEREDOC = re.compile(r"""<<(['"]?)(\w+)\1(?=[\s;&|]|\Z)""", re.A)
+_SURE_JOIN = re.compile(r"&&|;(?!;)|\|(?![|&])|\n")
+_SETS_A_FOLDER = re.compile(r"""([A-Z])=(['"]?)(/[\w./@+-]+)\2""", re.A)
+_ONLY_SHOWS = frozenset({"cat", "cd", "echo", "head", "ls", "mkdir", "pwd", "tail", "tee", "true", "wc"})
+_GIVES_A_NOTE = re.compile(r"(?:pr|issue) (?:create|comment|edit|view)")
+_GH_NOTE_OPTION = re.compile(r"(?s)(?:-[RtbFBHdl]|--(?:repo|title|body|body-file|base|head|draft|label))(?:=.*)?")
+#: A folder something runs or loads from by its place, and a file loaded by its name.
+_LOADED_FOLDER = re.compile(r"(?i)\..*|.*\.(?:git|d)|git|hooks?|s?bin|libexec|scripts?|conf(?:igs?)?|etc|v?env|(?:site|dist)-packages"
+                            r"|node_modules|autostart|systemd|launch(?:agents|daemons)|cron.*|")
+_LOADED_FILE = re.compile(r"(?i)(?:site|user)customize\..*|conftest\..*|__\w+__\..*|setup\..*|package.*\.json|settings.*|hooks\..*|cmakelists\..*")
+_TEXT_FILE = re.compile(r"\w[\w.@+-]*\.(?:md|txt|rst|csv|json|ya?ml|py)", re.A)
+_TEMPORARY = r"/(?:private/)?(?:tmp|var/tmp|var/folders)/"
+_A_PERSONS_FOLDER = re.compile(_TEMPORARY + r"|/(?:home|Users)/[^/]+/")
+_TEMPORARY_NOTE = re.compile(_TEMPORARY + r".*\.(?:md|txt)")
 
 
-def _texts_as_arguments(statement):
-    """Each `"$(cat <<'EOF' … EOF)"` that is a message or a title in `statement`: a match of `_TEXT_AS_ARGUMENT`."""
-    found, i = [], 0
-    while i < len(statement):
-        c = statement[i]
-        if c == '"':
-            m = _TEXT_AS_ARGUMENT.match(statement, i)
-            if m and m.end() == _quoted_end(statement, i) and re.search(r"\s(?:-[a-z]*m|--message|--title|--body)[ =]$", statement[:i]) and not re.search(r"(?m)^[ \t]*" + m[1] + r"[ \t]*$", m["text"]):
-                found.append(m)
-        i = _quoted_end(statement, i) if c in "'\"`" else i + (2 if c == "\\" else 1)
-    return found
+def _plain_text_file(path, folder):
+    """Is `path`, written by a call standing in `folder`, a text or test file that nothing loads by its place or name?"""
+    absolute = path.startswith("/")
+    parts = path.lstrip("/").split("/")
+    if not re.fullmatch(r"[\w.@+-]+(?:/[\w.@+-]+)*", "/".join(parts), re.A) or not _TEXT_FILE.fullmatch(parts[-1]) or _LOADED_FILE.fullmatch(parts[-1]) or any(map(_LOADED_FOLDER.fullmatch, parts[:-1])):
+        return False
+    for place in ["/"] if absolute else [folder, os.path.realpath(folder)]:
+        if not _A_PERSONS_FOLDER.match(os.path.join(place, path)) or place != "/" and any(
+                map(_LOADED_FOLDER.fullmatch, re.sub(r"/\.(?:claude|canopy)/worktrees(?=/)", "", place).strip("/").split("/"))):
+            return False
+    at = "/" + parts.pop(0) if absolute else folder    # `/tmp` itself is a link on a Mac
+    for part in parts:
+        at = os.path.join(at, part)
+        if os.path.islink(at):
+            return False
+    return True
 
 
-def _written_only(subject):
-    """`subject` with the text it writes unable to look like a command, when nothing in the call can run that text; None
-    for every other call. For an agent's own rails (`_OWN`).
-
-    Such a call is a `_text_call`, or one that also commits the text or hands it to `gh` (`_HANDS_TEXT_ON`) and
-    wrote only notes before that (`_NOTE_FILE`): a commit runs the hooks of its repository, which may run a test just
-    written, and a python program could give a note another name. What a call writes and then runs is read as it always was."""
-    plain, text, wrote, hands_on, at = [], [], [], False, 0
-    bodies = []
-    statements = _statements(subject, bodies)
-    if not _ends_are_certain(subject, bodies):
+def _only_written(subject, cwd):
+    """`subject` with the heredoc text it writes to files blanked out, when it is certain that nothing in the call runs
+    or loads that text; None for every other call."""
+    if "<<" not in subject:
         return None
-    if _ONE_AMPERSAND.search(_blank_inert(subject)):
-        return None                                    # side by side: what comes first is not known
-    for k, statement in enumerate(statements):
-        if _NAMES_A_FOLDER.fullmatch(statement) and not _ENVIRONMENT_FILE.search(statement.strip("\"'")):
-            continue
-        at = max(at, subject.find(statement, at))
-        messages = [(at + m.start(), at + m.end()) for m in _MESSAGE.finditer(statement)]
-        given = _texts_as_arguments(statement)
-        messages += [(at + m.start(), at + m.end()) for m in given]
-        for m in reversed(given):
-            statement = statement[:m.start()] + '"text"' + statement[m.end():]
-        words, written, _ = _text_words(statement, _TEXT_COMMANDS | {"gh"}) or ((), (), ())
-        name, args = words[0] if words else "", list(words[1:])
-        if name == "git":
-            while args[:1] in (["-C"], ["--no-pager"]):
-                args = args[2 if args[0] == "-C" else 1:]
-        known = name == "gh" and tuple(args[:2]) in _GH_TEXT and _HANDS_TEXT_ON["gh"] or \
-            name == "git" and _HANDS_TEXT_ON.get("git " + "".join(args[:1]))
-        if known:
-            rest = args[2 if name == "gh" else 1:]
-            if any(a.startswith("-") and a != "-" and not re.fullmatch(known, a, re.S) for a in rest) \
-                    or "".join(args[:1]) in ("push", "fetch") and any("::" in a for a in rest) \
-                    or any(not quoted and re.search(r"[`$]", subject[start:end]) for i, start, end, quoted in bodies if i == k):
-                return None
-            if not all(map(_NOTE_FILE.fullmatch, [*wrote, *written])):
-                return None
+    i, n = 0, len(subject)
+    words, targets, heredoc = [], [], None             # of the command being read
+    written, folders, stands_for, texts, hands_on, commands = [], [cwd], {}, [], False, 0
+
+    def ended(join):
+        """Take in the command just read. False when it is not one of those known here."""
+        nonlocal words, targets, heredoc, hands_on, commands
+        if not words:
+            return not targets and not heredoc and join == "\n"
+        sets = _SETS_A_FOLDER.fullmatch(words[0])
+        if sets and len(words) == 1 and not targets and not heredoc and not commands and join != "|" and sets[1] not in stands_for:
+            stands_for[sets[1]] = sets[3]
+            words = []
+            return True
+        if any(w[1:2] not in stands_for for w in re.findall(r"\$[A-Z]", " ".join(re.sub(r"'[^']*'", "", w) for w in [*words, *targets]))):
+            return False
+        plain, to = ([re.sub(r"\$([A-Z])|'([^']*)'|\"([^\"]*)\"", lambda m: stands_for[m[1]] if m[1] else m[2] or m[3] or "", w)
+                      for w in some] for some in (words, targets))
+        name, args = plain[0], plain[1:]
+        if name == "tee":
+            to += [a for a in args if a != "-a"]
+        elif name == "cd":
+            if len(args) != 1 or not args[0].startswith("/") or any(map(_LOADED_FOLDER.fullmatch, args[0].strip("/").split("/"))):
+                return False
+            folders.append(args[0])
+        elif name == "gh":
+            if not _GIVES_A_NOTE.fullmatch(" ".join(args[:2])) or any(a.startswith("-") and not _GH_NOTE_OPTION.fullmatch(a) for a in args[2:]):
+                return False
             hands_on = True
-            text += messages if name == "gh" or args[:1] == ["commit"] else []
-        elif given:
-            return None                                # `head -m "$(…)"` may read a file by that name
+        elif name not in _ONLY_SHOWS:
+            return False
+        if heredoc and (name not in ("cat", "tee") or not to):
+            return False
+        written.extend(to)
+        words, targets, heredoc, commands = [], [], None, commands + 1
+        return True
+
+    pending = None
+    while i < n:
+        c = subject[i]
+        if c in " \t":
+            i += 1
+        elif subject.startswith("\\\n", i) and subject[i - 1:i] in (" ", "\t") and not pending:
+            i += 2
+        elif c == "#" and (i == 0 or subject[i - 1] in " \t\n;"):
+            j = subject.find("\n", i)
+            i = n if j < 0 else j
+        elif m := re.compile(r"(?<=\s)2>(?:&1|/dev/null)(?=[\s;|]|\Z)").match(subject, i):
+            i = m.end()
+        elif m := re.compile(r">>?[ \t]*").match(subject, i):
+            word = _SURE_WORD.match(subject, m.end())
+            if not word:
+                return None
+            targets.append(word[0])
+            i = word.end()
+        elif m := _SURE_HEREDOC.match(subject, i):
+            if pending:
+                return None
+            heredoc = pending = m
+            i = m.end()
+        elif m := _SURE_JOIN.match(subject, i):
+            if not ended(m[0]):
+                return None
+            i = m.end()
+            if c == "\n" and pending:
+                end = re.compile(r"^" + pending[2] + r"$", re.M).search(subject, i)
+                if not end or not pending[1] and re.search(r"[$`\\]", subject[i:end.start()]):
+                    return None
+                texts.append((i, end.start()))
+                i, pending = end.end(), None
+        elif m := _SURE_WORD.match(subject, i):
+            words.append(m[0])
+            i = m.end()
         else:
-            plain.append((k, statement))
-            if name in ("python", "python3"):
-                wrote.append("a program")
-            elif name == "cd" and any(map(_ENVIRONMENT_FILE.search, args)):
-                return None                            # the names written after it are relative to it
-        wrote += [*written, *(a for a in args if name == "tee" and not a.startswith("-"))]
-    # The rest is judged as a call of its own, with the heredocs it had.
-    rest = "\n".join("\n".join([statement, *(subject[start:end] + _delimiter(subject, end) for index, start, end, _ in bodies if index == k)])
-                     for k, statement in plain)
-    if rest and _text_call(rest) is None or not rest and not hands_on:
+            return None
+    if pending or not ended("\n") or not texts:
         return None
-    text += [(start, end) for i, start, end, _ in bodies if re.match(r"(?:cat|tee|gh|git)\b", statements[i])]
-    for start, end in text:
+    written = [path for path in written if path != "/dev/null"]
+    if not all(_plain_text_file(path, folder) for path in written for folder in folders) \
+            or hands_on and not all(map(_TEMPORARY_NOTE.fullmatch, written)):
+        return None
+    for start, end in texts:
         subject = subject[:start] + re.sub(r"[^\n]", " ", subject[start:end]) + subject[end:]
-    return _blank_inert(subject)
-
-
-def _delimiter(subject, end):
-    """The line that closes a heredoc whose text stops at `end`."""
-    return subject[end:].partition("\n")[0]
-
-
-def _ends_are_certain(subject, bodies):
-    """Is it beyond doubt where each heredoc stops? One with an odd end word, or closed by an indented one, may stop
-    elsewhere in the shell, and what is read as text here may be a line that runs there."""
-    closers, commands = [_delimiter(subject, end) for _, _, end, _ in bodies], subject
-    for _, start, end, _ in bodies:
-        commands = commands[:start] + " " * (end - start) + commands[end:]
-    return all(line and line == line.strip() for line in closers) and not (bodies and _ODD_HEREDOC.search(commands))
+    return subject
 
 
 #: Options that take no value, or carry it in the same word: the first word that is no option is then the pattern.
@@ -1142,21 +1166,8 @@ def _group_end(pat):
     return 0
 
 
-#: Marks a rule as one of the agent's own.
-_OWN = "_own"
-
-
 def matches(rule, tool_name, subject):
-    """Does this rule fire on this call? An agent's own rule never does on text a call only writes (`_written_only`)."""
-    if rule.get(_OWN):
-        rule = {k: v for k, v in rule.items() if k != _OWN}
-        if not matches(rule, tool_name, subject):
-            return False
-        try:
-            text = _written_only(subject) if tool_name == "Bash" else None
-        except (RecursionError, ValueError, IndexError):    # a call this cannot read is judged as it is written
-            text = None
-        return text is None or matches(rule, tool_name, text)
+    """Does this rule fire on this call?"""
     if not tool_applies(rule, tool_name):
         return False
     if rule.get("zsh_only") and not bash_tool_is_zsh():
@@ -2781,9 +2792,12 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
             "~/.claude/plugins/installed_plugins.json), then retry.\n")
 
     baseline = rails or []
-    own = [{**rule, _OWN: True} for rule in cfg.get("deny", [])]
     stand_ins = _stand_ins(subject) if tool_name in SHELL_TOOLS else ""
-    for i, rule in enumerate(baseline + own):
+    try:
+        commands = _only_written(subject, cwd) if tool_name == "Bash" and not payload.get(_IN_SCRIPT) else None
+    except Exception:  # noqa: BLE001 — a call this cannot read is judged as it is written
+        commands = None
+    for i, rule in enumerate(baseline + cfg.get("deny", [])):
         if rule.get("requires_path") and not (repo_dir and os.path.exists(
             os.path.join(repo_dir, rule["requires_path"])
         )):
@@ -2795,6 +2809,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if matches(rule, tool_name, subject) or (stand_ins and matches(rule, tool_name, stand_ins)):
             hint = ""
             if i >= len(baseline):
+                if commands is not None and not matches(rule, tool_name, commands):
+                    continue                           # it fired on text the call only writes to a file
                 passes, hint = own_files_only(rule, tool_name, subject, payload)
                 if not passes and not hint:
                     passes, hint = own_scratch_worktree(rule, tool_name, subject, payload)
@@ -2878,205 +2894,70 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     return 0, "", ""
 
 
-# ── the rest of a refused call ────────────────────────────────────────────────────────
+# ── which line was refused ────────────────────────────────────────────────────────────
 #
-# A refusal stops the whole call: the commits and tests around one refused line did not run either. So it names that
-# line, and prints the rest as a command to send when that is certain to be right. What is printed is judged again
-# when it is sent, so nothing here lets a command through.
+# A refusal stops the whole call, so it names the commands that would be refused by themselves. It never says that the
+# others are safe to send without them: that depends on what they need, which only the agent knows.
 
-_REST_LINES = 40
-_REST_SECONDS = 4
-_REST_SHOWN = 3000
-_REFUSED_SHOWN = 300
-#: Programs that only print. One of these, or a removal, leaves nothing behind that a later line could need.
-_ONLY_PRINTS = frozenset({"ps", "pgrep", "top", "env", "printenv", "cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "ls",
-                          "echo", "printf", "wc", "cut", "tr", "uniq", "readlink", "stat", "jq", "true", "strings", "less"})
-_ONLY_SETS_UP = frozenset({"cd", "echo", "printf", "true", ":", "set", "export"})
-_OPENS_A_BLOCK = frozenset({"for", "while", "until", "if", "case", "select", "function", "{", "coproc", "[[", "((", "time", "!"})
-#: What looks back at the command before it or at a job, and settings that make one command's failure stop the rest.
-_LOOKS_BACK = re.compile(r"\$[?!_](?!\w)|\$\{[?!_]|PIPESTATUS|pipestatus|\b(?:wait|jobs|fg|bg|disown|trap|errexit)\b|\bset\s+-\w*e|!!|!\$")
+_NAMED_STATEMENTS = 40
+_NAMED_SECONDS = 4
+_NAMED_SHOWN = 300
 
 
-def _lines_of_a_call(text):
-    """(start, end) of each line of a call: the commands between `;` or line ends, a chain with `&&`, `||`, `|` or `&`
-    being one. None when it holds a block, a subshell, a function or anything else that is not plain commands."""
-    out, i, n, start = [], 0, len(text), None
-    pending, at_command, joined = [], True, False
-
-    def close(end):
-        nonlocal start
-        if start is not None:
-            out.append((start, end))
-        start = None
-
-    while i < n:
-        c = text[i]
-        if c == "\n" and pending:
-            for delimiter in pending:
-                m = re.compile(r"\n[ \t]*" + re.escape(delimiter) + r"[ \t]*(?=\n|$)").search(text, i)
-                if not m:
-                    return None
-                i = m.end()
-            pending = []
-            if joined:
-                return None                            # `cat <<E |` goes on after the text: not told apart
-            close(i)
-            at_command = True
+def _pipelines(subject):
+    """(text, the heredocs it is given) of each command of a call, one with pipes in it being one."""
+    bodies, out, end = [], [], 0
+    for k, statement in enumerate(_statements(subject, bodies)):
+        start = subject.find(statement, end)
+        given = "".join("\n" + subject[a:b] + subject[b:].partition("\n")[0] for at, a, b, _ in bodies if at == k)
+        if start < 0:                                  # a line of a heredoc a shell is given
+            out.append((statement, given))
             continue
-        if c in ";\n":
-            if text[i:i + 2] == ";;":
-                return None
-            if not (joined and c == "\n"):
-                if c == ";" and pending:
-                    return None                        # the text of this line comes after the next one
-                close(i)
-            at_command = True
-            i += 1
-            continue
-        if c in " \t":
-            i += 1
-            continue
-        if c == "#" and (i == 0 or text[i - 1] in " \t\n;&|"):
-            j = text.find("\n", i)
-            i = n if j < 0 else j
-            continue
-        if start is None:
-            start = i
-        if c in "&|":
-            if text[i:i + 2] == "&>":
-                i += 2 + (text[i + 2:i + 3] == ">")
-                continue
-            i += 2 if text[i:i + 2] in ("&&", "||", "|&") else 1
-            at_command = joined = True
-            continue
-        joined = False
-        if c in "()":
-            return None
-        if at_command:
-            word = re.compile(r"[^\s;&|()<>'\"`$\\]*").match(text, i)[0]
-            if word in _OPENS_A_BLOCK or word.startswith(("{", "}")):
-                return None
-            at_command = False
-        if c == "\\":
-            i += 2
-        elif c in "'\"`":
-            i = _quoted_end(text, i)
-        elif text.startswith(("$(", "<(", ">("), i):
-            i = _substitution_end(text, i + 2) + 1
-        elif text.startswith("${", i):
-            j = text.find("}", i)
-            if j < 0:
-                return None
-            i = j + 1
-        elif text.startswith("<<", i) and not text.startswith("<<<", i):
-            m = _HEREDOC_HEAD.match(text, i)
-            if not m:
-                return None
-            pending.append(m[3])
-            i = m.end()
-        elif c in "<>":
-            i += len(_REDIRECT_START.match(text, i)[0])
-        else:
-            i += 1
-    if pending or joined or i > n:
-        return None
-    close(n)
+        piped, end = subject[end:start].strip() in ("|", "|&"), start + len(statement)
+        if out and piped:
+            before, text = out.pop()
+            statement, given = before + " | " + statement, text + given
+        out.append((statement, given))
     return out
 
 
-def _leaves_nothing_behind(line, others):
-    """Is it certain that no line of `others`, the ones after it, needs what `line` does? Only of a line that prints, or
-    removes something no other line names."""
-    named = set()
-    for words in _scan_commands(line):
-        w = _strip_wrappers(words)
-        if not w or len(w) != len(words) or words.outputs or words.ran or words.fed:
-            return False                               # `X=1`, `sudo`, `$(…)`: more happens than the command says
-        plain, redirects = _redirects(w)
-        if any(not (target == "/dev/null" or op.endswith("&") and re.fullmatch(r"\d|-", target)) for op, target in redirects):
-            return False
-        prog, args = plain[0], plain[1:]
-        if prog == "git":
-            if args[:1] == ["-C"]:
-                named.update(args[1:2])
-                args = args[2:]
-            if args[:2] == ["worktree", "remove"]:
-                named.update(args[2:])
-            elif args[:1] not in (["log"], ["show"], ["status"], ["diff"]):
-                return False
-        elif prog in ("rm", "rmdir"):
-            named.update(args)
-        elif prog == "env" and args or prog not in _ONLY_PRINTS:
-            return False
-    names = {part for x in named if x[:1] != "-" for part in (x, os.path.basename(x.rstrip("/"))) if part}
-    # `$O`, `*` or `..` can be anything a later line names in another way.
-    return not any(re.search(r"[$*?\[{]", os.path.basename(x)) or not x.strip("./") for x in names) and not any(name in other for name in names for other in others)
-
-
-def _refused_lines(cfg, repo_dir, payload, slug, name, agent):
-    """(the refused lines of a refused Bash call, the call without them or "" when that is not certain to be right)."""
-    subject = payload["tool_input"]["command"]
-    places = _lines_of_a_call(subject)
-    if not places or not 1 < len(places) <= _REST_LINES:
-        return [], ""
-    lines = [subject[a:b] for a, b in places]
-    until = time.monotonic() + _REST_SECONDS
-
-    def verdict(command):
+def _refused_statements(refusal, cfg, repo_dir, payload, slug, name, agent):
+    """The commands of a refused Bash call (one with pipes in it is one) that are refused by themselves, in the folder and with the variables the ones
+    before them leave. Empty when none of them explains `refusal`: it was about how they go together."""
+    statements = _pipelines(payload["tool_input"]["command"])
+    if not 1 < len(statements) <= _NAMED_STATEMENTS:
+        return []
+    until, before, refused, explained = time.monotonic() + _NAMED_SECONDS, "", [], False
+    for statement, given in statements:
         if time.monotonic() > until:
-            raise TimeoutError
-        return _evaluate(cfg, repo_dir, {**payload, "tool_input": {**payload["tool_input"], "command": command}}, slug, name, agent)
-
-    before, refused = "", []
-    for k, line in enumerate(lines):
-        # In the folder and with the variables the lines before it leave.
-        sets_up = all(not _strip_wrappers(w) or w[0] == "cd" for w in _scan_commands(line))
-        if verdict(before + line)[0] == 2:
-            refused.append(k)
-        elif sets_up:
-            before += line + "\n"
-    if not refused:                                    # refused only for how its lines go together
-        return [], ""
-    shown = [lines[k] for k in refused]
-    left = [line for k, line in enumerate(lines) if k not in refused]
-    for k in refused:
-        later = [line for at, line in enumerate(lines) if at > k and at not in refused]
-        if any(map(_LOOKS_BACK.search, lines)) or not _leaves_nothing_behind(lines[k], later):
-            return shown, ""
-    if all(_strip_wrappers(w)[:1] in ([], *([p] for p in _ONLY_SETS_UP)) for line in left for w in _scan_commands(line)):
-        return shown, ""
-    rest = subject
-    for k in reversed(refused):
-        start, end = places[k]
-        follows = re.compile(r"[ \t]*[;\n]?[ \t]*").match(rest, end).end()
-        rest = rest[:start] + rest[follows:]
-    code, out, _ = verdict(rest)
-    if code or out and "permissionDecision" in json.loads(out)["hookSpecificOutput"] or _lines_of_a_call(rest) is None \
-            or len(_lines_of_a_call(rest)) != len(left):
-        return shown, ""
-    return shown, rest.strip()
+            return []
+        statement = re.sub(r"\A(?:[({]\s*|(?:do|then|else|if|while|until)\s+)+", "", statement)
+        code, _, err = _evaluate(cfg, repo_dir, {**payload, "tool_input": {**payload["tool_input"], "command": before + statement + given}},
+                                 slug, name, agent)
+        if code == 2:
+            refused.append(statement)
+            explained = explained or err.split("\n")[0] == refusal.split("\n")[0]
+        elif all(not _strip_wrappers(w) or w[0] == "cd" for w in _scan_commands(statement)):
+            before += statement + "\n"
+    return list(dict.fromkeys(refused)) if explained else []
 
 
 def _judged(cfg, repo_dir, payload, slug, name, agent=True):
-    """The verdict on a call, a refused Bash call's with its refused line named and what can be sent of the rest."""
+    """The verdict on a call; that on a refused Bash call names the refused lines."""
     code, out, err = _evaluate(cfg, repo_dir, payload, slug, name, agent)
     if code != 2 or payload.get("tool_name") != "Bash":
         return code, out, err
     try:
-        lines, rest = _refused_lines(cfg, repo_dir, payload, slug, name, agent)
+        refused = [" ".join(s.split()) for s in _refused_statements(err, cfg, repo_dir, payload, slug, name, agent)]
     except Exception:  # noqa: BLE001 — the refusal stands as it is
         return code, out, err
-    if lines:
-        shown = [" ".join(line.split()) for line in lines[:3]]
+    if refused:
         if not re.search(r"\b(?:None of the commands|Nothing) in this\b", err):
             err = err.rstrip() + "\nNone of the commands in this call ran."
         err = err.rstrip() + "\nRefused here: " + ", ".join(
-            "`" + (s if len(s) <= _REFUSED_SHOWN else s[:_REFUSED_SHOWN] + "...") + "`" for s in shown) \
-            + (f" and {len(lines) - 3} more" if len(lines) > 3 else "") + "\n"
-        if rest and len(rest) <= _REST_SHOWN:
-            err += f"The rest of the call passes these rules and does not need it. Send it as it is:\n{rest}\n"
-        elif rest:
-            err += "The rest of the call passes these rules and does not need it: send the same call without that part.\n"
+            "`" + (s if len(s) <= _NAMED_SHOWN else s[:_NAMED_SHOWN] + "...") + "`" for s in refused[:3]) \
+            + (f" and {len(refused) - 3} more" if len(refused) > 3 else "") \
+            + ". Before you send the other lines without it, check whether they need it.\n"
     return code, out, err
 
 

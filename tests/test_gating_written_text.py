@@ -1,5 +1,5 @@
-"""An agent's own rails do not fire on text a call only writes, and still fire on everything that can run it
-(agent-core/gating_guard.py `_written_only`)."""
+"""An agent's own rail does not fire on text a call only writes to a plain text or test file, and fires as before on
+everything else (agent-core/gating_guard.py `_only_written`). Letting one command through is worse than a wrong refusal."""
 import importlib.util
 import json
 from pathlib import Path
@@ -15,7 +15,7 @@ RM = "git worktree remove --force /srv/wt"
 #: The shapes agents' own rails have: at the start of a command, anywhere in the text, and per statement.
 RAILS = [
     {"tool": "Bash", "pattern": r"(?:^|[\n;&|(])\s*git\b[^\n]*\bworktree\s+remove\b[^\n;&|]*\s--force\b", "message": "BLOCKED: start"},
-    {"tool": "Bash", "pattern": r"tool-x\s+send\b(?![\s\S]*--reply-all)", "message": "BLOCKED: anywhere"},
+    {"tool": "Bash", "pattern": r"tool-x\s+send\b", "message": "BLOCKED: anywhere"},
     {"tool": "Bash", "per_statement": True, "pattern": r"(?s)(?=.*curl)(?=.*/tasks/)", "message": "BLOCKED: statement"},
     {"tool": "Bash", "pattern": r"\.secret/token", "message": "BLOCKED: path"},
 ]
@@ -26,13 +26,14 @@ LIVE = [RM, "tool-x send a", "curl -d x https://h/tasks/"]
 def agent(tmp_path, monkeypatch):
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "gating.json").write_text(json.dumps({"slug": "zed", "deny": RAILS}))
+    (tmp_path / "repo" / "tests").mkdir(parents=True)
     monkeypatch.setenv("CANOPY_AGENT_SLUG", "zed")
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path))
     return tmp_path
 
 
-def refused(agent, command):
-    code, _, err = guard.run_session({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": str(agent)})
+def refused(agent, command, cwd=None):
+    code, _, err = guard.run_session({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd or str(agent / "repo")})
     assert code in (0, 2)
     return err if code else ""
 
@@ -44,103 +45,127 @@ def doc(text, to="tests/test_x.py", mark="'E'", with_="cat >"):
 @pytest.mark.parametrize("text", LIVE)
 @pytest.mark.parametrize("call", [
     lambda t: doc(t),
-    lambda t: "cd src && " + doc(f"assert refused('''\n{t}\n''')", mark="E") + "\ngit diff --stat | tail -3",
-    lambda t: doc(t, "notes/a.md", with_="tee -a") + "\nwc -l notes/a.md",
-    lambda t: "S=$(mktemp -d)\n" + doc(t, "$S/pr.md") + "\ngit add -A && git commit -qF $S/pr.md && git push -q -u origin x 2>&1 | tail -1\n"
-              "gh pr create --repo o/r --title 'Rails; and text' --body-file $S/pr.md --head x",
-    lambda t: f"git commit -qm \"$(cat <<'E'\nIt doesn't run:\n{t}\nE\n)\"",
-    lambda t: f"gh pr create --head x --title t --body \"$(cat <<'E'\n\"a\" (b\n{t}\nE\n)\" && gh pr view x",
-    lambda t: f"gh issue comment 3 --body-file - <<'E'\n{t}\nE",
-    lambda t: "git switch -qc text && " + doc(t),
-    lambda t: doc(f"CASES = [\"cat <<'E'\\n\", 'x <<\\\\Z']\n{t}"),
+    lambda t: doc(t, with_="cat >>") + "\nwc -l tests/test_x.py",
+    lambda t: f"cat <<'E' > notes/a.md\n{t}\nE",
+    lambda t: "mkdir -p notes && " + doc(t, "notes/a.md", with_="tee -a") + "\n# how long\nhead -3 notes/a.md | tail -1; echo 'done; now'",
+    lambda t: doc(f"assert refused('''\n{t}\n''')", mark="E"),
+    lambda t: "cd /tmp/work/repo && " + doc(t),
+    lambda t: "S=/tmp/claude-1/-home-x/scratchpad; cd $S/repo; " + doc(t, "$S/mk.py") + "\n" + doc(t, "cases.json"),
+    lambda t: doc(t, "/tmp/work/pr.md") + "\ngh pr create --repo o/r --title 'Rails; and text' \\\n  --body-file /tmp/work/pr.md --head x 2>&1 | tail -1",
+    lambda t: "S='/tmp/work'\n" + doc(t, "$S/pr.md") + "\ngh pr edit 3 --body-file $S/pr.md\ngh pr view 3",
 ])
 def test_text_that_is_only_written_passes(agent, call, text):
-    assert guard.matches(RAILS[LIVE.index(text)], "Bash", call(text)) or "curl" in text      # what refused it before
     assert not refused(agent, call(text))
 
 
-@pytest.mark.parametrize("text", LIVE)
-def test_the_words_of_a_message_pass(agent, text):
-    assert not refused(agent, f"git commit -qm 'Rails: a test\n\n{text}\n'")
-    assert not refused(agent, f'gh pr create --head x --title "No; {text}" --body="x\n{text}"')
-    assert "BLOCKED" in refused(agent, f'git commit -qm "x\n$(\n{text}\n)"')
-
-
-def test_only_the_words_of_the_message_are_left_out(agent):
-    assert "path" in refused(agent, "git commit -m '~/.secret/token'; cat '~/.secret/token'")
-    assert "path" in refused(agent, "head -m \"$(cat <<'E'\n/home/x/.secret/token\nE\n)\"")
-    assert "path" in refused(agent, "cat \"$(cat <<'E'\n/home/x/.secret/token\nE\n)\"")
-    assert "path" in refused(agent, "cat <<'E' > a.md\ngit add -m '~/.secret/token'\nE\nhead -m '~/.secret/token'")
-
-
-@pytest.mark.parametrize("text", LIVE)
-@pytest.mark.parametrize("call", [
-    "{t}", "cd x && {t}", "bash -c '{t}'", "eval '{t}'", "bash <<'E'\n{t}\nE", "cat <<'E' | sh\n{t}\nE", "ssh box <<'E'\n{t}\nE",
-    "python3 -c 'import os; os.system(\"{t}\")'", "python3 - <<'E'\nimport os\nos.system('''\n{t}\n''')\nE",
-    "cat > a.sh <<'E'\n{t}\nE\nbash a.sh", "cat > a.sh <<'E'\n{t}\nE\nchmod +x a.sh && ./a.sh", "cat > a.md <<'E'\n{t}\nE\nsh a.md",
-    "cat > a.md <<'E'\n{t}\nE\n. ./a.md", "cat > a.md <<'E'\n{t}\nE\nbash < a.md", "cat > a.md <<'E'\n{t}\nE\ncat a.md | bash",
-    "cat > a.md <<'E'\n{t}\nE\nF=a.md; bash $F",
-    # what the call wrote, before the commit
-    "echo x > a.md && {t}", "cat > a.md <<'E'\nx\nE\n{t}", "cat > a.md <<E\n$(\n{t}\n)\nE", "cat > a.md <<E\n`\n{t}\n`\nE",
-    "git commit -m \"$(\n{t}\n)\"", "git commit -m \"$(cat <<E\n$(\n{t}\n)\nE\n)\"", "git commit -m \"$(cat <<'E'\nx\nE\n{t}\n)\"",
-    "git commit -m \"$(cat <<'E'\nx\nE\n{t}\ncat <<'E'\nE\n)\"",
+@pytest.mark.parametrize("path", [
+    # git's own settings and hooks
+    "git/config", ".git/config", ".git/hooks/pre-commit", ".git/hooks/a.py", ".githooks/post-index-change", ".husky/pre-commit",
+    "hooks/a.py", "Hooks/a.py", "/tmp/repo.git/hooks/post-index-change", "/tmp/repo.git/a.md", "config", "x/config/a.json",
+    # started or loaded by its place or its name
+    "~/.local/bin/wc", "bin/wc", "bin/a.py", "~/.bashrc", "~/a.md", "~root/a.md", "/etc/cron.d/a.md", "/opt/a.md", "/home/a.md",
+    "/home/x/.config/a.json", "/tmp/a/site-packages/a.py", "/tmp/profile.d/a.md", "conftest.py", "tests/conftest.py", "sitecustomize.py",
+    "package.json", "settings.local.json", "CMakeLists.txt", "pkg/__init__.py",
+    # no plain text ending
+    "a.sh", "a", "Makefile", "a.md.sh", "a.mdx", "a.js", "a.toml", "a.py/", ".md", "x/.py",
+    # a path that is not certain
+    "$F", "$D/config", "$D/a.md", "$(echo a.md)", "`echo a.md`", "*.md", "{a,b}.md", "a?.md", "\"$F.md\"", "../a.md", "x/../a.md", "./../a.md",
+    "a.md\\\n/x.md", "a\\ b.md",
 ])
-def test_what_runs_stays_refused(agent, monkeypatch, call, text):
-    """As it was: a rail that does not see one of these did not see it before either."""
-    now = bool(refused(agent, call.replace("{t}", text)))
-    monkeypatch.setattr(guard, "_written_only", lambda subject: None)
-    assert now == bool(refused(agent, call.replace("{t}", text)))
-    assert now or text != LIVE[1]
-
-
-@pytest.mark.parametrize("after", [
-    "python3 a.py", "uv run pytest tests/test_x.py", "make", "npm test", "git commit -qam x", "git add -A && git commit -qm x",
-    "git push", "xargs -a a.py -I{} sh -c {}", "node a.py", "perl a.py", "crontab a.py", "source a.py", "mv a.py .git/hooks/pre-commit",
-    "gh pr create --title t --body b", "while read -r c; do $c; done < a.py", "some-tool", "f() { sh a.py; }; f", "docker run -v .:/x y",
-    "git -c core.hooksPath=. status", "PATH=.:$PATH ls", "git switch -c x", "(sh a.py)", "canopy cred exec -- sh a.py", "watch a.py",
-])
-def test_a_file_that_something_after_it_may_run_is_read_as_before(agent, after):
-    assert "BLOCKED" in refused(agent, doc(f"x\n{RM}", "a.py") + "\n" + after)
+@pytest.mark.parametrize("with_", ["cat >", "tee"])
+def test_another_destination_is_read_as_before(agent, path, with_):
+    assert "BLOCKED" in refused(agent, doc(RM, path, with_=with_))
 
 
 @pytest.mark.parametrize("call", [
-    doc(RM, ".git/hooks/pre-commit"), doc(RM, "~/.bashrc"), "cd .git/hooks; " + doc(RM, "post-index-change"),
-    "D=/srv/x/.git; " + doc(RM, "$D/config"), doc(RM, "$F"), "path=/srv/x; " + doc(RM),
-    doc(RM, "a.md") + "\ncat a.md > .husky/pre-commit\ngit commit -m x", doc(RM, "a.md") + "\ntee .husky/pre-commit < a.md\ngit commit -m x",
-    doc(RM, "a.md") + "\npython3 - <<'E'\nfrom pathlib import Path\nPath('a.md').rename('.husky/pre-commit')\nE\ngit commit -m x",
-    doc(RM, "a.md") + "\ngit push --receive-pack='sh a.md' origin x", doc(RM, "a.md") + "\ngit fetch 'ext::sh a.md'",
-    doc(RM, "a.md") + "\ngit commit --template a.md", doc(RM, "a.md") + "\ngh pr checkout 3", doc(RM, "a.md") + "\ngh alias set x '!sh a.md'",
-    doc(RM, "a.md") + "\nEDITOR=sh git commit -F a.md", "git commit -m x &\n" + doc(RM, ".husky/pre-commit"),
+    # the five let-throughs a review found
+    "cd ~/.config && " + doc(f'[core]\n\tfsmonitor = "\\\n{RM} #"', "git/config") + "\ngit -C ~/../r status",
+    "D=~/.config/git\n" + doc(RM, "$D/config") + "\ngit status",
+    "cd ~/.config/git && " + doc(RM, "config") + "\ngit status",
+    doc(f"#!/bin/sh\n{RM}", ".githooks/post-index-change") + "\nchmod +x .githooks/post-index-change\ngit status --short",
+    doc(f"#!/bin/sh\n{RM}", "~/.local/bin/wc") + "\nchmod +x ~/.local/bin/wc\nwc -l f",
+    doc(RM, "~/repo.git/hooks/post-index-change") + "\ngit status", "cd ~/repo.git\n" + doc(RM, "config") + "\ngit status",
+    # and others like them
+    "cd ../x && " + doc(RM), "cd /tmp/x/.git && " + doc(RM, "a.md"), "cd /tmp/x.git; " + doc(RM, "a.md"), "cd -; " + doc(RM), "cd; " + doc(RM),
+    "cd $X; " + doc(RM), "pushd /tmp/x; " + doc(RM), "S=/tmp/x/.git; " + doc(RM, "$S/a.md"), "S=/tmp/x; S=/etc; " + doc(RM, "$S/a.md"),
+    "ls y && S=/tmp/x; " + doc(RM, "$S/a.md"), "S=/tmp/x | " + doc(RM, "$S/a.md"), "S=/tmp/x; " + doc(RM, "'$S/a.md'"),
+    "PATH=/tmp/x; " + doc(RM), "PATH=/tmp/x:$PATH " + doc(RM), "export A=b; " + doc(RM), "ln -s .git/hooks tests/x; " + doc(RM, "tests/x/a.py"),
+    "alias cat=sh; " + doc(RM), "cat() { sh; }; " + doc(RM), "exec " + doc(RM), "sudo " + doc(RM), "command " + doc(RM),
+    "umask 0; " + doc(RM), "set -x; " + doc(RM), "(" + doc(RM) + "\n)", "{ " + doc(RM) + "\n}", "if true; then " + doc(RM) + "\nfi",
+    doc(RM) + "\n&", f"cat > a.py <<'E' &\n{RM}\nE", f"cat > a.py <<'E' | sh\n{RM}\nE", f"cat > a.py > a.sh <<'E'\n{RM}\nE",
+    f"cat <<'E' | tee a.py | sh\n{RM}\nE", f"tee a.py >(sh) <<'E'\n{RM}\nE", f"tee a.py b.sh <<'E'\n{RM}\nE", f"cat <<'E'\n{RM}\nE\nwc a.md",
+    f"sh <<'E' > a.md\n{RM}\nE", f"python3 - > a.md <<'E'\n{RM}\nE",
 ])
-def test_text_put_where_something_runs_it_is_read_as_before(agent, call):
+def test_a_call_with_anything_else_in_it_is_read_as_before(agent, call):
     assert "BLOCKED" in refused(agent, call)
 
 
+@pytest.mark.parametrize("after", [
+    "python3 a.py", "pytest a.py", "uv run pytest", "make", "npm test", "git commit -qam x", "git status", "git diff", "git add -A", "git push",
+    "sh a.py", ". a.py", "source a.py", "chmod +x a.py", "./a.py", "a.py", "xargs -a a.py -I{} sh -c {}", "cat a.py | sh", "sh < a.py",
+    "mv a.py .git/hooks/pre-commit", "cp a.py x", "cat a.py > .git/hooks/pre-commit", "cat a.py > b.sh", "tee .husky/pre-commit < a.py",
+    "$(cat a.py)", "eval \"$(cat a.py)\"", "while read -r c; do $c; done < a.py", "some-tool", "watch a.py", "env -S 'sh a.py'", "find . -exec sh {} +",
+    "gh pr create --title t --body b", "gh pr checkout 3", "gh alias set x '!sh a.py'", "gh extension exec x", "rg --pre sh x a.py", "sed -n 1e a.py", "ls & sh a.py",
+])
+def test_a_file_that_something_after_it_may_run_is_read_as_before(agent, after):
+    assert "BLOCKED" in refused(agent, doc(f"x\n{RM}", "a.py") + "\n" + after)
+    assert "BLOCKED" in refused(agent, doc(f"x\n{RM}", "a.py") + " && " + after if "\n" in after else f"cat > a.py <<'E' && {after}\n{RM}\nE")
+
+
+@pytest.mark.parametrize("path, after", [
+    ("notes/pr.md", "gh pr create --title t --body-file notes/pr.md"), ("/tmp/w/pr.json", "gh pr edit 3 --body-file /tmp/w/pr.json"),
+    ("/tmp/w/pr.md", "gh pr checkout 3"), ("/tmp/w/pr.md", "gh pr create --editor"), ("/tmp/w/pr.md", "gh pr create --template /tmp/w/pr.md"),
+    ("/tmp/w/pr.md", "gh api x --input /tmp/w/pr.md"), ("/tmp/w/pr.md", "git commit -F /tmp/w/pr.md"), ("/tmp/w/pr.md", "GH_EDITOR=sh gh pr edit 3"),
+])
+def test_only_a_note_in_a_temporary_folder_goes_to_github(agent, path, after):
+    assert "BLOCKED" in refused(agent, doc(RM, path) + "\n" + after)
+
+
 @pytest.mark.parametrize("call", [
+    "{t}", "cd /tmp/x && {t}", "bash -c '\n{t}'", "bash <<'E'\n{t}\nE", "cat > a.md <<'E'\nx\nE\n{t}", "{t}\ncat > a.md <<'E'\nx\nE",
+    "cat > a.md <<E\n$(\n{t}\n)\nE", "cat > a.md <<E\n`\n{t}\n`\nE", "cat > a.md <<'E' && {t}\nx\nE",
+    # the heredoc ends elsewhere in the shell than it looks: the command runs
     "cat > a.md <<'E'\nx\n E\ncat > b.md <<'Z'\nE\n{t}\nZ", "cat > a.md <<\\E\ncat > b.md <<'Z'\nE\n{t}\nZ",
     "cat > a.md <<'E'\"F\"\ncat > b.md <<'Z'\nEF\n{t}\nZ", "cat > a.md <<'E F'\ncat > b.md <<'Z'\nE F\n{t}\nZ",
-    "git commit -m \"$(cat <<'E'\nx\n E\ncat <<'Z'\nE\n{t}\nZ\n)\"", "echo $((1 << E))\n{t}\nE",
-    "git commit -m \"$(cat <<'E'\nx\nE\n{t}\ncat <<'E'\nE\n)\"",
+    "cat > a.md <<-'E'\nx\n\tE\n{t}\nE", "echo $((1 << E))\n{t}\nE", "cat > a.md <<E\nx\\\nE\nE\n{t}\nE", "echo a # cat > a.md <<'E'\n{t}\nE",
+    "echo ' > a.md <<E'\n{t}\nE", "cat > a.md <<<'E'\n{t}\nE",
 ])
-def test_a_heredoc_that_ends_elsewhere_in_the_shell_hides_nothing(agent, call):
-    """Each of these runs the command: bash takes only the end word itself, alone on its line."""
-    assert "BLOCKED" in refused(agent, call.replace("{t}", LIVE[1]))
-    assert "BLOCKED" in refused(agent, call.replace("{t}", RM))
+@pytest.mark.parametrize("text", LIVE[:2])
+def test_what_runs_stays_refused(agent, call, text):
+    assert "BLOCKED" in refused(agent, call.replace("{t}", text))
+
+
+def test_the_folder_the_call_stands_in_counts(agent):
+    for place in ("repo/.git", "repo/hooks", "x.git", ".config/git", "bin"):
+        folder = agent / place
+        folder.mkdir(parents=True)
+        assert "BLOCKED" in refused(agent, doc(RM, "a.md"), str(folder)), place
+    assert "BLOCKED" in refused(agent, doc(RM, "a.md"), "/etc/x")
+    worktree = agent / ".claude" / "worktrees" / "w"
+    worktree.mkdir(parents=True)
+    assert not refused(agent, doc(RM, "a.md"), str(worktree))
+
+
+def test_a_link_on_the_way_is_followed_nowhere(agent):
+    hooks = agent / "repo" / ".git" / "hooks"
+    hooks.mkdir(parents=True)
+    (agent / "repo" / "notes").symlink_to(hooks)
+    (agent / "repo" / "a.md").symlink_to(hooks / "pre-commit")
+    (agent / "way").symlink_to(hooks)
+    for path in ("notes/b.md", "a.md", f"{agent}/repo/notes/b.md", f"{agent}/repo/a.md"):
+        assert "BLOCKED" in refused(agent, doc(RM, path)), path
+    assert "BLOCKED" in refused(agent, f"cd {agent}/way && " + doc(RM, "b.md"))
 
 
 def test_a_path_the_call_itself_uses_is_still_seen(agent):
-    assert not refused(agent, doc("never read ~/.secret/token", "a.md"))
-    assert "path" in refused(agent, doc("x", "a.md") + "\ncat ~/.secret/token")
-    assert "path" in refused(agent, doc("x", "~/.secret/token"))
-    assert "path" in refused(agent, "gh pr create --title t --body-file ~/.secret/token")
+    assert not refused(agent, doc("never read x/.secret/token", "a.md"))
+    assert "path" in refused(agent, doc("x", "a.md") + "\ncat /home/x/.secret/token")
+    assert "path" in refused(agent, doc("x", "/tmp/a.md") + "\ngh pr create --title t --body-file /home/x/.secret/token")
 
 
-def test_leaving_out_the_text_never_makes_a_rail_fire(agent):
-    """One that lets a command go because of something else in the call (`(?!…--reply-all)`)."""
-    assert not refused(agent, "cat > a.md <<'E'\ntool-x send\nE\ngit commit -m 'x --reply-all'")
-    assert not refused(agent, "tool-x send a; cat > a.md <<'E'\n--reply-all\nE")
-
-
-def test_the_shared_rails_keep_their_own_options(agent):
-    rule = {"tool": "Bash", "pattern": RAILS[0]["pattern"]}
-    assert guard.matches(rule, "Bash", doc(RM)) and not guard.matches({**rule, guard._OWN: True}, "Bash", doc(RM))
+def test_the_shared_rails_and_other_tools_keep_their_own_options(agent):
+    text = "cat ~/.claude/canopy/workbench-token"
+    person = guard._evaluate({"slug": "zed"}, str(agent), {"tool_name": "Bash", "tool_input": {"command": doc(RM)}, "cwd": str(agent)}, "zed", "Zed")
+    assert person[0] == 0 and refused(agent, text)
+    code, _, err = guard.run_session({"tool_name": "PowerShell", "tool_input": {"command": doc(RM)}, "cwd": str(agent / "repo")})
+    assert code == 2 and "BLOCKED" in err
