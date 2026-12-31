@@ -1,18 +1,21 @@
-"""What GitHub says others are doing, or did today, on what a dispatch's brief is about.
+"""What others are doing, or did today, on what a dispatch's brief is about: pull requests on GitHub, and turns that
+have none yet on canopy-web.
 
-`canopy agent dispatch` asks this before it writes a card or starts a turn. Two answers:
+`canopy agent dispatch` asks this before it writes a card or starts a turn. Three answers:
 
-- **strong**: a pull request, open or merged in the last day, that looks like the same work. The dispatch stops and
-  says which, and why (`same_work_refusal`).
-- **others**: the other open pull requests in that repo and the files they change. Never stops anything; it is
-  printed, and goes into the brief (`others_note`).
+- **strong**: a pull request, open or merged in the last day, or a turn still going, that looks like the same work.
+  The dispatch stops and says which, and why (`same_work_refusal`).
+- **near**: an open pull request, or a turn still going, on a file the brief names, for another reason as far as can
+  be told. Said first, in the printed note and in the brief.
+- **others**: the other open pull requests in that repo and the files they change.
 
-What counts as strong was tuned on past pull requests of canopy and canopy-web. A shared file on its own says a lot
-about an OPEN pull request (the two will meet at merge) and next to nothing about a merged one: in a busy repo most
-files were changed by something unrelated today. So a merged one also has to share words of its title with the brief.
+What counts as strong was tuned on past pull requests of canopy and canopy-web. A shared file on its own is no sign
+of the same work: in a busy repo most files were changed by something unrelated today. Something else has to fit
+too: a finding, an issue, a name from code, or words few other titles have. A brief that changes nothing is never
+stopped (`changes_nothing`).
 
-Reads only, REST only, through `gh` so it uses whatever login the session has, all inside one deadline (`BUDGET_S`).
-What cannot be read stops nothing.
+Reads only, GitHub over REST through `gh` so it uses whatever login the session has, all inside one deadline
+(`BUDGET_S`). What cannot be read stops nothing.
 """
 from __future__ import annotations
 
@@ -29,7 +32,7 @@ from typing import NamedTuple
 #: The most time all of it may add to a dispatch, in seconds.
 BUDGET_S = 5.0
 MERGED_HOURS = 24
-#: An open pull request older than this stops nothing on a shared file alone. Nine in ten are merged within 4 hours;
+#: An open pull request older than this needs two shared words beside a shared file, not one. Nine in ten are merged within 4 hours;
 #: one that has been open for days would stop every dispatch near its files.
 FRESH_HOURS = 48
 MAX_REPOS = 3
@@ -78,6 +81,21 @@ when where which while who whose why will with without would yes you your
 add added adding bug change changed changes check checks code error fail failed fails failing file files fix fixed fixes
 line lines main merge merged open pull request requests pr prs repo branch test tests work works working problem
 agent agents canopy person people session sessions turn turns""".split())
+#: Words that half the titles could have, whatever they are about: next to an unusual one they count, alone never.
+_EVERYDAY = set("""able account action already always answer answered anybody anyone app apps ask asked asks away back bad because become
+board both brief build call called cannot card cards chat command commands copy correct count create created data date
+day days delete deploy detail different docs done down during else end ends entry even everybody everyone example exist
+extra fact fault feature field final find finds finished full good half hand happen head help here high hold hour hours
+idea info inside issue item items job jobs key kind know known late later leave left less let lets limit link links
+list listed lists live local log login logs long look looks lost low machine mail many matter mean means message
+messages minute minutes missing move much name named names never next nobody none note notes number numbers old
+option order others otherwise output owned owner owners owns page pages passes past path place plain point post print
+problem prompt put question quick rather reach read reader reading reads ready real really reason record refuse refused
+remove report result results return right row rows rule rules runner runners running safe save saved scope second seen
+send sends sent server set sets short side since single small somebody something soon sort spec start started starts
+state status stay stays step still stop stopped stops store system table task tasks team text thing things think third
+today together tool tools top total try turned type under unread until update updated user users valid value values
+version view wait want wanted week whether whole word words write writes written wrong wrote""".split())
 _WORD = re.compile(r"[a-z][a-z0-9]{2,}")
 
 
@@ -105,6 +123,13 @@ def _stem(word: str) -> str:
 
 def _words(text: str) -> set:
     return {_stem(w) for w in _WORD.findall((text or "").lower()) if w not in _STOP}
+
+
+def _unusual(words: set) -> set:
+    return words - _EVERYDAY_STEMS
+
+
+_EVERYDAY_STEMS = {_stem(w) for w in _EVERYDAY}
 
 
 def _findings(text: str) -> set:
@@ -135,6 +160,26 @@ def read_brief(text: str) -> Brief:
                  frozenset(_symbols(text)), frozenset(_words(prose)), text)
 
 
+_THING = r"(?:any|other|the|of|its|my|your|source|code|or|and|/|,|\s)*(?:thing|anything|files?|code|repo(?:sitory)?|changes?)"
+_NO_MORE = r"(?!\s+(?:else|but|except|other|outside|beyond|in|to|about|more|yet|until|unless|before|that|for|on|there)\b)"
+#: Said as an instruction, so at the start of a clause. "The button changes nothing" is a fault, not an instruction.
+_CHANGES_NOTHING = re.compile(
+    r"(?:^|[.;:,!?()*\n\u2014-]\s*|\b(?:and|but|please|so|then)\s+)"
+    rf"(?:(?:change|edit|modify|write|push|touch|fix)\s+nothing\b{_NO_MORE}"
+    rf"|(?:do\s+not|don['\u2019]t|never)\s+(?:(?:change|edit|modify|touch)(?:\s*(?:,|/|or|and)\s*)?)+\s+{_THING}\b{_NO_MORE}"
+    rf"|(?:make\s+)?no\s+(?:code\s+|file\s+)?(?:changes|edits)\b{_NO_MORE}"
+    r"|read[- ]only\s*(?:[.:;,!)]|$|(?:question|review|look|task|check|audit|brief|job|work|investigation|research)\b))"
+    r"|\bthis\s+is\s+a\s+read[- ]only\s+(?:question|review|look|task|check|audit|brief|job|investigation)\b"
+    r"|\b(?:this|the)\s+(?:brief|task|question|review|job|work|turn)\s+(?:changes\s+nothing\b|is\s+(?:a\s+)?read[- ]only\b)"
+    r"|\b(?:answer|report|look|read|say|tell|reply|review|find)\b[^.;\n]{0,200}?\bwithout\s+changing\s+anything\b"
+    + _NO_MORE, re.I | re.M)
+
+
+def changes_nothing(text: str) -> bool:
+    """Whether the brief says of itself that it changes nothing: a question, a review, a look."""
+    return bool(_CHANGES_NOTHING.search(text or ""))
+
+
 def numbers_in(brief: Brief, repo: str) -> set:
     """The issue and pull request numbers the brief may mean in `repo` (owner/name)."""
     owner, _, name = repo.lower().partition("/")
@@ -154,15 +199,20 @@ def same_file(named: str, path: str) -> bool:
 
 # --- comparing ---
 
-def shared_words(brief: Brief, title: str, seen: Counter, among: int) -> set:
-    """The words of `title` in the brief that few of the repo's other titles have."""
-    rare = max(3, among * 0.06)
+def shared_words(brief: Brief, title: str, seen: Counter, among: int, *, counted: bool = False) -> set:
+    """The words of `title` in the brief that hardly any of the repo's other titles have: at most 2 in 100. `counted`
+    when `title` is itself one of the `among` titles in `seen`."""
+    rare = max(1, among * 0.02) + counted
     return {w for w in _words(title) & brief.words if seen[w] <= rare}
 
 
 def _path_words(paths) -> set:
     """The words in the names of `paths`: a title that has them names the file again, which is no second sign."""
     return _words(re.sub(r"([a-z])([A-Z])", r"\1 \2", " ".join(paths)).replace("_", " "))
+
+
+def _both_name(brief: Brief, files) -> list:
+    return [p for p in files if _counts(p) and any(same_file(n, p) for n in brief.files)]
 
 
 def why_same(brief: Brief, repo: str, pr: dict, files: list, words: set, *, now: "dt.datetime | None" = None) -> str:
@@ -175,14 +225,57 @@ def why_same(brief: Brief, repo: str, pr: dict, files: list, words: set, *, now:
         return f"it closes #{min(both)}, which the brief names"
     if both := brief.symbols & (_symbols(title) | set(re.findall(r"[\w-]+", title))):
         return f"its title names {', '.join(sorted(both))}"
-    shared = [p for p in files if _counts(p) and any(same_file(n, p) for n in brief.files)]
-    if shared and not pr.get("merged_at") and _age_h(pr.get("created_at"), now) <= FRESH_HOURS:
-        return f"it changes {_few(shared)}, which the brief names"
+    shared = _both_name(brief, files)
     words = words - _path_words(shared)
-    if shared and len(words) >= 2:
+    # Two that change one file at the same time meet at merge, so for an open one less is enough.
+    going = not pr.get("merged_at") and _age_h(pr.get("created_at"), now) <= FRESH_HOURS
+    if shared and _unusual(words) and len(words) >= (1 if going else 2):
         said = [w for w in dict.fromkeys(_WORD.findall(title.lower())) if w not in _STOP and _stem(w) in words]
-        return f"it changed {_few(shared)}, and its title is about the same ({', '.join(said)})"
+        return (f"it change{'d' if pr.get('merged_at') else 's'} {_few(shared)}, which the brief names, "
+                f"and its title is about the same ({', '.join(said)})")
     return ""
+
+
+#: How much of the shorter of two briefs has to be in the other, in unusual words, to be about the same fault. Twelve
+#: faults written up twice shared 0.67 to 1 (one 0), seven pairs of different faults in one file 0 to 0.17.
+SAME_FAULT = 0.6
+#: Two briefs with this many sentences alike, word for word, were made from one template: parts of one job, shared
+#: out on purpose. What the template says is then no sign.
+TEMPLATE = 3
+_ISSUE = re.compile(r"\b(?:fix(?:e[sd])?|close[sd]?|resolve[sd]?|issues?):?\s+(?:[\w./-]*#|(?<=issue )|(?<=issues ))(\d+)\b"
+                    r"|/issues/(\d+)", re.I)
+
+
+def _sentences(text: str) -> list:
+    return [x for x in (" ".join(p.lower().split()) for p in re.split(r"\n+|(?<=[.;:!?])\s+", text)) if x]
+
+
+def why_same_turn(brief: Brief, other: Brief, shared: list) -> str:
+    """Why another turn's brief looks like the same work, '' when it does not. `shared`: the files both name."""
+    mine, theirs = _sentences(brief.text), _sentences(other.text)
+    alike = set(mine) & set(theirs)
+    if shared and set(theirs) == alike:
+        return f"it was sent the same words about {_few(shared)}"
+    a, b = brief.text, other.text
+    if len(alike) >= TEMPLATE:
+        a, b = ("\n".join(x for x in said if x not in alike) for said in (mine, theirs))
+    if both := _findings(a) & _findings(b):
+        return f"both name finding {', '.join(sorted(both))}"
+    if not shared:
+        return ""
+    if both := {x or y for x, y in _ISSUE.findall(a)} & {x or y for x, y in _ISSUE.findall(b)}:
+        return f"both name {_few(shared)} and issue {min(both, key=int)}"
+    names = _path_words(shared)
+    x, y = _unusual(brief.words - names), _unusual(other.words - names)
+    if len(alike) < TEMPLATE and len(x & y) >= max(3, SAME_FAULT * min(len(x), len(y))):
+        return f"both name {_few(shared)}, and say much the same about it"
+    return ""
+
+
+def _repo_names(brief: Brief) -> set:
+    said = re.findall(r"`?\b([\w-]+)`?\s+repo(?:sitory)?\b|\brepo(?:sitory)?:?\s+`?([\w-]+)", brief.text, re.I)
+    return ({r.lower() for _, r, _ in brief.refs} | {r.lower() for r, _ in brief.short}
+            | {n.lower() for pair in said for n in pair if n and n.lower() not in _STOP})
 
 
 def _age_h(stamp, now: "dt.datetime | None" = None) -> float:
@@ -203,7 +296,10 @@ def _few(items: list, n: int = 3) -> str:
 class Found(NamedTuple):
     strong: list          # [{repo, number, title, url, state, when, why}]
     others: list          # [{repo, number, title, url, files}]
-    problem: str = ""     # what could not be read, one line
+    problem: str = ""     # what GitHub did not say, one line
+    near: tuple = ()      # like `others`, each with `same_files`: open, and on a file the brief names
+    turns: tuple = ()     # [{turn_id, agent, status, when, same_files, why}] still going; `why` when it looks the same
+    unread: str = ""      # what canopy-web did not say of turns
 
 
 NOTHING = Found([], [])
@@ -287,9 +383,39 @@ def _is_ours(pr: dict, repo: str) -> bool:
     return str(((pr.get("head") or {}).get("repo") or {}).get("full_name") or "").lower() == repo.lower()
 
 
-def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S) -> Found:
-    """What is open, or was merged today, on what the brief `text` is about. Never raises, never takes longer than
-    about `budget` seconds."""
+def turns_near(brief: Brief, rows, *, agent: str = "", mine: str = "", key: str = "", card: str = "") -> list:
+    """The turns of `rows` still at work on a file or finding `brief` names. Not the turn that is dispatching
+    (`mine`), nor this same dispatch sent before (`key`); one on the same `card` is only told, for `--alongside`
+    has settled that. The same path at another agent than `agent` is the same file only when both name the repo: each
+    agent has its own bin/ and config/."""
+    from orchestrator.agent_dispatch import still_going
+
+    out = {}
+    for t in rows:
+        if not isinstance(t, dict) or not isinstance(t.get("prompt"), str) or not still_going(t):
+            continue
+        ref, tid = t.get("origin_ref") or {}, str(t.get("id") or "")
+        if not tid or tid == mine or key and ref.get("thread_key") == key or tid in brief.text:
+            continue
+        said = _own_words(t["prompt"])
+        other = read_brief(said)
+        if changes_nothing(said):
+            continue
+        here, there = ({f"{o}/{r}".lower() for o, r, _ in b.refs} for b in (brief, other))
+        shared = _both_name(brief, other.files)
+        if here and there and not here & there or t.get("agent_slug") != agent and not _repo_names(brief) & _repo_names(other):
+            shared = []
+        why = "" if card and ref.get("task_ext_id") == card else why_same_turn(brief, other, shared)
+        if shared or why:
+            out[tid] = {"turn_id": tid, "agent": _line(t.get("agent_slug"), 60), "status": _line(t.get("status"), 20),
+                        "when": t.get("created_at") or "", "same_files": list(dict.fromkeys(shared)), "why": _line(why, 300)}
+    return list(out.values())
+
+
+def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S, turns=(), agent: str = "",
+         mine: str = "", key: str = "", card: str = "") -> Found:
+    """What is open, or was merged today, on what the brief `text` is about. `turns`: reads that each give rows of
+    turns (`turns_near`). Never raises, never takes longer than about `budget` seconds."""
     from orchestrator import trial
 
     brief = read_brief(text)
@@ -297,6 +423,7 @@ def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S) 
         return NOTHING
     until = time.monotonic() + budget
     problems: list = []
+    unread: list = []
 
     def ask(path: str):
         try:
@@ -306,27 +433,44 @@ def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S) 
             return None
 
     box: list = []
+    rows: list = []
 
     def work():
         try:
             box.append(_look(brief, own_repo, ask))
         except Exception as e:  # noqa: BLE001 — a look at GitHub is never worth failing a dispatch over
             problems.append(type(e).__name__)
-    # A thread, because the canopy-web read inside `own_repo` has its own, longer, timeout.
-    t = threading.Thread(target=work, daemon=True)
-    t.start()
-    t.join(budget + 0.3)
-    strong, others = box[0] if box else ([], [])
-    problem = problems[0] if problems else "" if box else "it took too long"
-    return Found(strong, others, problem)
+
+    def read(one):
+        try:
+            rows.append(turns_near(brief, one() or [], agent=agent, mine=mine, key=key, card=card))
+        except Exception as e:  # noqa: BLE001 — nor is one at canopy-web
+            unread.append(type(e).__name__)
+    # Threads, because a read of canopy-web has its own, longer, timeout; each keeps what it got when another hangs.
+    threads = [threading.Thread(target=work, daemon=True)]
+    if brief.files or brief.findings:
+        threads += [threading.Thread(target=read, args=(one,), daemon=True) for one in turns]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(max(0.0, until + 0.3 - time.monotonic()))
+    strong, near, others = box[0] if box else ([], [], [])
+    going = {t["turn_id"]: t for found in list(rows) for t in found}
+    if any(t.is_alive() for t in threads[1:]):
+        unread.append("it took too long")
+    if changes_nothing(text):
+        # Nothing to agree on: what looks the same is only told.
+        others, strong, near, going = [{**p, "files": []} for p in strong] + near + others, [], [], {}
+    return Found(strong, others, problems[0] if problems else "" if box else "it took too long", tuple(near),
+                 tuple(going.values()), unread[0] if unread else "")
 
 
 def _look(brief: Brief, own_repo, ask) -> tuple:
-    strong, others = [], []
+    strong, near, others = [], [], []
     now = dt.datetime.now(dt.timezone.utc)
     repos = repos_of(brief, own_repo, ask)
     if not repos:
-        return strong, others
+        return strong, near, others
     with ThreadPoolExecutor(8) as pool:
         lists = {repo: (pool.submit(ask, f"repos/{repo}/pulls?state=open&per_page=100"),
                         pool.submit(ask, f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"))
@@ -338,24 +482,27 @@ def _look(brief: Brief, own_repo, ask) -> tuple:
             seen = Counter(w for p in closed for w in _words(p.get("title")))
             for p in opened[:MAX_OPEN]:
                 jobs.append((repo, p, shared_words(brief, p.get("title"), seen, len(closed)), True))
-            today = [(p, shared_words(brief, p.get("title"), seen, len(closed)))
+            today = [(p, shared_words(brief, p.get("title"), seen, len(closed), counted=True))
                      for p in closed if _age_h(p["merged_at"], now) <= MERGED_HOURS]
             # Its files matter only when its title says something too (`why_same`), so only those are read.
-            near = sorted((x for x in today if brief.files and len(x[1]) >= 2), key=lambda x: -len(x[1]))[:MAX_MERGED]
-            read = {p["number"] for p, _ in near}
+            likely = sorted((x for x in today if brief.files and len(x[1]) >= 2), key=lambda x: -len(x[1]))[:MAX_MERGED]
+            read = {p["number"] for p, _ in likely}
             jobs += [(repo, p, w, p["number"] in read) for p, w in today]
         files = [pool.submit(ask, f"repos/{repo}/pulls/{p['number']}/files?per_page=100") if read else None
                  for repo, p, _, read in jobs]
         for (repo, p, words, _), got in zip(jobs, files):
             paths = [f.get("filename") or "" for f in (got.result() or [] if got else [])]
             row = {"repo": repo, "number": p["number"], "title": _line(p.get("title")), "url": p.get("html_url") or ""}
-            why = "" if names_pr(brief, repo, p) else why_same(brief, repo, p, paths, words, now=now)
+            named = names_pr(brief, repo, p)
+            why = "" if named else why_same(brief, repo, p, paths, words, now=now)
             if why:
                 strong.append({**row, "state": "merged" if p.get("merged_at") else "open",
                                "when": p.get("merged_at") or p.get("created_at") or "", "why": _line(why, 300)})
             elif (not p.get("merged_at") and _age_h(p.get("updated_at"), now) <= NOTE_DAYS * 24):
-                others.append({**row, "files": [_line(x, 120) for x in paths if _counts(x)] or [_line(x, 120) for x in paths]})
-    return strong, others
+                row["files"] = [_line(x, 120) for x in paths if _counts(x)] or [_line(x, 120) for x in paths]
+                same = [] if named else [_line(x, 120) for x in _both_name(brief, paths)]
+                (near if same else others).append({**row, **({"same_files": same} if same else {})})
+    return strong, near, others
 
 
 # --- what is said ---
@@ -365,22 +512,34 @@ def _ago(stamp: str) -> str:
     return "" if h == float("inf") else f"{max(1, round(h * 60))} min ago" if h < 1 else f"{round(h)} h ago" if h < 48 else f"{round(h / 24)} days ago"
 
 
-def same_work_refusal(strong: list) -> str:
+def same_work_refusal(found: Found) -> str:
     """Said before anything is written, when the work of the brief looks started or done."""
-    lines = []
-    for r in strong[:MAX_LINES]:
-        lines += [f"  {r['repo']}#{r['number']} ({r['state'] if r['state'] == 'merged' else 'open since'} {_ago(r['when'])}): "
-                  f"{r['title']}", f"    {r['why']}. {r['url']}"]
-    if len(strong) > MAX_LINES:
-        lines.append(f"  and {len(strong) - MAX_LINES} more")
-    first = strong[0]
-    return ("this may be done already, or being done by somebody else:\n" + "\n".join(lines)
-            + "\nRead it (its description and its files), then choose:\n"
+    lines, first = [], ""
+    for r in found.strong:
+        lines.append(f"  {r['repo']}#{r['number']} ({r['state'] if r['state'] == 'merged' else 'open since'} {_ago(r['when'])}): "
+                     f"{r['title']}\n    {r['why']}. {r['url']}")
+        first = first or f"{r['repo']}#{r['number']}"
+    for t in found.turns:
+        if t["why"]:
+            lines.append(f"  {t['agent']}'s turn {t['turn_id']} ({t['status']}, sent {_ago(t['when'])})\n    {t['why']}. "
+                         f"Reply there: canopy agent reply {t['turn_id']} --prompt \"...\"")
+            first = first or f"turn {t['turn_id']}"
+    more = [f"  and {len(lines) - MAX_LINES} more"] if len(lines) > MAX_LINES else []
+    return ("this may be done already, or being done by somebody else:\n" + "\n".join(lines[:MAX_LINES] + more)
+            + "\nRead it (a pull request's description and files), then choose:\n"
               "- It does what your brief asks: send nothing.\n"
-              f"- Your brief is work on it, or comes after it: name it in the brief ({first['repo']}#{first['number']}) "
-              "and send again.\n"
+              f"- Your brief is work on it, or comes after it: name it in the brief ({first}) and send again.\n"
               "- It is other work: send again with --prs-seen.\n"
               "Nothing was dispatched.")
+
+
+def near_lines(found: Found) -> list:
+    """Who else is on a file the brief names, a line each. PR 12 is written as in `others_lines`."""
+    what = "build on it or agree the order"
+    out = [f"PR {r['number']} in {r['repo']}, open, also changes {_few(r['same_files'])}: {what}" for r in found.near]
+    out += [f"{t['agent']}'s turn {t['turn_id']}, {t['status']}, was also given {_few(t['same_files']) or 'the same finding'}: {what}"
+            for t in found.turns]
+    return out[:MAX_LINES] + ([f"and {len(out) - MAX_LINES} more"] if len(out) > MAX_LINES else [])
 
 
 def others_lines(found: Found) -> list:
@@ -392,10 +551,27 @@ def others_lines(found: Found) -> list:
     return out + ([f"- and {len(rows) - MAX_LINES} more"] if len(rows) > MAX_LINES else [])
 
 
+_NEAR, _BELOW = "Added by canopy: ", "For your information, added by canopy and not part of the request: "
+
+
+def _own_words(prompt: str) -> str:
+    """A turn's prompt without what canopy added to the brief: who sent it, and files that are other people's."""
+    from orchestrator.agent_dispatch import DISPATCH_MARKER
+
+    text = re.split(r"\n\n\u2014 (?:Dispatched by|Sent by|Sent with) ", prompt.partition(DISPATCH_MARKER)[0])[0].partition(_BELOW)[0]
+    return "\n".join(ln for ln in text.splitlines() if not ln.startswith(_NEAR))
+
+
 def with_others(prompt: str, found: Found) -> str:
-    """The brief, and what others are changing below it. An empty brief (a board drain) stays empty."""
-    lines = others_lines(found)
-    if not lines or not (prompt or "").strip():
+    """The brief with what others are changing: the same files right after its opening paragraph, the rest below it.
+    Not before it: the first line names the session, and may be a command. An empty brief (a board drain) stays
+    empty."""
+    if not (prompt or "").strip():
         return prompt
-    return (f"{prompt.rstrip()}\n\nFor your information, added by canopy and not part of the request: other pull requests "
-            "in the same repo when this was sent. Look at one before you change the same files.\n" + "\n".join(lines))
+    if near := near_lines(found):
+        opening, _, rest = prompt.strip().partition("\n\n")
+        prompt = "\n\n".join(x for x in (opening.rstrip(), "\n".join(_NEAR + ln + "." for ln in near), rest.lstrip("\n")) if x)
+    if lines := others_lines(found):
+        prompt = (f"{prompt.rstrip()}\n\n{_BELOW}other pull requests in the same repo when this was sent. Look at one "
+                  "before you change the same files.\n" + "\n".join(lines))
+    return prompt

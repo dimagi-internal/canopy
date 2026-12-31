@@ -2485,9 +2485,10 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
 @click.option("--alongside", is_flag=True,
               help="With --task: start a second session on a card that already has one going.")
 @click.option("--prs-seen", is_flag=True,
-              help="You looked at the pull requests this named, and your brief is other work. Without it, a brief "
-                   "that looks like the work of a pull request open now or merged in the last day is refused, "
-                   "naming it. A brief that names that pull request itself (its link or number) is never refused for it.")
+              help="You looked at the pull requests or turns this named, and your brief is other work. Without it, a brief "
+                   "that looks like the work of a turn still going, or of a pull request open now or merged in the "
+                   "last day, is refused, naming it. A brief that names that one itself (its link, number or turn "
+                   "id), or says it changes nothing, is never refused for it.")
 @click.option("--links", default="", help='Evidence for the task: "label|url, label2|url2".')
 @click.option("--next-action", default="",
               help="The single concrete next step, verb-first. Max 300 chars — over-length "
@@ -2638,7 +2639,6 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
         said = "\n".join((title, prompt, next_action, links, approved))
         if named := _open_cards(slug, cards_named(said), said):
             raise click.ClickException(which_card_refusal(slug, named))
-    around = _pull_requests_around(slug, "\n".join((title, prompt, next_action, links, approved)), prs_seen)
     try:  # before the board: a turn with no person to act for must not leave a card
         behalf = on_behalf_headers(on_behalf_of)
     except RuntimeError as e:
@@ -2678,6 +2678,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
 
     if task_ext_id and not alongside:
         _refuse_if_card_is_worked(slug, task_ext_id, thread_key=key)
+    around = _others_around(slug, "\n".join((title, prompt, next_action, links, approved)), prs_seen, key,
+                            task_ext_id or "")
 
     task_key = ""  # its name anywhere on canopy (DIM-142); the T number is the agent's own
     client, made_card, answered = None, False, False
@@ -2757,7 +2759,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
         _emit({"task_ext_id": task_ext_id, "task_key": task_key or None, "idempotency_key": key, "turn": summary,
                "runner": runner_out, "mode": mode_out, "on_behalf_of": behalf_out,
                "ownership": owner_out, "also_open": turn.get("also_open") or [],
-               "other_prs": [*around.strong, *around.others]})
+               "other_prs": [*around.strong, *around.near, *around.others], "other_turns": list(around.turns)})
         _note_local_use(slug, canopy_web)  # stderr: stdout stays pure JSON
         return
 
@@ -2809,15 +2811,17 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
     _note_local_use(slug, canopy_web)
 
 
-def _pull_requests_around(slug: str, said: str, seen: bool):
-    """The pull requests near what the brief asks (`dispatch_overlap.look`). Refuses, unless `seen`, when one looks
-    like the same work; the others are a note on stderr. What GitHub does not say stops nothing."""
+def _others_around(slug: str, said: str, seen: bool, key: str, card: str):
+    """The pull requests and the turns still going near what the brief asks (`dispatch_overlap.look`). Refuses, unless
+    `seen`, when one looks like the same work; the others are a note on stderr. What cannot be read stops nothing."""
     from orchestrator import agent_web, canopy_web
-    from orchestrator.dispatch_overlap import look, others_lines, same_work_refusal
+    from orchestrator.dispatch_overlap import look, near_lines, others_lines, same_work_refusal
+    from orchestrator.provenance import resolve_parent
 
     def own_repo() -> str:
         try:
-            url = str((canopy_web.call("GET", f"/api/agents/{slug}/") or {}).get("repo_url") or "")
+            row = canopy_web.call("GET", f"/api/agents/{slug}/") or {}
+            url = str((row.get("definition") or {}).get("repo_url") or "")
         except (CanopyError, RuntimeError, OSError, AttributeError):
             url = ""
         if own := agent_web.normalize_repo_url(url).partition("github.com/")[2]:
@@ -2826,14 +2830,43 @@ def _pull_requests_around(slug: str, said: str, seen: bool):
         here = agent_web.repo_url(Path.cwd()).partition("github.com/")[2]
         return here.split("/")[0] + "/" if here else ""
 
-    found = look(said, own_repo)
-    if found.strong and not seen:
-        raise click.ClickException(same_work_refusal(found.strong))
+    mine = resolve_parent().get("turn_id") or ""
+    found = look(said, own_repo, turns=_turn_reads(slug, mine), agent=slug, mine=mine, key=key, card=card)
+    if not seen and (found.strong or any(t["why"] for t in found.turns)):
+        raise click.ClickException(same_work_refusal(found))
+    for line in near_lines(found):
+        click.echo(line, err=True)
     if lines := others_lines(found):
         click.echo("Other pull requests in the same repo (also added to the brief):\n" + "\n".join(lines), err=True)
-    if found.problem:
-        click.echo(f"note: GitHub was not fully read ({found.problem}), so work already going may be missed.", err=True)
+    for whose, problem in (("GitHub was", found.problem), ("The list of turns was", found.unread)):
+        if problem:
+            click.echo(f"note: {whose} not fully read ({problem}), so work already going may be missed.", err=True)
     return found
+
+
+def _turn_reads(slug: str, mine: str) -> list:
+    """The reads that give the turns a new one for `slug` could double: `slug`'s own still going, those a local runner
+    just launched, and what the turn `mine` sent to any agent."""
+    import datetime as _dt
+    from urllib.parse import quote
+
+    from orchestrator import canopy_web
+    from orchestrator.agent_dispatch import LAUNCHED_HOURS, TURN_OPEN, TURNS_PATH
+
+    since = quote((_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=LAUNCHED_HOURS)).isoformat())
+    going = f"status={','.join(TURN_OPEN)}&limit=100"
+
+    def read(path):
+        return lambda: canopy_web.call("GET", path)
+
+    def children():
+        # A flat list answers from the home organisation alone, and a turn may dispatch into another.
+        pins = [ws for org in canopy_web.organisation_pins() for ws in org]
+        return [row for ws in pins for row in
+                canopy_web.call("GET", f"/api/w/{quote(ws)}/harness/turns/?parent_turn={quote(mine)}&{going}") or []]
+
+    return ([read(f"{TURNS_PATH}?agent={quote(slug)}&{going}"),
+             read(f"{TURNS_PATH}?agent={quote(slug)}&status=done&since={since}&limit=100")] + ([children] if mine else []))
 
 
 def _open_cards(slug: str, names: list[str], text: str) -> list[dict]:

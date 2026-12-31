@@ -968,6 +968,12 @@ def which_card_refusal(slug: str, cards: list[dict]) -> str:
               "Nothing was dispatched.")
 
 
+def still_going(turn: dict) -> bool:
+    """Whether the work of `turn` is not over. A local runner's is `done` once its session starts: the work is then
+    only beginning, so read those of the last `LAUNCHED_HOURS` only."""
+    return turn.get("status") in TURN_OPEN or bool(_SESSION_RX.search(str(turn.get("result_note") or "")))
+
+
 def turns_on_card(rows, card: dict, *, thread_key: str, mine: str = "") -> list[dict]:
     """The turns of `rows` still going that were dispatched onto `card`, but not this same dispatch sent again
     (`thread_key`) nor the turn that is dispatching (`mine`)."""
@@ -976,9 +982,7 @@ def turns_on_card(rows, card: dict, *, thread_key: str, mine: str = "") -> list[
     for r in rows or []:
         ref = r.get("origin_ref") or {}
         held = {str(x).upper() for x in (ref.get("task_ext_id"), r.get("raised_from_task_ext_id")) if x}
-        # A local runner's turn is `done` once its session starts: the work is then only beginning.
-        going = r.get("status") in TURN_OPEN or _SESSION_RX.search(str(r.get("result_note") or ""))
-        if (going and held & names
+        if (still_going(r) and held & names
                 and ref.get("thread_key") != thread_key and str(r.get("id")) != mine):
             out.append(r)
     return out

@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import threading
 import time
+from urllib.parse import parse_qs
 
 import pytest
 from click.testing import CliRunner
@@ -13,6 +14,17 @@ from tests._speed import limit
 REPO = "acme/widgets"
 GUARD = "src/widgets/door_guard.py"
 BRIEF = "In the widgets repo, " + GUARD + " says a closed door is open: a false alarm. Fix the alarm."
+
+
+MINE = "11111111-1111-4111-8111-111111111111"
+
+
+def _turn(prompt=BRIEF, *, id="22222222-2222-4222-8222-222222222222", status="running", agent="hal", hours=0.2, key="k-other",
+          parent="", hidden=False, card="", note=""):
+    from orchestrator.agent_dispatch import stamp_dispatched
+    return {"id": id, "agent_slug": agent, "status": status, "prompt": "" if hidden else stamp_dispatched(prompt, sender="ada"),
+            "content_hidden": hidden, "created_at": _ago(hours), "parent_turn_id": parent, "result_note": note,
+            "origin_ref": {"thread_key": key, **({"task_ext_id": card} if card else {})}}
 
 
 def _ago(hours):
@@ -34,13 +46,21 @@ def world(monkeypatch):
     from orchestrator import dispatch_overlap
 
     class World:
-        prs, posts, asked, repos, own, github = [], [], [], ["widgets", "widgets-web", "hal"], f"https://github.com/{REPO}", None
+        repos, own, github, web = ["widgets", "widgets-web", "hal"], f"https://github.com/{REPO}", None, None
     w = World()
-    w.prs, w.posts, w.asked = [], [], []
+    w.prs, w.posts, w.asked, w.turns = [], [], [], []
 
     def transport(method, url, headers, data):
         if method == "GET":
-            return (200, json.dumps({"slug": "hal", "repo_url": w.own})) if url.endswith("/agents/hal/") else (404, "{}")
+            if url.endswith("/agents/hal/"):  # the shape canopy-web serves: the repo is part of the definition
+                return 200, json.dumps({"slug": "hal", "source": "github", "definition": {"repo_url": w.own, "repo_ref": "main"}})
+            if "/harness/turns/?" in url:
+                q = parse_qs(url.partition("?")[2])
+                if w.web:
+                    return w.web(q)
+                return 200, json.dumps([t for t in w.turns if t["status"] in q["status"][0].split(",") and (
+                    t["agent_slug"] == q["agent"][0] if "agent" in q else t["parent_turn_id"] == q["parent_turn"][0])])
+            return 404, "{}"
         body = json.loads(data or "{}")
         w.posts.append((url, body))
         if "/tasks" in url:
@@ -66,11 +86,17 @@ def world(monkeypatch):
     monkeypatch.setattr("orchestrator.agent_dispatch.local_use_note_for", lambda slug, call: "")
     monkeypatch.setattr(dispatch_overlap, "gh_get", gh)
     monkeypatch.setattr("orchestrator.trial.mode", lambda env=None: "")
+    monkeypatch.setattr("orchestrator.provenance.resolve_parent", lambda cwd=None: {"turn_id": MINE, "session_id": ""})
+    monkeypatch.setattr(cw, "organisation_pins", lambda: [["acme"]])
     return w
 
 
 def _send(brief=BRIEF, *args):
     return CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--no-task", "--prompt", brief, *args])
+
+
+def _send_on_card(card, *args):
+    return CliRunner().invoke(main, ["agent", "dispatch", "--managed", "--slug", "hal", "--task", card, "--prompt", BRIEF, *args])
 
 
 def _sent(w):
@@ -94,9 +120,9 @@ def test_a_fault_fixed_today_is_not_sent_to_be_fixed_again(world):
 
 
 def test_a_file_an_open_pull_request_is_changing_is_seen_before_the_turn_starts(world):
-    world.prs = [_pr(title="Doors get a colour")]
+    world.prs = [_pr(title="An alarm for doors in every colour")]
     r = _send()
-    assert _stopped(world, r) and f"{REPO}#12 (open since" in r.output
+    assert _stopped(world, r) and f"{REPO}#12 (open since" in r.output and "(alarm)" in r.output
 
 
 # --- near them ---
@@ -110,11 +136,17 @@ def test_a_file_an_open_pull_request_is_changing_is_seen_before_the_turn_starts(
     ("In the widgets repo door_is_open() lies.", _pr(title="door_is_open reads the sensor", merged=2, files=["x.py"])),
     ("In widgets, door_guard.py raises a false alarm on a closed door", _pr(merged=2)),
     (f"{GUARD} raises a false alarm on a closed door", _pr(merged=2)),                 # the agent's own repo
-    ("In the widgets repo, bin/doors is slow", _pr(files=["bin/doors"])),
+    ("In the widgets repo, bin/doors is slow", _pr(title="Slow doors", files=["bin/doors"])),
 ])
 def test_the_same_work_said_another_way_is_seen_too(world, brief, pr):
     world.prs = [pr]
     assert _stopped(world, _send(brief))
+
+
+def test_the_agents_own_repo_is_known_from_a_folder_that_is_no_git_repo(world, monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
+    world.prs = [_pr(merged=2)]
+    assert _stopped(world, _send(f"{GUARD} raises a false alarm on a closed door"))
 
 
 def test_with_a_card_nothing_is_written_to_the_board_either(world):
@@ -172,9 +204,9 @@ def test_what_is_not_the_same_work_stops_nothing(world, pr):
 
 def test_a_name_many_folders_have_needs_its_folder(world):
     world.prs = [_pr(files=["src/widgets/models.py"], title="Colours")]
-    assert not _stopped(world, _send("In the widgets repo change models.py"))
+    assert "also changes" not in _send("In the widgets repo change models.py to have colours").output
     world.posts = []
-    assert _stopped(world, _send("In the widgets repo change widgets/models.py"))
+    assert _stopped(world, _send("In the widgets repo change widgets/models.py to have colours"))
 
 
 def test_a_brief_about_no_repo_asks_github_nothing(world):
@@ -193,6 +225,152 @@ def test_a_repo_the_login_cannot_read_or_a_brief_that_names_none_stops_nothing(w
     world.prs, world.own = [_pr()], ""
     assert _send("Fix acme/secret#1").exit_code == 0
     assert "note: GitHub" not in _send("Fix acme/secret#1").output
+
+
+@pytest.mark.parametrize("says", ["Change nothing.", "Read only; do not change any files.", "This is a read-only question.",
+                                  "Answer in 5 lines and change nothing!", "Make no changes.", "This task changes nothing.",
+                                  "Report back without changing anything."])
+def test_a_brief_that_changes_nothing_is_never_stopped(world, says):
+    world.prs, world.turns = [_pr(merged=3), _pr(13)], [_turn()]
+    assert not _stopped(world, _send(f"Read {GUARD} in the widgets repo: why the false alarm on a closed door? {says}"))
+
+
+@pytest.mark.parametrize("says", ["Change nothing else.", "The button changes nothing.", "The read-only mode is wrong too.",
+                                  "Do not change anything outside it.", "It fails without changing anything.",
+                                  "Make no changes to the tests.", "Clicks that change nothing are a fault."])
+def test_a_brief_that_only_sounds_so_is_compared_as_ever(world, says):
+    world.prs = [_pr(merged=3)]
+    assert _stopped(world, _send(f"{BRIEF} {says}"))
+
+
+def test_everyday_words_are_no_sign_for_a_merged_one(world):
+    world.prs = [_pr(merged=3, title="The owner of a run is checked in the list")]
+    assert not _stopped(world, _send(f"In the widgets repo {GUARD} crashes when a run in the list has no owner. Check it."))
+
+
+def test_words_other_titles_have_are_no_sign(world):
+    world.prs = [_pr(merged=3)] + [_pr(n, merged=30, title="A false alarm on a closed door") for n in range(20, 24)]
+    assert not _stopped(world, _send())
+
+
+@pytest.mark.parametrize("args, first", [((), f"{BRIEF}\n\nAdded by canopy"), (("--title", "Door alarm"), "# Door alarm\n\nAdded by canopy")])
+def test_an_open_one_on_the_same_file_for_another_reason_is_said_first(world, args, first):
+    world.prs = [_pr(11, title="Windows", files=["w.py"]), _pr(title="Handles get a colour")]
+    r = _send(BRIEF, *args)
+    assert r.exit_code == 0
+    line = f"PR 12 in acme/widgets, open, also changes {GUARD}: build on it or agree the order"
+    assert line in r.stderr.splitlines()[0]
+    # The first line names the session, so ours is the first after it.
+    assert _sent(world).startswith(first) and line in _sent(world) and BRIEF in _sent(world)
+    assert _sent(world).count("PR 12 in") == 1 and "PR 11 in" in _sent(world)
+
+
+def test_a_command_stays_the_first_word_of_its_brief(world):
+    world.prs = [_pr(title="Handles get a colour")]
+    _send(f"/hal:turn {BRIEF}", "--title", "Door alarm", "--no-task")
+    assert "also changes" in _sent(world)
+
+
+# --- another turn, with no pull request yet ---
+
+OTHER_FAULT = f"In the widgets repo, {GUARD} logs every visitor twice since the new badge reader. Log each once."
+
+
+def test_two_briefs_on_the_same_fault_sent_one_after_the_other(world):
+    world.turns = [_turn()]
+    r = _send(f"{GUARD} in the widgets repo raises an alarm that is false: it takes a closed door for an open one.")
+    assert _stopped(world, r) and world.turns[0]["id"] in r.output and "canopy agent reply" in r.output and "--prs-seen" in r.output
+
+
+def test_another_turn_on_the_same_file_is_said_first(world):
+    world.turns = [_turn(OTHER_FAULT)]
+    r = _send()
+    line = f"hal's turn {world.turns[0]['id']}, running, was also given {GUARD}: build on it or agree the order"
+    assert r.exit_code == 0 and line in r.stderr.splitlines()[0] and line in _sent(world)
+    assert "visitor" not in r.output + _sent(world)
+
+
+def test_a_child_of_this_turn_at_another_agent_is_seen_and_the_same_finding_stops(world):
+    world.turns = [_turn(f"Finding 1234: {OTHER_FAULT}", agent="eva", parent=MINE)]
+    assert _stopped(world, _send(f"{BRIEF} That is finding 1234."))
+    world.turns = [_turn(f"Finding 1234: {OTHER_FAULT}", agent="eva", parent="somebody")]
+    assert not _stopped(world, _send(f"{BRIEF} That is finding 1234."))
+
+
+def test_the_same_path_at_another_agent_is_the_same_file_only_in_the_same_repo(world):
+    world.turns = [_turn("bin/post logs twice", agent="eva", parent=MINE)]
+    assert "also given" not in _send("bin/post is slow").output
+    world.turns, world.posts = [_turn("In the widgets repo bin/post logs twice", agent="eva", parent=MINE)], []
+    r = _send("In the widgets repo bin/post is slow")
+    assert not _stopped(world, r) and "eva's turn" in r.output
+
+
+def test_one_job_shared_out_with_one_template_is_only_told(world):
+    template = f"Read {GUARD} first. Closed doors raise false alarms. See finding 1200 for the form. Fix issue #4 too. Your door: "
+    world.turns = [_turn(template + "the red one at the harbour.")]
+    r = _send(template + "the blue one by the station.")
+    assert not _stopped(world, r) and "also given" in r.output
+    world.posts = []
+    assert _stopped(world, _send(template + "the red one at the harbour."))
+
+
+def test_a_session_a_laptop_just_started_is_still_at_work(world):
+    world.turns = [_turn(status="done", note="created session 'door'")]
+    assert _stopped(world, _send())
+    world.turns = [_turn(status="done", note="Fixed it.")]
+    assert "also given" not in _send().output
+
+
+@pytest.mark.parametrize("turn", [
+    _turn(id=MINE),                                                     # the turn that is dispatching
+    _turn(hidden=True),
+    _turn(f"Read {GUARD}. Change nothing."),
+    _turn("In the widgets repo CLAUDE.md says a closed door is open"),
+    _turn(f"Paint it.\n\nFor your information, added by canopy and not part of the request: x\n- PR 3 [{GUARD}]"),
+    _turn(f"Added by canopy: PR 3 in acme/widgets, open, also changes {GUARD}: build on it.\n\nPaint it."),
+    _turn(BRIEF.replace("widgets repo", "gates repo https://github.com/acme/gates")),
+])
+def test_a_turn_that_is_not_changing_the_file_is_not_mentioned(world, turn):
+    world.turns = [turn]
+    r = _send(BRIEF.replace("widgets repo", "widgets repo https://github.com/acme/widgets"))
+    assert r.exit_code == 0 and "also given" not in r.output
+
+
+def test_sending_the_same_again_and_a_brief_that_names_the_turn_are_not_stopped(world):
+    _send()
+    world.turns = [_turn(key=world.posts[-1][1]["origin_ref"]["thread_key"])]
+    world.posts = []
+    r = _send()
+    assert not _stopped(world, r) and "also given" not in r.output
+    world.turns, world.posts = [_turn()], []
+    assert not _stopped(world, _send(f"{BRIEF} After turn {world.turns[0]['id']}."))
+
+
+def test_a_second_session_on_the_same_card_was_decided_already(world):
+    world.turns = [_turn(card="T5")]
+    r = _send_on_card("T5", "--alongside")
+    assert not _stopped(world, r) and "also given" in r.output
+    world.turns, world.posts = [_turn(card="T6")], []
+    assert _stopped(world, _send_on_card("T5", "--alongside"))
+
+
+@pytest.mark.parametrize("answer", [(500, "no"), (200, "[null, 3]"), (200, '{"odd": 1}'), (200, '[{"prompt": 4, "status": "running"}]')])
+def test_turns_that_cannot_be_read_stop_nothing_and_hide_no_pull_request(world, answer):
+    world.web = lambda q: answer
+    assert _send().exit_code == 0 and _sent(world)
+    world.prs, world.posts = [_pr(merged=3)], []
+    assert _stopped(world, _send())
+
+
+def test_a_canopy_web_that_hangs_costs_the_budget_and_hides_no_pull_request(world):
+    from orchestrator import dispatch_overlap
+    answered, prs = threading.Event(), [_pr(merged=3)]
+    world.prs = prs
+    began = time.monotonic()
+    found = dispatch_overlap.look(BRIEF, lambda: REPO, budget=0.3, turns=[lambda: answered.wait(60)])
+    took = time.monotonic() - began
+    answered.set()
+    assert took < limit(2) and found.strong and found.unread and not found.problem
 
 
 # --- GitHub away, slow, or saying no ---
