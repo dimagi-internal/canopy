@@ -279,3 +279,10 @@ def test_only_an_agent_that_asks_for_it_is_checked(tmp_path):
 def test_canopy_runs_it_at_every_stop():
     stop = json.loads((HOOK.parent / "hooks.json").read_text())["hooks"]["Stop"]
     assert any("hooks/reply_check.py" in h["command"] for e in stop for h in e["hooks"])
+
+
+def test_a_command_of_many_prefixes_does_not_hang_the_check():
+    """The code scan's case: `00` read two ways doubled the work with every repeat."""
+    assert not rc._CREATE.search("env " + "00 env " * 200 + "\n" * 20000)
+    assert rc._CREATE.search("timeout 60s env A=1 gh pr create --fill")
+    assert rc._CREATE.search("cd x &&\n  gh pr create --fill")

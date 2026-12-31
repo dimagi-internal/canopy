@@ -192,7 +192,7 @@ def text_problems(reply: str) -> dict:
 
 # --- not_live: what this session merged against what is deployed -------------------------------------------
 
-_CREATE = re.compile(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)\s*(?:\w+=\S*\s+|(?:timeout|command|env|sudo)\s+(?:-\S+\s+)*(?:\d+\w?\s+)?)*gh\b[^\n|;&]*\bpr\s+(?:create|merge)\b|\bgh\s+api\b[^\n]*(?:/pulls\b|/merge\b|PullRequest)")
+_CREATE = re.compile(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)[ \t]*(?:\w+=\S*\s+|(?:timeout|command|env|sudo)\s+(?:-\S+\s+)*(?:\d+[smhd]?\s+)?)*gh\b[^\n|;&]*\bpr\s+(?:create|merge)\b|\bgh\s+api\b[^\n]*(?:/pulls\b|/merge\b|PullRequest)")
 _PR = re.compile(r"(?:github\.com/|repos/)?" + WEB + r"(?:/pulls?/|#)(\d+)")
 _NUMBER = re.compile(r"\bpr\s+merge\s+(?:-\S+\s+)*(\d+)\b")
 
