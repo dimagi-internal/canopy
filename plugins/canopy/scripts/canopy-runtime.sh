@@ -71,11 +71,25 @@ _ok() {
   return 0
 }
 
+# Say in a git checkout's own git folder that it was handed out for real work, so canopy run from it
+# is never in trial by default (src/orchestrator/trial.py). Not when a trial asked. True when said, or
+# when there is nothing to say: only a checkout can be in trial.
+_hand_out() {
+  local git="$1/.git"
+  case "${CANOPY_TRIAL:-}" in ""|0|off|no|false) ;; *) return 0 ;; esac
+  [ -e "$git" ] || return 0
+  if [ -f "$git" ]; then
+    git="$(sed -n 's/^gitdir: *//p' "$git")"
+    case "$git" in /*) ;; *) git="$1/$git" ;; esac
+  fi
+  [ -e "$git/canopy-runtime-handed-out" ] || (: > "$git/canopy-runtime-handed-out") 2>/dev/null
+}
+
 # Print $1, or a private writable copy of it when this user cannot write there. The copy is
 # keyed by the plugin's version and the runtime's mtime, and appears whole (mv) or not at all.
 _usable() {
   local src="$1" base key dest tmp
-  if [ -w "$src" ]; then echo "$src"; return 0; fi
+  if [ -w "$src" ] && _hand_out "$src"; then echo "$src"; return 0; fi
   base="${XDG_CACHE_HOME:-$HOME/.cache}/canopy/runtime"
   key="$(basename "$(dirname "$src")")-$(stat -c %Y "$src" 2>/dev/null || stat -f %m "$src" 2>/dev/null)"
   dest="$base/$key"
@@ -96,6 +110,7 @@ _usable() {
 
 if [ -n "${CANOPY_RUNTIME_ROOT:-}" ]; then
   if _ok "$CANOPY_RUNTIME_ROOT"; then
+    _hand_out "$CANOPY_RUNTIME_ROOT"
     echo "$CANOPY_RUNTIME_ROOT"
     exit 0
   fi
@@ -120,7 +135,7 @@ for CAND in \
   "$HOME/emdash-projects/canopy" \
   "$HOME/emdash/repositories/canopy"; do
   if _ok "$CAND"; then
-    if [ "$NEED_GIT" = "1" ]; then echo "$CAND"; else _usable "$CAND"; fi
+    if [ "$NEED_GIT" = "1" ]; then _hand_out "$CAND"; echo "$CAND"; else _usable "$CAND"; fi
     exit 0
   fi
 done

@@ -48,22 +48,59 @@ def mode(env=None) -> str:
 
 # --- on by default: canopy run from a clone, in an agent's session ---
 
-#: The clones `plugins/canopy/scripts/canopy-runtime.sh` hands to skills for real work.
-_RESOLVER_CLONES = (".claude/plugins/marketplaces/canopy", "emdash-projects/canopy", "emdash/repositories/canopy")
+#: How the paths of the clones end that `plugins/canopy/scripts/canopy-runtime.sh` hands to skills for real
+#: work. By ending, because the folder before it moves with CLAUDE_CONFIG_DIR and HOME.
+_RESOLVER_CLONES = ("plugins/marketplaces/canopy", "emdash-projects/canopy", "emdash/repositories/canopy")
+#: The resolver leaves this in the git folder of any checkout it hands out, wherever that is.
+_HANDED_OUT = "canopy-runtime-handed-out"
 
 
-def trial_by_default(env, root: Path, prefix: str) -> bool:
-    """Whether an unset variable means a trial: an agent's session running a clone out of the clone's own
-    `.venv` (`uv run`). The installed CLI and the plugin's bundled runtime have no `.git` and real scripts
-    use only those or a clone the resolver names; a person developing canopy has no agent's session."""
+def _handed_out(root: Path) -> bool:
+    git = root / ".git"
+    try:
+        if git.is_file():
+            git = root / git.read_text(encoding="utf-8").partition("gitdir:")[2].strip()
+        return (git / _HANDED_OUT).exists()
+    except (OSError, ValueError):
+        return True                                         # cannot tell: then it is real use
+
+
+def trial_by_default(env, root: Path, prefix: str, cwd: str, argv0: str) -> bool:
+    """Whether an unset variable means a trial: an agent's session running canopy's source out of a git
+    checkout that is not for real use. In every doubt it is real use, so no trial. A canopy installed from a
+    clone, editable or not, is real; so is any clone the resolver hands out. A person has no agent's session."""
     if not any(env.get(k, "").strip() for k in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG", "CANOPY_TURN_ID")):
         return False
-    root = root.resolve()
-    if not (root / ".git").exists() or root not in Path(prefix).resolve().parents:
+    named, root = root, root.resolve()
+    if not (root / ".git").exists() or _handed_out(root):
         return False
-    real = [Path(env["CANOPY_RUNTIME_ROOT"])] if env.get("CANOPY_RUNTIME_ROOT") else []
-    real += [Path(env.get("HOME") or "/") / c for c in _RESOLVER_CLONES]
-    return root not in [p.resolve() for p in real]
+    if any(p.as_posix().endswith("/" + c) for p in (named, root) for c in _RESOLVER_CLONES):
+        return False
+    real = [Path(env[k]) / rest for k, rest in (("CANOPY_RUNTIME_ROOT", ""), ("CLAUDE_CONFIG_DIR", _RESOLVER_CLONES[0]),
+                                                ("HOME", ".claude/" + _RESOLVER_CLONES[0]), ("HOME", _RESOLVER_CLONES[1]),
+                                                ("HOME", _RESOLVER_CLONES[2])) if env.get(k)]
+    if root in [p.resolve() for p in real]:                 # one of them may be a link to this clone
+        return False
+
+    def inside(path) -> bool:
+        path = Path(path).resolve()
+        return path == root or root in path.parents
+
+    if os.path.basename(argv0) == "canopy" and not inside(os.path.dirname(argv0)) and not _uv_run(env, prefix):
+        return False                                        # a `canopy` on PATH that leads into the clone
+    if inside(prefix):
+        return True                                         # the clone's own .venv
+    if any(p and Path(p).resolve() == root / "src" for p in env.get("PYTHONPATH", "").split(os.pathsep)):
+        return True
+    # `uv run --isolated` or UV_PROJECT_ENVIRONMENT, in the clone. Elsewhere it could be an agent's own
+    # project that depends on this clone, and a tool installed `--editable` has an environment `uv run` did not make.
+    return _uv_run(env, prefix) and inside(cwd)
+
+
+def _uv_run(env, prefix: str) -> bool:
+    """Whether `uv run` started this Python in the environment it made."""
+    venv = env.get("VIRTUAL_ENV", "")
+    return bool(env.get("UV_RUN_RECURSION_DEPTH") and venv) and Path(venv).resolve() == Path(prefix).resolve()
 
 
 # --- what is a read ---
@@ -345,9 +382,17 @@ def install() -> None:
     os.environ.update(child_env(os.environ))
 
 
+def _default() -> bool:
+    try:
+        return trial_by_default(os.environ, Path(__file__).absolute().parents[2], sys.prefix, os.getcwd(),
+                                (getattr(sys, "argv", None) or [""])[0])
+    except (OSError, RuntimeError, ValueError):             # a folder that is gone, a loop of links
+        return False
+
+
 def start() -> None:
     """What importing `orchestrator` does: nothing at all, unless this is a trial."""
-    if not os.environ.get(VAR, "").strip() and trial_by_default(os.environ, Path(__file__).resolve().parents[2], sys.prefix):
+    if not os.environ.get(VAR, "").strip() and _default():
         os.environ[VAR] = "1"
     if mode():
         install()

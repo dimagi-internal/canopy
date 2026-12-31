@@ -195,32 +195,80 @@ def test_git_push_off_this_machine_is_held_and_a_local_one_works(tmp_path):
 
 @pytest.fixture
 def clone(tmp_path):
-    root = tmp_path / "clone"
-    (root / ".git").mkdir(parents=True)
+    return make_clone(tmp_path / "clone")
+
+
+def make_clone(root):
+    """What the resolver takes for a runtime, in a git checkout."""
+    for d in (".git", "src/orchestrator", "scripts/ddd", "plugins/canopy/scripts"):
+        (root / d).mkdir(parents=True)
+    (root / "pyproject.toml").write_text("")
+    (root / "plugins/canopy/scripts/canopy-runtime.sh").write_text(RESOLVER.read_text())
     return root
 
 
+RESOLVER = ROOT / "plugins/canopy/scripts/canopy-runtime.sh"
+
+
+def by_default(env, root, prefix, cwd="/", argv0="-c"):
+    from orchestrator.trial import trial_by_default
+    return trial_by_default(env, root, str(prefix), str(cwd), argv0)
+
+
 def test_a_clone_run_in_an_agents_session_is_a_trial(clone, tmp_path):
-    from orchestrator.trial import trial_by_default as d
-    agent = {"CANOPY_AGENT": "ada", "HOME": str(tmp_path)}
-    venv = str(clone / ".venv")
-    assert d(agent, clone, venv)
-    assert not d({"HOME": str(tmp_path)}, clone, venv), "a person developing canopy"
-    assert not d(agent, clone, "/uv/tools/canopy"), "a tool installed from a clone"
-    assert not d({**agent, "CANOPY_RUNTIME_ROOT": str(clone)}, clone, venv), "named as the runtime on purpose"
+    agent, venv = {"CANOPY_AGENT": "ada", "HOME": str(tmp_path)}, clone / ".venv"
+    assert by_default(agent, clone, venv)
+    assert not by_default({"HOME": str(tmp_path)}, clone, venv), "a person developing canopy"
+    assert not by_default({**agent, "CANOPY_RUNTIME_ROOT": str(clone)}, clone, venv), "named as the runtime on purpose"
     (clone / ".git").rmdir()
-    assert not d(agent, clone, venv), "the plugin's bundled runtime has no .git"
+    assert not by_default(agent, clone, venv), "the plugin's bundled runtime has no .git"
 
 
-@pytest.mark.parametrize("where", [".claude/plugins/marketplaces/canopy", "emdash-projects/canopy", "emdash/repositories/canopy"])
-def test_the_clones_the_plugin_resolver_hands_out_are_real(tmp_path, where):
-    from orchestrator.trial import trial_by_default as d
-    root = tmp_path / where
-    (root / ".git").mkdir(parents=True)
-    assert not d({"CANOPY_AGENT": "ada", "HOME": str(tmp_path)}, root, str(root / ".venv"))
-    resolver = (ROOT / "plugins/canopy/scripts/canopy-runtime.sh").read_text()
-    assert f'"$HOME/{where}"' in resolver
-    assert len(re.findall(r'^  "\$HOME/', resolver, re.M)) == 3, "a new rung: name it in trial._RESOLVER_CLONES"
+def test_a_clone_run_out_of_another_environment_is_a_trial_too(clone, tmp_path):
+    agent, other = {"CANOPY_AGENT": "ada", "HOME": str(tmp_path)}, tmp_path / "other"
+    uv = {**agent, "UV_RUN_RECURSION_DEPTH": "1", "VIRTUAL_ENV": str(other)}
+    assert by_default(uv, clone, other, cwd=clone), "uv run --isolated, or UV_PROJECT_ENVIRONMENT, in the clone"
+    assert by_default({**agent, "PYTHONPATH": f"/x:{clone}/src"}, clone, "/usr"), "another Python, pointed at the source"
+
+
+def test_an_installed_canopy_is_never_a_trial(clone, tmp_path):
+    """Installed from a clone, editable ones included: its source is the clone's, its use is real."""
+    agent, tool = {"CANOPY_AGENT": "ada", "HOME": str(tmp_path)}, tmp_path / "tools/canopy"
+    assert not by_default(agent, clone, tool, cwd=clone), "uv tool install --editable, run in the clone"
+    under = {**agent, "UV_RUN_RECURSION_DEPTH": "1", "VIRTUAL_ENV": str(tmp_path / "agent/.venv")}
+    assert not by_default(under, clone, tool, cwd=clone), "the same, called by a script `uv run` started"
+    assert not by_default(under, clone, tmp_path / "agent/.venv", cwd=tmp_path), "an agent's project that depends on the clone"
+    assert not by_default(agent, clone, clone / ".venv", argv0=str(tmp_path / "bin/canopy")), "a link on PATH into the clone's .venv"
+
+
+@pytest.mark.parametrize("where", [".claude/plugins/marketplaces/canopy", "emdash-projects/canopy", "emdash/repositories/canopy",
+                                   "config-elsewhere/plugins/marketplaces/canopy"])
+def test_the_clones_the_plugin_resolver_names_are_real(tmp_path, where):
+    root = make_clone(tmp_path / "home" / where)
+    assert not by_default({"CANOPY_AGENT": "ada", "HOME": "/another"}, root, root / ".venv")
+    assert len(re.findall(r'^  "\$HOME/', RESOLVER.read_text(), re.M)) == 3, "a new rung: name it in trial._RESOLVER_CLONES"
+
+
+@pytest.mark.parametrize("worktree", [False, True])
+@pytest.mark.parametrize("how", ["its own script", "CANOPY_RUNTIME_ROOT"])
+def test_whatever_the_resolver_hands_out_is_real(clone, tmp_path, how, worktree):
+    if worktree:
+        (clone / ".git").rmdir()
+        (tmp_path / "gitdir").mkdir()
+        (clone / ".git").write_text("gitdir: ../gitdir\n")
+    agent = {"CANOPY_AGENT": "ada", "HOME": str(tmp_path)}
+    script, env = clone / "plugins/canopy/scripts/canopy-runtime.sh", {"PATH": os.environ["PATH"], **agent}
+    if how == "CANOPY_RUNTIME_ROOT":
+        script, env = RESOLVER, {**env, "CANOPY_RUNTIME_ROOT": str(clone)}
+
+    def resolve(trial):
+        r = subprocess.run(["bash", str(script)], env={**env, "CANOPY_TRIAL": trial}, capture_output=True, text=True)
+        assert r.stdout.strip() == str(clone), r.stderr
+
+    resolve("1")
+    assert by_default(agent, clone, clone / ".venv"), "asked for in a trial, it stays one"
+    resolve("")
+    assert not by_default(agent, clone, clone / ".venv")
 
 
 # --- the suite itself ---
