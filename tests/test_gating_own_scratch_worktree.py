@@ -333,7 +333,11 @@ def test_an_agents_rule_that_lets_a_folder_go_judges_the_full_path(w, tmp_path):
     "cd {d}/repo; 2>/dev/null cd {d}/x/wt2; RM ../wt", "cd {d}/repo; f() { RM ../wt; }; cd {d}/x/wt2; f",
     "cd {d}/repo\nf() {\n  RM ../wt\n}\ncd {d}/x/wt2\nf", "for f in {d}/repo {d}/x/wt2; do cd $f; RM ../wt; done",
     "for f in {d}/repo {d}/x/wt2; do git -C $f worktree remove --force ../wt; done",
-    "cd {d}/repo; for i in 1 2; do RM ../wt; cd {d}/x/wt2; done",
+    "cd {d}/repo; for i in 1 2; do RM ../wt; cd {d}/x/wt2; done", 'cd "$(cat {d}/where)" || cd {d}/repo; RM ../wt',
+    "cd {d}/repo; . {d}/go.sh; RM ../wt", "cd {d}/repo; env -C {d}/x/wt2 RM ../wt", "CDPATH={d}/x; cd {d}; cd wt2; RM ../wt",
+    "cd {d}/repo; 2>/dev/null cd {d}/x/*2; RM ../wt", "cd {d}/repo; 2>/dev/null cd ../x; 2>/dev/null cd wt2; RM ../wt",
+    "cd {d}/repo; trap 'cd {d}/x/wt2' DEBUG; RM ../wt", "cd {d}/repo; {cd,{d}/x/wt2}; RM ../wt",
+    "cd {d}/repo; RM ../new; cd {d}/x/wt2; RM ../p",
 ])
 def test_when_two_of_its_own_could_be_meant_neither_goes(w, command):
     """`{d}/wt` and `{d}/x/wt` are both this session's: a wrong guess would remove the one that was not meant."""
@@ -355,3 +359,11 @@ def test_text_that_does_not_run_is_never_changed(w, command):
     w.said(MAKE, d)
     command = command.replace("RM", RM).replace("{d}", d)
     assert runs_as(w, command) in (None, command)
+
+
+def test_one_the_call_makes_itself_is_not_taken_for_an_older_one(w):
+    d = clone(w)
+    w.said(MAKE, d)
+    make = "git worktree add -q --detach ../{n}"
+    assert runs_as(w, f"{make.format(n='wt')}; cd {d}/repo; {RM} ../wt") is None
+    assert runs_as(w, f"cd {d}/repo; {make.format(n='new')}; {RM} ../new") == f"cd {d}/repo; {make.format(n='new')}; {RM} {d}/new"

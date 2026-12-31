@@ -1438,12 +1438,26 @@ def own_scratch_worktree(rule, tool_name, subject, payload):
 _ODD_HEREDOC = re.compile(r"""<<(?!<)(?!-?[ \t]*(['"]?)\w+\1(?=[\s;&|)]|\Z))""")
 
 
+def _shares_its_name(path):
+    """Has the repository of the worktree at `path` another one whose folder is called the same?"""
+    try:
+        with open(os.path.join(path, ".git"), encoding="utf-8") as fh:
+            known = os.path.dirname(fh.read().removeprefix("gitdir:").strip())
+        names = []
+        for one in os.listdir(known):
+            with open(os.path.join(known, one, "gitdir"), encoding="utf-8") as fh:
+                names.append(os.path.basename(os.path.dirname(fh.read().strip())))
+        return names.count(os.path.basename(path)) > 1
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return False                    # no worktree there, so git removes nothing
+
+
 def removal_in_full(rule, tool_name, payload, subject):
     """The Bash command with the `../wt` of each `git worktree remove ../wt` written as the full path it stands for, or
     None. An agent's own rule on removing worktrees can judge only a full path (`own_scratch_worktree`). Where the shell
     stands by then is a guess, so the path is put into the call: git removes the folder that was judged or none at all.
-    None too when another folder the call names, or the one the session stands in, has a worktree by that name: which one
-    is meant is not certain. In the same mode and only in commands that run, as `without_dropped`."""
+    None too when another could be meant: its repository has two by that name, the call makes one by that name itself, or
+    another folder the call names has one. In the same mode and only in commands that run, as `without_dropped`."""
     if tool_name != "Bash" or not re.search(r"worktree.*remove", rule.get("pattern") or "") or "drop" in rule \
             or payload.get("permission_mode") != "bypassPermissions" or _ODD_HEREDOC.search(subject) \
             or not re.search(r"\sremove\b.*?\s[\"']?\.\.?/", subject):
@@ -1464,16 +1478,20 @@ def removal_in_full(rule, tool_name, payload, subject):
                 to = [folder for flag, folder in zip(before, before[1:]) if flag == "-C"]
                 stands.setdefault(id(words), set()).add(os.path.join(here, *to))
                 named.append((to, next((x for x in after if not x.startswith("-")), "")))
-        if len(stands) != len(spelled) or any(len(folders) > 1 for folders in stands.values()):
+        if len(stands) != len(spelled) or len(set().union(*stands.values())) != 1:
             return None
+        folder, = stands.popitem()[1]
         for to, name in named:
             could = {os.path.realpath(os.path.join(os.path.realpath(os.path.join(f, *to)), name)) for f in near}
-            if name.startswith(("../", "./")) and sum(map(os.path.isdir, could)) > 1:
+            path = os.path.normpath(os.path.join(os.path.realpath(folder), name))
+            made = re.search(r"worktree\s+add\b[^\n;&|]*/" + re.escape(os.path.basename(path)) + r"(?![\w.-])", subject)
+            if name.startswith(("../", "./")) and (
+                    sum(map(os.path.isdir, could)) > 1 or _shares_its_name(path) or made and os.path.exists(path)):
                 return None
     except (OSError, RecursionError, ValueError, IndexError):
         return None
     fixed = subject
-    for m, (folder,) in reversed(list(zip(spelled, stands.values()))):
+    for m in reversed(spelled):
         name = re.search(r"""\sremove\b(?:\s+-\S+)*\s+["']?((?:\.\.?/)+)(?=[^\s"'/])""", subject[m.start():m.end()])
         if name:
             # Nothing the shell would read as more than a path: the folder goes into the call as it is.
