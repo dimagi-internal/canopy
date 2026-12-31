@@ -1,0 +1,3 @@
+#!/bin/sh
+# Trial mode's stand-in for a git push to another machine (orchestrator/trial.py).
+exec python3 -I "$(dirname "$0")/../../trial.py" git-push "$@"

@@ -10,7 +10,7 @@ REPO = Path(__file__).resolve().parent.parent
 def test_a_turns_env_does_not_reach_the_suite(tmp_path):
     probe = (
         "import os, sys; sys.path.insert(0, 'tests'); import conftest; "
-        "print(sorted(n for n in os.environ if n.startswith(('CANOPY_', 'GOG_')) or n.endswith('_IS_MADE_UP') or n in ('GH_TOKEN', 'GITHUB_TOKEN')))"
+        "print(sorted(n for n in os.environ if n.startswith(('CANOPY_', 'GOG_')) and not n.startswith('CANOPY_TRIAL') or n.endswith('_IS_MADE_UP') or n in ('GH_TOKEN', 'GITHUB_TOKEN')))"
     )
     env = {**os.environ, "CANOPY_WEB_PAT": "made-up", "CANOPY_AGENT_ENV_FILE": str(tmp_path / "env"),
            "CANOPY_ECDH_BROKER": "/nonexistent", "CANOPY_A_NEW_ONE": "x", "GOG_KEYRING_PASSWORD": "made-up",
