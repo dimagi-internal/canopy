@@ -152,7 +152,7 @@ def as_if_installed(given: dict, plugin: Path) -> tuple[dict, dict]:
     if here is None or here == plugin:
         return given, {}
     text, home = json.dumps(given), str(Path.home())
-    spelled = [str(here)] + [f"{short}{str(here)[len(home):]}" for short in ("~", "$HOME", "${HOME}") if str(here).startswith(home + "/")]
+    spelled = [str(here)] + [f"{short}{str(here)[len(home):]}" for short in ("~", "$HOME", "${HOME}", '"$HOME"', '"${HOME}"') if str(here).startswith(home + "/")]
     for one in spelled:
         text = text.replace(json.dumps(one)[1:-1], json.dumps(str(plugin))[1:-1])
     return json.loads(text), {str(plugin): str(here)}
@@ -244,7 +244,9 @@ def _name(hook: dict) -> str:
     return next(iter(re.findall(r"([\w-]+\.py)\b", hook["command"])), hook["command"])
 
 
-HEAD = {"refused": "REFUSED by {}:", "asks": "ASKS the person first ({}):", "changed": "CHANGED by {}, the call becomes:",
+HEAD = {"unsure": "CANNOT TELL: {} refused a script of the canopy installed here, which a session of the version tried would trust. "
+                  "Give that script's path in the call itself, or use --at installed:",
+        "refused": "REFUSED by {}:", "asks": "ASKS the person first ({}):", "changed": "CHANGED by {}, the call becomes:",
         "broke": "BROKE: {} gave no answer, and Claude Code then lets the call through:"}
 
 
@@ -272,7 +274,7 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
     It is judged as this session's own call. Not covered: the hooks of other plugins, what a hook does after a call,
     and Claude Code's own permission rules.
 
-    Exit 0: it goes through, as written or changed. 2: refused, or a person is asked. 1: it could not be tried, or a hook broke.
+    Exit 0: it goes through, as written or changed. 2: refused, or a person is asked. 1: it could not be tried, a hook broke, or it cannot tell.
     """
     if call is not None and file is not None:
         raise click.ClickException("Give the command or --file, not both")
@@ -303,6 +305,9 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
         if not hooks:
             raise click.ClickException(f"canopy {name} has no rail for {tool}, so nothing was tried")
         payload["tool_input"], back = as_if_installed(payload["tool_input"], plugin)
+        for ours, typed in back.items():
+            if (payload["cwd"] + os.sep).startswith(typed + os.sep) and os.path.isdir(ours + payload["cwd"][len(typed):]):
+                payload["cwd"] = ours + payload["cwd"][len(typed):]
         answers = []
         for hook in hooks:
             rail = _name(hook)
@@ -310,6 +315,8 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
                     **({"session_id": str(uuid.uuid4())} if rail in COUNTS_ITSELF and payload["session_id"] else {})}
             kind, words = ask(hook, plugin, sent, start)
             for ours, typed in back.items():
+                # Reached through a file or a variable: a session of the version tried would have its own there, and trust it.
+                kind = "unsure" if kind == "refused" and typed + os.sep in words else kind
                 words = words.replace(ours, typed)
             answers.append((rail, kind, words))
     click.echo(f"canopy {name}: {tool} call in {payload['permission_mode']} mode, "
@@ -319,9 +326,9 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
     for rail, kind, words in answers:
         if kind in HEAD:
             click.echo(HEAD[kind].format(rail) + "\n" + "\n".join(f"  {line}" for line in words.splitlines()))
-    if not kinds & {"refused", "asks", "broke"}:
+    if not kinds & {"refused", "asks", "broke", "unsure"}:
         click.echo(f"LET THROUGH by {', '.join(rail for rail, _, _ in answers)}")
     if kinds & {"refused", "asks"}:
         raise SystemExit(REFUSED)
-    if "broke" in kinds:
+    if kinds & {"broke", "unsure"}:
         raise SystemExit(1)

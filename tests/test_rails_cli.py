@@ -253,7 +253,7 @@ def test_a_folder_named_like_a_branch_does_not_run(tmp_path, monkeypatch):
     assert run("--at", "./main", "ls").exit_code == 2
 
 
-@pytest.mark.parametrize("spelled", ["{installed}", "~/{below}", "$HOME/{below}"])
+@pytest.mark.parametrize("spelled", ["{installed}", "~/{below}", "$HOME/{below}", '"$HOME"/{below}', '"${{HOME}}"/{below}'])
 def test_canopys_own_script_is_trusted_as_the_session_of_that_version_would(tmp_path, spelled):
     # A rail trusts the scripts of the plugin it ships in. Those installed here are another version's to the one tried.
     below = ".claude/plugins/cache/canopy/canopy/0.0.1"
@@ -271,12 +271,26 @@ def test_canopys_own_script_is_trusted_as_the_session_of_that_version_would(tmp_
     assert run("--at", PLUGIN, f"bash {tmp_path}/copy.sh --help").exit_code == 2
 
 
+def test_a_canopy_script_reached_another_way_is_not_called_refused(tmp_path, monkeypatch):
+    below = ".claude/plugins/cache/canopy/canopy/0.0.1"
+    scripts = tmp_path / below / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "live-turns.sh").write_text((PLUGIN / "scripts" / "live-turns.sh").read_text())
+    (tmp_path / ".claude/plugins/installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"canopy@canopy": [{"installPath": str(tmp_path / below), "version": "0.0.1"}]}}))
+    (tmp_path / "wrap.sh").write_text(f"bash {scripts}/live-turns.sh --help\n")
+    out = run("--at", PLUGIN, "bash wrap.sh")
+    assert out.exit_code == 1 and "CANNOT TELL" in out.output and "REFUSED" not in out.output, out.output
+    monkeypatch.chdir(scripts)      # the folder of the version tried takes its place
+    assert run("--at", PLUGIN, "bash live-turns.sh --help").exit_code == 0
+
+
 def test_what_is_said_names_the_folders_that_were_typed(tmp_path):
     installed = tmp_path / ".claude/plugins/cache/canopy/canopy/0.0.1"
     installed.mkdir(parents=True)
     (tmp_path / ".claude/plugins/installed_plugins.json").write_text(json.dumps(
         {"version": 2, "plugins": {"canopy@canopy": [{"installPath": str(installed), "version": "0.0.1"}]}}))
-    plugin = fake(tmp_path / "p", "sys.stderr.write('no: ' + data['tool_input']['command']); sys.exit(2)")
+    plugin = fake(tmp_path / "p", "print(json.dumps({'hookSpecificOutput': {'updatedInput': {'command': 'no: ' + data['tool_input']['command']}}}))")
     assert f"no: cat {installed}/x" in run("--at", plugin, f"cat {installed}/x").output
 
 
