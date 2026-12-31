@@ -41,9 +41,11 @@ TRICKS = """<!doctype html><h1>Tricks</h1><p id=o></p>
 <button onclick="navigator.sendBeacon('/api/telemetry','x');o.innerText='Saved'">Tracked</button>
 <button onclick="this.innerText=='Edit'?(this.innerText='Store'):(o.innerText='Stored')">Edit</button>
 <button onclick="view.innerHTML='<button>Keep</button>'">Billing</button><div id=view><button onclick="fetch('/api/k',{method:'POST'})">Keep</button></div>
+<button onclick="prompt('Name?')&&fetch('/events/',{method:'POST'})">Rename</button>
+<input aria-label=Draft oninput="setTimeout(()=>fetch('/api/draft',{method:'POST',body:draft()}),700)">
 <span style="cursor:pointer">Delegated</span><div id=prop>Prop</div>
 <form onsubmit="event.preventDefault();fetch('/graphql',{method:'POST',body:'{save}'})"><input aria-label=T oninput="t.disabled=!value"><button id=t disabled>Typed</button></form>
-<script>document.addEventListener('click',e=>0);prop.onclick=()=>0;setInterval(()=>fetch('/graphql',{method:'POST',body:'{poll}'}),500)</script>"""
+<script>const draft=()=>'d';document.addEventListener('click',e=>fetch('/api/log',{method:'POST',body:e.target.innerText}));document.querySelector('h1').onclick=function noop(){};navigator.serviceWorker.register('/sw.js').catch(()=>0);prop.onclick=()=>0;setInterval(()=>fetch('/graphql',{method:'POST',body:'{poll}'}),500)</script>"""
 PAGES = {"/": PAGE, "/tricks": TRICKS}
 
 
@@ -100,13 +102,13 @@ def test_a_copy_on_this_machine_is_pressed_and_reaches_nothing_else(site, tmp_pa
     assert fc.main([f"http://127.0.0.1:{port}/"], ["anon"], tmp_path, 240, 0) == 0
     text = (tmp_path / "controls.md").read_text()
     assert set(_rows(text, "Did nothing")) == {"Export report", "Row", "Inside", "Help", "Save plan > Dismiss"}
-    assert set(_rows(text, "Changed only the screen")) == {"Save plan", "New plan", "Edit team", "Edit team > Save"}
+    assert set(_rows(text, "Changed only the screen")) == {"Save plan", "New plan", "Edit team", "Edit team > Save", "Far"}
     asked = _rows(text, "Sent something")
-    assert set(asked) == {"Add note", "Refresh", "Far"}
+    assert set(asked) == {"Add note", "Refresh"}
     assert set(_rows(text, "Only read")) == {"Late", "Archive plan", "New plan > Save"}
     assert "is there in a new browser" in asked["Add note"]
     assert set(_rows(text, "Not pressed")) >= {"Approve", "Sign out", "Away", "Note"}
-    assert "could not get there" in asked["Far"]
+    assert "tried to reach another machine: POST 127.0.0.2" in _rows(text, "Changed only the screen")["Far"]
     assert far == [], "a request left this machine"
     assert not [x for x in got if "logout" in x]
 
@@ -117,7 +119,8 @@ def test_what_only_looks_like_a_save_is_not_listed_as_one(site, tmp_path):
     text = (tmp_path / "controls.md").read_text()
     assert set(_rows(text, "Did nothing")) == {"Delegated", "Prop", "Billing > Keep"}
     assert set(_rows(text, "Changed only the screen")) == {"Save profile", "Route", "Tracked", "Edit", "Edit > Store", "Billing"}
-    assert set(_rows(text, "Sent something")) == {"Keep", "Typed"}
+    assert set(_rows(text, "Sent something")) == {"Keep", "Typed", "Rename"}
+    assert "sets up a service worker" in text and "POST /api/log" in text and "POST /api/draft" in text
 
 
 def test_a_live_page_is_only_read(site, tmp_path, monkeypatch):
