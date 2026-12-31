@@ -30,6 +30,7 @@ from urllib.parse import urlparse
 
 from scripts.first_use import walk as fw
 
+ONWARD = re.compile(r"\b(next|continue|proceed)\b", re.I)
 SIGN_OUT = re.compile(r"\b(sign|log)[ _-]?(out|off)\b", re.I)
 #: The browser's own network, not a filter in the page: workers, sockets and popups go through it too.
 ONLY_THIS_MACHINE = ["--proxy-server=http://127.0.0.1:9",
@@ -109,10 +110,14 @@ _INIT_JS = r"""(() => {
       const scope = e.closest('form,dialog,[role=dialog]') || document;
       let marked = false;
       for (const f of scope.querySelectorAll('input,textarea,select')) {
-        if (f.value || f.disabled || f.readOnly || !shown(f)) continue;
-        if (f.tagName === 'SELECT') { const o = [...f.options].find(o => o.value); if (o) set(f, o.value); continue; }
+        if (f.disabled || f.readOnly || !shown(f)) continue;
+        if (f.tagName === 'SELECT') { if (f.value) continue; const o = [...f.options].find(o => o.value); if (o) set(f, o.value); continue; }
         if (!typing(f)) continue;
-        set(f, typed[f.type] || mark);
+        const old = f.value, v = typed[f.type] || mark;
+        if (old === v) continue;
+        set(f, v);
+        // A form that is filled in already may save only a change; where the new text is not allowed, the old one stays.
+        if (old && !f.validity.valid) set(f, old);
         marked = marked || !typed[f.type];
       }
       return marked;
@@ -126,7 +131,8 @@ _INIT_JS = r"""(() => {
       const els = everything(document);
       const tags = els.map(e => e.tagName + [...e.attributes].map(a => ' ' + a.name + '=' + a.value).join('') + ' ' +
         [...e.childNodes].filter(n => n.nodeType === 3).map(n => n.data).join('') +
-        ('value' in e && e.tagName !== 'LI' ? ' value ' + e.value : '') + (e.checked ? ' checked' : '') + (e.scrollTop > 40 ? ' scrolled' : ''));
+        ('value' in e && e.tagName !== 'LI' ? ' value ' + e.value : '') + (e.checked ? ' checked' : '') + (e.scrollTop > 40 ? ' scrolled' : '') +
+        (e.popover && e.matches(':popover-open') ? ' popover open' : ''));
       const at = document.activeElement;
       return { tags, store: [...store(localStorage), ...store(sessionStorage)], did: [...did],
                text: document.body ? document.body.innerText : '',
@@ -171,7 +177,7 @@ def left_alone(c: dict) -> str | None:
     if c["off"] and c["kind"] not in BUTTONS:
         return "switched off"
     if c["typing"]:
-        return "a field: filled in before the buttons beside it are pressed"
+        return "a field: filled in before the buttons beside it are pressed; Enter was not pressed in it"
     if c["open"]:
         return "the tab or page already open"
     if SIGN_OUT.search(c["label"]) or SIGN_OUT.search(c["href"] or ""):
@@ -183,9 +189,15 @@ def left_alone(c: dict) -> str | None:
     return None
 
 
+def _writes(asked: list[str]) -> bool:
+    return any(not x.startswith("GET ") for x in asked)
+
+
 def group(did: dict) -> str:
-    if any(not x.startswith("GET ") for x in did["asked"]):
+    if _writes(did["asked"]):
         return "sent"
+    if _writes(did["unsure"]):
+        return "unsure"
     if did["asked"] or did["opened"]:
         return "read"
     return "screen" if any(not x.startswith("script error") for x in did["other"]) else "nothing"
@@ -206,6 +218,14 @@ async def in_frames(page, js: str, arg=None) -> list[tuple[int, object]]:
 
 async def read(page) -> list[dict]:
     return [{**c, "frame": i, "key": f"{i}|{c['key']}"} for i, cs in await in_frames(page, "() => window.__firstUse.list()") for c in cs]
+
+
+async def scroll_through(page) -> None:
+    """Some of a page is drawn only when it is scrolled to."""
+    await in_frames(page, """async () => {
+        for (let y = 0, n = 0; n < 12 && y < document.documentElement.scrollHeight; n++, y += innerHeight * .9) {
+            scrollTo(0, y); await new Promise(r => setTimeout(r, 40)); }
+        scrollTo(0, 0); }""")
 
 
 async def find(page, c: dict):
@@ -239,13 +259,15 @@ class Copy:
 
     def __init__(self, browser, url: str, opts: dict) -> None:
         self.browser, self.url, self.opts = browser, url, opts
-        self.by_itself: set[str] = set()
+        self.by_itself: set[str] = set()  # what it sends when left alone, with what is in it
+        self.by_typing: set[str] = set()  # addresses
+        self.varies: set[str] = set()  # addresses that got something else each time, when left alone
         self.elsewhere: set[str] = set()
         self.asked: list[str] = []
         self.loaded: list[str] = []
         self.away: list[str] = []
         self.counters: list[str] = []
-        self.any_click: set[str] = set()
+        self.any_click: Counter = Counter()  # addresses, and how often for one click
         self.worker = False
         self.running = 0
 
@@ -260,9 +282,11 @@ class Copy:
         ctx.on("page", pages.append)
         page = await ctx.new_page()
         pages.clear()
-        page.on("websocket", lambda ws: ws.on("framesent", lambda _d: self.asked.append(f"websocket {urlparse(ws.url).path}")))
+        page.on("websocket", lambda ws: ws.on("framesent", lambda d: self.asked.append(f"websocket {urlparse(ws.url).path}#{_shape(str(d))}")))
         await page.goto(self.url, wait_until="load", timeout=30000)
-        await self._settle(page, 0.5)
+        await self._settle(page, 0.3)
+        await scroll_through(page)
+        await self._settle(page, 0.2)
         return ctx, page
 
     def _request(self, r) -> None:
@@ -299,21 +323,39 @@ class Copy:
         self.asked.clear()
         await page.wait_for_timeout(IDLE_S * 1000)
         found = await read(page)
+        self.by_itself = set(self.asked)
+        addresses = Counter(x.partition("#")[0] for x in self.by_itself)
+        self.varies = {x for x, n in addresses.items() if n > 1}
+        self.asked.clear()
         self.worker = any(w for _, w in await in_frames(page, "() => window.__firstUse.worker()"))
         await in_frames(page, "([m, t]) => { window.__firstUse.fill(document.documentElement, m, t); window.__firstUse.away(); }", ["first use 0", TYPED])
         await page.wait_for_timeout(IDLE_S * 1000)
-        self.by_itself = set(self.asked)
+        self.by_typing = {x.partition("#")[0] for x in self.asked if x not in self.by_itself}
         self.asked.clear()
         await in_frames(page, "() => document.body && document.body.dispatchEvent(new MouseEvent('click', { bubbles: true, composed: true }))")
         await self._settle(page, WATCH_S)
-        self.any_click = {x.partition("#")[0] for x in self.asked if x not in self.by_itself}
+        self.any_click = Counter(x.partition("#")[0] for x in self.asked if x not in self.by_itself)
         await ctx.close()
         return found
+
+    def _whose(self, watched: set[str]) -> tuple[list, list, list]:
+        """What was asked since the press: (this control's, cannot tell, the page's own)."""
+        its, unsure, own = [], [], []
+        clicks = Counter(x.partition("#")[0] for x in self.asked if x not in self.by_itself)
+        for x in self.asked:
+            where = x.partition("#")[0]
+            if x in self.by_itself or (x in watched and where not in self.by_typing):
+                own.append(where)
+            elif where in self.varies or where in self.by_typing or clicks[where] > self.any_click[where] > 0:
+                unsure.append(where)
+            else:
+                (own if self.any_click[where] else its).append(where)
+        return tuple(list(dict.fromkeys(x)) for x in (its, unsure, own))
 
     async def press(self, path: list[dict]) -> tuple[dict, list[dict]]:
         """(what the last control of ``path`` did, the controls it showed)."""
         c = path[-1]
-        rec = {"label": " > ".join(x["label"] or f"(no name, {x['kind']})" for x in path), "kind": c["kind"], "why_not": left_alone(c)}
+        rec = {"label": " > ".join(x["label"] or f"(no name, {x['kind']})" for x in path), "kind": c["kind"], "why_not": left_alone(c), "missed": False}
         if rec["why_not"]:
             return rec, []
         pages: list = []
@@ -325,6 +367,13 @@ class Copy:
             asks.append(f"asked {d.message[:80]!r}")
             await d.accept("first use" if d.type == "prompt" else "")
 
+        mark = f"first use {abs(hash((c['key'], time.time()))) % 10**6}"
+
+        async def fill(h, step: dict) -> bool:
+            if step["kind"] not in BUTTONS and (step["kind"] == "select" or (step["href"] and "#" not in step["href"] and not step["href"].startswith("javascript"))):
+                return False
+            return await h.evaluate("(e, [m, t]) => window.__firstUse.fill(e, m, t)", [mark, TYPED])
+
         page.on("dialog", on_dialog)
         page.on("filechooser", chooser.append)
         page.on("pageerror", lambda e: asks.append(f"script error: {str(e)[:100]}"))
@@ -333,14 +382,14 @@ class Copy:
             for step in path[:-1]:
                 handle = await find(page, step)
                 if handle is None:
-                    return {**rec, "why_not": f"{step['label']!r} was not there on a second load"}, []
+                    return {**rec, "missed": True, "why_not": f"{step['label']!r} was not there on a second load"}, []
+                await fill(handle, step)
                 await handle.click(timeout=3000)
                 await self._settle(page, 0.6)
             handle = await find(page, c)
             if handle is None:
-                return {**rec, "why_not": "not there on a second load"}, []
-            mark = f"first use {abs(hash((c['key'], time.time()))) % 10**6}"
-            typed = c["kind"] in BUTTONS and await handle.evaluate("(e, [m, t]) => window.__firstUse.fill(e, m, t)", [mark, TYPED])
+                return {**rec, "missed": True, "why_not": "not there on a second load"}, []
+            typed = await fill(handle, c)
             if c["off"] and await handle.evaluate("e => !!e.disabled || e.getAttribute('aria-disabled') === 'true'"):
                 return {**rec, "why_not": "switched off, also with its fields filled in"}, []
             # What the typing, the pointer and leaving the field set off is over before the press.
@@ -352,11 +401,7 @@ class Copy:
             self.asked.clear()
             await page.wait_for_timeout(WATCH_S * 1000)
             b = await state(page)
-            restless, by_itself = moved(a, b), self.by_itself | set(self.asked)
-
-            def own(x: str) -> bool:
-                return x in by_itself or x.partition("#")[0] in self.any_click
-
+            restless, watched = moved(a, b), set(self.asked)
             await in_frames(page, "() => window.__firstUse.mark()")
             was = page.url
             self.asked.clear()
@@ -376,7 +421,7 @@ class Copy:
             for quiet in LOOKS_S:
                 await self._settle(page, quiet)
                 now = await state(page)
-                asked = list(dict.fromkeys(x.partition("#")[0] for x in self.asked if not own(x)))
+                asked, unsure, own = self._whose(watched)
                 other = [*asks, *now["did"]]
                 opened = [x.url for x in pages if on_this_machine(x.url)]
                 other += [f"opened a window with no page of this machine ({x.url})" for x in pages if not on_this_machine(x.url)]
@@ -384,7 +429,7 @@ class Copy:
                 if page.url.rstrip("#") != was.rstrip("#") or self.loaded:
                     if not self.loaded:
                         other.append(f"changed the address to {page.url}, and loaded no page")
-                    elif _page(page.url) == _page(was):
+                    elif page.url.partition("#")[0] == was.partition("#")[0]:
                         other.append(f"loaded this same page again ({page.url})")
                     else:
                         opened.append(page.url)
@@ -398,22 +443,26 @@ class Copy:
                     other.append("changed the screen")
                 elif now["field"] and now["field"] != b["field"]:
                     other.append(f"moved to the field {now['field']!r}")
-                did = {"asked": asked, "other": other, "opened": opened,
-                       "also": sorted({x.partition("#")[0] for x in self.asked if own(x)} | set(self.counters))}
-                if group(did) != "nothing":
+                if c["href"] and page.url == c["href"]:  # a plain link: it went where it says
+                    own, unsure = own + unsure, []
+                did = {"asked": asked, "unsure": unsure, "other": other, "opened": opened, "also": sorted({*own, *self.counters})}
+                # A changed screen is no reason to stop looking: "Saving..." comes before the save.
+                if group(did) == "sent" or self.loaded:
                     break
             if not self.loaded and _page(page.url) == _page(was):
                 now = await read(page)
                 again = [x for x in now if x["fresh"] and x["key"] in before]
                 shown = [x for x in now if x["key"] not in before] + again[:REDRAWN]
                 did["redrawn"] = [x["label"] for x in again[REDRAWN:]]
-            elif not self.loaded:
+                if "changed the screen" in did["other"] and ONWARD.search(c["label"]):  # one button for every step
+                    shown += [x for x in now if x["key"] == c["key"] and x not in shown and not x["off"]]
+            elif page.url.partition("#")[0] != was.partition("#")[0]:
                 did["other"].append(f"{len(await read(page))} control(s) there, not looked at: give this address of its own")
             if typed and any(re.match(r"(POST|PUT|PATCH|websocket)", x) for x in did["asked"]):
                 did["kept"] = await self._there_later(mark)
             return {**rec, "did": did}, shown
         except Exception as e:  # noqa: BLE001 -- one control must not cost the others
-            return {**rec, "why_not": f"could not be pressed: {str(e).splitlines()[0][:120]}"}, []
+            return {**rec, "missed": True, "why_not": f"could not be pressed: {str(e).splitlines()[0][:120]}"}, []
         finally:
             await ctx.close()
 
@@ -451,6 +500,7 @@ async def look(url: str, who: str, seconds: float, skip: int) -> dict:
                     await page.wait_for_load_state("networkidle", timeout=fw.IDLE_WAIT_MS)
                 except Exception:  # noqa: BLE001 -- a page that polls is never idle
                     pass
+                await scroll_through(page)
                 await page.wait_for_timeout(fw.SETTLE_MS)
                 out["controls"] = await read(page)
                 out["landed"] = page.url
@@ -478,7 +528,7 @@ async def look(url: str, who: str, seconds: float, skip: int) -> dict:
             # One whose own controls are not all done is begun again: they are only reached through it.
             out["go_on"] = order.index(todo[0][0]) if todo else len(order)
             out["elsewhere"], out["worker"] = sorted(copy.elsewhere), copy.worker
-            out["by_itself"] = sorted({x.partition("#")[0] for x in copy.by_itself | copy.any_click})
+            out["by_itself"] = sorted({x.partition("#")[0] for x in copy.by_itself} | copy.by_typing | set(copy.any_click))
         except Exception as e:  # noqa: BLE001 -- one page must not cost the others
             out["error"] = f"{type(e).__name__}: {str(e).splitlines()[0][:200]}"
         finally:
@@ -495,6 +545,7 @@ def _table(head: tuple, rows: list[tuple]) -> list[str]:
 def _said(did: dict) -> str:
     parts = [f"opened {u}" for u in did["opened"]]
     parts += [f"asked the server: {', '.join(did['asked'])}"] if did["asked"] else []
+    parts += [f"CANNOT TELL whether this is its own: {', '.join(did['unsure'])}"] if did["unsure"] else []
     parts += did["other"]
     parts += [f"drew {len(did['redrawn'])} more control(s) anew, not pressed again: {', '.join(did['redrawn'][:8])}"] if did.get("redrawn") else []
     parts += [f"not counted, it happens without this control too: {', '.join(did['also'])}"] if did["also"] else []
@@ -524,6 +575,7 @@ def report(pages: list[dict]) -> str:
         out += [f"**The first {d['skipped']} were skipped, as asked.**", ""] if d["skipped"] else []
         out += [f"**{d['deeper']} control(s) appeared only after {DEPTH} presses and were not pressed.**", ""] if d["deeper"] else []
         for key, title in (("nothing", "Did nothing"), ("screen", "Changed only the screen: the page's own server was asked nothing"),
+                           ("unsure", "Cannot tell: it sent something to an address the page also uses without it. Try it by hand"),
                            ("read", "Only read from the server, or opened a page: a save does not belong here"),
                            ("sent", "Sent something to the server: see that the address is one that saves")):
             rows = [(r["label"], r["kind"], _said(r["did"])) for r in pressed if group(r["did"]) == key]
@@ -533,7 +585,7 @@ def report(pages: list[dict]) -> str:
         if rows:
             out += ["### Not pressed", "", *_table(("Control", "Kind", "Why"), rows)]
         if d["by_itself"]:
-            out += ["The page asks this when left alone, typed into or clicked anywhere, so it counts for no control: " + ", ".join(d["by_itself"]) + ".", ""]
+            out += ["The page asks this when left alone, typed into or clicked anywhere, so by itself it is no sign of a save: " + ", ".join(d["by_itself"]) + ".", ""]
         if d["worker"]:
             out += ["**The page sets up a service worker, which is off here.** With it on, the page may answer its own requests, and "
                     "what is listed as sent may reach no server.", ""]
@@ -541,7 +593,7 @@ def report(pages: list[dict]) -> str:
             out += ["The page wanted other machines, which this browser cannot reach: " + ", ".join(d["elsewhere"]) + ".", ""]
     out += ["This is what was seen, not a pass. It does not see: a control that appears only on hover or by itself later, or that "
             "has neither a role, a click handler of its own nor a hand cursor; a drawing on a canvas; what starts more than about 4 seconds after "
-            "the press; a figure nobody computed; an answer made from made-up data, or that a POST only reads. A request is credited by time: a slow poll or a late draft can "
+            "the press; what a second press of the same control does, or a double click, or Enter in a field; a figure nobody computed; an answer made from made-up data, or that a POST only reads. A request is credited by time: a slow poll or a late draft can "
             "make a dead control look as if it had asked something.", ""]
     return "\n".join(out)
 
@@ -555,4 +607,4 @@ def main(urls: list[str], identities: list[str], out: pathlib.Path, seconds: flo
     text = report(pages)
     (out / "controls.md").write_text(text, encoding="utf-8")
     print(f"controls.md written to {out}/\n{text}")
-    return 3 if any(d["error"] or d["left"] or not d["controls"] for d in pages) else 0
+    return 3 if any(d["error"] or d["left"] or d["deeper"] or not d["controls"] or any(r["missed"] for r in d["done"]) for d in pages) else 0

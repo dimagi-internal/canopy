@@ -46,7 +46,19 @@ TRICKS = """<!doctype html><h1>Tricks</h1><p id=o></p>
 <span style="cursor:pointer">Delegated</span><div id=prop>Prop</div>
 <form onsubmit="event.preventDefault();fetch('/graphql',{method:'POST',body:'{save}'})"><input aria-label=T oninput="t.disabled=!value"><button id=t disabled>Typed</button></form>
 <script>const draft=()=>'d';document.addEventListener('click',e=>fetch('/api/log',{method:'POST',body:e.target.innerText}));document.querySelector('h1').onclick=function noop(){};navigator.serviceWorker.register('/sw.js').catch(()=>0);prop.onclick=()=>0;setInterval(()=>fetch('/graphql',{method:'POST',body:'{poll}'}),500)</script>"""
-PAGES = {"/": PAGE, "/tricks": TRICKS}
+
+# Real saves a fresh reviewer saw called dead, and controls that were left out.
+REAL = """<!doctype html><h1>Real</h1><p id=o></p>
+<form onsubmit="event.preventDefault();n.value!='Ann'&&fetch('/api/name',{method:'POST',body:n.value})"><input id=n aria-label=N value=Ann><button>Save name</button></form>
+<button onclick="o.innerText='Saving...';setTimeout(()=>fetch('/api/plan',{method:'POST'}),900)">Save plan</button>
+<button onclick="step.innerText=='1'?step.innerText='2':wiz.innerHTML='<button onclick=fetch(`/api/make`,{method:`POST`})>Create</button>'">Next</button><i id=step>1</i><div id=wiz></div>
+<a href="?tab=team">Team</a><div><input aria-label=L id=l><a href="#" onclick="l.value&&fetch('/api/link',{method:'POST'})">Save link</a></div>
+<button popovertarget=pop>Menu</button><div popover id=pop>Open</div><button>Dead</button>
+<button onclick="fetch('/api/beat',{method:'POST',body:'save'})">Shared</button>
+<div style="height:3000px"></div><div id=low></div>
+<script>setInterval(()=>fetch('/api/beat',{method:'POST',body:Math.random().toString(36)+'x'}),250)
+new IntersectionObserver((s,w)=>s[0].isIntersecting&&(low.innerHTML='<button onclick=fetch(`/api/low`,{method:`POST`})>Low</button>',w.disconnect())).observe(low)</script>"""
+PAGES = {"/": PAGE, "/tricks": TRICKS, "/real": REAL}
 
 
 @pytest.fixture
@@ -118,9 +130,22 @@ def test_what_only_looks_like_a_save_is_not_listed_as_one(site, tmp_path):
     assert fc.main([f"http://127.0.0.1:{port}/tricks"], ["anon"], tmp_path, 240, 0) == 0
     text = (tmp_path / "controls.md").read_text()
     assert set(_rows(text, "Did nothing")) == {"Delegated", "Prop", "Billing > Keep"}
-    assert set(_rows(text, "Changed only the screen")) == {"Save profile", "Route", "Tracked", "Edit", "Edit > Store", "Billing"}
+    assert set(_rows(text, "Changed only the screen")) == {"Route", "Tracked", "Edit", "Edit > Store", "Billing"}
     assert set(_rows(text, "Sent something")) == {"Keep", "Typed", "Rename"}
+    assert set(_rows(text, "Only read")) == {"Save profile"}
     assert "sets up a service worker" in text and "POST /api/log" in text and "POST /api/draft" in text
+
+
+def test_a_real_save_is_not_called_dead_and_no_step_is_left_out(site, tmp_path):
+    port, got, _ = site
+    assert fc.main([f"http://127.0.0.1:{port}/real"], ["anon"], tmp_path, 240, 0) == 0
+    text = (tmp_path / "controls.md").read_text()
+    assert set(_rows(text, "Sent something")) == {"Save name", "Save plan", "Save link", "Low", "Next > Next > Create"}
+    assert set(_rows(text, "Only read")) == {"Team"} and "not looked at: give this address of its own" in _rows(text, "Only read")["Team"]
+    # The page sends something else to this address all the time: neither is called a save, and neither is called dead.
+    unsure = _rows(text, "Cannot tell")
+    assert {"Shared", "Dead", "Menu"} <= set(unsure)
+    assert "changed the screen" in unsure["Menu"] and "changed the screen" not in unsure["Dead"]
 
 
 def test_a_live_page_is_only_read(site, tmp_path, monkeypatch):
