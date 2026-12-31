@@ -84,7 +84,7 @@ Each guard's docstring names its override variable.
 ### Git hooks
 
 `scripts/hooks/` holds `pre-push` (refuses direct pushes to `main`, and changed rails that `scripts/sweep_rails.py` has
-not tried), which the first test run in a clone puts in its `.git/hooks` (`scripts/install_pre_push.py`; not where a
+not tried, going by the commit pushed, not the files in the folder), which the first test run in a clone puts in its `.git/hooks` (`scripts/install_pre_push.py`; not where a
 hook or a `core.hooksPath` is set already), and `pre-commit` (refuses a half-bump), inert until
 `git config core.hooksPath scripts/hooks`. In emdash
 worktrees they don't fire, so the guards above are what covers that flow. `--no-verify` bypasses
