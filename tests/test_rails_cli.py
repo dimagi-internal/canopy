@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -59,6 +60,55 @@ def test_a_helpers_row_is_read_where_a_helpers_calls_are():
     assert out.exit_code == 2 and "already slept 200 s" in out.output, out.output
 
 
+def session_log(home: Path, start: Path) -> Path:
+    log = home / ".claude" / "projects" / "x" / "11111111-2222-3333-4444-555555555555.jsonl"
+    log.parent.mkdir(parents=True)
+    log.write_text(json.dumps({"type": "summary"}) + "\n" + json.dumps({"type": "user", "cwd": str(start)}) + "\n")
+    return log
+
+
+def test_the_sessions_start_folder_decides_whose_rails_after_a_cd(tmp_path, monkeypatch):
+    # An agent known only by the folder the session started in: canopy's hooks are told that one, not where a `cd` went.
+    repo = tmp_path / "someagent"
+    (repo / "config").mkdir(parents=True)
+    (repo / "config" / "agent.json").write_text(json.dumps({"slug": "someagent"}))
+    (repo / "config" / "gating.json").write_text(json.dumps({"slug": "someagent", "channels": [], "approve": [], "deny": [
+        {"tool": "Bash", "pattern": "frobnicate", "reason": "someagent never frobnicates"}]}))
+    session_log(tmp_path, repo)
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    out = run("--at", PLUGIN, "frobnicate now")
+    assert out.exit_code == 2 and "BLOCKED by someagent" in out.output, out.output
+
+
+def test_calls_made_before_do_not_move_the_session(tmp_path):
+    # A rail lets a session read its own saved answers, told by where its transcript lies.
+    log = session_log(tmp_path, tmp_path)
+    plugin = fake(tmp_path / "p", "sys.stderr.write(data['transcript_path']); sys.exit(2)")
+    assert str(log) not in run("--at", plugin, "--after", 1, "ls", "ls").output
+    (plugin / "hooks" / "rule.py").rename(plugin / "hooks" / "gating_guard.py")
+    hooks = plugin / "hooks" / "hooks.json"
+    hooks.write_text(hooks.read_text().replace("rule.py", "gating_guard.py"))
+    assert str(log) in run("--at", plugin, "--after", 1, "ls", "ls").output
+
+
+def test_trying_uses_up_none_of_the_sessions_own_refusals(tmp_path):
+    # This gate stops refusing after six times in a session: a try is not one of them.
+    walk = tmp_path / "walk"
+    walk.mkdir()
+    (walk / "findings.md").write_text("| a | TODO |\n")
+    log = session_log(tmp_path, tmp_path)
+    rows = [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": f"python -m scripts.first_use.walk --out {walk}"}},
+            {"type": "tool_result", "tool_use_id": "t1", "content": f"findings.md written to {walk}/ — fill it before opening code."}]
+    with log.open("a") as f:
+        for role, part in zip(("assistant", "user"), rows):
+            f.write(json.dumps({"type": role, "message": {"role": role, "content": [part]}}) + "\n")
+    for _ in range(8):
+        out = run("--at", PLUGIN, "--tool", "Read", json.dumps({"file_path": "/code/x.py"}))
+        assert out.exit_code == 2 and "first_use_gate.py" in out.output, out.output
+    assert not (tmp_path / ".canopy" / "first-use-gate" / f"{log.stem}.n").exists()
+
+
 def test_a_call_from_a_folder_that_is_not_there_says_so():
     out = run("--at", PLUGIN, "--payload", '{"cwd": "/nowhere/at/all"}', "ls")
     assert out.exit_code == 1 and "no folder /nowhere/at/all" in out.output
@@ -73,9 +123,7 @@ def test_the_call_is_sent_in_the_mode_agents_run_in(tmp_path):
 
 
 def test_the_payload_is_the_sessions_own(tmp_path):
-    log = tmp_path / ".claude" / "projects" / "x" / "11111111-2222-3333-4444-555555555555.jsonl"
-    log.parent.mkdir(parents=True)
-    log.write_text("")
+    log = session_log(tmp_path, tmp_path)
     plugin = fake(tmp_path / "p", "sys.stderr.write(json.dumps(data)); sys.exit(2)")
     out = run("--at", plugin, "--with", '{"timeout": 5}', "--payload", '{"agent_id": "h1"}', "ls").output
     sent = json.loads(out[out.index("{"):])
@@ -176,6 +224,21 @@ def test_a_branch_is_one_of_canopys_own():
     for bad in ("--upload-pack=x", "refs/pull/7/head", "a b", "a..b", "x:y", ""):
         with pytest.raises(Exception, match="not a branch"):
             rails_cli.commit_of(bad)
+
+
+def test_what_is_fetched_holds_what_the_rails_need(tmp_path, monkeypatch):
+    # The first-use gate runs `scripts/first_use/walk.py` of its own checkout, and lets everything through without it.
+    origin = tmp_path / "origin"
+    fake(origin / "plugins" / "canopy", "sys.exit(2 if os.path.exists(os.path.join(os.environ['CLAUDE_PLUGIN_ROOT'], "
+                                        "'..', '..', 'scripts', 'check.py')) else 0)")
+    (origin / "scripts").mkdir()
+    (origin / "scripts" / "check.py").write_text("")
+    git = ["git", "-C", str(origin), "-c", "user.name=x", "-c", "user.email=x@example.com"]
+    for args in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "x"]):
+        subprocess.run([*git, *args], check=True)
+    monkeypatch.setattr(rails_cli, "REMOTE", origin.as_uri())
+    out = run("ls")
+    assert out.exit_code == 2 and "main at " in out.output, out.output
 
 
 def test_the_folder_is_a_checkout_or_the_plugin_itself(tmp_path):

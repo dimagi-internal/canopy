@@ -34,11 +34,19 @@ from orchestrator.doctor import _installed_plugin_dir
 from orchestrator.secret_cli import SESSION_ENV
 
 REPO = "dimagi-internal/canopy"
+REMOTE = f"https://github.com/{REPO}"
+#: `scripts`: a rail runs a check that is kept there, and without it lets everything through.
+NEEDED = ("plugins/canopy", "scripts")
 #: How runner sessions run. Several rails act only in it.
 MODE = "bypassPermissions"
 SHELLS = ("Bash", "PowerShell")
 #: Claude Code's limit for a hook that names none.
 HOOK_TIMEOUT_S = 60
+#: These judge by where the session's transcript lies and never read the calls in it, so the calls of `--after`, which are
+#: kept elsewhere, are not for them.
+BY_PLACE = ("gating_guard.py", "profile_guard.py")
+#: This one stops refusing after so many times in a session. A try counts under a session of its own.
+COUNTS_ITSELF = ("first_use_gate.py",)
 REFUSED = 2
 
 
@@ -118,10 +126,10 @@ def plugin_at(at: str):
     with tempfile.TemporaryDirectory(prefix="canopy-rails-") as tmp:
         root = Path(tmp)
         _git(root, "init", "-q")
-        _git(root, "remote", "add", "origin", f"https://github.com/{REPO}")
+        _git(root, "remote", "add", "origin", REMOTE)
         # Whole, some 2 s: `--filter=blob:none` then fetches the plugin's files a few at a time, over 20 s.
         _git(root, "fetch", "-q", "--depth", "1", "origin", wanted)
-        _git(root, "checkout", "-q", "FETCH_HEAD", "--", "plugins/canopy")
+        _git(root, "checkout", "-q", "FETCH_HEAD", "--", *NEEDED)
         yield root / "plugins" / "canopy", f"{_version(root / 'plugins' / 'canopy')}, {at} at {_git(root, 'rev-parse', '--short=9', 'FETCH_HEAD')}"
 
 
@@ -142,6 +150,19 @@ def transcript_of(session_id: str) -> str:
     if not re.fullmatch(r"[\w-]+", session_id):
         return ""
     return next((str(p) for p in Path.home().glob(f".claude/projects/*/{session_id}.jsonl")), "")
+
+
+def start_folder(transcript: str) -> str:
+    """The folder the session started in, "" when not known. Claude Code tells its hooks this one (`CLAUDE_PROJECT_DIR`),
+    wherever a `cd` went since, and an agent may be known by it alone."""
+    try:
+        with open(transcript, encoding="utf-8", errors="replace") as rows:
+            for _, row in zip(range(200), rows):
+                if '"cwd"' in row and (cwd := json.loads(row).get("cwd")):
+                    return cwd
+    except (OSError, ValueError, AttributeError):
+        pass
+    return ""
 
 
 def write_history(path: Path, calls, now: datetime) -> None:
@@ -169,20 +190,20 @@ def hooks_for(plugin: Path, tool: str) -> list[dict]:
             for hook in group["hooks"]]
 
 
-def _environment(plugin: Path, cwd: str) -> dict:
+def _environment(plugin: Path, start: str) -> dict:
     env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(plugin), "CANOPY_PLUGIN_DIR": str(plugin)}
-    env.setdefault("CLAUDE_PROJECT_DIR", cwd)
+    env.setdefault("CLAUDE_PROJECT_DIR", start)
     if env.pop("VIRTUAL_ENV", None) or sys.prefix != sys.base_prefix:     # canopy's own python is not the one hooks get
         env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if d != str(Path(sys.prefix) / "bin"))
     return env
 
 
-def ask(hook: dict, plugin: Path, payload: dict) -> tuple[str, str]:
+def ask(hook: dict, plugin: Path, payload: dict, start: str) -> tuple[str, str]:
     """What one hook answers, as Claude Code reads it: (let through | refused | asks | changed | broke, its words)."""
     limit = hook.get("timeout") or HOOK_TIMEOUT_S
     try:
         got = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(payload), capture_output=True, text=True,
-                             timeout=limit, cwd=payload["cwd"], env=_environment(plugin, payload["cwd"]))
+                             timeout=limit, cwd=payload["cwd"], env=_environment(plugin, start))
     except subprocess.TimeoutExpired:
         return "broke", f"no answer in {limit} s"
     if got.returncode == 2:
@@ -254,6 +275,8 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
     if not os.path.isdir(payload["cwd"]):
         raise click.ClickException(f"no folder {payload['cwd']} to make the call in")
     with plugin_at(at) as (plugin, name), tempfile.TemporaryDirectory(prefix="canopy-rails-") as tmp:
+        own = payload["transcript_path"]
+        start = start_folder(own) or payload["cwd"]
         if after:
             history = Path(tmp) / f"{session_id or 'session'}.jsonl"
             payload["transcript_path"] = str(history)
@@ -266,7 +289,12 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
         hooks = hooks_for(plugin, tool)
         if not hooks:
             raise click.ClickException(f"canopy {name} has no rail for {tool}, so nothing was tried")
-        answers = [(_name(hook), *ask(hook, plugin, payload)) for hook in hooks]
+        answers = []
+        for hook in hooks:
+            rail = _name(hook)
+            sent = {**payload, **({"transcript_path": own} if rail in BY_PLACE else {}),
+                    **({"session_id": str(uuid.uuid4())} if rail in COUNTS_ITSELF and payload["session_id"] else {})}
+            answers.append((rail, *ask(hook, plugin, sent, start)))
     click.echo(f"canopy {name}: {tool} call in {payload['permission_mode']} mode, "
                + (f"session {session_id}" if session_id else "in no session")
                + (f", agent {os.environ['CANOPY_AGENT']}" if os.environ.get("CANOPY_AGENT") else ""))
