@@ -36,7 +36,8 @@ server, all of `gog`, or canopy's own login, which every turn needs) counts for 
 
 **A login printed by a command** is hidden after a tool, too: when a Bash call that SUCCEEDED printed a
 Playwright call log, its cookie and authorization values are replaced (`hide_printed_logins`), in what
-Claude sees, in the transcript and in the file Claude Code saves long output to. Claude Code cannot
+Claude sees, in the transcript and in the file Claude Code saves long output to. So are a private key and
+the secrets in this session's own environment, whatever command printed them (`hide_secrets`). Claude Code cannot
 replace the output of a FAILED call; `hide_call_log_values.cjs` keeps the value from being printed there.
 
 What counts as a credential failure is deliberately narrow (CREDENTIAL_FAILURE): the agent's
@@ -406,6 +407,42 @@ def hide_call_log(text: str) -> str:
     return _LOG_HEADER.sub(lambda m: m[1] + m[2] + m[3] + _hide_value(m[2], m[4]), text)
 
 
+# ── A private key, or one of this session's own secrets, printed by a command ──
+
+_KEY_BEGIN = r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+#: From one mark to the other, however the lines between are numbered, quoted or escaped.
+_WHOLE_KEY = re.compile(
+    rf"({_KEY_BEGIN})((?:(?!-----BEGIN )[\s\S]){{16,20000}}?)(-----END (?:[A-Z0-9]+ ){{0,3}}PRIVATE KEY(?: BLOCK)?-----)")
+_KEY_TEXT = re.compile(r"[A-Za-z0-9+/=]{40}")
+#: Cut short by the command that printed it: the full-width lines right after the mark (a git hash is 40 long).
+_CUT_KEY = re.compile(rf"({_KEY_BEGIN})(?:(?:\s|\\[nr]){{1,8}}[A-Za-z0-9+/=]{{60,}})+")
+#: Environment names that hold a secret. A bare `_KEY` is often no secret (a thread's, a cache's).
+_SECRET_NAME = re.compile(r"(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PAT|(?:API|SECRET|PRIVATE|ACCESS)_?KEY)$", re.IGNORECASE)
+_SECRET_MIN = 20
+
+
+def _own_secrets() -> list[str]:
+    """The secret values this session was given. Longest first, so that none hides half of another."""
+    return sorted({v for k, v in os.environ.items()
+                   if _SECRET_NAME.search(k) and len(v) >= _SECRET_MIN and not re.search(r"\s|^[/~.]|://", v)
+                   and re.search(r"\d", v) and re.search(r"[A-Za-z]", v)}, key=len, reverse=True)
+
+
+def _hide_key(m) -> str:
+    # Code and docs that only name the two marks have no key text between them.
+    return m[1] + HIDDEN + m[3] if _KEY_TEXT.search(m[2]) else m[0]
+
+
+def hide_secrets(text: str) -> str:
+    text = hide_call_log(text)
+    if "PRIVATE KEY" in text:
+        text = _WHOLE_KEY.sub(_hide_key, text)
+        text = _CUT_KEY.sub(lambda m: m[1] + HIDDEN, text)
+    for value in _own_secrets():
+        text = text.replace(value, HIDDEN)
+    return text
+
+
 def _clean_saved_output(path) -> None:
     """The same, in the file Claude Code saved a long output to."""
     if not isinstance(path, str) or os.path.basename(os.path.dirname(path)) != "tool-results":
@@ -415,7 +452,7 @@ def _clean_saved_output(path) -> None:
             return
         with open(path, encoding="utf-8", errors="surrogateescape", newline="") as fh:
             text = fh.read()
-        cleaned = hide_call_log(text)
+        cleaned = hide_secrets(text)
         if cleaned != text:
             with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as fh:
                 fh.write(cleaned)
@@ -430,7 +467,7 @@ def hide_printed_logins(data: dict) -> dict | None:
             or not isinstance(result, dict)):
         return None
     _clean_saved_output(result.get("persistedOutputPath"))
-    cleaned = {k: hide_call_log(v) if k in ("stdout", "stderr") and isinstance(v, str) else v
+    cleaned = {k: hide_secrets(v) if k in ("stdout", "stderr") and isinstance(v, str) else v
                for k, v in result.items()}
     if cleaned == result:
         return None
