@@ -202,6 +202,8 @@ Then call `brain_emit` once per output:
   more without it.
 - `same_as` (optional): the `id` of the open (or recently dismissed) finding this one repeats. It folds there whatever
   the `key`. Refused (422) if that id is neither: then send it with a key instead.
+- `fix_in` (optional; a project, team or learning-group run): the one thing that has to change, when that is not the
+  run's own subject. § Where a project's finding is fixed.
 
 **Judgment.** A `finding` also carries `judgment` (its own argument, beside `body`); one without it is refused:
 
@@ -364,7 +366,7 @@ session opened and merged; never drop the link to get past that.
   canopy's (a shared fix beats N local ones); one agent's skill or persona is that agent's repo. Name
   the repo and skill as the source shows them. Leave a field empty rather than guess.
 - **`facts` (optional, at most 10):** what else the finding touches, beyond `fix_belongs`, for canopy's knowledge
-  graph: `affects` an `agent:<slug>`, `belongs_to` a `repo:<name>`, `about` a `project:<id>` or `group:<id>`. Only
+  graph: `affects` an `agent:<slug>`, `belongs_to` a `repo:<name>` (what has to change, for a project's finding, is `fix_in`), `about` a `project:<id>` or `group:<id>`. Only
   what the evidence shows. Never a person: the emit is refused. An aggregate pattern takes none.
 - **`outcome_signal` (optional):** the one number the fix should move, from a closed list, so canopy-web can tell
   without anyone's label whether it did: `agent_failed_runs:<agent slug>` (that agent's failed or lost runs over its
@@ -444,6 +446,24 @@ that project alone.
   two projects about to build the same thing, or to pull a shared tool in opposite directions (a `risk`).
 - **Don't emit** one project's own work, a topic they merely both mention, or a comparison of the teams or the people.
 - Finding nothing that spans them is a good result. Say so and finish.
+
+### Where a project's finding is fixed (project, team and learning-group runs)
+
+What a finding is **about** and what has to **change** to fix it are two questions. A project's people often meet a
+defect in a tool they only use: it affects them, and somebody else fixes it. Settle this for every finding:
+
+1. **Can the project's own people fix it** with their own work, settings, content or decision? Then leave `fix_in` out.
+2. **Otherwise ask `brain_places`** with a plain sentence saying what has to change (never a name or a quote). It answers
+   with a few candidates and what each is about. A product comes as a whole (`repo:…`); call again with `within` set to
+   the product to see all its parts, and take a part only when its description covers this.
+3. **Send that `object` as `fix_in`, or nothing.** Judge by the descriptions, not by the order or a shared word. If none
+   fits, or two fit equally, send none: a finding on nobody's list is found again, one on the wrong list is lost.
+4. **Two things in one finding are two findings.** When the fix is somebody else's and the project's people also have a
+   choice to make (keep a workaround, say what they need), emit the choice by itself, with its `question` and no
+   `fix_in`, and the defect with `fix_in` and no question to the project's people.
+
+`fix_in` puts the finding on the list of whoever looks after that thing, and the project sees it is handled there. An
+older canopy-web refuses `fix_in` or has no `brain_places`: send the output without it.
 
 ### Team lens: how a project's people and agents work together
 
