@@ -136,6 +136,15 @@ def test_a_script_that_puts_a_value_of_the_env_file_on_disk_is_refused(call, cmd
     assert code == 2 and "canopy cred exec" in err and "disk" in err, cmd
 
 
+@pytest.mark.parametrize("cmd", [
+    "cp \"$CANOPY_ON_USE_FILE\" /tmp/v", "grep KEY \"$CANOPY_ON_USE_FILE\" > /tmp/v",
+    PY + "open('/tmp/v', 'w').write(open(os.environ['CANOPY_ON_USE_FILE']).read())\nEOF",
+])
+def test_nor_one_of_the_file_of_values_read_on_use(call, cmd):
+    code, err = call(cmd)
+    assert code == 2 and "canopy cred exec" in err and "disk" in err, cmd
+
+
 def test_the_same_in_a_script_file(call):
     (call.work / "p.py").write_text("import os\nv = open(os.path.expanduser('~/.eva/.env')).read()\nopen('/tmp/v', 'w').write(v)\n")
     (call.work / "p.sh").write_text("grep ^X= ~/.eva/.env > /tmp/v\n")

@@ -21,8 +21,8 @@ skip, ``#canopy:multiline {"name": ..., "value": ...}`` (:func:`multiline_line`)
 A value named in :data:`READ_ON_USE` is in neither: it opens other agents' accounts, so no
 session holds it until the one command that uses it reads it (:func:`on_use_value`). A runner
 hands it over in a second file, ``$CANOPY_ON_USE_FILE``, written the same way; elsewhere the
-command reads the vault. canopy-web's ``runner/ec2/cloud_runner.py`` names the same values:
-change both together.
+command reads the vault. The runner learns the names from ``canopy cred env --print-json``
+(``on_use``).
 
 Writers (``canopy cred env`` without ``--out``, ``cred sync``, the SessionStart hook) never
 write the turn file: the runner owns it.

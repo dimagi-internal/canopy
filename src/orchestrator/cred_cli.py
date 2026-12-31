@@ -754,6 +754,9 @@ def exec_env(slug: str, *, refs: Optional[list] = None) -> tuple[dict, str]:
     if own is not None:
         # The runner already resolved these for the turn, which cannot ask for them itself.
         values, stuck, how = own, [], "this turn's own environment"
+        for name in refs or []:   # named, so meant: the values only a named read gets
+            if handed := agent_env_file.on_use_value(name):
+                values[name] = handed
     else:
         fetched = fetch_canopy_web_values(slug, refs=refs)
         stuck = not_handed(fetched)
@@ -1610,7 +1613,7 @@ def check_cmd(agent, refresh, as_json):
 @click.option("--print-json", "print_json", is_flag=True,
               help="With --runner: resolve in memory and print {agent, source, values} — plus "
                    "delegated when the resolve returned it, and not_handed (names and reasons) — "
-                   "as JSON on stdout, for a runner's in-memory cache. Writes nothing.")
+                   "as JSON on stdout (on_use: the names a turn's environment must not hold), for a runner's in-memory cache. Writes nothing.")
 @click.option("--runner", "runner_mode", is_flag=True,
               help="Resolve as a RUNNER (its token, CANOPY_TOKEN; the clone under "
                    "--agent-root), as `canopy agent prepare --runner` does.")
@@ -1645,8 +1648,10 @@ def env_cmd(agent, slug_opt, refresh, out, print_json, runner_mode, agent_root):
     if print_json:   # --runner is required above
         values, how, extras = runner_env_bundle(slug, agent_root=Path(agent_root))
         usable, _ = env_values(values)
-        click.echo(json.dumps({**extras, "agent": slug, "source": how, "values": usable},
-                              sort_keys=True))
+        # `on_use`: the runner hands these to a turn in a file of their own, not its environment.
+        on_use = sorted(set(usable) - set(_for_a_session(usable)))
+        click.echo(json.dumps({**extras, "agent": slug, "source": how, "values": usable,
+                               **({"on_use": on_use} if on_use else {})}, sort_keys=True))
         return
     if runner_mode:
         values, how = runner_env_values(slug, agent_root=Path(agent_root))

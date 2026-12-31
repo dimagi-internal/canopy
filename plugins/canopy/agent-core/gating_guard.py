@@ -4047,9 +4047,9 @@ def _files_read(w, line):
 
 # A value of the agent's env file, on its way to disk.
 
-_ENV_WORDS = re.compile(r"\.env\b|CANOPY_AGENT_ENV_FILE|/run/canopy/")
-_AGENT_ENV = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env$|\$?\{?CANOPY_AGENT_ENV_FILE\}?$|^/run/canopy/.+")
-_KEPT_WITH_IT = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env[\w.-]*$|\$\{?CANOPY_AGENT_ENV_FILE\b|^/run/canopy/|^/dev/")
+_ENV_WORDS = re.compile(r"\.env\b|CANOPY_(?:AGENT_ENV|ON_USE)_FILE|/run/canopy/")
+_AGENT_ENV = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env$|\$?\{?CANOPY_(?:AGENT_ENV|ON_USE)_FILE\}?$|^/run/canopy/.+")
+_KEPT_WITH_IT = re.compile(r"(?:^|/)\.[A-Za-z][\w-]*/+\.env[\w.-]*$|\$\{?CANOPY_(?:AGENT_ENV|ON_USE)_FILE\b|^/run/canopy/|^/dev/")
 _SHOWN_VARIABLE = re.compile(r"\$(?:(\w+)|\{(\w+)(?!\w|:?\+|%%? ?=)[^}\n]{0,80}\})")
 #: A name that says it holds a secret. Not a page token, nor the key of a row, a ticket or a file.
 _SECRET_NAME = re.compile(
@@ -4079,9 +4079,9 @@ def _is_secret_name(name, loaded=False):
 
 
 def _is_agent_env(path, line):
-    given = os.environ.get("CANOPY_AGENT_ENV_FILE")
+    given = [f for f in map(os.environ.get, ("CANOPY_AGENT_ENV_FILE", "CANOPY_ON_USE_FILE")) if f]
     full = line.place(path) or ""
-    return bool(_AGENT_ENV.search(path) or full and (_AGENT_ENV.search(full) or full == given))
+    return bool(_AGENT_ENV.search(path) or full and (_AGENT_ENV.search(full) or full in given))
 
 
 def _reads_env(w, line):

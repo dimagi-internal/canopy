@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 
 import pytest
+from click.testing import CliRunner
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
@@ -280,3 +281,24 @@ def test_a_command_run_with_all_of_the_agents_values_gets_all_but_the_key(monkey
 def test_a_file_written_with_the_key_is_written_again():
     values = {ga.KEY_REF: "k", "OTHER": "kept"}
     assert cred_cli.values_fingerprint(values) == cred_cli.values_fingerprint({"OTHER": "kept"})
+
+
+def test_a_turn_that_names_the_key_gets_it_from_that_file(tmp_path, monkeypatch):
+    """A fleet turn cannot ask canopy-web, so `cred exec --ref` reads what its runner handed it."""
+    f = tmp_path / "on-use"
+    f.write_text(cred_cli._env_line(ga.KEY_REF, json.dumps(KEY)) + "\n")
+    monkeypatch.setenv("CANOPY_ON_USE_FILE", str(f))
+    monkeypatch.setattr(cred_cli, "decide", lambda *a, **k: SimpleNamespace(allowed=True))
+    monkeypatch.setattr("orchestrator.cred_resolve.keyless_turn", lambda: True)
+    monkeypatch.setattr("orchestrator.agent_env_file.turn_env_values", lambda slug: {"OTHER": "kept"})
+    assert json.loads(cred_cli.exec_env("ada", refs=[ga.KEY_REF])[0][ga.KEY_REF]) == KEY
+    assert cred_cli.exec_env("ada")[0] == {"OTHER": "kept"}
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_runner_is_told_which_values_a_turns_environment_must_not_hold(monkeypatch, held):
+    values = {"OTHER": "kept", **({ga.KEY_REF: "k"} if held else {})}
+    monkeypatch.setattr(cred_cli, "runner_env_bundle", lambda slug, **k: (values, "canopy-web", {}))
+    r = CliRunner().invoke(cred_cli.cred_group, ["env", "--agent", "ada", "--runner", "--print-json"])
+    doc = json.loads(r.output.splitlines()[-1])
+    assert doc["values"] == values and doc.get("on_use") == ([ga.KEY_REF] if held else None)
