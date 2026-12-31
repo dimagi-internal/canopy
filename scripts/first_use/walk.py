@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Evidence capture for the first-use-review skill: what a first-time visitor meets on a live page.
 
-Read-only: it loads, scrolls and screenshots; it never clicks a control. Run it through the
+Read-only: it loads, scrolls and screenshots; it never clicks a control of a live page. Run it through the
 canopy runtime (plugins/canopy/skills/first-use-review/SKILL.md has the two-line resolver):
 
     (cd "$CANOPY_ROOT" && uv run --extra browser python -m scripts.first_use.walk --out DIR URL [URL ...])
     ... --as anon,self | --token-env VAR | --storage-state FILE | --widths 1440,390
+    ... --controls                # list every control; press them on a page of this machine -> controls.md
     ... --check-findings DIR      # gate: exit 1 while findings.md has TODO cells
 
 Per (url x identity x width) it writes <tag>-fold.png, <tag>-scroll-<n>.png, <tag>.json, then
@@ -424,14 +425,14 @@ def install_chromium() -> bool:
     return install_browser("chromium", tag="first-use-walk")
 
 
-async def launch_chromium(p):
+async def launch_chromium(p, args: list[str] | None = None):
     """Launch Chromium, installing it once if this Playwright's build is missing."""
     try:
-        return await p.chromium.launch()
+        return await p.chromium.launch(**({"args": args} if args else {}))
     except Exception as exc:  # noqa: BLE001 — anything but a missing build is re-raised below
         if MISSING_BROWSER not in str(exc) or not install_chromium():
             raise
-    return await p.chromium.launch()
+    return await p.chromium.launch(**({"args": args} if args else {}))
 
 
 async def walk(urls: list[str], identities: list[str], widths: list[int], out: pathlib.Path, max_shots: int) -> list[dict]:
@@ -752,6 +753,11 @@ def main() -> int:
     ap.add_argument("--check-findings", metavar="DIR", help="gate: exit 1 unless findings.md has no TODO cells")
     ap.add_argument("--ddd-findings", nargs=2, metavar=("DIR", "OUT_JSON"),
                     help="write DIR/findings.md's ranked findings as a DDD findings file (first_use_findings.json)")
+    ap.add_argument("--controls", action="store_true",
+                    help="list every control and where it leads; a page on this machine is pressed, with real saves on its "
+                         "own server, a live page never. Exit 0 all looked at, 3 some not; it is no verdict")
+    ap.add_argument("--seconds", type=float, default=220, help="with --controls: stop pressing after this long")
+    ap.add_argument("--skip", type=int, default=0, help="with --controls: go on after this many controls")
     a = ap.parse_args()
 
     if a.ddd_findings:
@@ -777,8 +783,14 @@ def main() -> int:
         ap.error("urls and --out are required")
     extra = [f"token:{v}" for v in a.token_env] + [f"state:{v}" for v in a.storage_state]
     warns: list[str] = []
-    identities, warns = resolve_identities(a.identities, extra)
     out = pathlib.Path(a.out).expanduser().resolve()
+    if a.controls:
+        from scripts.first_use import controls  # noqa: PLC0415 -- it imports this module
+
+        named = a.identities or extra
+        whos = resolve_identities(a.identities, extra)[0] if named else ["anon"]
+        return controls.main(a.urls, whos, out, a.seconds, a.skip)
+    identities, warns = resolve_identities(a.identities, extra)
     rows = asyncio.run(walk(a.urls, identities, [int(x) for x in a.widths.split(",")], out, a.max_shots))
     md = summary(rows, warns)
     (out / "summary.md").write_text(md, encoding="utf-8")

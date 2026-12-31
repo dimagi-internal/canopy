@@ -82,13 +82,17 @@ where a real member sees their data. Say so in the verdict. To see what the real
 Per URL × identity × width it writes a fold shot, one shot per viewport of the page's real
 scroller (inner scroll boxes and scrolling iframes included), the full text and controls of
 every frame (a workspace-app page renders inside an iframe), and the committing or destructive
-buttons. It never clicks anything. `--as` and `--token-env`/`--storage-state` combine: every
+buttons. It never clicks anything on a live page. `--as` and `--token-env`/`--storage-state` combine: every
 identity named is walked.
 
 - **Read `summary.md`'s "Read first" block before any shot.** `MEMBER WALK RAN AS GUEST`
   means that identity was not signed in. `WALK FAILED` rows were not seen: re-run them or
   mark them `UNWALKED`. A guest bounced to a sign-in page is a finding, not a gap.
 - Pages that poll forever never reach networkidle; the walker settles on a delay and says so.
+- **Is it real?** Before you say that a demo or a new page works, add `--controls`. On a live page it lists every
+  control and where each leads, and presses nothing. On a copy on this machine (localhost or a file, with test data)
+  it presses each one and `controls.md` lists those that did nothing and those that asked the server nothing. Say
+  which of the two you did, and what the list says was not pressed.
 - **Never click a commit control on a real artifact** to see what it does. Read the code
   path, or reproduce on a throwaway copy. Switching tabs and opening disclosures is fine.
 
