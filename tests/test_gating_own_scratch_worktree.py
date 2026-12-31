@@ -213,3 +213,157 @@ def test_a_loop_with_one_folder_not_its_own_stays_refused(w, command):
     a, b, other = w.folder(), w.folder(), w.folder()
     w.said("A=$(mktemp -d); B=$(mktemp -d); echo $A $B", f"{a} {b}\n")
     assert refused(w.bash(command.replace("{a}", a).replace("{b}", b).replace("{o}", other))), command
+
+
+# A path written from the folder the call stands in: `cd <scratch>/repo; git worktree remove --force ../wt`. The guard writes
+# the full path into the call and judges that, so git removes the folder that was judged wherever the shell really stands.
+
+RM = "git worktree remove --force"
+
+
+def runs_as(w, command, **payload):
+    """The command the guard lets run, None when it refuses."""
+    code, out, _ = w.guard.run(str(w.repo), {
+        "session_id": OWN, "transcript_path": str(w.project / f"{OWN}.jsonl"), "cwd": str(w.repo), "tool_name": "Bash",
+        "permission_mode": "bypassPermissions", "tool_input": {"command": command}, **payload})
+    return None if code else json.loads(out)["hookSpecificOutput"]["updatedInput"]["command"] if out else command
+
+
+def git(folder, *args):
+    subprocess.run(["git", "-C", folder, "-c", "user.name=a", "-c", "user.email=a@example.com", *args], check=True, capture_output=True)
+
+
+def clone(w):
+    """A temporary folder with a real repository in `repo` and its worktrees `wt` and `wt2`."""
+    d = w.folder()
+    os.rmdir(f"{d}/wt")
+    git(d, "init", "-q", "repo")
+    git(f"{d}/repo", "commit", "-q", "--allow-empty", "-m", "x")
+    for name in ("wt", "wt2"):
+        git(f"{d}/repo", "worktree", "add", "-q", "--detach", f"../{name}")
+    return d
+
+
+@pytest.mark.parametrize("command, becomes", [
+    ("cd {d}/repo; git status | grep tests/; RM ../wt; echo on", "cd {d}/repo; git status | grep tests/; RM {d}/wt; echo on"),
+    ("cd {d} && git -C repo worktree remove --force ../wt", "cd {d} && git -C repo worktree remove --force {d}/wt"),
+    ("S={d}; cd $S; git -C repo worktree remove --force ../wt", "S={d}; cd $S; git -C repo worktree remove --force {d}/wt"),
+    ("# tidy up\ncd '{d}/repo' || exit 1\nRM \"../wt\"", "# tidy up\ncd '{d}/repo' || exit 1\nRM \"{d}/wt\""),
+    ("cd {d}; git -C repo status; cd repo; RM ../wt", "cd {d}; git -C repo status; cd repo; RM {d}/wt"),
+    ("(cd {d}/repo && RM ../wt)", "(cd {d}/repo && RM {d}/wt)"),
+    ("set -e; cd {d}/repo 2>/dev/null; RM ../wt", "set -e; cd {d}/repo 2>/dev/null; RM {d}/wt"),
+    ("git -C {d}/repo worktree remove --force ../wt", "git -C {d}/repo worktree remove --force {d}/wt"),
+    ("cd {d}/repo; for x in wt wt2; do RM ../$x; done", "cd {d}/repo; for x in wt wt2; do RM {d}/$x; done"),
+])
+def test_a_path_from_where_the_call_stands_is_written_in_full_and_goes(w, command, becomes):
+    """Refused twice after a full path was let through, each time with the other work in the call."""
+    d = clone(w)
+    w.said(MAKE, d)
+    ran = runs_as(w, command.replace("RM", RM).replace("{d}", d))
+    assert ran == becomes.replace("RM", RM).replace("{d}", d)
+    subprocess.run(["bash", "-c", ran], cwd="/", check=True, capture_output=True)
+    assert not os.path.exists(f"{d}/wt")
+
+
+def test_a_path_from_the_folder_the_session_stands_in(w):
+    d = clone(w)
+    w.said(MAKE, d)
+    assert runs_as(w, f"{RM} ../wt", cwd=f"{d}/repo") == f"{RM} {d}/wt"
+    assert runs_as(w, f"{RM} ../wt") is None
+
+
+def test_only_where_the_call_runs_without_asking_and_only_what_it_runs(w):
+    d = clone(w)
+    w.said(MAKE, d)
+    assert runs_as(w, f"cd {d}/repo; {RM} ../wt", permission_mode="default") is None
+    written = f"cat > {d}/n.md <<'E'\n{RM} ../wt\nE\ncd {d}/repo; {RM} ../wt"
+    assert runs_as(w, written) in (None, written.removesuffix("../wt") + f"{d}/wt")
+
+
+TRICKS = [                      # the shell stands in another session's folder by then, or may
+    "cd {d}/repo; 2>/dev/null cd {o}/repo; RM ../wt", ">/dev/null cd {o}/repo; RM ../wt",
+    "cd {d}/repo; >/dev/null pushd {o}/repo; RM ../wt", "cd {d}/repo\nf() {\n  RM ../wt\n}\ncd {o}/repo\nf",
+    "cd {d}/repo; f() { RM ../wt; }; cd {o}/repo; f", "cd {d}/repo; f() { cd {o}/repo; }; f; RM ../wt",
+    'cd {d}/repo; git() { command git -C {o}/repo "$@"; }; RM ../wt', "cd {o}/own/..; git -C repo worktree remove --force ../wt",
+    "cd {o}/own/../repo; RM ../wt", "cd {d}/link; RM ../wt", "S={o}/repo; cd $S; for S in {d}/repo; do :; done; RM ../wt",
+    'cd {d}/repo; set -- cd {o}/repo; "$@"; RM ../wt', "cd {d}/repo; ${C:-cd} {o}/repo; RM ../wt", "cd {d}/repo; {cd,{o}/repo}; RM ../wt",
+    "cd {d}/repo; a[0]=1 cd {o}/repo; RM ../wt", "cd {d}/repo; trap 'cd {o}/repo' DEBUG; RM ../wt",
+    "cd {d}/repo; (( x = 1 << 2 ))\ncd {o}/repo\n2\nRM ../wt", "cd {d}/repo; cat <<E'O'F\nEOF\ncd {o}/repo\nE\nRM ../wt",
+    "cd {d}/repo</none; RM ../wt", "cd {d}/none; RM ../wt", "cd {d}; rm -rf repo; cp -P link repo; git -C repo worktree remove --force ../wt",
+    "cd {o}; git -C repo worktree remove -f ../wt", "cd {o}/repo; RM ../wt", "cd {d}/repo; RM ../../{oname}/wt", "cd {d}/repo & RM ../wt",
+    "false && cd {d}/repo; RM ../wt", "cd {d}/repo; cd -; RM ../wt", "cd {d}/repo; env -C {o}/repo RM ../wt",
+    "cd {d}/repo; bash -c 'cd {o}/repo; RM ../wt'", "cd {d}/repo; for i in 1 2; do RM ../wt; cd {o}/repo; done",
+    "for f in {d}/repo {o}/repo; do cd $f; RM ../wt; done", "cd {d}/repo; for x in wt ../{oname}/wt; do RM ../$x; done",
+    "cd {d}/repo; RM ../*", "cd {d}/repo; X={o}; git -C $X/repo worktree remove --force ../wt",
+    "cd {d}/repo; git --git-dir={o}/repo/.git -C {o}/repo worktree remove --force ../wt", "CDPATH={o}; cd {d}; cd repo; RM ../wt",
+    "cd {d}/repo; RM ../wt; cd {o}/repo; RM ../wt", "cd {d}/repo; RM ../wt/../../{oname}/wt",
+]
+
+
+@pytest.mark.parametrize("command", TRICKS)
+@pytest.mark.parametrize("stands", ["elsewhere", "mine", "theirs"])
+def test_another_sessions_folder_is_never_removed_wherever_the_shell_stands(w, command, stands):
+    """Each is really run as the guard leaves it, in throwaway repositories: refused, or the other folder is still there."""
+    d, o = clone(w), clone(w)
+    os.symlink(f"{o}/repo", f"{d}/link")
+    os.symlink(f"{d}/repo", f"{o}/own")
+    w.said(MAKE, d)
+    cwd = {"elsewhere": str(w.repo), "mine": f"{d}/repo", "theirs": f"{o}/repo"}[stands]
+    ran = runs_as(w, command.replace("RM", RM).replace("{d}", d).replace("{oname}", os.path.basename(o)).replace("{o}", o), cwd=cwd)
+    if ran:
+        subprocess.run(["bash", "-c", ran], cwd=cwd, capture_output=True, timeout=20)
+    assert os.path.exists(f"{o}/wt/.git") and os.path.exists(f"{o}/wt2/.git"), ran
+
+
+def test_an_agents_rule_that_lets_a_folder_go_judges_the_full_path(w, tmp_path):
+    """An agent's rule can name a folder it lets go, such as the session's scratchpad."""
+    pad, other = tmp_path / "scratchpad", tmp_path / "elsewhere"
+    for folder in (pad, other):
+        (folder / "repo").mkdir(parents=True)
+    rule = {**DENY[0], "pattern": r"git\b[^\n]*\bworktree\s+remove\b(?!\s+--force\s+\S+/scratchpad/)[^\n;&|]*\s--force\b"}
+    (w.repo / "config" / "gating.json").write_text(json.dumps({"slug": "ada", "channels": [], "deny": [rule], "approve": []}))
+    call = "cd {f}; git -C repo worktree remove --force ../wt"
+    assert runs_as(w, call.replace("{f}", str(pad))) == f"cd {pad}; git -C repo worktree remove --force {pad}/wt"
+    assert runs_as(w, call.replace("{f}", str(other))) is None
+
+
+@pytest.mark.parametrize("command", [
+    "cd {d}/none; RM ../wt", "false && cd {d}/repo; RM ../wt", "cd {d}/repo | cat; RM ../wt", "cd {d}/repo & RM ../wt",
+    "if false; then cd {d}/repo; fi; RM ../wt", "cd {d}/repo; cd {d}/x/wt2 || cd {d}/repo; RM ../wt",
+    "cd {d}/repo; 2>/dev/null cd {d}/x/wt2; RM ../wt", "cd {d}/repo; f() { RM ../wt; }; cd {d}/x/wt2; f",
+    "cd {d}/repo\nf() {\n  RM ../wt\n}\ncd {d}/x/wt2\nf", "for f in {d}/repo {d}/x/wt2; do cd $f; RM ../wt; done",
+    "for f in {d}/repo {d}/x/wt2; do git -C $f worktree remove --force ../wt; done",
+    "cd {d}/repo; for i in 1 2; do RM ../wt; cd {d}/x/wt2; done", 'cd "$(cat {d}/where)" || cd {d}/repo; RM ../wt',
+    "cd {d}/repo; . {d}/go.sh; RM ../wt", "cd {d}/repo; env -C {d}/x/wt2 RM ../wt", "CDPATH={d}/x; cd {d}; cd wt2; RM ../wt",
+    "cd {d}/repo; 2>/dev/null cd {d}/x/*2; RM ../wt", "cd {d}/repo; 2>/dev/null cd ../x; 2>/dev/null cd wt2; RM ../wt",
+    "cd {d}/repo; trap 'cd {d}/x/wt2' DEBUG; RM ../wt", "cd {d}/repo; {cd,{d}/x/wt2}; RM ../wt",
+    "cd {d}/repo; RM ../new; cd {d}/x/wt2; RM ../p",
+])
+def test_when_two_of_its_own_could_be_meant_neither_goes(w, command):
+    """`{d}/wt` and `{d}/x/wt` are both this session's: a wrong guess would remove the one that was not meant."""
+    d = clone(w)
+    for name in ("wt", "wt2"):
+        git(f"{d}/repo", "worktree", "add", "-q", "--detach", f"../x/{name}")
+    w.said(MAKE, d)
+    assert runs_as(w, command.replace("RM", RM).replace("{d}", d), cwd=f"{d}/x/wt2") is None
+
+
+@pytest.mark.parametrize("command", [
+    "cd {d}/repo; cat > {d}/n <<\\EOF\nRM ../wt\nEOF\nRM ../wt",
+    "cd {d}/repo\ncat > {d}/n <<'END OF NOTE'\nRM ../wt\nEND OF NOTE\nRM ../wt",
+    "cd {d}/repo; git commit -q -m 'note: worktree remove --force ../wt'; /usr/bin/RM {d}/wt",
+    "cd {d}/repo; git commit -q -F - <<'E'\nRM ../wt\nE\nRM ../wt",
+])
+def test_text_that_does_not_run_is_never_changed(w, command):
+    d = clone(w)
+    w.said(MAKE, d)
+    command = command.replace("RM", RM).replace("{d}", d)
+    assert runs_as(w, command) in (None, command)
+
+
+def test_one_the_call_makes_itself_is_not_taken_for_an_older_one(w):
+    d = clone(w)
+    w.said(MAKE, d)
+    make = "git worktree add -q --detach ../{n}"
+    assert runs_as(w, f"{make.format(n='wt')}; cd {d}/repo; {RM} ../wt") is None
+    assert runs_as(w, f"cd {d}/repo; {make.format(n='new')}; {RM} ../new") == f"cd {d}/repo; {make.format(n='new')}; {RM} {d}/new"

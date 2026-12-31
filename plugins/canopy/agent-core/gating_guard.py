@@ -136,7 +136,7 @@ your session, whether or not that sibling has dropped its hook yet.
 An agent's own rail on Claude Code's session files (`~/.claude/projects`) never covers the running
 session's own `tool-results/` folder or its project's `memory/` folder, except in a learning run
 (`own_files_only`). Its own rail on removing worktrees never covers one in a folder this session made with
-`mktemp -d` (`own_scratch_worktree`).
+`mktemp -d` (`own_scratch_worktree`); one named `../wt` is written into the call in full first (`removal_in_full`).
 
 STDLIB ONLY by design: a PreToolUse hook runs under whatever python3 is on PATH, which may not
 have PyYAML. That is why the gating config is JSON, not YAML. For the same reason the baseline
@@ -1434,6 +1434,74 @@ def own_scratch_worktree(rule, tool_name, subject, payload):
                    "name and this one names it in full. That could not be seen here.")
 
 
+#: A heredoc whose end word is not plain: where its text stops is not certain.
+_ODD_HEREDOC = re.compile(r"""<<(?!<)(?!-?[ \t]*(['"]?)\w+\1(?=[\s;&|)]|\Z))""")
+
+
+def _shares_its_name(path):
+    """Has the repository of the worktree at `path` another one whose folder is called the same?"""
+    try:
+        with open(os.path.join(path, ".git"), encoding="utf-8") as fh:
+            known = os.path.dirname(fh.read().removeprefix("gitdir:").strip())
+        names = []
+        for one in os.listdir(known):
+            with open(os.path.join(known, one, "gitdir"), encoding="utf-8") as fh:
+                names.append(os.path.basename(os.path.dirname(fh.read().strip())))
+        return names.count(os.path.basename(path)) > 1
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
+        return False                    # no worktree there, so git removes nothing
+
+
+def removal_in_full(rule, tool_name, payload, subject):
+    """The Bash command with the `../wt` of each `git worktree remove ../wt` written as the full path it stands for, or
+    None. An agent's own rule on removing worktrees can judge only a full path (`own_scratch_worktree`). Where the shell
+    stands by then is a guess, so the path is put into the call: git removes the folder that was judged or none at all.
+    None too when another could be meant: its repository has two by that name, the call makes one by that name itself, or
+    another folder the call names has one. In the same mode and only in commands that run, as `without_dropped`."""
+    if tool_name != "Bash" or not re.search(r"worktree.*remove", rule.get("pattern") or "") or "drop" in rule \
+            or payload.get("permission_mode") != "bypassPermissions" or _ODD_HEREDOC.search(subject) \
+            or not re.search(r"\sremove\b.*?\s[\"']?\.\.?/", subject):
+        return None
+    start = payload.get("cwd") or ""
+    try:
+        live, runs = _blank_inert(subject), _blank_inert(subject, None)
+        spelled = [m for m in _WORKTREE_REMOVAL.finditer(live)
+                   if runs.startswith("worktree", m.start() + re.search(r"worktree\s+remove\b", m[0]).start())]
+        if len(spelled) != len(re.findall(r"worktree\s+remove\b", subject)):
+            return None
+        line, stands, named, near = _Line(start), {}, [], {start}      # stands: each removal, as written -> its folders
+        for w, words in _commands_run(subject, line):
+            here = line.cwd or ""
+            near |= {here} | {f for x in w for f in (os.path.join(here, x), os.path.join(start, x)) if os.path.isdir(f)}
+            if os.path.basename(w[0]) == "git" and "worktree" in w and w[w.index("worktree") + 1:][:1] == ["remove"]:
+                before, after = w[1:w.index("worktree")], w[w.index("worktree") + 2:]
+                to = [folder for flag, folder in zip(before, before[1:]) if flag == "-C"]
+                stands.setdefault(id(words), set()).add(os.path.join(here, *to))
+                named.append((to, next((x for x in after if not x.startswith("-")), "")))
+        if len(stands) != len(spelled) or len(set().union(*stands.values())) != 1:
+            return None
+        folder, = stands.popitem()[1]
+        for to, name in named:
+            could = {os.path.realpath(os.path.join(os.path.realpath(os.path.join(f, *to)), name)) for f in near}
+            path = os.path.normpath(os.path.join(os.path.realpath(folder), name))
+            made = re.search(r"worktree\s+add\b[^\n;&|]*/" + re.escape(os.path.basename(path)) + r"(?![\w.-])", subject)
+            if name.startswith(("../", "./")) and (
+                    sum(map(os.path.isdir, could)) > 1 or _shares_its_name(path) or made and os.path.exists(path)):
+                return None
+    except (OSError, RecursionError, ValueError, IndexError):
+        return None
+    fixed = subject
+    for m in reversed(spelled):
+        name = re.search(r"""\sremove\b(?:\s+-\S+)*\s+["']?((?:\.\.?/)+)(?=[^\s"'/])""", subject[m.start():m.end()])
+        if name:
+            # Nothing the shell would read as more than a path: the folder goes into the call as it is.
+            if not re.fullmatch(r"/[\w./+@%=:,-]*", folder):
+                return None
+            up = os.path.normpath(os.path.join(os.path.realpath(folder), name[1])).rstrip("/")
+            fixed = fixed[:m.start() + name.start(1)] + up + "/" + fixed[m.start() + name.end(1):]
+    return fixed if fixed != subject else None
+
+
 def without_dropped(rule, tool_name, payload, subject):
     """The Bash command with what the rule's `drop` pattern matches taken out of each place the rule fires, or None
     when the call is refused instead. For a rule with one mechanical correction (`2>&1` before a JSON parser). A rule
@@ -2607,7 +2675,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
                     passes, hint = own_scratch_worktree(rule, tool_name, subject, payload)
                 if passes:
                     continue
-            command = without_dropped(rule, tool_name, payload, subject)
+            command = without_dropped(rule, tool_name, payload, subject) \
+                or (removal_in_full(rule, tool_name, payload, subject) if i >= len(baseline) else None)
             corrected = command and _run_corrected(cfg, repo_dir, payload, slug, name, agent, command)
             if corrected:
                 return corrected
