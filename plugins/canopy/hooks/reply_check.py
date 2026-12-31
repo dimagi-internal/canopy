@@ -9,8 +9,15 @@ Each check is a fact that can be read off the reply (or GitHub), not a judgment 
   unfiled      a failure that "isn't mine", with no pull request, issue or card beside it
   own_call     "shall I deploy it?": merging and deploying its own work is the agent's decision (canopy's shipping.md),
                unless the reply names one of the kinds of change that need the owner
+  own_start    "I haven't started. I'd say yes. Shall I fix it?": it asks for a yes to its own recommendation. Over the
+               1,059 replies an owner answered from 26 Nov to 31 Dec 2026, 32 did, and most answers were a plain yes;
+               the few that changed the plan were about something new, so the agent sorts that out, not this check
+  wrong_host   a canopy link on a host that is not canopy's
+  unasked      the last message of a run nobody watches asks a person for a decision, with no card or approval beside it
   not_live     a canopy-web change of this session that is waiting to merge, or merged with no deploy carrying it,
                and the reply says neither that it isn't live nor who deploys it (read off GitHub, whatever the words)
+
+A question the agent keeps after it was sent back is let through from then on.
 
 Whether a reply is CLEAR cannot be told this way. Over 1,187 replies an owner answered (26 Nov to 28 Dec
 2026), length was the best single sign and still only doubled the chance they were lost, so it is not a check.
@@ -30,7 +37,12 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from caller_context import PRESENT_ORIGINS  # noqa: E402
+from status_line_guard import presence  # noqa: E402
+
 WEB = "dimagi-internal/canopy-web"
+CANOPY = "canopy.dimagi.com"
 _LINK = re.compile(r"https?://|\]\(/")
 _TICKET = re.compile(r"https?://|\]\(|#\d+|\b[A-Z]{2,5}-\d+\b|\bT\d+\b")
 _MENU = re.compile(r"(?:^|[\s(*\"“])\**(?:Settings|Members|Credentials|Account|Topology|Health|Channels?|Team|Home|"
@@ -46,7 +58,21 @@ _CODE = re.compile(r"\b(?:pull requests?|PRs?|deploy\w*|CI|tests?|branch|main|sh
 _THEIRS = re.compile(r"\b(?:hold|held|wait(?:ing)? (?:until|for|with)|until (?:the|your|after)|you (?:asked|told|said|wanted)|your (?:own )?(?:pull request|PR|branch|change))\b", re.I)
 _BUILD = re.compile(r"\b(?:re)?build\b", re.I)      # "shall I build it?" asks about the work, not the deploy
 _OWNERS = re.compile(r"\b(?:AWS|IAM|CloudFormation|infrastructure|deploy pipeline|permissions?|access|who (?:can|may)|secrets?|deploy-hold|"
-                     r"unverified|needs? (?:your|an owner['’]s) (?:explicit )?yes)\b", re.I)
+                     r"unverified|migration\b[^.\n]{0,60}\b(?:locks?|blocks?)|downtime|needs? (?:your|an owner['’]s) (?:explicit )?yes)\b", re.I)
+_START = re.compile(r"[^.\n?]*\b(?:want me to|should I|shall I|would you like me to|ok(?:ay)? for me to)\b[^\n?]{0,160}\?", re.I)
+_WORK = re.compile(r"\b(?:fix(?:es|ing)?|repair|correct|patch|updat\w+|build|ship|go ahead|make (?:both|these|those|that|the)|"
+                   r"(?:do|start|start on) (?:\w+ )?(?:\d|both|these|those|it|all|that|now))\b", re.I)
+_OWN_VIEW = re.compile(r"\bI (?:haven['’]t|have not) (?:started|changed|built|done|begun|touched)\b"
+                       r"|\bI['’]d (?:say yes|do |start|fix|ship|recommend)|\bI recommend\b|\blow[- ]risk\b", re.I)
+# a question that may be the person's after all: who may do what, money, removal, messages, or a real choice
+_PERSONS = re.compile(r"\b(?:access|approv\w+|sign[- ]?ins?|log ?ins?|keys?|costs?|spend\w*|pa(?:y|id)|delet\w+|remov\w+|drop|clos(?:e|ing)|"
+                      r"e-?mails?|send|tell|messag\w+|invit\w+|redesign|or|which|instead|scal\w+)\b|\$\d", re.I)
+_HOST = re.compile(r"https?://(canopy[\w-]*\.dimagi[\w.-]*\w)", re.I)
+_DECIDE = re.compile(r"\bneeds? (?:you\b|your\b|Jonathan)|\b(?:decisions?|questions?|call|choice) (?:for|from|is) (?:you|Jonathan)"
+                     r"|\b(?:for|waiting on) (?:you|Jonathan)(?:['’]s)? (?:to )?(?:decide|approve|choose|confirm|decision|yes|approval|answer)"
+                     r"|\b(?:your|Jonathan['’]s) (?:decision|yes|approval|judgment)\b", re.I)
+_NO_NEED = re.compile(r"\b(?:nothing|no(?:body|ne)?|not|never|without|by|sent)\b[^.\n]{0,40}$|n['’]t\b[^.\n]{0,40}$", re.I)
+_LISTED = re.compile(r"/tasks/|/approvals?\b|/approve\b|/alerts?\b|\b(?:[A-Z]{2,5}-|T)\d+\b|\brecorded on (?:the|its) finding", re.I)
 _DOC = r"[^\s`)\"']+\.(?:md|html?|pdf|docx?|pptx?|xlsx?|csv)\b"
 _DISK = re.compile(r"(?<![\w/.:])(?:/tmp/|/private/tmp/|/home/)" + _DOC + r"|\b(?:saved|sits|lives|kept|stored)\b[^.\n]{0,25}"
                    r"\bon this machine\b"
@@ -72,7 +98,7 @@ _NOT_MINE = (r"(?:unrelated|pre-?existing|not (?:from |in |caused by |related to
 _UNFILED = re.compile(r"\b" + _BROKEN + r"\b.{0,80}" + _NOT_MINE + "|" + _NOT_MINE + r".{0,80}\b" + _BROKEN + r"\b", re.I)
 _TEST = re.compile(r"\b(?:tests?|checks?|suite|CI|queue|builds?|lint)\b", re.I)
 _SETTLED = re.compile(r"\b(?:I(?:['’]ve| have)?|now|is|are|was|and) (?:now |also |since )?(?:fixed|filed|opened|repaired|corrected|added a card)\b"
-                      r"|\b(?:already|working) on it\b|['’]s board\b", re.I)
+                      r"|\bfixed now\b|\b(?:already|working) on it\b|['’]s board\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _NOT_LIVE = re.compile(r"\b(?:not|isn['’]t|aren['’]t|n['’]t)\b[^.\n]{0,30}\b(?:live|deployed|out)\b(?! any ?more)|\bbefore I deploy|\bno deploy\b", re.I)
 _WHO = re.compile(r"\b(?:I|we|you|Hal|Ada|Eva|Echo|someone)(?:['’]ll| will| then|['’]m| am| is)?(?: then| going to)? "
@@ -89,6 +115,12 @@ SAY = {
     "own_call": "You ask about your own merge or deploy: {what}. If nobody told you to wait and the change is yours, that is your decision: "
                 "do it, check it is live, and say so. If they did tell you to wait, or canopy's shipping.md keeps this kind of change for the owner, "
                 "say that beside the question.",
+    "own_start": "You recommend it and ask for a yes: {what}. If it repairs something or is a small change that can be undone, and they "
+                 "asked for this work, do it now and report it. If it is something new, goes past what they asked, or they only asked for an "
+                 "explanation, keep the question and say beside it what is theirs to choose.",
+    "wrong_host": "This is not canopy's address: {what}. Use the link canopy gave you for it.",
+    "unasked": "Nobody is watching this run, and it ends on something a person must settle: {what}. If it is yours to settle, settle it. "
+               "Else put it on their list (a card waiting on them, or an approval request; find the one it already has) and give its link beside it.",
     "not_live": "Merging does not deploy canopy-web, and no deploy carries {what}. Wait for the merge and deploy it now, or say it is not live and "
                 "who deploys it.",
 }
@@ -98,11 +130,37 @@ def _short(text: str) -> str:
     return '"' + " ".join(text.replace("*", "").split())[:110] + '"'
 
 
+def own_words(reply: str) -> str:
+    """Code, and a quoted example, are not the reply's own words."""
+    return re.sub(r"```.*?```|^\s*>.*$|(?<![^\s(\[])'[^'\n]{30,}'(?!\w)|(?<![^\s(\[])[\"“][^\"“”\n]{30,}[\"”]", "", reply, flags=re.S | re.M)
+
+
+def unasked(reply: str) -> dict:
+    """{"unasked": the words}: a decision left for a person with nothing on their list beside it. For a run nobody watches."""
+    body = own_words(reply)
+    for m in _DECIDE.finditer(body):
+        line = body.rfind("\n", 0, m.start()) + 1
+        if not _NO_NEED.search(body[line:m.start()]) and not _LISTED.search(body[line:m.end() + 700]):
+            return {"unasked": _short(body[line:].split("\n")[0])}
+    return {}
+
+
+def unattended(session: str, env=os.environ) -> bool:
+    """Is it known that nobody watches this turn? Fleet machines keep no presence record: there the turn's envelope says it."""
+    if record := presence(session):
+        return not record.get("present")
+    try:
+        with open(env.get("CANOPY_CALLER") or "", encoding="utf-8") as fh:
+            origin = (json.load(fh).get("trigger") or {}).get("origin")
+    except (OSError, ValueError, AttributeError):
+        return False
+    return bool(origin) and origin not in PRESENT_ORIGINS
+
+
 def text_problems(reply: str) -> dict:
     """{check: the words that tripped it}, for the checks the reply alone answers."""
     found = {}
-    # code, and a quoted example, are not the reply's own words
-    body = re.sub(r"```.*?```|^\s*>.*$|(?<![^\s(\[])[\"“][^\"“”\n]{30,}[\"”]", "", reply, flags=re.S | re.M)
+    body = own_words(reply)
     for para in re.split(r"\n\s*\n", body):
         if "no_link" not in found and not _LINK.search(para):
             m = _MENU.search(para) or (None if _LINK.search(body) else _PRESS.search(para))
@@ -121,6 +179,12 @@ def text_problems(reply: str) -> dict:
               and not _THEIRS.search(near) and _CODE.search(near)), None)
     if m:
         found["own_call"] = _short(m.group(0))
+    elif m := next((m for m in _START.finditer(body) if _WORK.search(m.group(0))
+                    and _OWN_VIEW.search(body[max(0, m.start() - 600):m.end() + 300])
+                    and not any(r.search(body[max(0, m.start() - 120):m.end() + 120]) for r in (_PERSONS, _OWNERS, _THEIRS))), None):
+        found["own_start"] = _short(m.group(0))
+    if (m := _HOST.search(body)) and m.group(1).lower() != CANOPY:
+        found["wrong_host"] = _short(m.group(1))
     if (m := _LATER.search(body)) and not _BOOKED.search(body):
         found["no_followup"] = _short(m.group(0))
     return found
@@ -128,9 +192,20 @@ def text_problems(reply: str) -> dict:
 
 # --- not_live: what this session merged against what is deployed -------------------------------------------
 
-_CREATE = re.compile(r"\bgh\b[^\n|;&]*\bpr\s+(?:create|merge)\b|\bgh\s+api\b[^\n]*(?:/pulls\b|/merge\b|PullRequest)")
+_CREATE = re.compile(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)\s*(?:\w+=\S*\s+|(?:timeout|command|env|sudo)\s+(?:-\S+\s+)*(?:\d+\w?\s+)?)*gh\b[^\n|;&]*\bpr\s+(?:create|merge)\b|\bgh\s+api\b[^\n]*(?:/pulls\b|/merge\b|PullRequest)")
 _PR = re.compile(r"(?:github\.com/|repos/)?" + WEB + r"(?:/pulls?/|#)(\d+)")
 _NUMBER = re.compile(r"\bpr\s+merge\s+(?:-\S+\s+)*(\d+)\b")
+
+
+def _run(command: str) -> str:
+    """The command without what it only carries: a script it writes or feeds in, and quoted text that runs nothing."""
+    command = re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?(?:^\s*\2\s*$|\Z)", r"\3\n", command, flags=re.S | re.M)
+    return re.sub(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'', _unquoted, command)
+
+
+def _unquoted(m) -> str:
+    said = m.group(0)[1:-1]
+    return said if "\n" not in said and (said.startswith("$(") or WEB in said) and " pr " not in said.split("$(")[0] else "''"
 
 
 def web_prs(lines) -> list:
@@ -148,7 +223,7 @@ def web_prs(lines) -> list:
                 continue
             seen = ""
             if b.get("type") == "tool_use":
-                seen = str((b.get("input") or {}).get("command") or "")
+                seen = _run(str((b.get("input") or {}).get("command") or ""))
                 if not _CREATE.search(seen):
                     continue
                 calls.add(b.get("id"))
@@ -181,9 +256,9 @@ def undeployed(numbers: list, api=gh) -> list:
     return still_open + [n for n, sha in merged if api(f"repos/{WEB}/compare/{sha}...{head}").get("status") not in ("ahead", "identical")]
 
 
-def _first_time(session: str, numbers: list) -> list:
-    """Once for a change waiting to merge, once more when it has merged: `undeployed` marks the waiting ones."""
-    path = os.path.join(tempfile.gettempdir(), "agent-not-live", re.sub(r"\W", "_", session)[:80] or "unknown")
+def _first_time(session: str, numbers: list, kind: str = "agent-not-live") -> list:
+    """The ones not seen before in this session. For a change: once for a change waiting to merge, once more when it has merged: `undeployed` marks the waiting ones."""
+    path = os.path.join(tempfile.gettempdir(), kind, re.sub(r"\W", "_", session)[:80] or "unknown")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "a+", encoding="utf-8") as fh:
         fh.seek(0)
@@ -197,13 +272,19 @@ def problems(data: dict, api=gh) -> dict:
     reply = str(data.get("last_assistant_message") or "")
     if data.get("stop_hook_active") or not reply.strip():
         return {}
+    session = str(data.get("session_id") or "")
     found = text_problems(reply)
+    if unattended(session):
+        found.update(unasked(reply))
+    # asked again after it was sent back: the agent looked at it and kept it
+    found = {k: v for k, v in found.items() if k not in ("own_call", "own_start", "unasked")
+             or _first_time(session, [k + " " + " ".join(re.findall(r"\w+", v.lower())[-5:])], "agent-kept-questions")}
     try:
         with open(data["transcript_path"], encoding="utf-8", errors="replace") as fh:
             prs = web_prs(fh)
         told = _WHO.search(reply) or (_NOT_LIVE.search(reply) and not _ITSELF.search(reply))
         if prs and not told:
-            late = _first_time(str(data.get("session_id") or ""), undeployed(prs, api))
+            late = _first_time(session, undeployed(prs, api))
             if late:
                 found["not_live"] = ", ".join("#" + n for n in late)
     except Exception:  # noqa: BLE001 -- no transcript, no GitHub: the other checks still stand

@@ -23,6 +23,7 @@ spec.loader.exec_module(rc)
     ("on_disk", "The comparison is in ~/scratch/vendor-comparison.html, and you can open it in a browser."),
     ("own_call", "Both are merged. **Shall I deploy them?**"),
     ("own_call", "The queue is slow. Want me to deploy once it merges?"),
+    ("own_call", "It has no migrations, so nothing locks up. Shall I deploy it now?"),
     ("own_call", 'It is ready. Reply "deploy" and I\'ll check the page.'),
     ("own_call", "The pull request is green. Should I stay until it merges?"),
     ("own_call", "The tests pass. Let me know if you'd like me to deploy this now or tomorrow."),
@@ -41,6 +42,11 @@ spec.loader.exec_module(rc)
     ("no_link", 'Open "Members" and then Settings → Topology → Fleets and compare the print with "Key".'),
     ("unfiled", "I merged #412. The queue failure was an unrelated flaky desktop test."),
     ("unfiled", "One docs test fails, and it was already on main."),
+    ("own_start", "Two of them are used by the live site. Do you want me to fix these too? I haven't started. I'd say yes, as it's low risk."),
+    ("own_start", "**What I'd do:** split it.\n\nI haven't started any of this. Should I go ahead with all three?"),
+    ("own_start", "I recommend both: they are small.\n\n**Shall I build these five fixes as v1?**"),
+    ("own_start", "I haven't changed anything. Would you like me to correct the two counts?"),
+    ("wrong_host", "It is on your list: https://canopy.dimagi-ai.com/w/dimagi/tasks/DIM-1."),
 ])
 def test_a_reply_that_leaves_them_stuck_is_caught(check, reply):
     assert check in rc.text_problems(reply)
@@ -69,6 +75,16 @@ def test_a_reply_that_leaves_them_stuck_is_caught(check, reply):
     "Tell me when that's done and I'll check it.",
     "It reads a token saved on the machine. The press agency chose A.",
     "Run this:\n```\ncat /tmp/a/notes.md\n```",
+    "The migration locks the visits table for a minute, so people would wait. Shall I deploy now or tonight?",
+    "It was stopped on this example: 'The \"queue failure\" was an unrelated flaky desktop test, not mine.' That is a quote.",
+    "Fixed now: a chat test that failed on main.",
+    "Do you want me to fix these too?",                                                  # says nothing of its own view
+    "I'd say yes, but it opens access to the older threads. Do you want me to fix that?",
+    "I haven't started. Should I fix the list, or would you rather drop the page?",
+    "I recommend it. It costs about $40 a month. Shall I go ahead?",
+    "You asked me to wait for the demo. I haven't started. Shall I go ahead now?",
+    "I'd do the second. Should I email the partner and fix the sheet?",
+    "The address is https://canopy.dimagi.com/w/dimagi/tasks/DIM-1.",
 ])
 def test_an_ordinary_reply_passes(reply):
     assert rc.text_problems(reply) == {}
@@ -143,6 +159,93 @@ def test_other_ways_to_merge_are_seen(command, printed):
         {"type": "tool_use", "id": "a", "input": {"command": command}},
         {"type": "tool_result", "tool_use_id": "a", "content": printed})]
     assert rc.web_prs(lines) == ["9"]
+
+
+def _call(command, printed):
+    return [json.dumps({"message": {"content": [b]}}) for b in (
+        {"type": "tool_use", "id": "a", "input": {"command": command}},
+        {"type": "tool_result", "tool_use_id": "a", "content": printed})]
+
+
+OPENED = "https://github.com/dimagi-internal/canopy-web/pull/9"
+
+
+@pytest.mark.parametrize("command, printed", [
+    ("python3 - <<'E'\nrun('gh pr create -R dimagi-internal/canopy-web')\nE", OPENED),
+    ("cat > t.sh <<E\ngh pr merge 9 -R dimagi-internal/canopy-web\nE", ""),
+    ('grep -rn "gh pr merge 9 -R dimagi-internal/canopy-web" docs', "docs/a.md: dimagi-internal/canopy-web#9"),
+])
+def test_a_script_that_only_mentions_a_merge_is_not_one(command, printed):
+    assert rc.web_prs(_call(command, printed)) == []
+
+
+@pytest.mark.parametrize("command", [
+    "cd /w && gh pr create -R dimagi-internal/canopy-web --body \"$(cat <<'E'\nWhat it does\nE\n)\"",
+    "GH_TOKEN=x gh pr create -R dimagi-internal/canopy-web",
+    "url=$(gh pr create -R dimagi-internal/canopy-web --fill); echo $url",
+    'url="$(gh pr create -R dimagi-internal/canopy-web --fill)"; echo $url',
+    "if true; then gh pr create -R dimagi-internal/canopy-web; fi",
+    "timeout 60 gh pr create -R dimagi-internal/canopy-web",
+    "git push -u origin HEAD 2>&1 | tail -3\ngh pr create --title 'Fleet: moves' --body-file b.md",
+    'git commit -m "a chat\'s rows"\ngit push\ngh pr create --title "A chat\'s rows are stored once" --body "It showed two."',
+    "cat > pr.md <<'E'\nIt's done.\nE\ngh pr create -R dimagi-internal/canopy-web --body-file pr.md",
+    'for n in 9; do gh pr merge $n -R "dimagi-internal/canopy-web" --auto; done',
+    'gh api -X PUT "repos/dimagi-internal/canopy-web/pulls/9/merge"',
+])
+def test_the_usual_ways_to_open_one_still_count(command):
+    assert rc.web_prs(_call(command, OPENED)) == ["9"]
+
+
+def test_a_question_kept_after_being_sent_back_is_not_sent_back_again(tmp_path, monkeypatch):
+    monkeypatch.setattr(rc.tempfile, "gettempdir", lambda: str(tmp_path))
+
+    def ask(reply, session="s"):
+        return rc.problems({"last_assistant_message": reply, "session_id": session})
+    assert "own_call" in ask("The tests pass. Still waiting on you: can I merge the change to the chat notes page?")
+    assert ask("The tests pass. Your call: can I merge the change to the chat notes page?") == {}
+    assert "own_call" in ask("The tests pass. Can I merge the new report?")                # another question
+    assert "own_call" in ask("The tests pass. Can I merge the change to the chat notes page?", "other")
+
+
+@pytest.mark.parametrize("reply", [
+    "**Needs you:** please recreate the two schedules under your own login.",
+    "**Decision for you:** should the schedule be set up again under your account? I recommend yes.",
+    "Opening the older ones would widen access, so that needs Jonathan's yes.",
+    "One thing here does need you: the billing question at the end.",
+    "**For Jonathan to decide:** should the two trial listings be removed? I left both alone.",
+    "- **Sign-in asking for mail:** the rest changes what a person consents to, so it needs Jonathan's decision.",
+])
+def test_an_unattended_run_does_not_leave_a_decision_in_its_last_message(reply):
+    assert "unasked" in rc.unasked("The check is done.\n\n" + reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "Nothing here needs you.",
+    "It needs nothing from Jonathan.",
+    "**Needs you**\n\n1. Make a new key: [DIM-705](https://canopy.dimagi.com/w/dimagi/tasks/DIM-705).",
+    "This needs your yes: https://canopy.dimagi.com/approvals/12.",
+    "T273 stays open, waiting on Jonathan's answer.",
+    "| #249 | Jonathan's decision, already recorded on the finding |",
+    "I closed the session and sent Jonathan nothing.",
+    "> **Needs you:** an example of a bad ending",
+])
+def test_an_unattended_run_that_filed_it_or_needs_nothing_passes(reply):
+    assert rc.unasked("The check is done.\n\n" + reply) == {}
+
+
+def test_only_a_run_nobody_watches_is_held_to_it(tmp_path, monkeypatch):
+    monkeypatch.setattr(rc.tempfile, "gettempdir", lambda: str(tmp_path))
+    envelope = tmp_path / "turn.json"
+    monkeypatch.setenv("CANOPY_CALLER", str(envelope))
+    ask = {"last_assistant_message": "**Needs you:** please recreate the schedule."}
+    said = {"present": True}, {"present": False}
+    # (this session's presence record, where the turn came from, held to it?)
+    for i, (record, origin, caught) in enumerate((
+            (None, None, False), (said[0], "canopy_scheduler", False), (said[1], "canopy_scheduler", True),
+            (None, "canopy_web_chat", False), (None, "", False), (None, "canopy_scheduler", True), (None, "email", True))):
+        monkeypatch.setattr(rc, "presence", lambda _session: record)
+        envelope.write_text("not json" if origin is None else json.dumps({"trigger": {"origin": origin}}))
+        assert ("unasked" in rc.problems({**ask, "session_id": f"s{i}"})) is caught, (record, origin)
 
 
 def _agent(tmp_path, **config):
