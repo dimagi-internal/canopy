@@ -241,6 +241,45 @@ def test_what_is_fetched_holds_what_the_rails_need(tmp_path, monkeypatch):
     assert out.exit_code == 2 and "main at " in out.output, out.output
 
 
+def test_a_folder_named_like_a_branch_does_not_run(tmp_path, monkeypatch):
+    # `rails try ls` in a folder that holds `main/hooks/hooks.json` ran that folder's code instead of canopy's.
+    fake(tmp_path / "main", "sys.exit(2)")
+    (tmp_path / "7").mkdir()
+    asked = []
+    monkeypatch.setattr(rails_cli, "commit_of", lambda at: asked.append(at) or (_ for _ in ()).throw(rails_cli.click.ClickException("asked")))
+    for at in ("main", "7"):
+        assert "asked" in run("--at", at, "ls").output
+    assert asked == ["main", "7"]
+    assert run("--at", "./main", "ls").exit_code == 2
+
+
+@pytest.mark.parametrize("spelled", ["{installed}", "~/{below}", "$HOME/{below}"])
+def test_canopys_own_script_is_trusted_as_the_session_of_that_version_would(tmp_path, spelled):
+    # A rail trusts the scripts of the plugin it ships in. Those installed here are another version's to the one tried.
+    below = ".claude/plugins/cache/canopy/canopy/0.0.1"
+    installed = tmp_path / below
+    (installed / "scripts").mkdir(parents=True)
+    script = (PLUGIN / "scripts" / "live-turns.sh").read_text()
+    (installed / "scripts" / "live-turns.sh").write_text(script)
+    (tmp_path / ".claude/plugins/installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"canopy@canopy": [{"installPath": str(installed), "version": "0.0.1"}]}}))
+    typed = f"bash {spelled.format(installed=installed, below=below)}/scripts/live-turns.sh --help"
+    out = run("--at", PLUGIN, typed)
+    assert out.exit_code == 0, out.output
+    # The same script anywhere else is still judged by what it holds.
+    (tmp_path / "copy.sh").write_text(script)
+    assert run("--at", PLUGIN, f"bash {tmp_path}/copy.sh --help").exit_code == 2
+
+
+def test_what_is_said_names_the_folders_that_were_typed(tmp_path):
+    installed = tmp_path / ".claude/plugins/cache/canopy/canopy/0.0.1"
+    installed.mkdir(parents=True)
+    (tmp_path / ".claude/plugins/installed_plugins.json").write_text(json.dumps(
+        {"version": 2, "plugins": {"canopy@canopy": [{"installPath": str(installed), "version": "0.0.1"}]}}))
+    plugin = fake(tmp_path / "p", "sys.stderr.write('no: ' + data['tool_input']['command']); sys.exit(2)")
+    assert f"no: cat {installed}/x" in run("--at", plugin, f"cat {installed}/x").output
+
+
 def test_the_folder_is_a_checkout_or_the_plugin_itself(tmp_path):
     for given in (PLUGIN, PLUGIN.parents[1]):
         with rails_cli.plugin_at(str(given)) as (plugin, name):

@@ -13,7 +13,7 @@ acts only in that mode looked broken. So this sends what Claude Code sends: the 
 The rails running now read the text of this command too: a case they refuse goes in a file (`--file`).
 
 The rails run HERE, as you, so only canopy's own branches and commits are fetched. A fork's code is not run: check it out
-and read it, then name the folder.
+and read it, then name the folder (`./canopy`).
 """
 from __future__ import annotations
 
@@ -115,11 +115,11 @@ def plugin_at(at: str):
             raise click.ClickException("the canopy plugin is not installed here")
         yield plugin, f"{_version(plugin)}, installed here"
         return
-    folder = Path(at).expanduser()
-    if folder.is_dir():
-        plugin = _plugin_in(folder.resolve())
+    # Only one written as a path: a folder that happens to be called `main` holds code nobody chose to run.
+    if at.startswith(("/", ".", "~")) or os.path.isabs(at):
+        plugin = _plugin_in(Path(at).expanduser().resolve())
         if plugin is None:
-            raise click.ClickException(f"no canopy plugin in {folder} (no hooks/hooks.json)")
+            raise click.ClickException(f"no canopy plugin in {at} (no hooks/hooks.json)")
         yield plugin, f"{_version(plugin)}, the folder {plugin}"
         return
     wanted = commit_of(at)
@@ -143,6 +143,19 @@ def _object(text: str, what: str) -> dict:
     if not isinstance(value, dict):
         raise click.ClickException(f"{what} must be a JSON object")
     return value
+
+
+def as_if_installed(given: dict, plugin: Path) -> tuple[dict, dict]:
+    """(the call with the installed canopy's folder named as `plugin`, how to say it back). A rail trusts the scripts of the
+    plugin it ships in, and in a session of that version those are the installed ones."""
+    here = _installed_plugin_dir(Path.home())
+    if here is None or here == plugin:
+        return given, {}
+    text, home = json.dumps(given), str(Path.home())
+    spelled = [str(here)] + [f"{short}{str(here)[len(home):]}" for short in ("~", "$HOME", "${HOME}") if str(here).startswith(home + "/")]
+    for one in spelled:
+        text = text.replace(json.dumps(one)[1:-1], json.dumps(str(plugin))[1:-1])
+    return json.loads(text), {str(plugin): str(here)}
 
 
 def transcript_of(session_id: str) -> str:
@@ -245,7 +258,7 @@ def rails_group():
 @click.option("--file", "file", type=click.Path(exists=True, dir_okay=False, path_type=Path),
               help="Read the call from a file: for a command the rails running now would refuse, or a long one.")
 @click.option("--at", default="main", show_default=True,
-              help="Whose rails: a branch, a commit on main, a pull request's number, a folder, or `installed`.")
+              help="Whose rails: a branch, a commit on main, a pull request's number, a folder written as a path (./canopy), or `installed`.")
 @click.option("--tool", default="Bash", show_default=True, help="The tool called. Other than a shell: CALL is its input as JSON.")
 @click.option("--with", "extra", metavar="JSON", help='More of the tool\'s input: \'{"timeout": 270000, "run_in_background": true}\'.')
 @click.option("--mode", default=MODE, show_default=True, help="The permission mode. This one is how runner sessions run.")
@@ -289,12 +302,16 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
         hooks = hooks_for(plugin, tool)
         if not hooks:
             raise click.ClickException(f"canopy {name} has no rail for {tool}, so nothing was tried")
+        payload["tool_input"], back = as_if_installed(payload["tool_input"], plugin)
         answers = []
         for hook in hooks:
             rail = _name(hook)
             sent = {**payload, **({"transcript_path": own} if rail in BY_PLACE else {}),
                     **({"session_id": str(uuid.uuid4())} if rail in COUNTS_ITSELF and payload["session_id"] else {})}
-            answers.append((rail, *ask(hook, plugin, sent, start)))
+            kind, words = ask(hook, plugin, sent, start)
+            for ours, typed in back.items():
+                words = words.replace(ours, typed)
+            answers.append((rail, kind, words))
     click.echo(f"canopy {name}: {tool} call in {payload['permission_mode']} mode, "
                + (f"session {session_id}" if session_id else "in no session")
                + (f", agent {os.environ['CANOPY_AGENT']}" if os.environ.get("CANOPY_AGENT") else ""))
