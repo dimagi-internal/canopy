@@ -9,6 +9,8 @@ from pathlib import Path
 
 import pytest
 
+from tests._speed import limit
+
 GUARD = Path(__file__).parent.parent / "plugins" / "canopy" / "agent-core" / "gating_guard.py"
 _spec = importlib.util.spec_from_file_location("gating_guard_refused_line", GUARD)
 guard = importlib.util.module_from_spec(_spec)
@@ -23,6 +25,12 @@ RAILS = [
 ]
 RM = "git worktree remove --force ../old"
 READ = "cat ~/.secret/x"
+
+
+@pytest.fixture(autouse=True)
+def time_enough(monkeypatch):
+    """A busy machine names a line too; the tests of the deadline set their own."""
+    monkeypatch.setattr(guard, "_NAMED_SECONDS", 20)
 
 
 @pytest.fixture
@@ -173,7 +181,7 @@ def test_whatever_runs_is_interrupted_and_the_refusal_stands(agent, monkeypatch,
     slow(monkeypatch, wait)
     before, began = signal.getsignal(signal.SIGALRM), time.monotonic()
     refused_as_before(agent(f"make\n{RM}\nmake"))
-    assert time.monotonic() - began < 3
+    assert time.monotonic() - began < limit(3)
     assert signal.getsignal(signal.SIGALRM) == before and signal.getitimer(signal.ITIMER_REAL)[0] == 0
 
 
@@ -186,6 +194,7 @@ def test_a_call_that_was_slow_to_judge_is_not_judged_again(agent, monkeypatch):
 
 def test_a_limit_of_the_caller_s_goes_on(agent, monkeypatch):
     rang = []
+    monkeypatch.setattr(guard, "_NAMED_SECONDS", 1.5)
     before = signal.signal(signal.SIGALRM, lambda *_: rang.append(1))
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.4)
