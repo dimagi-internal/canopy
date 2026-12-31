@@ -265,17 +265,27 @@ def why_same_turn(brief: Brief, other: Brief, shared: list) -> str:
         return ""
     if both := {x or y for x, y in _ISSUE.findall(a)} & {x or y for x, y in _ISSUE.findall(b)}:
         return f"both name {_few(shared)} and issue {min(both, key=int)}"
-    names = _path_words(shared)
+    names = _path_words(shared) | _repo_words(brief) | _repo_words(other)
     x, y = _unusual(brief.words - names), _unusual(other.words - names)
     if len(alike) < TEMPLATE and len(x & y) >= max(3, SAME_FAULT * min(len(x), len(y))):
         return f"both name {_few(shared)}, and say much the same about it"
     return ""
 
 
+#: A repo said without the word: "in acme/widgets", "for `widgets-web`". A path has more behind it.
+_IN_REPO = re.compile(r"\b(?:in|for|of|to|from|on)\s+(?:the\s+)?`?((?:[\w-]+/)?\w+(?:-\w+)+|[\w-]+/[\w-]+)`?(?![\w/-]|\.\w)", re.I)
+
+
 def _repo_names(brief: Brief) -> set:
     said = re.findall(r"`?\b([\w-]+)`?\s+repo(?:sitory)?\b|\brepo(?:sitory)?:?\s+`?([\w-]+)", brief.text, re.I)
     return ({r.lower() for _, r, _ in brief.refs} | {r.lower() for r, _ in brief.short}
+            | {n.rpartition("/")[2].lower() for n in _IN_REPO.findall(brief.text)}
             | {n.lower() for pair in said for n in pair if n and n.lower() not in _STOP})
+
+
+def _repo_words(brief: Brief) -> set:
+    """The words in the names of the repos `brief` names, owners included: which repo it is says nothing of the fault."""
+    return _words(" ".join([*_repo_names(brief), *(o for o, _, _ in brief.refs), *_IN_REPO.findall(brief.text)]).replace("-", " "))
 
 
 def _age_h(stamp, now: "dt.datetime | None" = None) -> float:

@@ -305,6 +305,20 @@ def test_the_same_path_at_another_agent_is_the_same_file_only_in_the_same_repo(w
     assert not _stopped(world, r) and "eva's turn" in r.output
 
 
+@pytest.mark.parametrize("repo", ["acme/widgets-web", "widgets-web", "`widgets-web`", "acme/widgets", "the widgets-web repo"])
+def test_the_repo_is_known_however_a_brief_names_it(world, repo):
+    said = f"In {repo}, bin/post logs every visitor twice since the badge reader changed."
+    world.turns = [_turn(said, agent="eva", parent=MINE)]
+    assert _stopped(world, _send(said))
+
+
+@pytest.mark.parametrize("repo", ["big-door-widgets/front-gate-web", "https://github.com/big-door-widgets/front-gate-web"])
+def test_the_name_of_the_repo_is_no_sign_of_the_same_fault(world, repo):
+    world.turns = [_turn(f"In {repo}, {GUARD} logs visitors twice.")]
+    r = _send(f"In {repo}, {GUARD} shows a wrong colour.")
+    assert not _stopped(world, r) and "also given" in r.output
+
+
 def test_one_job_shared_out_with_one_template_is_only_told(world):
     template = f"Read {GUARD} first. Closed doors raise false alarms. See finding 1200 for the form. Fix issue #4 too. Your door: "
     world.turns = [_turn(template + "the red one at the harbour.")]
