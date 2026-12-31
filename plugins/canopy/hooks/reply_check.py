@@ -59,20 +59,31 @@ _THEIRS = re.compile(r"\b(?:hold|held|wait(?:ing)? (?:until|for|with)|until (?:t
 _BUILD = re.compile(r"\b(?:re)?build\b", re.I)      # "shall I build it?" asks about the work, not the deploy
 _OWNERS = re.compile(r"\b(?:AWS|IAM|CloudFormation|infrastructure|deploy pipeline|permissions?|access|who (?:can|may)|secrets?|deploy-hold|"
                      r"unverified|migration\b[^.\n]{0,60}\b(?:locks?|blocks?)|downtime|needs? (?:your|an owner['’]s) (?:explicit )?yes)\b", re.I)
-_START = re.compile(r"[^.\n?]*\b(?:want me to|should I|shall I|would you like me to|ok(?:ay)? for me to)\b[^\n?]{0,160}\?", re.I)
+_START = re.compile(r"[^.\n?]*\b(?:(?:do you )?want me to|should I|shall I|would you like me to|ok(?:ay)? for me to)\b[^\n?]{0,160}\?", re.I)
 _WORK = re.compile(r"\b(?:fix(?:es|ing)?|repair|correct|patch|updat\w+|build|ship|go ahead|make (?:both|these|those|that|the)|"
-                   r"(?:do|start|start on) (?:\w+ )?(?:\d|both|these|those|it|all|that|now))\b", re.I)
+                   r"start(?=\?)|proceed|begin|implement|set (?:it|this|that) up|(?:do|add|write|change|start|start on) (?:\w+ )?(?:\d|both|these|those|it|them|this|all|that|now))\b", re.I)
 _OWN_VIEW = re.compile(r"\bI (?:haven['’]t|have not) (?:started|changed|built|done|begun|touched)\b"
-                       r"|\bI['’]d (?:say yes|do |start|fix|ship|recommend)|\bI recommend\b|\blow[- ]risk\b", re.I)
+                       r"|\bI['’]d (?:say yes|do |start|fix|ship|recommend)|\bI['’]d suggest\b|\bI recommend\b|\bmy recommendation\b|\bI think we should\b|\blow[- ]risk\b", re.I)
 # a question that may be the person's after all: who may do what, money, removal, messages, or a real choice
 _PERSONS = re.compile(r"\b(?:access|approv\w+|sign[- ]?ins?|log ?ins?|keys?|costs?|spend\w*|pa(?:y|id)|delet\w+|remov\w+|drop|clos(?:e|ing)|"
                       r"e-?mails?|send|tell|messag\w+|invit\w+|redesign|or|which|instead|scal\w+)\b|\$\d", re.I)
-_HOST = re.compile(r"https?://(canopy[\w-]*\.dimagi[\w.-]*\w)", re.I)
-_DECIDE = re.compile(r"\bneeds? (?:you\b|your\b|Jonathan)|\b(?:decisions?|questions?|call|choice) (?:for|from|is) (?:you|Jonathan)"
-                     r"|\b(?:for|waiting on) (?:you|Jonathan)(?:['’]s)? (?:to )?(?:decide|approve|choose|confirm|decision|yes|approval|answer)"
-                     r"|\b(?:your|Jonathan['’]s) (?:decision|yes|approval|judgment)\b", re.I)
-_NO_NEED = re.compile(r"\b(?:nothing|no(?:body|ne)?|not|never|without|by|sent)\b[^.\n]{0,40}$|n['’]t\b[^.\n]{0,40}$", re.I)
-_LISTED = re.compile(r"/tasks/|/approvals?\b|/approve\b|/alerts?\b|\b(?:[A-Z]{2,5}-|T)\d+\b|\brecorded on (?:the|its) finding", re.I)
+_HOST = re.compile(r"https?://((?:[\w-]{1,40}\.){0,3}canopy[\w-]{0,40}\.(?:[\w-]{1,40}\.){0,3}dimagi[\w.-]*\w)", re.I)
+_GONE = re.compile(r"\b(?:dead|wrong|old|former|replaced|(?:does|did)(?:n['’]t| not) exist|no longer|never existed)\b", re.I)
+_OWNER = r"(?:you|Jonathan)"
+_SAY_SO = r"(?:decisions?|yes|approval|answer|call|choice|judg[e]?ment|ok|okay|go-ahead|input|review|confirmation|attention|hand|help)\b"
+_DECIDE = re.compile(r"\bneeds? (?:" + _OWNER + r"\b(?!['’])|(?:your|Jonathan['’]s) (?:\w+ )?" + _SAY_SO + r")"
+                     r"|\b(?:decisions?|questions?|call|choice) (?:for|from|is) " + _OWNER + r"\b"
+                     r"|\b(?:for|waiting (?:on|for)|up to|down to) " + _OWNER + r" to (?:decide|approve|choose|confirm|answer|say)\b"
+                     r"|\b(?:waits?|waiting) (?:on|for) (?:" + _OWNER + r"\b(?!['’])|(?:your|Jonathan['’]s) (?:\w+ )?" + _SAY_SO + r")"
+                     r"|\b(?:is|['’]s|are) up to " + _OWNER + r"\b|\bonly " + _OWNER + r" can\b"
+                     r"|\b" + _OWNER + r" needs? to (?:decide|choose|confirm|approve)\b|\bplease (?:decide|choose|confirm|approve)\b|(?:^|[.:]\s|\*\*)your call\b", re.I | re.M)
+# in the words before it: not needed, or only described ("a task that needs your yes")
+_NO_NEED = re.compile(r"(?:\b(?:nothing|no(?:body|ne)?|not|never|without|by|sent)\b|n['’]t\b)[^.,;:\n]{0,40}$"
+                      r"|(?<!\bso )(?<!\band )\b(?:that|which|when|whenever|if|who|whether|what)\b[^.,;:\n]{0,25}$", re.I)
+# in the words after it: made already
+_MADE = re.compile(r"^[^.\n]{0,60}\b(?:was|were|is|are|both|all|got|has been|have been)\b[^.\n]{0,20}\b(?:answered|settled|made|given|decided)\b", re.I)
+_LISTED = re.compile(r"/tasks/|/approvals?\b|/approve\b|/alerts?\b|/attention\b|\b(?!PR-|UTF-|ISO-|SHA-|HTTP-|RFC-|GPT-)(?:[A-Z]{2,5}-|T)\d+\b"
+                     r"|\bcard \d+\b|\bon (?:your|his|her|their|the) (?:home|list)\b|\brecorded on (?:the|its) finding", re.I)
 _DOC = r"[^\s`)\"']+\.(?:md|html?|pdf|docx?|pptx?|xlsx?|csv)\b"
 _DISK = re.compile(r"(?<![\w/.:])(?:/tmp/|/private/tmp/|/home/)" + _DOC + r"|\b(?:saved|sits|lives|kept|stored)\b[^.\n]{0,25}"
                    r"\bon this machine\b"
@@ -98,7 +109,8 @@ _NOT_MINE = (r"(?:unrelated|pre-?existing|not (?:from |in |caused by |related to
 _UNFILED = re.compile(r"\b" + _BROKEN + r"\b.{0,80}" + _NOT_MINE + "|" + _NOT_MINE + r".{0,80}\b" + _BROKEN + r"\b", re.I)
 _TEST = re.compile(r"\b(?:tests?|checks?|suite|CI|queue|builds?|lint)\b", re.I)
 _SETTLED = re.compile(r"\b(?:I(?:['’]ve| have)?|now|is|are|was|and) (?:now |also |since )?(?:fixed|filed|opened|repaired|corrected|added a card)\b"
-                      r"|\bfixed now\b|\b(?:already|working) on it\b|['’]s board\b", re.I)
+                      r"|\bfixed now\b|\b(?:been|got|gets) (?:fixed|repaired)\b|\bfixed (?:it|them|that)\b|^\W*fixed:|\bpass(?:es)? now\b|\bnow pass(?:es)?\b"
+                      r"|\bfix is (?:merged|live|in)\b|\b(?:none|no tests?|nothing)\b[^.\n]{0,20}\b(?:is |are )?fail|\b(?:already|working) on it\b|['’]s board\b", re.I)
 _SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
 _NOT_LIVE = re.compile(r"\b(?:not|isn['’]t|aren['’]t|n['’]t)\b[^.\n]{0,30}\b(?:live|deployed|out)\b(?! any ?more)|\bbefore I deploy|\bno deploy\b", re.I)
 _WHO = re.compile(r"\b(?:I|we|you|Hal|Ada|Eva|Echo|someone)(?:['’]ll| will| then|['’]m| am| is)?(?: then| going to)? "
@@ -130,17 +142,22 @@ def _short(text: str) -> str:
     return '"' + " ".join(text.replace("*", "").split())[:110] + '"'
 
 
+_QUOTED = re.compile(r"[\"“][^\"“”\n]*[\"”]")
+_QUOTED_QUESTION = re.compile(r"[\"“'‘`][^\"“”'‘’`\n]*\?[\"”'’`]")
+
+
 def own_words(reply: str) -> str:
-    """Code, and a quoted example, are not the reply's own words."""
-    return re.sub(r"```.*?```|^\s*>.*$|(?<![^\s(\[])'[^'\n]{30,}'(?!\w)|(?<![^\s(\[])[\"“][^\"“”\n]{30,}[\"”]", "", reply, flags=re.S | re.M)
+    """Code, and a quoted example, are not the reply's own words. A word without an end (a data link) is cut: it is only slow."""
+    return re.sub(r"```.*?```|^\s*>.*$|(?<![^\s(\[])'[^'\n]{30,}'(?!\w)|(?<![^\s(\[])[\"“][^\"“”\n]{30,}[\"”]", "", re.sub(r"(\S{300})\S+", r"\1", reply), flags=re.S | re.M)
 
 
 def unasked(reply: str) -> dict:
     """{"unasked": the words}: a decision left for a person with nothing on their list beside it. For a run nobody watches."""
-    body = own_words(reply)
+    body = _QUOTED.sub("", own_words(reply))
     for m in _DECIDE.finditer(body):
         line = body.rfind("\n", 0, m.start()) + 1
-        if not _NO_NEED.search(body[line:m.start()]) and not _LISTED.search(body[line:m.end() + 700]):
+        if not _NO_NEED.search(body[line:m.start()]) and not _MADE.search(body[m.end():m.end() + 100]) \
+                and not _LISTED.search(body[line:m.end() + 700]):
             return {"unasked": _short(body[line:].split("\n")[0])}
     return {}
 
@@ -174,6 +191,7 @@ def text_problems(reply: str) -> dict:
             if "unfiled" not in found and _TEST.search(one) and (m := _UNFILED.search(near)) and not _TICKET.search(near) \
                     and not _SETTLED.search(near):
                 found["unfiled"] = _short(m.group(0))
+    body = _QUOTED_QUESTION.sub("", body)
     m = next((m for m in _ASKS.finditer(body) if not _BUILD.search(m.group(0))
               and not _OWNERS.search(near := body[max(0, m.start() - 250):m.end() + 150])
               and not _THEIRS.search(near) and _CODE.search(near)), None)
@@ -183,8 +201,10 @@ def text_problems(reply: str) -> dict:
                     and _OWN_VIEW.search(body[max(0, m.start() - 600):m.end() + 300])
                     and not any(r.search(body[max(0, m.start() - 120):m.end() + 120]) for r in (_PERSONS, _OWNERS, _THEIRS))), None):
         found["own_start"] = _short(m.group(0))
-    if (m := _HOST.search(body)) and m.group(1).lower() != CANOPY:
-        found["wrong_host"] = _short(m.group(1))
+    wrong = (m.group(1) for m in _HOST.finditer(body) if m.group(1).lower() != CANOPY
+             and not _GONE.search(body[max(0, m.start() - 60):m.end() + 60]))
+    if host := next(wrong, None):
+        found["wrong_host"] = _short(host)
     if (m := _LATER.search(body)) and not _BOOKED.search(body):
         found["no_followup"] = _short(m.group(0))
     return found
@@ -192,20 +212,25 @@ def text_problems(reply: str) -> dict:
 
 # --- not_live: what this session merged against what is deployed -------------------------------------------
 
-_CREATE = re.compile(r"(?m)(?:^|[;&|(]|\b(?:then|do|else)\b)[ \t]*(?:\w+=\S*\s+|(?:timeout|command|env|sudo)\s+(?:-\S+\s+)*(?:\d+[smhd]?\s+)?)*gh\b[^\n|;&]*\bpr\s+(?:create|merge)\b|\bgh\s+api\b[^\n]*(?:/pulls\b|/merge\b|PullRequest)")
+_CREATE = re.compile(r"(?m)(?:^|[;&|(!]|\b(?:then|do|else|if|while|until)\b)[ \t]*(?:\w+=(?:\$\([^)\n]*\)|\S*)\s+"
+                     r"|(?:timeout|command|env|sudo|nohup|time|exec|nice)\s+(?:-\S+\s+)*(?:\d+[smhd]?\s+)?)*gh\b[^\n|;&]*\bpr\s+(?:create|merge)\b"
+                     r"|\bgh\s+api\b(?=[^\n]{0,3000}(?:\s-[fF]\b|field\b|--input\b|\bPOST\b|\bPUT\b|graphql))"
+                     r"[^\n]{0,3000}(?:/pulls(?![\w/?])|/merge\b|PullRequest)")
 _PR = re.compile(r"(?:github\.com/|repos/)?" + WEB + r"(?:/pulls?/|#)(\d+)")
 _NUMBER = re.compile(r"\bpr\s+merge\s+(?:-\S+\s+)*(\d+)\b")
 
 
 def _run(command: str) -> str:
     """The command without what it only carries: a script it writes or feeds in, and quoted text that runs nothing."""
-    command = re.sub(r"<<-?\s*(['\"]?)(\w+)\1([^\n]*)\n.*?(?:^\s*\2\s*$|\Z)", r"\3\n", command, flags=re.S | re.M)
-    return re.sub(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'', _unquoted, command)
+    command = re.sub(r"((?<![\w.-])(?:ba|z)?sh\b[^\n;|&]*)?<<-?\s*\\?(['\"]?)([\w-]+)\2([^\n]*)\n(.*?)(?:^\s*\3\s*$|\Z)",
+                     lambda m: f"{m.group(4)}\n" + (m.group(5) if m.group(1) else ""), command[:50_000], flags=re.S | re.M)
+    command = re.sub(r"(?<![\w.-])(?:ba|z)?sh\s+-l?c\s+(['\"])(.*?)\1", r"; \2 ;", command, flags=re.S)
+    return re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", re.sub(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'', _unquoted, command))
 
 
 def _unquoted(m) -> str:
     said = m.group(0)[1:-1]
-    return said if "\n" not in said and (said.startswith("$(") or WEB in said) and " pr " not in said.split("$(")[0] else "''"
+    return said if "\n" not in said and ("$(" in said or WEB in said and " " not in said) and " pr " not in said.split("$(")[0] else "''"
 
 
 def web_prs(lines) -> list:

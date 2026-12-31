@@ -286,3 +286,87 @@ def test_a_command_of_many_prefixes_does_not_hang_the_check():
     assert not rc._CREATE.search("env " + "00 env " * 200 + "\n" * 20000)
     assert rc._CREATE.search("timeout 60s env A=1 gh pr create --fill")
     assert rc._CREATE.search("cd x &&\n  gh pr create --fill")
+
+
+# --- what a fresh reader got past the first version (31 Dec 2026) ---
+
+@pytest.mark.parametrize("reply", [
+    "The card already has Jonathan's approval, so I merged it.", "I have your approval from yesterday, so I went ahead.",
+    "Jonathan's decision from 12 December stands: the page stays.", "With Jonathan's yes from this morning, I switched the setting.",
+    "Following your decision on Monday, I removed the old page.", "I acted on Jonathan's decision: the limit stays at $50.",
+    "Eva's question for you was answered on Tuesday.", "The old email listed two decisions for you; both are settled now.",
+    "The reminder now tells people when a task needs your approval.", 'I fixed the page that said "needs you" when nothing did.',
+    'The label "Needs your approval" now shows on every card.', "Each session that needs your attention now shows a dot.",
+    "Done. The app needs your browser to be Chrome 120 or later.", "Hal needs your repo's config to have the flag; I added it.",
+    "It needs your yes: https://canopy.dimagi.com/w/dimagi/attention", "It needs your yes. I filed it on your list as card 412.",
+    "Waiting on Jonathan: the questions on #624 and #889 are already on his Home.", "Nothing here needs you.", "No decision for you in this run."])
+def test_a_decision_already_made_listed_or_only_described_is_not_an_unasked_one(reply):
+    assert not rc.unasked(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "Please decide whether the page stays.", "Your call: raise the limit or leave it.", "It's up to you.", "Only you can turn it on.",
+    "The rest is waiting on your answer.", "The report was not sent, and Jonathan needs to choose how it goes.", "Not urgent, but this needs your yes: raise the limit.", "I found no card for it, so it needs you.",
+    "**Needs you:** raise the limit.\n\nDone: PR-12 merged, UTF-8 kept."])
+def test_a_decision_left_in_other_words_is_an_unasked_one(reply):
+    assert rc.unasked(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "I recommend splitting the page in two. Shall I start?", "I recommend this. Shall I add it?", "I'd suggest the first. Do you want me to start?",
+    "My recommendation: count per day. Shall I set it up?", "I think we should fix the count. Shall I fix it?"])
+def test_asking_for_a_yes_in_other_words(reply):
+    assert "own_start" in rc.text_problems(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "The address https://canopy.dimagi-ai.com does not exist; the real one is https://canopy.dimagi.com.",
+    "I replaced the dead link https://canopy.dimagi-ai.com/w/x in the guide with https://canopy.dimagi.com/w/x.",
+    "The queue test that failed on main has been fixed.", "The queue test failed on main; the fix is merged.",
+    "The failing test was already on main, and Hal fixed it.", "The test failed on main before I started. It passes now.",
+    "Fixed: the test that was failing on main.", "The broken test on main got fixed yesterday.",
+    "All tests pass, and none is failing on main.", "No tests fail on main any more.",
+    'The new check stops "Shall I deploy it?" in a reply about a pull request.', "It stops 'shall I merge it?' in a reply about a PR.",
+    'The FAQ now answers "Can I merge two sheets?" and the tests pass.'])
+def test_these_good_replies_are_not_sent_back(reply):
+    assert not rc.text_problems(reply)
+
+
+def test_every_canopy_link_is_looked_at():
+    assert "wrong_host" in rc.text_problems("Good: https://canopy.dimagi.com/w/dimagi and here: https://canopy.dimagi-ai.com/w/dimagi")
+    assert "wrong_host" in rc.text_problems("See https://labs.canopy.dimagi.com/w/dimagi")
+
+
+def _prs(command, answer="https://github.com/dimagi-internal/canopy-web/pull/9"):
+    def line(block):
+        return json.dumps({"message": {"content": [block]}})
+    return rc.web_prs([line({"type": "tool_use", "id": "a", "input": {"command": command}}),
+                       line({"type": "tool_result", "tool_use_id": "a", "content": answer})])
+
+
+@pytest.mark.parametrize("command", [
+    'bash -c "gh pr merge 9 --squash"', 'for p in 9; do echo "$p $(gh pr merge $p --auto 2>&1)"; done', "bash <<'E'\ngh pr merge 9\nE", "nohup gh pr merge 9", "GH_TOKEN=$(cat t) gh pr merge 9",
+    "while ! gh pr merge 9; do sleep 5; done", "if gh pr create --fill; then echo ok; fi",
+    "gh api -X PUT repos/dimagi-internal/canopy-web/pulls/9/merge", "gh api repos/dimagi-internal/canopy-web/pulls -f title=x"])
+def test_a_merge_or_create_is_seen_however_it_is_run(command):
+    assert _prs(command) == ["9"]
+
+
+@pytest.mark.parametrize("command", [
+    "cat > n <<\\EOF\ngh pr merge 9\nEOF", "cat > n <<'END-NOTE'\ngh pr merge 9\nEND-NOTE", "ls  # then; gh pr merge 9",
+    "gh api repos/dimagi-internal/canopy-web/pulls/9", "gh api repos/dimagi-internal/canopy-web/pulls/9/files",
+    "gh api 'repos/dimagi-internal/canopy-web/pulls?state=open'"])
+def test_a_read_or_a_note_is_not_a_merge(command):
+    assert _prs(command) == []
+
+
+def test_a_link_in_the_text_of_another_repos_change_is_not_ours():
+    assert _prs('gh pr create -R dimagi-internal/canopy --body "see https://github.com/dimagi-internal/canopy-web/pull/9"', "ok") == []
+
+
+def test_one_endless_word_is_read_quickly():
+    import time
+    began = time.time()
+    rc.text_problems("https://x.org/" + "a" * 100_000)
+    rc.unasked("https://x.org/" + "a" * 100_000)
+    assert time.time() - began < 3
