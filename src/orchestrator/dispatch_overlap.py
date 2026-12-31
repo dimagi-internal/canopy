@@ -28,6 +28,7 @@ import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from typing import NamedTuple
+from urllib.parse import quote
 
 #: The most time all of it may add to a dispatch, in seconds.
 BUDGET_S = 5.0
@@ -41,6 +42,9 @@ NOTE_DAYS = 7
 #: The most pull requests whose files are read, per repo.
 MAX_OPEN, MAX_MERGED = 12, 6
 MAX_LINES = 5
+#: Of the pull requests merged today on a file the brief names, in other words than its own: how many are said, and for how
+#: many files GitHub is asked.
+MAX_CHANGED, MAX_ASKED = 2, 3
 
 # --- what the brief is about ---
 
@@ -485,10 +489,14 @@ def _look(brief: Brief, own_repo, ask) -> tuple:
         lists = {repo: (pool.submit(ask, f"repos/{repo}/pulls?state=open&per_page=100"),
                         pool.submit(ask, f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"))
                  for repo in repos}
-        jobs = []
+        since = (now - dt.timedelta(hours=MERGED_HOURS)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        changed = {(repo, f): pool.submit(ask, f"repos/{repo}/commits?path={quote(f)}&since={since}&per_page=10")
+                   for repo in repos for f in [f for f in brief.files if "/" in f][:MAX_ASKED]}
+        jobs, merged = [], {}
         for repo, (a, b) in lists.items():
             opened = [p for p in a.result() or [] if _is_ours(p, repo) and (p.get("user") or {}).get("login") not in _BOTS]
             closed = [p for p in b.result() or [] if p.get("merged_at")]
+            merged.update({(repo, p["number"]): p for p in closed})
             seen = Counter(w for p in closed for w in _words(p.get("title")))
             for p in opened[:MAX_OPEN]:
                 jobs.append((repo, p, shared_words(brief, p.get("title"), seen, len(closed)), True))
@@ -512,6 +520,17 @@ def _look(brief: Brief, own_repo, ask) -> tuple:
                 row["files"] = [_line(x, 120) for x in paths if _counts(x)] or [_line(x, 120) for x in paths]
                 same = [] if named else [_line(x, 120) for x in _both_name(brief, paths)]
                 (near if same else others).append({**row, **({"same_files": same} if same else {})})
+        said = {(r["repo"], r["number"]) for r in strong}
+        today = {}
+        for (repo, f), got in changed.items():
+            for c in got.result() or []:
+                n = re.search(r"\(#(\d+)\)$", str((c.get("commit") or {}).get("message") or "").split("\n")[0].strip())
+                p = merged.get((repo, int(n[1]))) if n else None
+                if p and (repo, p["number"]) not in said and not names_pr(brief, repo, p):
+                    today.setdefault((repo, p["number"]), (p, []))[1].append(f)
+        for (repo, n), (p, on) in sorted(today.items(), key=lambda x: x[1][0]["merged_at"], reverse=True)[:MAX_CHANGED]:
+            near.append({"repo": repo, "number": n, "title": _line(p.get("title")), "url": p.get("html_url") or "",
+                         "state": "merged", "when": p["merged_at"], "files": on, "same_files": on})
     return strong, near, others
 
 
@@ -546,7 +565,9 @@ def same_work_refusal(found: Found) -> str:
 def near_lines(found: Found) -> list:
     """Who else is on a file the brief names, a line each. PR 12 is written as in `others_lines`."""
     what = "build on it or agree the order"
-    out = [f"PR {r['number']} in {r['repo']}, open, also changes {_few(r['same_files'])}: {what}" for r in found.near]
+    out = [f"PR {r['number']} in {r['repo']}, merged {_ago(r['when'])}, changed {_few(r['same_files'])} ({r['title']}): look first "
+           "whether it did this" if r.get("state") == "merged" else
+           f"PR {r['number']} in {r['repo']}, open, also changes {_few(r['same_files'])}: {what}" for r in found.near]
     out += [f"{t['agent']}'s turn {t['turn_id']}, {t['status']}, was also given {_few(t['same_files']) or 'the same finding'}: {what}"
             for t in found.turns]
     return out[:MAX_LINES] + ([f"and {len(out) - MAX_LINES} more"] if len(out) > MAX_LINES else [])
