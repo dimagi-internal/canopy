@@ -71,7 +71,7 @@ round, also when the loop is in a script file the call runs or in Python (`_kept
 
 Several sleeps in a row are a wait too (`slept_again`): calls that only wait and look, `ROW_FROM_S` or more each, add up
 over `ROW_WINDOW_S` by the time they took, and in a runner's turn the one that takes them past the cap is refused, naming
-`canopy wait time`. A loop that checks something counts only when what it checks is another conversation.
+`canopy wait time`. A loop that checks something counts only when what it checks is another conversation or a learning run.
 
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
@@ -1083,16 +1083,16 @@ def repeated_check(data: dict, now=None):
 #: Sleeps are added up over this long, those of at least this many seconds each.
 ROW_WINDOW_S = 600
 ROW_FROM_S = 45
-_BARE_LOOP = re.compile(r"for\s[^;\n]*[;\n]\s*do\s+(?:(?:sleep\s+[\d.]+[smh]?|date\b[^;&|$`]*|echo\b[^;&|$`]*|true|:)\s*(?:;|&&|\n)\s*)+done\s*")
-#: Reading how another conversation or turn is doing: canopy tells an agent that by itself.
-_SESSION_POLL = re.compile(r"\bcanopy\s+(?:sessions|agent\s+(?:turns|turn-status))\b|/api/(?:harness/turns|canopy-sessions)/")
+_IDLE = re.compile(r"(?:do\s+)?(?:(?:sleep|date|echo|true|:)(?=\s|$)[^&|$`<>]*|for\s.*|done)", re.S)
+#: Reading how another conversation, turn or learning run is doing.
+_SESSION_POLL = re.compile(r"\bcanopy\s+(?:sessions|agent\s+(?:turns|turn-status))\b|/api/(?:harness/turns|canopy-sessions)/|/brain/(?:state/)?runs\b")
 _LOOK_TOO = re.compile(r"(?:cd|test|sed -n)\s|\[\s|\w+=[^\s$`]*$|canopy\s+(?:api|sessions\s+(?:children|show)|agent\s+(?:turns|turn-status|tasks?))\b"
                        r"|canopy\b.*\s(?:--help|-h)\b")
 
 
 def row_sleep(tool_input: dict, env) -> float:
     """The seconds a Bash call may just wait, 0 when under `ROW_FROM_S` or when it does anything but wait and look. A loop that
-    looks at something is a fair wait, except one for another conversation. `canopy wait` says by itself what to do next."""
+    looks at something is a fair wait, except one for another conversation or a learning run. `canopy wait` says by itself what to do next."""
     cmd = str(tool_input.get("command") or "")
     if tool_input.get("run_in_background") or not re.search(r"sleep|select\(", cmd):
         return 0.0
@@ -1107,14 +1107,15 @@ def row_sleep(tool_input: dict, env) -> float:
             if not (_only_looks(stmt) or _LOOK_TOO.match(stmt)):
                 return 0.0
         elif re.match(r"(?:for|while|until)\s|(?:\S*timeout\s.*)?(?:ba|z|da)?sh\s+-c\s", stmt):
-            if not (_BARE_LOOP.fullmatch(stmt) or _SESSION_POLL.search(stmt)):
+            bare = stmt.startswith("for") and all(_IDLE.fullmatch(part.strip()) for part in re.split(r";|&&|\n", stmt) if part.strip())
+            if not (bare or _SESSION_POLL.search(stmt)):
                 return 0.0
             slept += took
         elif re.match(r"if\s|case\s", stmt) or k and re.search(r"\|\|\s*" + re.escape(stmt), cmd):
             return 0.0      # only when something did not hold
         else:
             slept += took
-    slept = min(slept, _tool_timeout_s(tool_input, env))
+    slept = min(slept, wait_seconds(cmd), _tool_timeout_s(tool_input, env))   # all of it: a job nobody waits for is free
     return slept if slept >= ROW_FROM_S else 0.0
 
 
@@ -1127,6 +1128,7 @@ def _slept_before(path: str, since: datetime, own_id: str, env) -> float:
         rows = fh.read().decode("utf-8", "replace").splitlines()
     slept: dict = {}
     begun: dict = {}
+    looks: set = set()
     for row in rows:
         if '"tool_use"' not in row and '"tool_result"' not in row:
             continue
@@ -1139,11 +1141,15 @@ def _slept_before(path: str, since: datetime, own_id: str, env) -> float:
                 if part.get("type") == "tool_result" and part.get("tool_use_id") in slept:
                     name = part["tool_use_id"]
                     took = (at - begun[name]).total_seconds()
-                    slept[name] = min(slept[name], took) if took >= ROW_FROM_S else 0.0
+                    # a look at another conversation that ended before its time saw what it waited for
+                    over = name in looks and took < min(slept[name], _ONE_WAIT_S) - _GRACE_S
+                    slept[name] = 0.0 if over or took < ROW_FROM_S else min(slept[name], took)
                 elif part.get("type") == "tool_use" and part.get("name") == "Bash":
                     if part.get("id") == own_id:
                         return sum(slept.values())
                     slept[part["id"]], begun[part["id"]] = row_sleep(part["input"], env), at
+                    if re.search(r"\b(?:for|while|until)\b", part["input"]["command"]) and _SESSION_POLL.search(part["input"]["command"]):
+                        looks.add(part["id"])
         except (ValueError, KeyError, TypeError, AttributeError):
             continue  # the first row, cut by the seek, or not a tool call
     return sum(slept.values())
@@ -1157,7 +1163,7 @@ def slept_again(data: dict, env=None, now=None):
     cmd = tool_input.get("command") or ""
     if data.get("tool_name") != "Bash" or cap is None or not _one_shot(env):
         return None
-    mine = row_sleep(tool_input, env)
+    mine = min(row_sleep(tool_input, env), cap)     # one over the cap is stopped there (`bounded`)
     path = _own_transcript(data) if mine else ""
     if not path or not os.path.isfile(path):
         return None
@@ -1279,11 +1285,12 @@ def main() -> int:
         except Exception:
             again = None  # fail open
         reason, changed = again or reason, None if again else changed
-    if not reason:
+    if not reason or changed:   # a wait cut at the limit is one of the row too
         try:
-            reason = slept_again(data)
+            again = slept_again(data)
         except Exception:
-            reason = None  # fail open
+            again = None  # fail open
+        reason, changed = again or reason, None if again else changed
     if not reason:
         try:
             reason = slow_search(data)

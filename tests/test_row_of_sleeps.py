@@ -13,7 +13,7 @@ LONG = {"timeout": 270_000}
 
 @pytest.fixture
 def ask(tmp_path, monkeypatch, capsys):
-    def run(cmd, earlier, *, turn=True, helper=False, later=(), tool_input=LONG):
+    def run(cmd, earlier, *, turn=True, helper=False, later=(), tool_input=LONG, mode="default"):
         """The hook's exit code and words for `cmd`, after `earlier`: (minutes ago, command[, seconds it took]). `later`
         are commands of the same message, already in the transcript behind this one."""
         now, lines = datetime.now(timezone.utc), []
@@ -34,7 +34,7 @@ def ask(tmp_path, monkeypatch, capsys):
         monkeypatch.setenv("CANOPY_ONE_SHOT_TURN", "1" if turn else "0")
         monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps({
             "tool_name": "Bash", "tool_use_id": "this", "transcript_path": str(path), "cwd": str(tmp_path),
-            "tool_input": {"command": cmd, **tool_input}, **({"agent_id": "a1"} if helper else {})})))
+            "tool_input": {"command": cmd, **tool_input}, **({"agent_id": "a1"} if helper else {}), "permission_mode": mode})))
         return g.main(), capsys.readouterr().err
     return run
 
@@ -47,6 +47,7 @@ def ask(tmp_path, monkeypatch, capsys):
     # other spellings
     ("sleep 2m", [(6, "sleep 2m"), (3, "sleep 2m")]),
     ("for i in 1 2 3; do sleep 60; done; date", [(4, "sleep 180")]),
+    ("for i in 1 2 3 4; do echo \"tick\"; sleep 57; done", [(4, "sleep 180")]),
     ("python3 -c 'import time; time.sleep(200)'", [(4, "sleep 200")]),
     ("cd /x && sleep 200 && tail -3 log", [(4, "echo hi; sleep 200; tail -3 log")]),
 ])
@@ -116,6 +117,31 @@ def test_a_second_round_of_watching_another_conversation_is_refused(ask, cmd):
 def test_work_with_a_pause_in_it_is_no_row(ask, cmd):
     assert ask(cmd, [(8, cmd, 95), (6, cmd, 95), (4, cmd, 95), (2, cmd, 95)]) == (0, "")
     assert ask(cmd, [(5, "sleep 250", 250)]) == (0, "")
+
+
+@pytest.mark.parametrize("cmd", [
+    "sleep 300; date -u", "sleep 5m",
+    "until canopy agent turn-status abc | grep -q finished; do sleep 20; done",
+    "for i in $(seq 20); do canopy sessions children | grep -q finished && break; sleep 30; done",
+])
+def test_a_wait_cut_at_the_limit_is_one_of_the_row(ask, cmd):
+    """On a runner a wait over the limit is cut there and let through."""
+    more = {"mode": "bypassPermissions", "tool_input": {"timeout": 600_000}}
+    code, said = ask(cmd, [], **more)
+    assert (code, said) == (0, "")
+    code, said = ask(cmd, [(5, "sleep 255", 255)], **more)
+    assert code == 2 and "canopy wait time" in said
+
+
+def test_a_watch_that_ended_is_not_added_to_the_next(ask):
+    other = CHILD.replace("finished", "done")
+    assert ask(other, [(3, CHILD, 60)])[0] == 0
+    learning = "for i in $(seq 8); do canopy api /api/w/x/brain/state/runs | grep -q closed && break; sleep 30; done"
+    assert ask(learning, [(5, learning, 240)])[0] == 2
+
+
+def test_a_job_nobody_waits_for_is_free(ask):
+    assert ask("sleep 200 & ps aux", [(5, "sleep 255", 255)])[0] == 0
 
 
 def test_words_in_quotes_change_nothing(ask):
