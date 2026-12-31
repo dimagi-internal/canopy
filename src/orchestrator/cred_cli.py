@@ -593,10 +593,16 @@ def env_values(values: dict) -> tuple[dict, list]:
     return usable, skipped
 
 
+def _for_a_session(values: dict) -> dict:
+    """``values`` without those only one command reads, when it runs (`READ_ON_USE`)."""
+    from orchestrator.agent_env_file import READ_ON_USE
+    return {n: v for n, v in values.items() if str(n) not in READ_ON_USE}
+
+
 def write_env_from_values(slug: str, out: Path, values: dict) -> tuple[int, list]:
     """Write canopy-web's ``values`` to ``out`` (0600) as an env file: (vars written,
-    names that are not env vars and were left out)."""
-    usable, skipped = env_values(values)
+    names that are not env vars and were left out). A `READ_ON_USE` value is not written."""
+    usable, skipped = env_values(_for_a_session(values))
     lines = [_env_line(n, v) for n, v in usable.items()]
     header = (f"# {slug} credentials, resolved from canopy-web by canopy "
               f"— do not commit.\n")
@@ -608,6 +614,7 @@ def write_env_from_values(slug: str, out: Path, values: dict) -> tuple[int, list
 def values_fingerprint(values: dict) -> str:
     """A hash over names and value hashes — says whether anything changed, reveals nothing."""
     import hashlib
+    values = _for_a_session(values)   # so a file written with one of the others is written again
     h = hashlib.sha256()
     for name in sorted(values):
         h.update(name.encode() + b"\0" + hashlib.sha256(str(values[name]).encode()).digest())
@@ -690,7 +697,7 @@ def mkdirs_private(path: Path) -> None:
 def write_env_out(out: Path, values: dict, slug: str = "") -> int:
     """Write ``values`` (env-var-shaped ones) to ``out``: parents 0700, the file 0600 via an
     atomic rename. Returns how many variables it wrote."""
-    usable, _ = env_values(values)
+    usable, _ = env_values(_for_a_session(values))
     out = confine_out(out)
     mkdirs_private(out.parent)
     header = f"# {slug} credentials for one turn, written by canopy — removed when it ends.\n"
@@ -747,6 +754,9 @@ def exec_env(slug: str, *, refs: Optional[list] = None) -> tuple[dict, str]:
     if own is not None:
         # The runner already resolved these for the turn, which cannot ask for them itself.
         values, stuck, how = own, [], "this turn's own environment"
+        for name in refs or []:   # named, so meant: the values only a named read gets
+            if handed := agent_env_file.on_use_value(name):
+                values[name] = handed
     else:
         fetched = fetch_canopy_web_values(slug, refs=refs)
         stuck = not_handed(fetched)
@@ -763,8 +773,8 @@ def exec_env(slug: str, *, refs: Optional[list] = None) -> tuple[dict, str]:
             note = (f" — what its vaults hold that did not reach this turn: {gaps}" if gaps
                     else _SHUT_NOTE.get(slug, ""))
             raise CredError(f"'{slug}' has no {', '.join(missing)} in {how}{note}")
-        values = {k: values[k] for k in refs}
-    return values, how
+        return {k: values[k] for k in refs}, how
+    return _for_a_session(values), how
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1603,7 +1613,7 @@ def check_cmd(agent, refresh, as_json):
 @click.option("--print-json", "print_json", is_flag=True,
               help="With --runner: resolve in memory and print {agent, source, values} — plus "
                    "delegated when the resolve returned it, and not_handed (names and reasons) — "
-                   "as JSON on stdout, for a runner's in-memory cache. Writes nothing.")
+                   "as JSON on stdout (on_use: the names a turn's environment must not hold), for a runner's in-memory cache. Writes nothing.")
 @click.option("--runner", "runner_mode", is_flag=True,
               help="Resolve as a RUNNER (its token, CANOPY_TOKEN; the clone under "
                    "--agent-root), as `canopy agent prepare --runner` does.")
@@ -1638,8 +1648,10 @@ def env_cmd(agent, slug_opt, refresh, out, print_json, runner_mode, agent_root):
     if print_json:   # --runner is required above
         values, how, extras = runner_env_bundle(slug, agent_root=Path(agent_root))
         usable, _ = env_values(values)
-        click.echo(json.dumps({**extras, "agent": slug, "source": how, "values": usable},
-                              sort_keys=True))
+        # `on_use`: the runner hands these to a turn in a file of their own, not its environment.
+        on_use = sorted(set(usable) - set(_for_a_session(usable)))
+        click.echo(json.dumps({**extras, "agent": slug, "source": how, "values": usable,
+                               **({"on_use": on_use} if on_use else {})}, sort_keys=True))
         return
     if runner_mode:
         values, how = runner_env_values(slug, agent_root=Path(agent_root))

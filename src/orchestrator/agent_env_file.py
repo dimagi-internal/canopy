@@ -18,6 +18,12 @@ skip, ``#canopy:multiline {"name": ..., "value": ...}`` (:func:`multiline_line`)
 :func:`turn_env_values` and :func:`read_env_value` read back exactly. canopy-web's
 ``runner/ec2/cloud_runner.py`` writes and reads the same line: change both together.
 
+A value named in :data:`READ_ON_USE` is in neither: it opens other agents' accounts, so no
+session holds it until the one command that uses it reads it (:func:`on_use_value`). A runner
+hands it over in a second file, ``$CANOPY_ON_USE_FILE``, written the same way; elsewhere the
+command reads the vault. The runner learns the names from ``canopy cred env --print-json``
+(``on_use``).
+
 Writers (``canopy cred env`` without ``--out``, ``cred sync``, the SessionStart hook) never
 write the turn file: the runner owns it.
 
@@ -31,6 +37,10 @@ from pathlib import Path
 from typing import Mapping, Optional
 
 ENV_VAR = "CANOPY_AGENT_ENV_FILE"
+#: The file that holds this turn's :data:`READ_ON_USE` values, and only those.
+ON_USE_VAR = "CANOPY_ON_USE_FILE"
+#: Values no environment and no env file holds: each opens accounts beyond the agent's own.
+READ_ON_USE = frozenset({"GOOGLE_PROVISIONER_KEY"})
 #: Starts the comment line that holds one value with line breaks.
 MULTILINE_MARK = "#canopy:multiline "
 #: What this turn's vaults hold but the runner could not hand it: names and reasons, never a value.
@@ -108,6 +118,18 @@ def read_env_value(slug: str, key: str, home: Optional[Path] = None,
     return ""
 
 
+def on_use_value(name: str, environ: Optional[Mapping[str, str]] = None) -> str:
+    """``name`` out of this turn's ``$CANOPY_ON_USE_FILE``, or "" (no such file or value)."""
+    env = os.environ if environ is None else environ
+    raw = (env.get(ON_USE_VAR) or "").strip()
+    if not raw:
+        return ""
+    try:
+        return _parse(Path(raw).read_text(encoding="utf-8")).get(name, "")
+    except OSError:
+        return ""
+
+
 def turn_env_values(slug: str, environ: Optional[Mapping[str, str]] = None) -> Optional[dict]:
     """Every ``{NAME: value}`` in this turn's env file, or None when the turn has none for
     ``slug`` (:func:`turn_env_file`). One matching outer quote pair is taken off and the rest
@@ -116,9 +138,13 @@ def turn_env_values(slug: str, environ: Optional[Mapping[str, str]] = None) -> O
     if path is None:
         return None
     try:
-        text = path.read_text(encoding="utf-8")
+        return _parse(path.read_text(encoding="utf-8"))
     except OSError:
         return None
+
+
+def _parse(text: str) -> dict:
+    """Every ``{NAME: value}`` in an env file's text."""
     out = {}
     for line in text.splitlines():
         multi = read_multiline(line.strip())
