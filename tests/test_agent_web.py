@@ -144,7 +144,7 @@ def _fake_server(monkeypatch, recorded=None, refuse_repo=False):
         if method == "GET":
             if recorded is None:
                 raise AgentWebError(f"GET {path} -> 404: not found")
-            return {"slug": "echo", "repo_url": recorded}
+            return {"slug": "echo", "definition": {"repo_url": recorded}}       # the shape canopy-web answers in
         posts.append(body)
         if refuse_repo and "repo_url" in body:
             raise AgentWebError("POST /api/agents/ -> 403: changing repo_url on echo "
@@ -172,6 +172,12 @@ def test_register_fills_a_missing_repo_but_never_moves_one(tmp_path, monkeypatch
     posts = _fake_server(monkeypatch, recorded="https://github.com/dimagi-internal/echo")
     register(repo)
     assert "repo_url" not in posts[-1]
+
+
+def test_the_repo_of_a_record_is_read_from_either_shape():
+    from orchestrator.agent_web import repo_of
+    assert repo_of({"definition": {"repo_url": "a"}}) == repo_of({"repo_url": "a", "definition": None}) == "a"
+    assert repo_of({}) == repo_of({"definition": {"repo_url": None}}) == ""
 
 
 def test_register_without_rights_to_the_repo_still_registers(tmp_path, monkeypatch):

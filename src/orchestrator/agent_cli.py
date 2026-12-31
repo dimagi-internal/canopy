@@ -108,7 +108,7 @@ def _repo_for(slug: str, given: str, client) -> str:
             if not url:
                 return ""
             try:
-                recorded = str(client.get_agent().get("repo_url") or "")
+                recorded = agent_web.repo_of(client.get_agent())
             except CanopyError as e:
                 recorded = "" if "-> 404" in str(e) else "?"
             return "" if recorded else url

@@ -234,12 +234,17 @@ def register(repo_dir: Path, workspace: str = "", *, refuse_stored: bool = True)
         return _upsert({**body, "workspace": fallback})
 
 
+def repo_of(row: dict) -> str:
+    """The repo an agent's record names: canopy-web gives it under `definition`, an older one at the top."""
+    return str((row.get("definition") or {}).get("repo_url") or row.get("repo_url") or "")
+
+
 def _recorded_repo(slug: str) -> str:
     """The repo canopy-web records for ``slug``: "" for a new agent (404) or one with none.
     Any other failure answers "unknown" as recorded, so register never sends a repo it
     could not check."""
     try:
-        return str(_call(f"/api/agents/{slug}/", method="GET").get("repo_url") or "")
+        return repo_of(_call(f"/api/agents/{slug}/", method="GET"))
     except AgentWebError as e:
         return "" if " -> 404" in str(e) else "?"
 
