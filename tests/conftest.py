@@ -23,12 +23,15 @@ def missing_packages(found=importlib.util.find_spec) -> str:
 if _missing := missing_packages():
     pytest.exit(_missing, returncode=4)
 
+from scripts import install_pre_push  # noqa: E402
 from tests import docs_reads  # noqa: E402
 
 
 def pytest_configure(config):
     """A test that opens a shipped page belongs to the quick docs check; this plugin sees it do so."""
     config.pluginmanager.register(docs_reads)
+    if not hasattr(config, "workerinput"):
+        install_pre_push.install()
 
 
 #: What a turn's own environment carries: its identity, its logins, and paths to more of them.
