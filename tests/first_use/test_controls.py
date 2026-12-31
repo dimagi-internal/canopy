@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import http.server
+import socket
 import threading
 
 import pytest
@@ -15,7 +17,7 @@ PAGE = """<!doctype html><title>Demo</title><h1>Demo</h1><p id=clock>0</p><p id=
 <form onsubmit="event.preventDefault();fetch('/api/note',{method:'POST',body:note.value}).then(()=>out.innerText='Saved')">
 <input id=note aria-label=Note oninput="fetch('/api/typed',{method:'POST',body:'x'})"><button>Add note</button></form>
 <button onclick="fetch('/api/lost',{method:'POST'})">Refresh</button>
-<button onclick="setTimeout(()=>fetch('/api/late'),2000)">Late</button>
+<button onclick="setTimeout(()=>fetch('/api/late'),1000)">Late</button>
 <button onclick="location='/other?archive=1'">Archive plan</button>
 <button disabled>Approve</button><div id=row>Row</div><x-card></x-card>
 <button onclick="menu.hidden=false">New plan</button><dialog id=menu2></dialog><div id=menu hidden><button onclick="fetch('/api/a')">Save</button></div>
@@ -25,15 +27,31 @@ PAGE = """<!doctype html><title>Demo</title><h1>Demo</h1><p id=clock>0</p><p id=
 <script>setInterval(()=>{clock.innerText=Date.now();fetch('/api/poll')},400)
 function far(){const w=new Blob(['fetch(`http://FAR/worker`,{method:`POST`,mode:`no-cors`})'])
 new SharedWorker(URL.createObjectURL(w));new Worker(URL.createObjectURL(w));navigator.sendBeacon('http://FAR/beacon','x');new WebSocket('ws://FAR/ws')
-fetch('http://FAR/x',{method:'POST',mode:'no-cors'}).catch(()=>0);open('http://FAR/popup')}
+fetch('http://FAR/x',{method:'POST',mode:'no-cors'}).catch(()=>0);open('http://FAR/popup')
+const r=new RTCPeerConnection({iceServers:[{urls:'stun:127.0.0.2:UDP'}]});r.createDataChannel('a');r.createOffer().then(o=>r.setLocalDescription(o))}
 row.addEventListener('click',()=>0)
 customElements.define('x-card',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'open'}).innerHTML='<button>Inside</button>'}})
 fetch('/api/list').then(r=>r.text()).then(t=>notes.innerText=t)</script>"""
 
 
+# What a fresh reviewer got past the first version: made-up controls credited with something, or never mentioned.
+TRICKS = """<!doctype html><h1>Tricks</h1><p id=o></p>
+<form><input name=q aria-label=Q><button>Save profile</button></form>
+<button onclick="history.pushState(0,'','?route=saved');o.innerText='Saved!'">Route</button>
+<button onclick="navigator.sendBeacon('/api/telemetry','x');o.innerText='Saved'">Tracked</button>
+<button onclick="this.innerText=='Edit'?(this.innerText='Store'):(o.innerText='Stored')">Edit</button>
+<button onclick="view.innerHTML='<button>Keep</button>'">Billing</button><div id=view><button onclick="fetch('/api/k',{method:'POST'})">Keep</button></div>
+<span style="cursor:pointer">Delegated</span><div id=prop>Prop</div>
+<form onsubmit="event.preventDefault();fetch('/graphql',{method:'POST',body:'{save}'})"><input aria-label=T oninput="t.disabled=!value"><button id=t disabled>Typed</button></form>
+<script>document.addEventListener('click',e=>0);prop.onclick=()=>0;setInterval(()=>fetch('/graphql',{method:'POST',body:'{poll}'}),500)</script>"""
+PAGES = {"/": PAGE, "/tricks": TRICKS}
+
+
 @pytest.fixture
 def site(monkeypatch):
-    """A page on this machine, and a second server standing for a live one: reached by the machine's own name."""
+    """A page on this machine (it answers at once, so the waits are short), and a second server standing for a live one: reached by the machine's own name."""
+    for name, value in {"IDLE_S": 1, "WATCH_S": 0.5, "AFTER_TYPING_S": 0.5, "LOOKS_S": (0.4, 1.2)}.items():
+        monkeypatch.setattr(fc, name, value)
     got, far, notes = [], [], []
 
     def serve(log, far_host=""):
@@ -46,7 +64,8 @@ def site(monkeypatch):
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html")
                 self.end_headers()
-                self.wfile.write({"/": PAGE.replace("FAR", far_host), "/api/list": " ".join(notes)}.get(self.path, "ok").encode())
+                page = PAGES.get(self.path.partition("?")[0], "ok").replace("FAR", far_host).replace("UDP", str(udp.getsockname()[1]))
+                self.wfile.write((" ".join(notes) if self.path == "/api/list" else page).encode())
 
             do_GET = do_POST = _answer
 
@@ -57,9 +76,16 @@ def site(monkeypatch):
         threading.Thread(target=server.serve_forever, daemon=True).start()
         return server
 
+    udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    udp.bind(("0.0.0.0", 0))  # noqa: S104 -- as above
+    udp.setblocking(False)
     other = serve(far)
     home = serve(got, f"127.0.0.2:{other.server_port}")
     yield home.server_port, got, far
+    with contextlib.suppress(BlockingIOError):
+        far.append(f"UDP {udp.recv(100)!r}")
+    udp.close()
+    assert far == [], "something left this machine"
     home.shutdown()
     other.shutdown()
 
@@ -75,13 +101,23 @@ def test_a_copy_on_this_machine_is_pressed_and_reaches_nothing_else(site, tmp_pa
     text = (tmp_path / "controls.md").read_text()
     assert set(_rows(text, "Did nothing")) == {"Export report", "Row", "Inside", "Help", "Save plan > Dismiss"}
     assert set(_rows(text, "Changed only the screen")) == {"Save plan", "New plan", "Edit team", "Edit team > Save"}
-    asked = _rows(text, "Asked the server")
-    assert set(asked) == {"Add note", "Refresh", "Late", "Archive plan", "New plan > Save", "Far"}
+    asked = _rows(text, "Sent something")
+    assert set(asked) == {"Add note", "Refresh", "Far"}
+    assert set(_rows(text, "Only read")) == {"Late", "Archive plan", "New plan > Save"}
     assert "is there in a new browser" in asked["Add note"]
     assert set(_rows(text, "Not pressed")) >= {"Approve", "Sign out", "Away", "Note"}
     assert "could not get there" in asked["Far"]
     assert far == [], "a request left this machine"
     assert not [x for x in got if "logout" in x]
+
+
+def test_what_only_looks_like_a_save_is_not_listed_as_one(site, tmp_path):
+    port, _, _ = site
+    assert fc.main([f"http://127.0.0.1:{port}/tricks"], ["anon"], tmp_path, 240, 0) == 0
+    text = (tmp_path / "controls.md").read_text()
+    assert set(_rows(text, "Did nothing")) == {"Delegated", "Prop", "Billing > Keep"}
+    assert set(_rows(text, "Changed only the screen")) == {"Save profile", "Route", "Tracked", "Edit", "Edit > Store", "Billing"}
+    assert set(_rows(text, "Sent something")) == {"Keep", "Typed"}
 
 
 def test_a_live_page_is_only_read(site, tmp_path, monkeypatch):
@@ -95,7 +131,7 @@ def test_a_live_page_is_only_read(site, tmp_path, monkeypatch):
 
 def test_a_run_that_is_cut_says_what_it_did_not_reach(site, tmp_path):
     port, _, _ = site
-    assert fc.main([f"http://127.0.0.1:{port}/"], ["anon"], tmp_path, 12, 0) == 3
+    assert fc.main([f"http://127.0.0.1:{port}/"], ["anon"], tmp_path, 8, 0) == 3
     text = (tmp_path / "controls.md").read_text()
     assert "not reached in time; go on with --skip" in text and "Sign out" in text
 
