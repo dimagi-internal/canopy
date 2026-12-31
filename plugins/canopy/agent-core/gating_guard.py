@@ -6227,6 +6227,48 @@ def requester_address_refusal(subject, cwd, env=None):
             "first name only (`Requested-by: Sam`), and leave the line out when there is no name.")
 
 
+# ── an input nobody can type into ─────────────────────────────────────────────────────
+
+#: Put before a call, on its first line so that line numbers in errors stay right.
+EMPTY_INPUT = "exec </dev/null; "
+
+
+def with_empty_input(payload, out):
+    """`out`, the hook's answer to a call it lets run, with an empty input put into a Bash call that would get none.
+
+    Claude Code runs a call with /dev/null as its input, unless it sees a `<` it takes for a redirect (a heredoc, `< file`,
+    also `<<` in quotes). Then every other command in the call inherits an open socket nobody writes to, and a `cat` with
+    no file waits until the time limit. A pipe, a redirect or a heredoc of a command's own still comes before this one.
+    In `bypassPermissions` mode only, as `with_head`."""
+    said = json.loads(out)["hookSpecificOutput"] if out else {}
+    tool_input = said.get("updatedInput") or payload.get("tool_input")
+    if payload.get("tool_name") != "Bash" or payload.get("permission_mode") != "bypassPermissions" \
+            or "permissionDecision" in said or not isinstance(tool_input, dict):
+        return out
+    command = tool_input.get("command")
+    if not isinstance(command, str) or "<" not in command or _wait_is_cut(payload):
+        return out
+    return json.dumps({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "updatedInput": {**tool_input, "command": EMPTY_INPUT + command}}})
+
+
+def _wait_is_cut(payload):
+    """Does hooks/sleep_cap_guard.py change this call? Only one change to a call is taken, and that one stops a wait; it
+    gives the empty input itself."""
+    if not re.search(r"sleep|wait|select|queue", payload["tool_input"].get("command") or "", re.I):
+        return False
+    try:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks", "sleep_cap_guard.py")
+        spec = importlib.util.spec_from_file_location("canopy_sleep_cap_guard", path)
+        waits = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(waits)
+        given = payload["tool_input"]
+        return bool(waits.decide("Bash", given) and waits.bounded("Bash", given, payload["permission_mode"]))
+    except Exception:  # noqa: BLE001 — not known: the call runs as it was written
+        return True
+
+
 def main(repo_dir=None, argv=None):
     argv = sys.argv[1:] if argv is None else argv
     # Fail closed: Claude Code reads any exit but 2 as "allow", so a payload this guard cannot
@@ -6243,6 +6285,9 @@ def main(repo_dir=None, argv=None):
         else:
             repo_dir = repo_dir or os.environ.get("CANOPY_AGENT_REPO") or os.getcwd()
             code, out, err = run_loader(repo_dir, payload)
+        # An agent's own loader runs next to the session's hook: it only adds this to a change it makes anyway.
+        if code == 0 and (out or "--session" in argv):
+            out = with_empty_input(payload, out)
     except Exception as exc:
         _fail_closed(f"crashed evaluating this call ({type(exc).__name__}: {exc})")
     if out:
