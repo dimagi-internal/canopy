@@ -37,10 +37,10 @@ def clones(tmp_path_factory):
     return top
 
 
-def _hook(tmp_path, cmd, cwd, earlier=(), ago=60, transcript=True, **tool_input):
+def _hook(tmp_path, cmd, cwd, earlier=(), ago=60, transcript=True, was_in=None, **tool_input):
     path = tmp_path / "session.jsonl"
     at = (NOW - timedelta(seconds=ago)).isoformat()
-    rows = [{"timestamp": at, "message": {"content": [
+    rows = [{"timestamp": at, **({"cwd": str(was_in)} if was_in else {}), "message": {"content": [
         {"type": "tool_use", "name": "Bash", "id": f"old{i}", "input": {"command": c}}]}} for i, c in enumerate(earlier)]
     rows.append({"timestamp": NOW.isoformat(), "message": {"content": [
         {"type": "tool_use", "name": "Bash", "id": "now", "input": {"command": cmd}}]}})
@@ -61,7 +61,22 @@ GIT_STOPPED = [
     "for c in $(git log --format=%h -S'def x'); do git show $c; done",
     "cd src && git log -S'needle'",
     "git --no-pager log -S'needle' -- .",
-    "git log -S'needle' -n 21",
+    "git log -S'needle' -n 20",                  # it counts hits: with too few, all of the history is still read
+    "git log -5 -S'needle'",
+    "git log --max-count=3 -S'needle'",
+    "git log --since=2026-12-01 -S'needle'",
+    "git log --since \"$SINCE_NOT_SET\" -n \"$N_NOT_SET\" -S'needle'",
+    "git log -S'needle' -- '*.py'",
+    "git log -S'needle' -- src/a.py '*.md'",
+    "git log -S'needle' -- ':!docs'",
+    "git log -S'needle' -- . ':(exclude)docs' ':^x'",
+    "env -u B A=1 git log -S'needle'",
+    "nice -n 5 git log -S'needle'",
+    "nohup /usr/bin/git log -S'needle'",
+    "git --git-dir=.git log -S'needle'",
+    "git --git-dir .git --work-tree=. log -S'needle'",
+    "bash -c 'cd src; git log -S\"needle\" | cat'",
+    "timeout 200 bash -lc \"git log -S'needle'\"",
     "q=needle; git log -S\"$q\"",
     "timeout 200 git log -S'needle'",
 ]
@@ -69,10 +84,13 @@ GIT_PASSES = [
     "git log -S'needle' -- src/a.py",
     "git log -S'needle' src/a.py",
     "git log -S'needle' -- src",
-    "git log -S'needle' -n 20",
-    "git log -5 -S'needle'",
-    "git log --max-count=3 -S'needle'",
-    "git log --since=2026-12-01 -S'needle'",
+    "git log -S'needle' -- src ':!src/b'",
+    "git log -S'needle' -- src/*.py",            # the shell makes plain files of it
+    "git log -S'needle' -- gone/deleted.py",
+    "timeout 30 bash -c \"git log -S'needle'\"",
+    "bash -c \"echo git log -S'needle'\"",
+    "bash find.sh -S git log",
+    "env --help git log -S'needle'",
     "git log HEAD~5..HEAD -S'needle'",
     "git log --grep='needle'",
     "git log -L 1,2:src/a.py",
@@ -124,6 +142,16 @@ def _filled(cmd):
 LOGS_STOPPED = [
     f"{LOGS} --start-time @14d@ --filter-pattern '\"x\"'",
     f"{LOGS} --start-time=@27h@",
+    f"{LOGS} --filter-pattern x",                 # no start: from the first line the group holds
+    f"{LOGS} --end-time @1h@ --filter-pattern \"$P_NOT_SET\"",
+    f"P='--profile p'; {LOGS} $P --filter-pattern x",
+    "aws logs tail /ecs/web --since 14d --filter-pattern x",
+    "aws --profile p logs tail /ecs/web --since=27h",
+    "aws logs tail /ecs/web --since 2w | grep x",
+    "aws logs tail /ecs/web --since $(date -u -d '3 days ago' +%Y-%m-%dT%H:%M:%SZ)",
+    f"env AWS_PROFILE=p nice {LOGS} --start-time @14d@",
+    f"/usr/local/bin/{LOGS} --start-time @14d@",
+    f"bash -c '{LOGS} --start-time @14d@ | head'",
     f"{LOGS} --start-time $(date -d '14 days ago' +%s000) --filter-pattern x | head -20",
     f"{LOGS} --start-time $(date -d '-14 days' +%s)000",
     f"{LOGS} --start-time $(( $(date -d '3 days ago' +%s)*1000 ))",
@@ -144,7 +172,20 @@ LOGS_PASS = [
     f"S=$(date -d '9 days ago' +%s000); while read S; do {LOGS} --start-time $S; done < times",
     f"{LOGS} --start-time $(python3 -c 'print(1)')",
     f"{LOGS} --start-time @14ds@",
-    f"{LOGS} --filter-pattern x",
+    f"{LOGS} --filter-pattern x $MORE_NOT_SET",
+    f"q() {{ {LOGS} \"$@\"; }}",
+    f"P='--start-time 1'; {LOGS} $P",
+    f"{LOGS} help",
+    f"{LOGS} --filter-pattern x --max-items 5",
+    f"{LOGS} --filter-pattern x --no-paginate",
+    f"{LOGS} --log-stream-name-prefix web/1",
+    "aws logs tail /ecs/web",
+    "aws logs tail /ecs/web --follow --since 1h",
+    "aws logs tail /ecs/web --since 1d",
+    "aws logs tail /ecs/web --since 26h",
+    "aws logs tail /ecs/web --since $SINCE_NOT_SET",
+    "aws logs tail /ecs/web --since 14d --log-stream-names web/1",
+    "tail -n 5 logs --since 14d",
     f"{LOGS} --start-time @14d@ --log-stream-names web/1",
     f"{LOGS} --start-time @14d@ --max-items 12",
     f"timeout 40 {LOGS} --start-time @14d@",
@@ -174,6 +215,14 @@ def test_it_stops_once(clones, tmp_path):
     assert "start-query" in _hook(tmp_path, logs, here, earlier=[git])          # the other kind was not named yet
     assert _hook(tmp_path, git, here, earlier=["git log -S'needle' -- src/a.py"])
     assert _hook(tmp_path, git, here, earlier=[git], ago=2 * 3600)
+
+
+def test_a_search_let_through_in_a_full_clone_was_no_warning(clones, tmp_path):
+    search, partial = "git log -S'needle'", clones / "partial"
+    assert _hook(tmp_path, search, partial, earlier=[search], was_in=clones / "full")
+    assert _hook(tmp_path, search, partial, earlier=[f"cd {clones}/full && {search}"], was_in=partial)
+    assert _hook(tmp_path, search, partial, earlier=[search], was_in=partial) == ""
+    assert _hook(tmp_path, search, clones / "tree", earlier=[search], was_in=partial) == ""
 
 
 def test_a_session_whose_calls_cannot_be_read_is_never_stopped(clones, tmp_path):

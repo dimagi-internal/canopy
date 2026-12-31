@@ -803,7 +803,12 @@ def _own_transcript(data: dict) -> str:
 
 
 def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
-    """The Bash commands this session ran after `since`, oldest first, from the end of its transcript."""
+    return [cmd for cmd, _ in _recent_calls(path, since, skip_id)]
+
+
+def _recent_calls(path: str, since: datetime, skip_id: str) -> list:
+    """The Bash commands this session ran after `since`, each with the folder it ran in ("" when the transcript does not
+    say), oldest first, from the end of its transcript."""
     with open(path, "rb") as fh:
         fh.seek(0, os.SEEK_END)
         fh.seek(max(0, fh.tell() - _TRANSCRIPT_TAIL))
@@ -819,7 +824,7 @@ def _recent_commands(path: str, since: datetime, skip_id: str) -> list:
                 continue
             for part in rec["message"]["content"]:
                 if part.get("type") == "tool_use" and part.get("name") == "Bash" and part.get("id") != skip_id:
-                    out.append(str(part["input"].get("command") or ""))
+                    out.append((str(part["input"].get("command") or ""), str(rec.get("cwd") or "")))
         except (ValueError, KeyError, TypeError, AttributeError):
             continue  # the first row, cut by the seek, or not a tool call
     return out
@@ -1071,7 +1076,7 @@ def repeated_check(data: dict, now=None):
             "more often makes nobody's queue faster, and every session on this GitHub account shares one hourly limit.")
 
 
-#: A session asked for a search like this one in the last hour: it was told, and it goes through.
+#: A session was stopped for a search like this one in the last hour: it was told, and it goes through.
 SLOW_SEARCH_WINDOW_S = 3600
 
 
@@ -1081,7 +1086,7 @@ def slow_search(data: dict):
     tool_input = data.get("tool_input") or {}
     cmd = tool_input.get("command") or ""
     if data.get("tool_name") != "Bash" or tool_input.get("run_in_background") or not (
-            "filter-log-events" in cmd or re.search(r"\blog\b", cmd) and re.search(r"\s[\"']?-[SG]", cmd)):
+            "filter-log-events" in cmd or re.search(r"\blogs\s+tail\b", cmd) or re.search(r"\blog\b", cmd) and re.search(r"\s[\"']?-[SG]", cmd)):
         return None
     path = _own_transcript(data)
     if not path or not os.path.isfile(path):
@@ -1092,7 +1097,7 @@ def slow_search(data: dict):
     import slow_search_guard
     since = datetime.now(timezone.utc) - timedelta(seconds=SLOW_SEARCH_WINDOW_S)
     return slow_search_guard.refusal(
-        cmd, data.get("cwd") or "", lambda: _recent_commands(path, since, str(data.get("tool_use_id") or "")))
+        cmd, data.get("cwd") or "", lambda: _recent_calls(path, since, str(data.get("tool_use_id") or "")))
 
 
 def decide(tool: str, tool_input: dict, env=None):
