@@ -1434,29 +1434,46 @@ def own_scratch_worktree(rule, tool_name, subject, payload):
                    "name and this one names it in full. That could not be seen here.")
 
 
+#: A heredoc whose end word is not plain: where its text stops is not certain.
+_ODD_HEREDOC = re.compile(r"""<<(?!<)(?!-?[ \t]*(['"]?)\w+\1(?=[\s;&|)]|\Z))""")
+
+
 def removal_in_full(rule, tool_name, payload, subject):
     """The Bash command with the `../wt` of each `git worktree remove ../wt` written as the full path it stands for, or
     None. An agent's own rule on removing worktrees can judge only a full path (`own_scratch_worktree`). Where the shell
     stands by then is a guess, so the path is put into the call: git removes the folder that was judged or none at all.
-    In the same mode and only in commands that run, as `without_dropped`."""
-    if tool_name != "Bash" or not re.search(r"worktree.*remove", rule.get("pattern") or "") \
-            or payload.get("permission_mode") != "bypassPermissions" or not re.search(r"\sremove\b.*?\s[\"']?\.\.?/", subject):
+    None too when another folder the call names, or the one the session stands in, has a worktree by that name: which one
+    is meant is not certain. In the same mode and only in commands that run, as `without_dropped`."""
+    if tool_name != "Bash" or not re.search(r"worktree.*remove", rule.get("pattern") or "") or "drop" in rule \
+            or payload.get("permission_mode") != "bypassPermissions" or _ODD_HEREDOC.search(subject) \
+            or not re.search(r"\sremove\b.*?\s[\"']?\.\.?/", subject):
         return None
+    start = payload.get("cwd") or ""
     try:
         live, runs = _blank_inert(subject), _blank_inert(subject, None)
-        spelled = [m for m in _WORKTREE_REMOVAL.finditer(live) if runs[m.start()] == subject[m.start()]]
-        line, stands = _Line(payload.get("cwd") or ""), {}      # each removal, in the order written -> its folder
+        spelled = [m for m in _WORKTREE_REMOVAL.finditer(live)
+                   if runs.startswith("worktree", m.start() + re.search(r"worktree\s+remove\b", m[0]).start())]
+        if len(spelled) != len(re.findall(r"worktree\s+remove\b", subject)):
+            return None
+        line, stands, named, near = _Line(start), {}, [], {start}      # stands: each removal, as written -> its folders
         for w, words in _commands_run(subject, line):
+            here = line.cwd or ""
+            near |= {here} | {f for x in w for f in (os.path.join(here, x), os.path.join(start, x)) if os.path.isdir(f)}
             if os.path.basename(w[0]) == "git" and "worktree" in w and w[w.index("worktree") + 1:][:1] == ["remove"]:
-                before = w[1:w.index("worktree")]
-                folder = os.path.join(line.cwd or "", *[to for flag, to in zip(before, before[1:]) if flag == "-C"])
-                stands.setdefault(id(words), folder)
+                before, after = w[1:w.index("worktree")], w[w.index("worktree") + 2:]
+                to = [folder for flag, folder in zip(before, before[1:]) if flag == "-C"]
+                stands.setdefault(id(words), set()).add(os.path.join(here, *to))
+                named.append((to, next((x for x in after if not x.startswith("-")), "")))
+        if len(stands) != len(spelled) or any(len(folders) > 1 for folders in stands.values()):
+            return None
+        for to, name in named:
+            could = {os.path.realpath(os.path.join(os.path.realpath(os.path.join(f, *to)), name)) for f in near}
+            if name.startswith(("../", "./")) and sum(map(os.path.isdir, could)) > 1:
+                return None
     except (OSError, RecursionError, ValueError, IndexError):
         return None
-    if len(stands) != len(spelled):
-        return None
     fixed = subject
-    for m, folder in reversed(list(zip(spelled, stands.values()))):
+    for m, (folder,) in reversed(list(zip(spelled, stands.values()))):
         name = re.search(r"""\sremove\b(?:\s+-\S+)*\s+["']?((?:\.\.?/)+)(?=[^\s"'/])""", subject[m.start():m.end()])
         if name:
             # Nothing the shell would read as more than a path: the folder goes into the call as it is.

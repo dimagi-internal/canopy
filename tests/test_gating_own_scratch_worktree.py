@@ -325,3 +325,33 @@ def test_an_agents_rule_that_lets_a_folder_go_judges_the_full_path(w, tmp_path):
     call = "cd {f}; git -C repo worktree remove --force ../wt"
     assert runs_as(w, call.replace("{f}", str(pad))) == f"cd {pad}; git -C repo worktree remove --force {pad}/wt"
     assert runs_as(w, call.replace("{f}", str(other))) is None
+
+
+@pytest.mark.parametrize("command", [
+    "cd {d}/none; RM ../wt", "false && cd {d}/repo; RM ../wt", "cd {d}/repo | cat; RM ../wt", "cd {d}/repo & RM ../wt",
+    "if false; then cd {d}/repo; fi; RM ../wt", "cd {d}/repo; cd {d}/x/wt2 || cd {d}/repo; RM ../wt",
+    "cd {d}/repo; 2>/dev/null cd {d}/x/wt2; RM ../wt", "cd {d}/repo; f() { RM ../wt; }; cd {d}/x/wt2; f",
+    "cd {d}/repo\nf() {\n  RM ../wt\n}\ncd {d}/x/wt2\nf", "for f in {d}/repo {d}/x/wt2; do cd $f; RM ../wt; done",
+    "for f in {d}/repo {d}/x/wt2; do git -C $f worktree remove --force ../wt; done",
+    "cd {d}/repo; for i in 1 2; do RM ../wt; cd {d}/x/wt2; done",
+])
+def test_when_two_of_its_own_could_be_meant_neither_goes(w, command):
+    """`{d}/wt` and `{d}/x/wt` are both this session's: a wrong guess would remove the one that was not meant."""
+    d = clone(w)
+    for name in ("wt", "wt2"):
+        git(f"{d}/repo", "worktree", "add", "-q", "--detach", f"../x/{name}")
+    w.said(MAKE, d)
+    assert runs_as(w, command.replace("RM", RM).replace("{d}", d), cwd=f"{d}/x/wt2") is None
+
+
+@pytest.mark.parametrize("command", [
+    "cd {d}/repo; cat > {d}/n <<\\EOF\nRM ../wt\nEOF\nRM ../wt",
+    "cd {d}/repo\ncat > {d}/n <<'END OF NOTE'\nRM ../wt\nEND OF NOTE\nRM ../wt",
+    "cd {d}/repo; git commit -q -m 'note: worktree remove --force ../wt'; /usr/bin/RM {d}/wt",
+    "cd {d}/repo; git commit -q -F - <<'E'\nRM ../wt\nE\nRM ../wt",
+])
+def test_text_that_does_not_run_is_never_changed(w, command):
+    d = clone(w)
+    w.said(MAKE, d)
+    command = command.replace("RM", RM).replace("{d}", d)
+    assert runs_as(w, command) in (None, command)
