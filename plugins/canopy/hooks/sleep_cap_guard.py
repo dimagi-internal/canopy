@@ -69,9 +69,9 @@ from the session transcript, only for a call that does nothing but look, and fro
 A wait written by hand (`hand_poll`: a loop that sleeps between looks, or a long sleep and a look) gets one
 round, also when the loop is in a script file the call runs or in Python (`_kept_poll`). A helper agent is judged on its own transcript (`_own_transcript`).
 
-Several sleeps in a row are a wait too (`slept_again`): straight sleeps of `ROW_FROM_S` or more add up over
-`ROW_WINDOW_S`, and in a runner's turn the one that takes them past the cap is refused, naming `canopy wait time`.
-A loop that checks something between its sleeps is never counted.
+Several sleeps in a row are a wait too (`slept_again`): calls that only wait and look, `ROW_FROM_S` or more each, add up
+over `ROW_WINDOW_S` by the time they took, and in a runner's turn the one that takes them past the cap is refused, naming
+`canopy wait time`. A loop that checks something counts only when what it checks is another conversation.
 
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
@@ -1080,60 +1080,70 @@ def repeated_check(data: dict, now=None):
             "more often makes nobody's queue faster, and every session on this GitHub account shares one hourly limit.")
 
 
-#: Straight sleeps are added up over this long, those of at least this many seconds each.
+#: Sleeps are added up over this long, those of at least this many seconds each.
 ROW_WINDOW_S = 600
 ROW_FROM_S = 45
-#: Commands beside a sleep that look at nothing a loop could end on.
-_IDLE = {"sleep", "date", "echo", "printf", "true", ":"}
+_BARE_LOOP = re.compile(r"for\s[^;\n]*[;\n]\s*do\s+(?:(?:sleep\s+[\d.]+[smh]?|date\b[^;&|$`]*|echo\b[^;&|$`]*|true|:)\s*(?:;|&&|\n)\s*)+done\s*")
+#: Reading how another conversation or turn is doing: canopy tells an agent that by itself.
+_SESSION_POLL = re.compile(r"\bcanopy\s+(?:sessions|agent\s+(?:turns|turn-status))\b|/api/(?:harness/turns|canopy-sessions)/")
+_LOOK_TOO = re.compile(r"(?:cd|test|sed -n)\s|\[\s|\w+=[^\s$`]*$|canopy\s+(?:api|sessions\s+(?:children|show)|agent\s+(?:turns|turn-status|tasks?))\b"
+                       r"|canopy\b.*\s(?:--help|-h)\b")
 
 
-def straight_sleep(tool_input: dict, env) -> float:
-    """The seconds a Bash call just sleeps, 0 when under `ROW_FROM_S`. A loop that does anything else looks at something
-    between its sleeps, and `canopy wait` says by itself what to do next: neither counts."""
-    if tool_input.get("run_in_background"):
+def row_sleep(tool_input: dict, env) -> float:
+    """The seconds a Bash call may just wait, 0 when under `ROW_FROM_S` or when it does anything but wait and look. A loop that
+    looks at something is a fair wait, except one for another conversation. `canopy wait` says by itself what to do next."""
+    cmd = str(tool_input.get("command") or "")
+    if tool_input.get("run_in_background") or not re.search(r"sleep|select\(", cmd):
         return 0.0
-    cmd = re.sub(r"\bcanopy\s+(?:wait|queue)\b", "canopy", str(tool_input.get("command") or ""))
-    try:
-        slept = wait_seconds(cmd)
-        toks = _tokens(cmd)
-    except Exception:
-        return 0.0
-    if not ROW_FROM_S <= slept < INF:
-        return 0.0
-    if any(re.search(r"\b(?:while|until|break)\b|\bfor\b.*\bdo\b", t, re.S) for t in toks):  # also inside `bash -c '...'`
-        return 0.0
-    for at, tok in enumerate(toks):
-        if tok != "for" or "do" not in toks[at:]:
-            continue
-        start = at + toks[at:].index("do")
-        body = toks[start:start + toks[start:].index("done")] if "done" in toks[start:] else toks[start:]
-        firsts = [w for before, w in zip(body, body[1:]) if before in _BEFORE_COMMAND and w not in _BEFORE_COMMAND]
-        if any(os.path.basename(w) not in _IDLE for w in firsts):
-            return 0.0
-    return min(slept, _tool_timeout_s(tool_input, env))
+    cmd = re.sub(r"\bcanopy\s+(?:wait|queue)\b(?!.*(?:--help|\s-h)\b)", "date", cmd)
+    stmts, slept = top_statements(_HEREDOC.sub(" ", cmd)), 0.0
+    for k, stmt in enumerate(stmts):
+        try:
+            took = wait_seconds(re.sub(r"\bcanopy\s+(?:wait|queue)\b", "date", stmt))
+        except ValueError:
+            return 0.0      # a quote that is never closed
+        if not took:
+            if not (_only_looks(stmt) or _LOOK_TOO.match(stmt)):
+                return 0.0
+        elif re.match(r"(?:for|while|until)\s|(?:\S*timeout\s.*)?(?:ba|z|da)?sh\s+-c\s", stmt):
+            if not (_BARE_LOOP.fullmatch(stmt) or _SESSION_POLL.search(stmt)):
+                return 0.0
+            slept += took
+        elif re.match(r"if\s|case\s", stmt) or k and re.search(r"\|\|\s*" + re.escape(stmt), cmd):
+            return 0.0      # only when something did not hold
+        else:
+            slept += took
+    slept = min(slept, _tool_timeout_s(tool_input, env))
+    return slept if slept >= ROW_FROM_S else 0.0
 
 
-def _sleeps_before(path: str, since: datetime, own_id: str, env) -> float:
-    """The seconds this session's straight sleeps took from `since` up to its call `own_id`, without the refused ones."""
+def _slept_before(path: str, since: datetime, own_id: str, env) -> float:
+    """The seconds this session's calls just waited from `since` up to its call `own_id`: no longer than each really took, so
+    a refused one is none."""
     with open(path, "rb") as fh:
         fh.seek(0, os.SEEK_END)
         fh.seek(max(0, fh.tell() - _TRANSCRIPT_TAIL))
         rows = fh.read().decode("utf-8", "replace").splitlines()
     slept: dict = {}
+    begun: dict = {}
     for row in rows:
         if '"tool_use"' not in row and '"tool_result"' not in row:
             continue
         try:
             rec = json.loads(row)
-            if datetime.fromisoformat(rec["timestamp"].replace("Z", "+00:00")) < since:
+            at = datetime.fromisoformat(rec["timestamp"].replace("Z", "+00:00"))
+            if at < since:
                 continue
             for part in rec["message"]["content"]:
-                if part.get("type") == "tool_result" and part.get("is_error") and "hook error" in json.dumps(part.get("content")):
-                    slept.pop(part.get("tool_use_id"), None)
+                if part.get("type") == "tool_result" and part.get("tool_use_id") in slept:
+                    name = part["tool_use_id"]
+                    took = (at - begun[name]).total_seconds()
+                    slept[name] = min(slept[name], took) if took >= ROW_FROM_S else 0.0
                 elif part.get("type") == "tool_use" and part.get("name") == "Bash":
                     if part.get("id") == own_id:
                         return sum(slept.values())
-                    slept[part.get("id")] = straight_sleep(part["input"], env)
+                    slept[part["id"]], begun[part["id"]] = row_sleep(part["input"], env), at
         except (ValueError, KeyError, TypeError, AttributeError):
             continue  # the first row, cut by the seek, or not a tool call
     return sum(slept.values())
@@ -1147,12 +1157,12 @@ def slept_again(data: dict, env=None, now=None):
     cmd = tool_input.get("command") or ""
     if data.get("tool_name") != "Bash" or cap is None or not _one_shot(env):
         return None
-    mine = straight_sleep(tool_input, env)
+    mine = row_sleep(tool_input, env)
     path = _own_transcript(data) if mine else ""
     if not path or not os.path.isfile(path):
         return None
     now = now or datetime.now(timezone.utc)
-    before = _sleeps_before(path, now - timedelta(seconds=ROW_WINDOW_S), str(data.get("tool_use_id") or ""), env)
+    before = _slept_before(path, now - timedelta(seconds=ROW_WINDOW_S), str(data.get("tool_use_id") or ""), env)
     if not before or before + mine <= cap:
         return None
     ready = ready_command(cmd)
@@ -1166,7 +1176,7 @@ def slept_again(data: dict, env=None, now=None):
                 "canopy starts this conversation again. Work you dispatched with --managed reports back by itself: just end the turn. "
                 f"Nearly there? One call that looks: {loop}.")
     return (f"canopy: this turn already slept {int(before)} s in the last {ROW_WINDOW_S // 60} minutes, and this call would add "
-            f"{int(mine)}. Several sleeps in a row are one long wait that holds the machine and looks at nothing. {then}"
+            f"{int(mine)}. Several in a row are one long wait that holds the machine. {then}"
             + rest_of_call(cmd))
 
 

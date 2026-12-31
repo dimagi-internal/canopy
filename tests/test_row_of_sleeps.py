@@ -14,17 +14,17 @@ LONG = {"timeout": 270_000}
 @pytest.fixture
 def ask(tmp_path, monkeypatch, capsys):
     def run(cmd, earlier, *, turn=True, helper=False, later=(), tool_input=LONG):
-        """The hook's exit code and words for `cmd`, after `earlier`: (minutes ago, command[, what it answered]). `later`
+        """The hook's exit code and words for `cmd`, after `earlier`: (minutes ago, command[, seconds it took]). `later`
         are commands of the same message, already in the transcript behind this one."""
         now, lines = datetime.now(timezone.utc), []
-        for k, (ago, past, *answer) in enumerate([*earlier, (0, cmd), *((0, c) for c in later)]):
-            at = (now - timedelta(minutes=ago)).isoformat().replace("+00:00", "Z")
+        for k, (ago, past, *took) in enumerate([*earlier, (0, cmd), *((0, c) for c in later)]):
+            began = now - timedelta(minutes=ago)
             name = "this" if k == len(earlier) else f"t{k}"
-            lines.append({"timestamp": at, "message": {"content": [
-                {"type": "tool_use", "name": "Bash", "id": name, "input": {"command": past}}]}})
-            if answer:
-                lines.append({"timestamp": at, "message": {"content": [
-                    {"type": "tool_result", "tool_use_id": name, "is_error": True, "content": answer[0]}]}})
+            lines.append({"timestamp": began.isoformat().replace("+00:00", "Z"), "message": {"content": [
+                {"type": "tool_use", "name": "Bash", "id": name, "input": {"command": past, **LONG}}]}})
+            for seconds in took:
+                lines.append({"timestamp": (began + timedelta(seconds=seconds)).isoformat(), "message": {"content": [
+                    {"type": "tool_result", "tool_use_id": name, "content": "x"}]}})
         path = tmp_path / "t.jsonl"
         own = tmp_path / "t/subagents/agent-a1.jsonl" if helper else path
         own.parent.mkdir(parents=True, exist_ok=True)
@@ -83,10 +83,44 @@ def test_other_waits_pass(ask, cmd, earlier):
     assert ask(cmd, earlier) == (0, "")
 
 
-def test_a_refused_sleep_was_no_wait(ask):
-    refused = "PreToolUse:Bash hook error: [sleep_cap_guard.py]: canopy: ..."
-    assert ask("sleep 100", [(4, "sleep 100"), (1, "sleep 200", refused)])[0] == 0
-    assert ask("sleep 100", [(4, "sleep 100"), (1, "sleep 200", "Exit code 1")])[0] == 2
+def test_a_sleep_counts_for_the_time_it_took(ask):
+    """One that was refused, blocked by Claude Code or cut short held nothing."""
+    assert ask("sleep 100", [(4, "sleep 100", 100), (1, "sleep 200", 0)])[0] == 0
+    assert ask("sleep 100", [(6, "sleep 200", 201)])[0] == 2
+
+
+CHILD = "for i in $(seq 8); do canopy sessions children | grep -q finished && break; sleep 30; done"
+
+
+@pytest.mark.parametrize("cmd", [
+    CHILD,
+    "for i in 1 2 3 4 5 6 7 8; do canopy agent turn-status abc | head -4; sleep 28; done; date",
+    'timeout 240 bash -c \'until canopy api /api/harness/turns/abc | grep -q done; do sleep 20; done\'',
+])
+def test_a_second_round_of_watching_another_conversation_is_refused(ask, cmd):
+    assert ask(cmd, [])[0] == 0
+    assert ask(cmd, [(2, cmd, 40)])[0] == 0                     # the first round ended early
+    code, said = ask(cmd, [(4, cmd, 235)])
+    assert code == 2 and "reports back by itself" in said
+
+
+@pytest.mark.parametrize("cmd", [
+    "./deploy.sh a && sleep 90 && curl -s localhost/health",
+    "sleep 60; git push",
+    "npm test; sleep 100; npm run migrate",
+    "test -f done || sleep 120",
+    "if test -f done; then echo ok; else sleep 100; fi",
+    "for i in 1 2 3; do echo \"$(curl -s localhost/health)\"; sleep 50; done",
+    "sleep 200 & P=$!; ./bin/kill-tree $P; wait $P",
+])
+def test_work_with_a_pause_in_it_is_no_row(ask, cmd):
+    assert ask(cmd, [(8, cmd, 95), (6, cmd, 95), (4, cmd, 95), (2, cmd, 95)]) == (0, "")
+    assert ask(cmd, [(5, "sleep 250", 250)]) == (0, "")
+
+
+def test_words_in_quotes_change_nothing(ask):
+    cmd = 'echo "waiting until 20:15, then break"; sleep 240'
+    assert ask(cmd, [(4, cmd, 240)])[0] == 2
 
 
 def test_only_in_an_agents_turn(ask):
