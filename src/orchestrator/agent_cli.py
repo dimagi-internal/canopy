@@ -2484,6 +2484,10 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
                    "this or --task, a brief naming an open card of that agent is refused, asking which it is.")
 @click.option("--alongside", is_flag=True,
               help="With --task: start a second session on a card that already has one going.")
+@click.option("--prs-seen", is_flag=True,
+              help="You looked at the pull requests this named, and your brief is other work. Without it, a brief "
+                   "that looks like the work of a pull request open now or merged in the last day is refused, "
+                   "naming it. A brief that names that pull request itself (its link or number) is never refused for it.")
 @click.option("--links", default="", help='Evidence for the task: "label|url, label2|url2".')
 @click.option("--next-action", default="",
               help="The single concrete next step, verb-first. Max 300 chars — over-length "
@@ -2534,7 +2538,7 @@ def agent_coverage(slug, window_days, burst_gap_days, min_bursts, decay_bursts,
                    "its brief says so instead of 'NOT human approval'. Anything else is a 403.")
 @ownership_options
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
-def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_mentions, alongside, links,
+def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_mentions, alongside, prs_seen, links,
                    next_action, idempotency_key, runner_ref, queue_if_not_ready, turn_mode,
                    acts_as, on_behalf_of, reads_for, approved, managed, handoff, handoff_reason,
                    handoff_to, as_json):
@@ -2579,6 +2583,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
     import datetime as _dt
 
     from orchestrator import canopy_web
+    from orchestrator.dispatch_overlap import with_others
     from orchestrator.provenance import on_behalf_headers
     from orchestrator.agent_dispatch import (
         RUNNERS_PATH,
@@ -2633,6 +2638,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
         said = "\n".join((title, prompt, next_action, links, approved))
         if named := _open_cards(slug, cards_named(said), said):
             raise click.ClickException(which_card_refusal(slug, named))
+    around = _pull_requests_around(slug, "\n".join((title, prompt, next_action, links, approved)), prs_seen)
     try:  # before the board: a turn with no person to act for must not leave a card
         behalf = on_behalf_headers(on_behalf_of)
     except RuntimeError as e:
@@ -2697,7 +2703,7 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
         # No agent repo underfoot means a person is dispatching from their own Claude Code:
         # name them, or the footer cannot say who sent the work.
         person = "" if local_agent_slug() else _dispatching_person(canopy_web)
-        payload = build_turn_payload(slug, prompt=prompt, idempotency_key=key,
+        payload = build_turn_payload(slug, prompt=with_others(prompt, around), idempotency_key=key,
                                      task_ext_id=task_ext_id,
                                      runner_id=str(pinned["id"]) if pinned else None,
                                      turn_mode=turn_mode, person=person, acts_as=acts_as,
@@ -2750,7 +2756,8 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
     if as_json:
         _emit({"task_ext_id": task_ext_id, "task_key": task_key or None, "idempotency_key": key, "turn": summary,
                "runner": runner_out, "mode": mode_out, "on_behalf_of": behalf_out,
-               "ownership": owner_out, "also_open": turn.get("also_open") or []})
+               "ownership": owner_out, "also_open": turn.get("also_open") or [],
+               "other_prs": [*around.strong, *around.others]})
         _note_local_use(slug, canopy_web)  # stderr: stdout stays pure JSON
         return
 
@@ -2800,6 +2807,33 @@ def agent_dispatch(slug, title, prompt, prompt_file, task_ext_id, no_task, only_
     if summary.get("id"):
         click.echo(reply_hint(summary["id"]))
     _note_local_use(slug, canopy_web)
+
+
+def _pull_requests_around(slug: str, said: str, seen: bool):
+    """The pull requests near what the brief asks (`dispatch_overlap.look`). Refuses, unless `seen`, when one looks
+    like the same work; the others are a note on stderr. What GitHub does not say stops nothing."""
+    from orchestrator import agent_web, canopy_web
+    from orchestrator.dispatch_overlap import look, others_lines, same_work_refusal
+
+    def own_repo() -> str:
+        try:
+            url = str((canopy_web.call("GET", f"/api/agents/{slug}/") or {}).get("repo_url") or "")
+        except (CanopyError, RuntimeError, OSError, AttributeError):
+            url = ""
+        if own := agent_web.normalize_repo_url(url).partition("github.com/")[2]:
+            return own
+        # An agent with no repo of its own: the organisation of the repo this runs in says where to look for names.
+        here = agent_web.repo_url(Path.cwd()).partition("github.com/")[2]
+        return here.split("/")[0] + "/" if here else ""
+
+    found = look(said, own_repo)
+    if found.strong and not seen:
+        raise click.ClickException(same_work_refusal(found.strong))
+    if lines := others_lines(found):
+        click.echo("Other pull requests in the same repo (also added to the brief):\n" + "\n".join(lines), err=True)
+    if found.problem:
+        click.echo(f"note: GitHub was not fully read ({found.problem}), so work already going may be missed.", err=True)
+    return found
 
 
 def _open_cards(slug: str, names: list[str], text: str) -> list[dict]:
