@@ -960,6 +960,24 @@ def test_an_approval_for_another_workspace_is_not_reused_and_not_ended(env, stat
 
 
 @pytest.mark.parametrize("state,says", [("approved", "reusing"), ("pending", "already waiting")])
+@pytest.mark.parametrize("held,asked,reused", [("read", "write", False), ("write", "read", True), ("write", "write", True)])
+def test_a_read_only_approval_is_not_reused_for_a_change(env, state, says, held, asked, reused):
+    c = env.clock
+    srv = env({POST: (201, {**pending(c)[1], "scope": held}),
+               GET: approved(c, scope=held) if state == "approved" else (200, {"id": 7, "status": "pending", "scope": held})})
+    what = ("request", "--reason", "rename your project as you asked", "--wait" if state == "approved" else "--no-wait", "--scope")
+    assert run(*what, held).exit_code in (0, 3)
+    kept = token_file(env.home).read_text()
+    r = run(*what, asked)
+    if reused:
+        assert says in r.output, r.output
+    else:
+        assert r.exit_code == 1 and "only read" in r.output and "not ended" in r.output, r.output
+        assert token_file(env.home).read_text() == kept
+    assert posts(srv) == [POST[1]], "asked or stopped something"
+
+
+@pytest.mark.parametrize("state,says", [("approved", "reusing"), ("pending", "already waiting")])
 def test_the_same_calls_in_the_same_workspaces_are_reused_in_any_order(env, state, says):
     a, b = pinned("one"), pinned("two", "/api/people/1/")
     srv = bound_env(env, a, b, state=state)

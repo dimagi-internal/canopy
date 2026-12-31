@@ -628,6 +628,11 @@ def request_cmd(ctx, reason, scope, wait, timeout, open_page, add_credentials, b
                if elsewhere else "which is not what you are asking for now. ")
             + "It was not ended, and nothing new was asked. Make the calls it is for first; when you no "
             "longer need it, `canopy act-as stop` it, then ask again.")
+    if held and scope == "write" and held.get("scope") == "read":
+        raise click.ClickException(
+            f"this session already holds act-as #{held.get('id')} ({held.get('status')}), which may only read, "
+            "and you asked to change something. It was not ended, and nothing new was asked. When you no longer "
+            "need it, `canopy act-as stop` it, then ask again.")
     if held and held.get("status") == "approved" and held.get("token"):
         click.echo("already approved for this session — reusing it, nothing new was asked.")
         _say(held)
