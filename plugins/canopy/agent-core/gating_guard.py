@@ -2755,68 +2755,214 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
 
 # ── which line was refused ────────────────────────────────────────────────────────────
 #
-# A refusal stops the whole call, so it names the commands that would be refused by themselves. It never says that the
-# others are safe to send without them: that depends on what they need, which only the agent knows.
+# A refusal stops the whole call, so it names the commands it is about. This only adds words to a refusal that is already
+# decided, so it may never cost one: a hook stopped at its time limit lets the call run. One deadline interrupts all of
+# it, a long call or one slow to judge is not looked at, and GitHub is not asked again. It never says that the others are
+# safe to send without them: that depends on what they need, which only the agent knows.
 
-_NAMED_STATEMENTS = 40
-_NAMED_SECONDS = 4
-_NAMED_SHOWN = 300
-
-
-def _pipelines(subject):
-    """(text, the heredocs it is given) of each command of a call, one with pipes in it being one."""
-    bodies, out, end = [], [], 0
-    for k, statement in enumerate(_statements(subject, bodies)):
-        start = subject.find(statement, end)
-        given = "".join("\n" + subject[a:b] + subject[b:].partition("\n")[0] for at, a, b, _ in bodies if at == k)
-        if start < 0:                                  # a line of a heredoc a shell is given
-            out.append((statement, given))
-            continue
-        piped, end = subject[end:start].strip() in ("|", "|&"), start + len(statement)
-        if out and piped:
-            before, text = out.pop()
-            statement, given = before + " | " + statement, text + given
-        out.append((statement, given))
-    return out
+_NAMED_SECONDS = 1.5
+_NAMED_CALL = 4000             # characters: judging one this long takes a second or two at worst
+_NAMED_SHOWN = 80
 
 
-def _refused_statements(refusal, cfg, repo_dir, payload, slug, name, agent):
-    """The commands of a refused Bash call (one with pipes in it is one) that are refused by themselves, in the folder and with the variables the ones
-    before them leave. Empty when none of them explains `refusal`: it was about how they go together."""
-    statements = _pipelines(payload["tool_input"]["command"])
-    if not 1 < len(statements) <= _NAMED_STATEMENTS:
+class _Stop(BaseException):
+    """Not an Exception: the rails let a call through where one of them breaks, and would take this for that."""
+
+
+class _AskGitHub(BaseException):
+    """The answer needs GitHub, which is not asked now."""
+
+
+class _GitHub:
+    """What GitHub said while this call was judged, and whether it may still be asked."""
+    said, closed = {}, False
+
+
+def _within(seconds, work):
+    """Run `work`, and interrupt it after `seconds` whatever it does. Not run at all where nothing can (Windows, a thread)."""
+    import signal
+    import threading
+    if not hasattr(signal, "setitimer") or threading.current_thread() is not threading.main_thread() \
+            or signal.SIGALRM in signal.pthread_sigmask(signal.SIG_BLOCK, ()):
+        return
+    began, over = time.monotonic(), False
+
+    def stop(*_):
+        if not over:
+            raise _Stop
+    others = signal.signal(signal.SIGALRM, stop)
+    left, again = signal.getitimer(signal.ITIMER_REAL)         # a caller's own limit, which goes on after this
+    try:
+        # Again and again: Python drops one that is raised while it clears an object away.
+        signal.setitimer(signal.ITIMER_REAL, min(seconds, left or seconds), 0.1)
+        work()
+        over = True
+    except (Exception, _Stop):  # noqa: BLE001 — what was found by then is used
+        over = True
+    finally:
+        over = True
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, others if others is not None else signal.SIG_DFL)
+        if left:
+            signal.setitimer(signal.ITIMER_REAL, max(0.001, left - (time.monotonic() - began)), again)
+
+
+#: What stands before a command and is no part of it: `do x`, `f() { x`, `case $a in b) x`.
+_BEFORE_COMMAND = re.compile(r"(?:(?:do|then|else|elif|if|while|until|\{)\s+|[\w-]+\s*\(\)\s*\{\s*|case\s+\S+\s+in\s+)+")
+_CASE_LABEL = re.compile(r"[^\s()'\"|]+(?:\s*\|\s*[^\s()'\"|]+)*\)\s+(?=\S)")
+#: A comment with one of these is not read as a comment by `_statements`: everything after it can be cut wrong.
+_COMMENT_MISREAD = re.compile(r"(?:^|[\s;&|(])#[^\n]*['\"`;|&()$<\\]", re.M)
+
+
+def _commands_of(command):
+    """(start, end, its heredocs as (start, end)) of each command of a call, one with pipes in it being one. [] when
+    any of the call is not understood."""
+    bodies, out, flat, at = [], [], command, 0
+    statements = _statements(command, bodies)
+    heredocs = collections.defaultdict(list)
+    for k, a, b, _ in bodies:
+        b = min(len(command), b + len(command[b:].partition("\n")[0]))
+        heredocs[k].append((a, b))
+        flat = flat[:a] + " " * (b - a) + flat[b:]
+    if _COMMENT_MISREAD.search(flat):
         return []
-    until, before, refused, explained = time.monotonic() + _NAMED_SECONDS, "", [], False
-    for statement, given in statements:
-        if time.monotonic() > until:
+    for k, statement in enumerate(statements):
+        start = at + len(flat[at:]) - len(flat[at:].lstrip(" \t\r\n;&|"))
+        if not flat.startswith(statement, start):              # a heredoc a shell is given, or misread
             return []
-        statement = re.sub(r"\A(?:[({]\s*|(?:do|then|else|if|while|until)\s+)+", "", statement)
-        code, _, err = _evaluate(cfg, repo_dir, {**payload, "tool_input": {**payload["tool_input"], "command": before + statement + given}},
-                                 slug, name, agent)
-        if code == 2:
-            refused.append(statement)
-            explained = explained or err.split("\n")[0] == refusal.split("\n")[0]
-        elif all(not _strip_wrappers(w) or w[0] == "cd" for w in _scan_commands(statement)):
-            before += statement + "\n"
-    return list(dict.fromkeys(refused)) if explained else []
+        between, at = flat[at:start].strip(), start + len(statement)
+        if out and between in ("|", "|&"):
+            out[-1] = (out[-1][0], at, out[-1][2] + heredocs[k])
+        else:
+            out.append((start, at, heredocs[k]))
+    return [(*_bare(flat, start, end), given) for start, end, given in out]
+
+
+def _bare(text, start, end):
+    """Where the command itself starts and ends: `do ps aux`, `(ps aux`, `a) ps aux` and `ps aux)` are all `ps aux`."""
+    while start < end:
+        m = _BEFORE_COMMAND.match(text, start, end)
+        opened = text.count("(", start, end) - text.count(")", start, end)
+        if m:
+            start = m.end()
+        elif opened > 0 and text[start] == "(":
+            start += 1 + len(text[start + 1:end]) - len(text[start + 1:end].lstrip())
+        elif opened < 0 and _CASE_LABEL.match(text, start, end):
+            start = _CASE_LABEL.match(text, start, end).end()
+        elif opened < 0 and text[end - 1] == ")":
+            end = start + len(text[start:end - 1].rstrip())
+        else:
+            break
+    return start, end
+
+
+def _without(command, commands):
+    """`command` with `:` in place of these commands, and every other character where it was."""
+    for start, end, given in commands:
+        command = command[:start] + ":".ljust(end - start) + command[end:]
+        for a, b in given:
+            command = command[:a] + " " * (b - a) + command[b:]
+    return command
+
+
+def _find_refused(command, refusal, judge, found):
+    """Put in `found` the commands `refusal` is about ("lines"), and what refuses the call without them ("next").
+
+    `judge` says why a command is refused, "" when it is not. A command is one of them when it is refused for the reason
+    the call is, both by itself (else it is about how some go together) and after those before it (else one of them made
+    it right: a wait before a merge)."""
+    commands = _commands_of(command)
+    if len(commands) < 2:
+        return
+    before, passed, lines = "", command, []
+    for one in commands:
+        start, end, given = one
+        text = command[start:end]
+        if start == end or text.count("(") != text.count(")"):
+            continue
+        alone = judge(before + text + "".join("\n" + command[a:b] for a, b in given if a >= end))
+        if alone == "":
+            if all(not _strip_wrappers(w) or w[0] == "cd" for w in _scan_commands(text)):
+                before += text + "\n"
+            continue
+        so_far = passed[:end] + "".join("\n" + passed[a:b] for _, _, theirs in commands[:commands.index(one) + 1]
+                                        for a, b in theirs if a >= end)
+        there = judge(so_far)
+        if there != "":
+            passed = _without(passed, [one])
+        if alone == there == refusal:
+            lines.append(one)
+    shown = [_shown(command[start:end]) for start, end, _ in lines]
+    found["lines"] = list(dict.fromkeys(shown))
+    if lines:
+        found["next"] = judge(_without(command, lines))
+
+
+_HIDDEN = "[hidden]"
+_VALUE = r"""(?:\\?"[^"]*"|'[^']*'|[^\s"']+)"""
+_SECRETS = [(re.compile(pattern, re.I), put) for pattern, put in (
+    (r"((?:authorization|cookie)\\?[\"']?\s*[:=]\s*)[^\"']+", r"\1" + _HIDDEN),
+    (r"(\b(?:bearer|basic)\s+)" + _VALUE, r"\1" + _HIDDEN),
+    # `X_TOKEN=…`, `"password": "…"`, `--api-key …`
+    (r"((?:token|secret|pass|passw(?:or)?d|passphrase|pwd|pw|pat|credentials?|key|auth)s?\\?[\"']?\s*[:=]\s*)" + _VALUE, r"\1" + _HIDDEN),
+    (r"((?:^|\s)-[\w-]*(?:token|secret|pass|passw(?:or)?d|passphrase|pwd|pw|pat|credentials?|key|auth)\s+)(?!-)" + _VALUE, r"\1" + _HIDDEN),
+    (r"((?:^|\s)(?:-u\s*|--user[= ]\s*)[\"']?[^\s:\"']*:)[^\s\"']+", r"\1" + _HIDDEN),
+    (r"(://[^/\s:@]*:)[^/\s@]+(?=@)", r"\1" + _HIDDEN),
+    (r"(\b(?:mysql\w*|mariadb[\w-]*|sshpass)\b.*?\s-p)\s?\S+", r"\1" + _HIDDEN),
+    (r"\b(?:gh[pousr]_|github_pat_|glpat-|xox[a-z]-|sk-|AKIA|ASIA|AIza|eyJ|ya29\.|cct_)[\w.+/=-]{8,}", _HIDDEN),
+    (r"(?<![\w+])(?=[a-z_+]*\d)(?=[\d_+]*[a-z])[\w+]{16,}=*", _HIDDEN),
+    (r"(?<![\w+/.~=-])(?-i:(?=[^\s\"']*\d)(?=[^\s\"']*[a-z])(?=[^\s\"']*[A-Z]))[\w+][\w+/=-]{31,}", _HIDDEN),
+)]
+
+
+def _shown(line):
+    """The start of a command, on one line, without what looks like a secret in it. The rest is hidden first: a secret
+    cut in two is not known for one."""
+    import importlib.util
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "hooks", "credential_guard.py")
+    spec = importlib.util.spec_from_file_location("canopy_credential_guard", path)
+    logins = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(logins)
+    line = " ".join(logins.hide_secrets(line).split())         # a private key, and this session's own logins
+    for pattern, put in _SECRETS:
+        line = pattern.sub(put, line)
+    return line if len(line) <= _NAMED_SHOWN else line[:_NAMED_SHOWN - 3] + "..."
 
 
 def _judged(cfg, repo_dir, payload, slug, name, agent=True):
     """The verdict on a call; that on a refused Bash call names the refused lines."""
+    began = time.monotonic()
+    _GitHub.said, _GitHub.closed = {}, False
     code, out, err = _evaluate(cfg, repo_dir, payload, slug, name, agent)
-    if code != 2 or payload.get("tool_name") != "Bash":
+    if code != 2 or payload.get("tool_name") != "Bash" or time.monotonic() - began > _NAMED_SECONDS:
         return code, out, err
+    command, found = payload["tool_input"]["command"], {}
+    if len(command) > _NAMED_CALL:
+        return code, out, err
+
+    def judge(text):
+        try:
+            again, _, why = _evaluate(cfg, repo_dir, {**payload, "tool_input": {**payload["tool_input"], "command": text}}, slug, name, agent)
+        except _AskGitHub:
+            return None                                # not known
+        return why.split("\n")[0] if again == 2 else ""
+    _GitHub.closed = True
     try:
-        refused = [" ".join(s.split()) for s in _refused_statements(err, cfg, repo_dir, payload, slug, name, agent)]
-    except Exception:  # noqa: BLE001 — the refusal stands as it is
-        return code, out, err
-    if refused:
+        _within(_NAMED_SECONDS, lambda: _find_refused(command, err.split("\n")[0], judge, found))
+    except (Exception, _Stop):  # noqa: BLE001 — the refusal stands whatever happened here
+        pass
+    finally:
+        _GitHub.closed = False
+    lines = found.get("lines")
+    if lines:
+        them = "it" if len(lines) == 1 else "them"
         if not re.search(r"\b(?:None of the commands|Nothing) in this\b", err):
             err = err.rstrip() + "\nNone of the commands in this call ran."
-        err = err.rstrip() + "\nRefused here: " + ", ".join(
-            "`" + (s if len(s) <= _NAMED_SHOWN else s[:_NAMED_SHOWN] + "...") + "`" for s in refused[:3]) \
-            + (f" and {len(refused) - 3} more" if len(refused) > 3 else "") \
-            + ". Before you send the other lines without it, check whether they need it.\n"
+        err = err.rstrip() + "\nRefused here: " + ", ".join(f"`{line}`" for line in lines[:3]) \
+            + (f" and {len(lines) - 3} more" if len(lines) > 3 else "") \
+            + f". Before you send the other lines without {them}, check whether they need {them}.\n"
+        if found.get("next"):
+            err += f"Without {them} the call would still be refused: {found['next']}\n"
     return code, out, err
 
 
@@ -6003,12 +6149,19 @@ def _note_of_failed_tests():
 def _gh_json(args, cwd):
     """What gh printed as JSON, or None when it could not be read."""
     import subprocess
+    asked = (*args, cwd)
+    if _GitHub.closed:
+        if asked not in _GitHub.said:
+            raise _AskGitHub
+        return _GitHub.said[asked]
     try:
         r = subprocess.run(["gh", *args], cwd=cwd or None, capture_output=True, text=True, timeout=6,
                            stdin=subprocess.DEVNULL)
-        return json.loads(r.stdout) if r.returncode == 0 else None
+        said = json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+        said = None
+    _GitHub.said[asked] = said
+    return said
 
 
 def _has_workflows(repo, cwd):
