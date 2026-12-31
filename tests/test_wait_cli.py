@@ -1741,6 +1741,56 @@ def test_a_look_that_finds_it_settled_ends_the_first_wait_too(turn):
     assert again(turn)[2] > 200
 
 
+STOP = ("POST", "/api/canopy-sessions/pull-request-watches/stop", {"repo": "o/r", "number": 5})
+
+
+def told(turn, *args):
+    """(exit code, what it printed, the requests to take a wake-up back) of one more call."""
+    turn["web"]["asked"][:] = []
+    code, out = wait(*args, "--repo", "o/r")
+    return code, out, [asked for asked in turn["web"]["asked"] if asked[1].endswith("/stop")]
+
+
+@pytest.mark.parametrize("args", [("--seconds", "0"), (), ("--wake",)])
+def test_a_merge_seen_here_takes_the_wake_up_for_it_back(turn, args):
+    again(turn)
+    assert again(turn)[3] == [MERGED_5]         # the second wait set it
+    turn["gh"]["answers"] = [pull(state="MERGED")]
+    turn["web"]["answer"] = {"stopped": True}
+    code, out, stopped = told(turn, "pr", "5", "--merged", *args)
+    assert code == 0 and stopped == [STOP] and "does not start this conversation again for it" in out
+    assert told(turn, "pr", "5", "--merged", *args)[2] == []        # once
+
+
+def test_a_merge_with_no_wake_up_set_asks_nothing(turn):
+    again(turn)
+    turn["gh"]["answers"] = [pull(state="MERGED")]
+    assert told(turn, "pr", "5", "--merged")[::2] == (0, [])
+
+
+def test_a_failed_wait_keeps_its_wake_up(turn):
+    """The pull request is still open, and open_pr_guard counts it as waited for."""
+    again(turn), again(turn)
+    turn["gh"]["answers"] = [pull()]        # out of the queue
+    assert told(turn, "pr", "5", "--merged", "--seconds", "0")[::2] == (1, [])
+
+
+def test_a_merge_keeps_the_wake_up_for_the_deploy(turn, monkeypatch):
+    again(turn), again(turn)
+    monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "PR #5: OPEN"))
+    again(turn, "deploy", "5", "--wake", "--workflow", "ship.yml", "--repo", "o/r")
+    turn["gh"]["answers"] = [pull(state="MERGED")]
+    assert told(turn, "pr", "5", "--merged", "--seconds", "0")[::2] == (0, [])
+
+
+def test_a_wake_up_that_cannot_be_taken_back_changes_no_answer(turn):
+    again(turn), again(turn)
+    turn["gh"]["answers"] = [pull(state="MERGED")]
+    turn["web"]["answer"] = RuntimeError("not reached")
+    code, out, stopped = told(turn, "pr", "5", "--merged")
+    assert code == 0 and stopped == [STOP] and "settled: good" in out and "may still start this conversation again" in out
+
+
 def test_what_cannot_be_kept_or_read_waits_as_before(turn, tmp_path):
     (tmp_path / ".canopy").write_text("a file, not a folder")
     assert again(turn)[2] > 200 and again(turn)[2] > 200
