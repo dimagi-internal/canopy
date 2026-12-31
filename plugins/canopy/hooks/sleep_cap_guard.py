@@ -69,6 +69,10 @@ from the session transcript, only for a call that does nothing but look, and fro
 A wait written by hand (`hand_poll`: a loop that sleeps between looks, or a long sleep and a look) gets one
 round, also when the loop is in a script file the call runs or in Python (`_kept_poll`). A helper agent is judged on its own transcript (`_own_transcript`).
 
+Several sleeps in a row are a wait too (`slept_again`): straight sleeps of `ROW_FROM_S` or more add up over
+`ROW_WINDOW_S`, and in a runner's turn the one that takes them past the cap is refused, naming `canopy wait time`.
+A loop that checks something between its sleeps is never counted.
+
 Override: CANOPY_SLEEP_CAP_SECONDS (a number; 0 or "off" disables the rail).
 Fails OPEN on any unexpected input — a rail that wedges sessions is worse than the gap.
 Stdlib only (system python3, like every canopy hook).
@@ -1076,6 +1080,96 @@ def repeated_check(data: dict, now=None):
             "more often makes nobody's queue faster, and every session on this GitHub account shares one hourly limit.")
 
 
+#: Straight sleeps are added up over this long, those of at least this many seconds each.
+ROW_WINDOW_S = 600
+ROW_FROM_S = 45
+#: Commands beside a sleep that look at nothing a loop could end on.
+_IDLE = {"sleep", "date", "echo", "printf", "true", ":"}
+
+
+def straight_sleep(tool_input: dict, env) -> float:
+    """The seconds a Bash call just sleeps, 0 when under `ROW_FROM_S`. A loop that does anything else looks at something
+    between its sleeps, and `canopy wait` says by itself what to do next: neither counts."""
+    if tool_input.get("run_in_background"):
+        return 0.0
+    cmd = re.sub(r"\bcanopy\s+(?:wait|queue)\b", "canopy", str(tool_input.get("command") or ""))
+    try:
+        slept = wait_seconds(cmd)
+        toks = _tokens(cmd)
+    except Exception:
+        return 0.0
+    if not ROW_FROM_S <= slept < INF:
+        return 0.0
+    if any(re.search(r"\b(?:while|until|break)\b|\bfor\b.*\bdo\b", t, re.S) for t in toks):  # also inside `bash -c '...'`
+        return 0.0
+    for at, tok in enumerate(toks):
+        if tok != "for" or "do" not in toks[at:]:
+            continue
+        start = at + toks[at:].index("do")
+        body = toks[start:start + toks[start:].index("done")] if "done" in toks[start:] else toks[start:]
+        firsts = [w for before, w in zip(body, body[1:]) if before in _BEFORE_COMMAND and w not in _BEFORE_COMMAND]
+        if any(os.path.basename(w) not in _IDLE for w in firsts):
+            return 0.0
+    return min(slept, _tool_timeout_s(tool_input, env))
+
+
+def _sleeps_before(path: str, since: datetime, own_id: str, env) -> float:
+    """The seconds this session's straight sleeps took from `since` up to its call `own_id`, without the refused ones."""
+    with open(path, "rb") as fh:
+        fh.seek(0, os.SEEK_END)
+        fh.seek(max(0, fh.tell() - _TRANSCRIPT_TAIL))
+        rows = fh.read().decode("utf-8", "replace").splitlines()
+    slept: dict = {}
+    for row in rows:
+        if '"tool_use"' not in row and '"tool_result"' not in row:
+            continue
+        try:
+            rec = json.loads(row)
+            if datetime.fromisoformat(rec["timestamp"].replace("Z", "+00:00")) < since:
+                continue
+            for part in rec["message"]["content"]:
+                if part.get("type") == "tool_result" and part.get("is_error") and "hook error" in json.dumps(part.get("content")):
+                    slept.pop(part.get("tool_use_id"), None)
+                elif part.get("type") == "tool_use" and part.get("name") == "Bash":
+                    if part.get("id") == own_id:
+                        return sum(slept.values())
+                    slept[part.get("id")] = straight_sleep(part["input"], env)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue  # the first row, cut by the seek, or not a tool call
+    return sum(slept.values())
+
+
+def slept_again(data: dict, env=None, now=None):
+    """None, or the refusal of the sleep that takes a row of them past the limit one call has. Only in a runner's turn: there
+    the turn can end and canopy starts the conversation again."""
+    env = os.environ if env is None else env
+    tool_input, cap = data.get("tool_input") or {}, cap_seconds(env)
+    cmd = tool_input.get("command") or ""
+    if data.get("tool_name") != "Bash" or cap is None or not _one_shot(env):
+        return None
+    mine = straight_sleep(tool_input, env)
+    path = _own_transcript(data) if mine else ""
+    if not path or not os.path.isfile(path):
+        return None
+    now = now or datetime.now(timezone.utc)
+    before = _sleeps_before(path, now - timedelta(seconds=ROW_WINDOW_S), str(data.get("tool_use_id") or ""), env)
+    if not before or before + mine <= cap:
+        return None
+    ready = ready_command(cmd)
+    loop = "`for i in $(seq 1 8); do <check> && break; sleep 30; done` with `timeout: 270000`, which ends when the check passes"
+    if data.get("agent_id"):
+        then = f"Wait in one call that looks: {loop}."
+    elif ready:
+        then = f"Run this instead, with `timeout: 270000`: `{ready}` (exit 3: not yet, run it again)."
+    else:
+        then = ("For a learning run, a timed job or another conversation: `canopy wait time <minutes>` (from 5), then end the turn; "
+                "canopy starts this conversation again. Work you dispatched with --managed reports back by itself: just end the turn. "
+                f"Nearly there? One call that looks: {loop}.")
+    return (f"canopy: this turn already slept {int(before)} s in the last {ROW_WINDOW_S // 60} minutes, and this call would add "
+            f"{int(mine)}. Several sleeps in a row are one long wait that holds the machine and looks at nothing. {then}"
+            + rest_of_call(cmd))
+
+
 #: A session was stopped for a search like this one in the last hour: it was told, and it goes through.
 SLOW_SEARCH_WINDOW_S = 3600
 
@@ -1175,6 +1269,11 @@ def main() -> int:
         except Exception:
             again = None  # fail open
         reason, changed = again or reason, None if again else changed
+    if not reason:
+        try:
+            reason = slept_again(data)
+        except Exception:
+            reason = None  # fail open
     if not reason:
         try:
             reason = slow_search(data)
