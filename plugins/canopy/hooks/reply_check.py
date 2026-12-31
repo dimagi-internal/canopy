@@ -49,7 +49,7 @@ _MENU = re.compile(r"(?:^|[\s(*\"“])\**(?:Settings|Members|Credentials|Account
                    r"Runners?|Machines?|Schedules?)\b[\w' *]{0,25}(?:→|›|->| > )\s*\**[A-Z][^\n.;]{0,60}")
 _PRESS = re.compile(r"(?:^|[.:;]\s+|\bthen |\band |\byou (?:can |need to |should )?|^\s*(?:\d+\.|-)\s+)\**(?:Click|Press|Choose|Tick|Tap|click|press|choose|tick|tap)\s+\**[\"“]?\**(?!(?:Enter|Shift|Ctrl|Cmd|Esc|Tab|Return|(?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day)\b)[A-Z][^\n.;]{0,50}", re.M)
 _SHIP = r"(?:merg(?:e|ed|ing)|deploy(?:ed|ing)?|ship it|(?:put|roll(?:ing)?) (?:it|this|that)[^.\n?]{0,10}(?:live|out))"
-_ASKS = re.compile(r"[^.\n?]*(?:\b(?:want me to|should I|shall I|(?:would|if) you(?: would|['’]d)? like (?:me to|this|it)|ok(?:ay)? (?:for me )?(?:to|with me)|"
+_ASKS = re.compile(r"(?<![^.\n?])[^.\n?]*(?:\b(?:want me to|should I|shall I|(?:would|if) you(?: would|['’]d)? like (?:me to|this|it)|ok(?:ay)? (?:for me )?(?:to|with me)|"
                    r"may I|can I|happy to)\b[^.\n?]{0,40}\b(?:" + _SHIP + r"|stay (?:on |here )?until)\b"
                    r"|\b(?:say|reply|answer|tell me to) (?:with )?[\"“*]*(?:merge|deploy)\b"
                    r"|\b" + _SHIP + r"\b[^.\n?]{0,40}\b(?:when you are|until you (?:confirm|say)|once you['’]ve))[^.\n?]*", re.I)
@@ -59,27 +59,34 @@ _THEIRS = re.compile(r"\b(?:hold|held|wait(?:ing)? (?:until|for|with)|until (?:t
 _BUILD = re.compile(r"\b(?:re)?build\b", re.I)      # "shall I build it?" asks about the work, not the deploy
 _OWNERS = re.compile(r"\b(?:AWS|IAM|CloudFormation|infrastructure|deploy pipeline|permissions?|access|who (?:can|may)|secrets?|deploy-hold|"
                      r"unverified|migration\b[^.\n]{0,60}\b(?:locks?|blocks?)|downtime|needs? (?:your|an owner['’]s) (?:explicit )?yes)\b", re.I)
-_START = re.compile(r"[^.\n?]*\b(?:(?:do you )?want me to|should I|shall I|would you like me to|ok(?:ay)? for me to)\b[^\n?]{0,160}\?", re.I)
+_START = re.compile(r"(?<![^.\n?])[^.\n?]*\b(?:(?:do you )?want me to|should I|shall I|would you like me to|ok(?:ay)? for me to)\b[^\n?]{0,160}\?", re.I)
 _WORK = re.compile(r"\b(?:fix(?:es|ing)?|repair|correct|patch|updat\w+|build|ship|go ahead|make (?:both|these|those|that|the)|"
                    r"start(?=\?)|proceed|begin|implement|set (?:it|this|that) up|(?:do|add|write|change|start|start on) (?:\w+ )?(?:\d|both|these|those|it|them|this|all|that|now))\b", re.I)
 _OWN_VIEW = re.compile(r"\bI (?:haven['’]t|have not) (?:started|changed|built|done|begun|touched)\b"
                        r"|\bI['’]d (?:say yes|do |start|fix|ship|recommend)|\bI['’]d suggest\b|\bI recommend\b|\bmy recommendation\b|\bI think we should\b|\blow[- ]risk\b", re.I)
 # a question that may be the person's after all: who may do what, money, removal, messages, or a real choice
 _PERSONS = re.compile(r"\b(?:access|approv\w+|sign[- ]?ins?|log ?ins?|keys?|costs?|spend\w*|pa(?:y|id)|delet\w+|remov\w+|drop|clos(?:e|ing)|"
-                      r"e-?mails?|send|tell|messag\w+|invit\w+|redesign|or|which|instead|scal\w+)\b|\$\d", re.I)
-_HOST = re.compile(r"https?://((?:[\w-]{1,40}\.){0,3}canopy[\w-]{0,40}\.(?:[\w-]{1,40}\.){0,3}dimagi[\w.-]*\w)", re.I)
-_GONE = re.compile(r"\b(?:dead|wrong|old|former|replaced|(?:does|did)(?:n['’]t| not) exist|no longer|never existed)\b", re.I)
+                      r"e-?mails?|send|tell|messag\w+|invit\w+|publi\w+|shar(?:e|ing)|redesign|or|which|instead|scal\w+)\b|\$\d", re.I)
+# the reply says whose choice it is, or why: what it was sent back to do, or did unasked
+_SAID_THEIRS = re.compile(r"\byours\b|\byour (?:choice|call|decision)\b|\byou (?:didn['’]t|did not|only) ask|\bnew (?:scope|feature|role)\b|\bpolicy\b"
+                          r"|\boutage\b|\bundone\b|\bproduction data\b|\b(?:dollars|euros)\b", re.I)
+# the two made-up hosts seen, each with a page behind it: another host may be a real one (a preview, a staging copy)
+_HOST = re.compile(r"https?://((?:canopy\.dimagi-ai|canopy-web\.dimagi)\.com)(?=/(?:w|agents|tasks|sessions|huddles|settings|home)\b)", re.I)
+_GONE = re.compile(r"\b(?:dead|wrong|old|former|replaced|before|bug|errors?|redirects?|(?:does|did)(?:n['’]t| not) exist|no longer|never)\b|\bnow sends\b", re.I)
 _OWNER = r"(?:you|Jonathan)"
 _SAY_SO = r"(?:decisions?|yes|approval|answer|call|choice|judg[e]?ment|ok|okay|go-ahead|input|review|confirmation|attention|hand|help)\b"
-_DECIDE = re.compile(r"\bneeds? (?:" + _OWNER + r"\b(?!['’])|(?:your|Jonathan['’]s) (?:\w+ )?" + _SAY_SO + r")"
+_DECIDE = re.compile(r"\bneeds? (?:" + _OWNER + r"\b(?!['’]| to (?:be|have|sign)\b)|(?:your|Jonathan['’]s) (?:\w+ )?" + _SAY_SO + r")"
                      r"|\b(?:decisions?|questions?|call|choice) (?:for|from|is) " + _OWNER + r"\b"
                      r"|\b(?:for|waiting (?:on|for)|up to|down to) " + _OWNER + r" to (?:decide|approve|choose|confirm|answer|say)\b"
-                     r"|\b(?:waits?|waiting) (?:on|for) (?:" + _OWNER + r"\b(?!['’])|(?:your|Jonathan['’]s) (?:\w+ )?" + _SAY_SO + r")"
-                     r"|\b(?:is|['’]s|are) up to " + _OWNER + r"\b|\bonly " + _OWNER + r" can\b"
+                     r"|\b(?:waits?|waiting) (?:on|for) (?:" + _OWNER + r"\b(?!['’]| to (?:be|come|sign)\b)|(?:your|Jonathan['’]s) (?:\w+ )?" + _SAY_SO + r")"
+                     r"|\b(?:is|['’]s|are) up to " + _OWNER + r"\b|\bonly " + _OWNER + r" can (?!see\b|read\b|open\b|view\b)"
                      r"|\b" + _OWNER + r" needs? to (?:decide|choose|confirm|approve)\b|\bplease (?:decide|choose|confirm|approve)\b|(?:^|[.:]\s|\*\*)your call\b", re.I | re.M)
 # in the words before it: not needed, or only described ("a task that needs your yes")
 _NO_NEED = re.compile(r"(?:\b(?:nothing|no(?:body|ne)?|not|never|without|by|sent)\b|n['’]t\b)[^.,;:\n]{0,40}$"
-                      r"|(?<!\bso )(?<!\band )\b(?:that|which|when|whenever|if|who|whether|what)\b[^.,;:\n]{0,25}$", re.I)
+                      r"|(?<!\bso )(?<!\band )\b(?:that|which|when|whenever|if|who|whether|what)\b[^.,;:\n]{0,25}$"
+                      # or told of: something past, somebody else, a label on a screen
+                      r"|\b(?:was|were|had|could|agents?|marked|if you)\b[^.,;:\n]{0,40}$|\bif you\b[^.;:\n]{0,40}$"
+                      r"|\b(?:headings?|labels?|buttons?|status line|by state|wording|transcript|words)\b[^.\n]{0,80}$", re.I)
 # in the words after it: made already
 _MADE = re.compile(r"^[^.\n]{0,60}\b(?:was|were|is|are|both|all|got|has been|have been)\b[^.\n]{0,20}\b(?:answered|settled|made|given|decided)\b", re.I)
 _LISTED = re.compile(r"/tasks/|/approvals?\b|/approve\b|/alerts?\b|/attention\b|\b(?!PR-|UTF-|ISO-|SHA-|HTTP-|RFC-|GPT-)(?:[A-Z]{2,5}-|T)\d+\b"
@@ -153,7 +160,7 @@ def own_words(reply: str) -> str:
 
 def unasked(reply: str) -> dict:
     """{"unasked": the words}: a decision left for a person with nothing on their list beside it. For a run nobody watches."""
-    body = _QUOTED.sub("", own_words(reply))
+    body = _QUOTED.sub("", re.sub(r"`[^`\n]*`|(?<![*\w])\*[^*\n]+\*(?!\*)", "", own_words(reply)))
     for m in _DECIDE.finditer(body):
         line = body.rfind("\n", 0, m.start()) + 1
         if not _NO_NEED.search(body[line:m.start()]) and not _MADE.search(body[m.end():m.end() + 100]) \
@@ -199,10 +206,11 @@ def text_problems(reply: str) -> dict:
         found["own_call"] = _short(m.group(0))
     elif m := next((m for m in _START.finditer(body) if _WORK.search(m.group(0))
                     and _OWN_VIEW.search(body[max(0, m.start() - 600):m.end() + 300])
-                    and not any(r.search(body[max(0, m.start() - 120):m.end() + 120]) for r in (_PERSONS, _OWNERS, _THEIRS))), None):
+                    and not any(r.search(body[max(0, m.start() - 120):m.end() + 120]) for r in (_PERSONS, _OWNERS, _THEIRS))
+                    and not _SAID_THEIRS.search(body[max(0, m.start() - 600):m.end() + 300])), None):
         found["own_start"] = _short(m.group(0))
     wrong = (m.group(1) for m in _HOST.finditer(body) if m.group(1).lower() != CANOPY
-             and not _GONE.search(body[max(0, m.start() - 60):m.end() + 60]))
+             and not _GONE.search(body[max(0, m.start() - 90):m.end() + 130]))
     if host := next(wrong, None):
         found["wrong_host"] = _short(host)
     if (m := _LATER.search(body)) and not _BOOKED.search(body):
@@ -212,20 +220,23 @@ def text_problems(reply: str) -> dict:
 
 # --- not_live: what this session merged against what is deployed -------------------------------------------
 
-_CREATE = re.compile(r"(?m)(?:^|[;&|(!]|\b(?:then|do|else|if|while|until)\b)[ \t]*(?:\w+=(?:\$\([^)\n]*\)|\S*)\s+"
-                     r"|(?:timeout|command|env|sudo|nohup|time|exec|nice)\s+(?:-\S+\s+)*(?:\d+[smhd]?\s+)?)*gh\b[^\n|;&]*\bpr\s+(?:create|merge)\b"
-                     r"|\bgh\s+api\b(?=[^\n]{0,3000}(?:\s-[fF]\b|field\b|--input\b|\bPOST\b|\bPUT\b|graphql))"
-                     r"[^\n]{0,3000}(?:/pulls(?![\w/?])|/merge\b|PullRequest)")
+# in what `_run` leaves of a command: quoted text and notes are gone, so the words are a call, whatever stands before them
+_CREATE = re.compile(r"\bgh\b[^\n|;&]{0,400}\bpr\s+(?:create|merge)\b"
+                     r"|\bgh\s+api\b(?=[^\n]{0,2000}(?:\s-[fF]\b|field\b|--input\b|POST\b|PUT\b|graphql))"
+                     r"[^\n]{0,2000}(?:/pulls(?![\w/?])|/merge\b|PullRequest)")
+_SHELL = r"(?<![\w.-])(?:(?:ba|z)?sh|eval)\b"
 _PR = re.compile(r"(?:github\.com/|repos/)?" + WEB + r"(?:/pulls?/|#)(\d+)")
 _NUMBER = re.compile(r"\bpr\s+merge\s+(?:-\S+\s+)*(\d+)\b")
 
 
 def _run(command: str) -> str:
     """The command without what it only carries: a script it writes or feeds in, and quoted text that runs nothing."""
-    command = re.sub(r"((?<![\w.-])(?:ba|z)?sh\b[^\n;|&]*)?<<-?\s*\\?(['\"]?)([\w-]+)\2([^\n]*)\n(.*?)(?:^\s*\3\s*$|\Z)",
-                     lambda m: f"{m.group(4)}\n" + (m.group(5) if m.group(1) else ""), command[:50_000], flags=re.S | re.M)
-    command = re.sub(r"(?<![\w.-])(?:ba|z)?sh\s+-l?c\s+(['\"])(.*?)\1", r"; \2 ;", command, flags=re.S)
-    return re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", re.sub(r'"(?:[^"\\]|\\.)*"|\'[^\']*\'', _unquoted, command))
+    command = command[:50_000].replace("\\\n", " ")
+    command = re.sub(r"(" + _SHELL + r"[^\n;|&]{0,200})?<<-?\s*\\?(['\"]?)([\w-]+)\2([^\n]*)\n(.*?)(?:^\s*\3\s*$|\Z)",
+                     lambda m: f"{m.group(4)}\n" + (m.group(5) if m.group(1) else ""), command, flags=re.S | re.M)
+    command = re.sub(_SHELL + r"(?:\s+-?\w+){0,4}\s+(['\"])(.*?)\1", r"; \2 ;", command, flags=re.S)
+    command = re.sub(r'\\.|"(?:[^"\\]|\\.)*"|\'[^\']*\'', lambda m: m.group(0) if m.group(0)[0] == "\\" else _unquoted(m), command)
+    return re.sub(r"(?m)(?:^|(?<=\s))#.*$", "", command)
 
 
 def _unquoted(m) -> str:

@@ -334,7 +334,7 @@ def test_these_good_replies_are_not_sent_back(reply):
 
 def test_every_canopy_link_is_looked_at():
     assert "wrong_host" in rc.text_problems("Good: https://canopy.dimagi.com/w/dimagi and here: https://canopy.dimagi-ai.com/w/dimagi")
-    assert "wrong_host" in rc.text_problems("See https://labs.canopy.dimagi.com/w/dimagi")
+    assert "wrong_host" in rc.text_problems("See https://canopy-web.dimagi.com/w/dimagi")
 
 
 def _prs(command, answer="https://github.com/dimagi-internal/canopy-web/pull/9"):
@@ -370,3 +370,55 @@ def test_one_endless_word_is_read_quickly():
     rc.text_problems("https://x.org/" + "a" * 100_000)
     rc.unasked("https://x.org/" + "a" * 100_000)
     assert time.time() - began < 3
+
+
+# --- second fresh reader (31 Dec 2026) ---
+
+@pytest.mark.parametrize("reply", [
+    "I recommend a separate workspace for the partner. That gives twelve people a new role, so it's yours to choose. Should I set it up?",
+    "I'd recommend the bigger machine. It adds roughly 90 dollars each month. Shall I go ahead?",
+    "I recommend turning off the public page. Visitors would see a 404 from then on. Shall I go ahead?",
+    "I recommend publishing the post on Tuesday. Shall I go ahead?", "I recommend sharing the deck with the Gates team. Shall I do that now?",
+    "I haven't touched the production data. Fixing it rewrites 4,000 rows and can't be undone. Shall I go ahead?",
+    "I recommend moving the fleet. It means an outage of about ten minutes for everyone. Shall I start?",
+    "I haven't built the export. It's a new feature you didn't ask for, so it is your choice: should I build it?",
+    "I recommend it, but this is new scope. Shall I start?", "I recommend a 30 day limit. It is a policy question. Shall I set it up?",
+    "The staging copy is up at https://canopy-staging.dimagi.com/healthz and answers 200.",
+    "The preview for this branch is https://canopy-web-pr-1650.labs.dimagi.com/w/demo.",
+    "The bug: agents wrote links to https://canopy.dimagi-ai.com/w/dimagi/tasks/. That host has never been set up, so people got an error page.",
+    "The redirect works: https://canopy.dimagi-ai.com/w/dimagi now sends you to the same page on canopy.dimagi.com.",
+    "The mail domain check looks up https://canopy.dimagi-ai.com/.well-known/mta-sts.txt, which is right for mail."])
+def test_the_owners_real_choices_and_told_addresses_pass(reply):
+    assert not rc.text_problems(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "The most common problem: agents stop and wait for your answer when they could go on.", "Two sessions were waiting on Jonathan. Both had been answered.",
+    "The page groups cards by state: working, waiting on you, done.", "I changed the heading from Waiting for you to Needs you.",
+    "Cards marked Needs you now sort first.", "Before, a card could say it needs your approval and show no button.",
+    "The settings page now has one switch, and only you can see it. Live.", "Only you can read these notes.",
+    "The queue held four turns, all waiting for you to come back online; they ran at 07:30.",
+    "The runner needs you to be signed in before it can open Chrome, so the drill skips that step.",
+    "If you want it back, it is up to you.", "The transcript shows the agent wrote: It needs your approval.",
+    "The old wording was *needs your input*; the new wording is *waiting on you*.", "The status `needs your input` is now shown in amber."])
+def test_a_report_about_such_words_is_not_an_unasked_decision(reply):
+    assert not rc.unasked(reply)
+
+
+@pytest.mark.parametrize("command", [
+    "U=`gh pr create --fill`; echo $U", "{ gh pr create --fill; }", "echo 9 | xargs -I{} gh pr merge {}", "timeout -k 5 60 gh pr merge 9",
+    "/usr/bin/gh pr merge 9", "sudo -u bot gh pr merge 9", "gh api -XPUT repos/dimagi-internal/canopy-web/pulls/9/merge",
+    "git commit -m don\\'t; gh pr merge 9 -t 'x'", 'eval "gh pr merge 9"', "bash -euo pipefail -c 'gh pr merge 9'", "sh -ec 'gh pr merge 9'",
+    "case x in x) gh pr merge 9;; esac", "gh pr \\\n  create --fill"])
+def test_a_merge_is_seen_behind_any_prefix(command):
+    assert _prs(command) == ["9"]
+
+
+def test_no_command_or_reply_takes_long():
+    import time
+    began = time.time()
+    for text in ("A=$(date) " * 5000, "gh api " * 7000, "env 00 " * 7000, "'" * 50_000, "sh -c " * 8000, "x <<A " * 8000):
+        rc._CREATE.search(rc._run(text))
+    for text in ("and the count is right " * 900, "should I " * 2000, "needs you " * 2000, "I recommend it. Shall I " * 1000):
+        rc.text_problems(text), rc.unasked(text)
+    assert time.time() - began < 8
