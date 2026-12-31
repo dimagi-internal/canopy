@@ -593,10 +593,16 @@ def env_values(values: dict) -> tuple[dict, list]:
     return usable, skipped
 
 
+def _for_a_session(values: dict) -> dict:
+    """``values`` without those only one command reads, when it runs (`READ_ON_USE`)."""
+    from orchestrator.agent_env_file import READ_ON_USE
+    return {n: v for n, v in values.items() if str(n) not in READ_ON_USE}
+
+
 def write_env_from_values(slug: str, out: Path, values: dict) -> tuple[int, list]:
     """Write canopy-web's ``values`` to ``out`` (0600) as an env file: (vars written,
-    names that are not env vars and were left out)."""
-    usable, skipped = env_values(values)
+    names that are not env vars and were left out). A `READ_ON_USE` value is not written."""
+    usable, skipped = env_values(_for_a_session(values))
     lines = [_env_line(n, v) for n, v in usable.items()]
     header = (f"# {slug} credentials, resolved from canopy-web by canopy "
               f"— do not commit.\n")
@@ -608,6 +614,7 @@ def write_env_from_values(slug: str, out: Path, values: dict) -> tuple[int, list
 def values_fingerprint(values: dict) -> str:
     """A hash over names and value hashes — says whether anything changed, reveals nothing."""
     import hashlib
+    values = _for_a_session(values)   # so a file written with one of the others is written again
     h = hashlib.sha256()
     for name in sorted(values):
         h.update(name.encode() + b"\0" + hashlib.sha256(str(values[name]).encode()).digest())
@@ -690,7 +697,7 @@ def mkdirs_private(path: Path) -> None:
 def write_env_out(out: Path, values: dict, slug: str = "") -> int:
     """Write ``values`` (env-var-shaped ones) to ``out``: parents 0700, the file 0600 via an
     atomic rename. Returns how many variables it wrote."""
-    usable, _ = env_values(values)
+    usable, _ = env_values(_for_a_session(values))
     out = confine_out(out)
     mkdirs_private(out.parent)
     header = f"# {slug} credentials for one turn, written by canopy — removed when it ends.\n"
@@ -763,8 +770,8 @@ def exec_env(slug: str, *, refs: Optional[list] = None) -> tuple[dict, str]:
             note = (f" — what its vaults hold that did not reach this turn: {gaps}" if gaps
                     else _SHUT_NOTE.get(slug, ""))
             raise CredError(f"'{slug}' has no {', '.join(missing)} in {how}{note}")
-        values = {k: values[k] for k in refs}
-    return values, how
+        return {k: values[k] for k in refs}, how
+    return _for_a_session(values), how
 
 
 # ──────────────────────────────────────────────────────────────────────────────

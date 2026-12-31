@@ -24,7 +24,8 @@ written to disk. Ordering keeps a password from ever being lost:
   command says so and a rerun sets a fresh one.
 
 The provisioner's key (its JSON key file) comes from, in order: ``--key-file``, the
-``GOOGLE_PROVISIONER_KEY`` environment variable (the JSON itself), or the
+``GOOGLE_PROVISIONER_KEY`` environment variable (the JSON itself), the file a runner hands
+its turn for it (`agent_env_file.READ_ON_USE`: no session's environment holds it), or the
 ``GOOGLE_PROVISIONER_KEY`` value in the ``--key-agent`` vault (default ``ada``, the fleet
 conductor), read through `cred_resolve.resolve` like any agent credential.
 """
@@ -42,6 +43,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 import click
+
+from orchestrator import agent_env_file
 
 DEFAULT_OU = "/Non-person/AI"
 KEY_REF = "GOOGLE_PROVISIONER_KEY"
@@ -215,6 +218,8 @@ def load_key(key_file: str, key_agent: str, *, env=os.environ, resolve=None) -> 
         raw = Path(key_file).expanduser().read_text(encoding="utf-8")
     elif env.get(KEY_REF):
         raw = env[KEY_REF]
+    elif handed := agent_env_file.on_use_value(KEY_REF, env):
+        raw = handed
     else:
         if resolve is None:
             from orchestrator.cred_resolve import resolve

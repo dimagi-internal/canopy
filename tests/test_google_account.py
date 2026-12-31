@@ -6,11 +6,13 @@ from __future__ import annotations
 
 import base64
 import json
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from orchestrator import agent_prepare, cred_cli
 from orchestrator import google_account as ga
 
 PW = "generated-password-never-printed"
@@ -233,3 +235,48 @@ def test_a_vault_this_caller_cannot_read_stops_before_google():
 
     with pytest.raises(ga.GoogleAccountError, match="403"):
         ga.vault_store("trellis", vault=Refused({}))
+
+
+def test_a_turn_reads_the_key_from_the_file_its_runner_handed_it(tmp_path):
+    f = tmp_path / "on-use"
+    f.write_text("# for one command\n" + cred_cli._env_line(ga.KEY_REF, json.dumps(KEY)) + "\n")
+    env = {"CANOPY_ON_USE_FILE": str(f)}
+    assert ga.load_key("", "ada", env=env, resolve=lambda s, r: None) == KEY
+
+
+@pytest.mark.parametrize("text", [None, "", "OTHER=1\n"])
+def test_without_it_in_that_file_the_vault_is_asked(tmp_path, text):
+    f = tmp_path / "on-use"
+    if text is not None:
+        f.write_text(text)
+    env = {"CANOPY_ON_USE_FILE": str(f)}
+    assert ga.load_key("", "ada", env=env, resolve=lambda s, r: '{"from": "vault"}') == {"from": "vault"}
+
+
+@pytest.mark.parametrize("write", ["session", "out", "setup"])
+def test_no_env_file_holds_the_key(tmp_path, monkeypatch, write):
+    """On 31 Dec 2026 a command that listed its settings printed this key, in a session that had no use for it."""
+    values = {ga.KEY_REF: json.dumps(KEY), "OTHER": "kept"}
+    monkeypatch.setenv("CANOPY_TURN_ENV_ROOT", str(tmp_path))
+    f = tmp_path / "env"
+    if write == "session":
+        cred_cli.write_env_from_values("ada", f, values)
+    elif write == "out":
+        cred_cli.write_env_out(f, values, "ada")
+    else:
+        f = agent_prepare.RunnerPreparer.__new__(agent_prepare.RunnerPreparer)._transient_env("ada", values)
+    assert "OTHER=kept" in f.read_text() and "PROVISIONER" not in f.read_text()
+
+
+def test_a_command_run_with_all_of_the_agents_values_gets_all_but_the_key(monkeypatch):
+    values = {ga.KEY_REF: json.dumps(KEY), "OTHER": "kept"}
+    monkeypatch.setattr(cred_cli, "decide", lambda *a, **k: SimpleNamespace(allowed=True))
+    monkeypatch.setattr(cred_cli, "fetch_canopy_web_values", lambda slug, refs=None: dict(values))
+    monkeypatch.setattr("orchestrator.cred_resolve.keyless_turn", lambda: False)
+    assert cred_cli.exec_env("ada")[0] == {"OTHER": "kept"}
+    assert set(cred_cli.exec_env("ada", refs=[ga.KEY_REF])[0]) == {ga.KEY_REF}
+
+
+def test_a_file_written_with_the_key_is_written_again():
+    values = {ga.KEY_REF: "k", "OTHER": "kept"}
+    assert cred_cli.values_fingerprint(values) == cred_cli.values_fingerprint({"OTHER": "kept"})
