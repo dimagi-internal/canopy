@@ -43,6 +43,27 @@ def test_a_key_file_is_hidden_whole_or_cut_short_and_the_text_after_it_stays():
     assert not any(part in cut for part in BODY) and cut.endswith("\necho ok")
 
 
+def test_a_key_is_hidden_however_its_lines_are_printed():
+    lines = [BEGIN, *BODY, END]
+    numbered = "\n".join(f"{i}:{ln}" for i, ln in enumerate(lines))
+    quoted = "\n".join("> " + ln for ln in lines)
+    removed = "\n".join("-" + ln for ln in lines)
+    deep = "\n".join(" " * 12 + ln for ln in lines)
+    strings = ",\n".join(json.dumps(ln) for ln in lines)
+    twice = json.dumps(json.dumps({"k": "\n".join(lines)}))
+    headers = "\n".join([BEGIN, "Proc-Type: 4,ENCRYPTED", "DEK-Info: AES-256-CBC,00AA", "", *BODY, END])
+    block = "\n".join(lines).replace("PRIVATE KEY", "PGP PRIVATE KEY BLOCK")
+    for text in (numbered, quoted, removed, deep, strings, twice, headers, block):
+        shown = _run(f"before\n{text}\nafter\n")
+        assert not any(part in shown for part in BODY), text
+        assert shown.startswith("before\n") and shown.endswith("\nafter\n")
+
+
+def test_what_follows_a_lone_mark_stays():
+    hashes = "\n".join("0123456789abcdef0123456789abcdef01234567" for _ in range(5))
+    assert _run(f"{BEGIN}\n{hashes}\n/usr/local/lib/python3/site/internationalizationConfiguration\n") is None
+
+
 def test_a_secret_of_this_session_is_hidden_wherever_it_is_printed():
     for name in ("SERVICE_TOKEN", "SOME_API_KEY", "DB_PASSWORD", "CANOPY_WEB_PAT"):
         assert _run(f"{name}={TOKEN}\nAuthorization: Bearer {TOKEN}\n", {name: TOKEN}) == \

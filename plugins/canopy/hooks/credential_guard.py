@@ -409,12 +409,13 @@ def hide_call_log(text: str) -> str:
 
 # ── A private key, or one of this session's own secrets, printed by a command ──
 
-_SEP = r"(?:\s|\\[nr])"  # a line end, also as JSON writes it
-#: The body of a private key: whole, or cut short by the command that printed it.
-_PRIVATE_KEY = re.compile(
-    r"(-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----)"
-    rf"(?:{_SEP}{{1,8}}[A-Za-z0-9+/=]{{20,}})+(?:{_SEP}{{1,8}}[A-Za-z0-9+/=]{{1,64}}(?={_SEP}{{0,8}}-----END ))?{_SEP}{{0,8}}"
-    r"(?:(-----END (?:[A-Z0-9]+ ){0,3}PRIVATE KEY-----)|)")
+_KEY_BEGIN = r"-----BEGIN (?:[A-Z0-9]+ ){0,3}PRIVATE KEY(?: BLOCK)?-----"
+#: From one mark to the other, however the lines between are numbered, quoted or escaped.
+_WHOLE_KEY = re.compile(
+    rf"({_KEY_BEGIN})((?:(?!-----BEGIN )[\s\S]){{16,20000}}?)(-----END (?:[A-Z0-9]+ ){{0,3}}PRIVATE KEY(?: BLOCK)?-----)")
+_KEY_TEXT = re.compile(r"[A-Za-z0-9+/=]{40}")
+#: Cut short by the command that printed it: the full-width lines right after the mark (a git hash is 40 long).
+_CUT_KEY = re.compile(rf"({_KEY_BEGIN})(?:(?:\s|\\[nr]){{1,8}}[A-Za-z0-9+/=]{{60,}})+")
 #: Environment names that hold a secret. A bare `_KEY` is often no secret (a thread's, a cache's).
 _SECRET_NAME = re.compile(r"(?:^|_)(?:TOKEN|SECRET|PASSWORD|PASSWD|PAT|(?:API|SECRET|PRIVATE|ACCESS)_?KEY)$", re.IGNORECASE)
 _SECRET_MIN = 20
@@ -428,15 +429,15 @@ def _own_secrets() -> list[str]:
 
 
 def _hide_key(m) -> str:
-    # Cut short: keep the line end, so the text after it stays on its own line.
-    tail = re.search(rf"{_SEP}*\Z", m[0])[0]
-    return m[1] + HIDDEN + (m[2] or tail)
+    # Code and docs that only name the two marks have no key text between them.
+    return m[1] + HIDDEN + m[3] if _KEY_TEXT.search(m[2]) else m[0]
 
 
 def hide_secrets(text: str) -> str:
     text = hide_call_log(text)
-    if "PRIVATE KEY-----" in text:
-        text = _PRIVATE_KEY.sub(_hide_key, text)
+    if "PRIVATE KEY" in text:
+        text = _WHOLE_KEY.sub(_hide_key, text)
+        text = _CUT_KEY.sub(lambda m: m[1] + HIDDEN, text)
     for value in _own_secrets():
         text = text.replace(value, HIDDEN)
     return text
