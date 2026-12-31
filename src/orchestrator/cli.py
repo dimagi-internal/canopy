@@ -30,6 +30,7 @@ from orchestrator.checkin_cli import checkin_group
 from orchestrator.thread_cli import thread_group
 from orchestrator.turn_cli import turn_group
 from orchestrator.stop_cli import stop_cmd
+from orchestrator.rails_cli import rails_group
 from orchestrator.pr_view_cli import pr_checks, pr_list, pr_view
 from orchestrator.queue_cli import queue_group
 from orchestrator.wait_cli import wait_group
@@ -217,6 +218,7 @@ main.add_command(cred_group)
 main.add_command(private_runner_group)
 main.add_command(local_group)
 main.add_command(stop_cmd)
+main.add_command(rails_group)
 main.add_command(vault_group)
 main.add_command(google_account_group)
 main.add_command(workspace_group)
