@@ -159,7 +159,7 @@ def left_alone(c: dict) -> str | None:
 def group(did: dict) -> str:
     if did["asked"] or did["opened"]:
         return "asked"
-    return "screen" if did["other"] else "nothing"
+    return "screen" if any(not x.startswith("script error") for x in did["other"]) else "nothing"
 
 
 # ------------------------------------------------------------------------ reading
@@ -216,6 +216,7 @@ class Copy:
         self.running = 0
 
     async def load(self, pages: list) -> tuple:
+        self.running = 0  # what the last page left unfinished never reports its end
         ctx = await self.browser.new_context(viewport={"width": 1440, "height": 900}, service_workers="block", **self.opts)
         await ctx.add_init_script(_INIT_JS)
         ctx.on("request", self._request)
@@ -234,6 +235,7 @@ class Copy:
         self.running += 1
         if r.url.startswith("http") and not on_this_machine(r.url):
             self.elsewhere.add(urlparse(r.url).netloc)
+            self.asked.append(f"{r.method} {urlparse(r.url).netloc} (another machine: it could not get there)")
         elif r.resource_type not in ("image", "stylesheet", "font", "script", "media"):
             self.asked.append(f"{r.method} {urlparse(r.url).path}")
 
@@ -414,7 +416,7 @@ def _said(did: dict) -> str:
     parts = [f"opened {u}" for u in did["opened"]]
     parts += [f"asked the server: {', '.join(did['asked'])}"] if did["asked"] else []
     parts += did["other"]
-    parts += [f"not counted, the page also does this by itself: {', '.join(did['also'])}"] if did["also"] else []
+    parts += [f"not counted, the page also does this by itself: {', '.join(did['also'])}"] if did["also"] and not did["asked"] else []
     if "kept" in did:
         parts.append("the typed text is there in a new browser" if did["kept"] else "the typed text is NOT on this page in a new browser")
     return "; ".join(parts) or "nothing at all"

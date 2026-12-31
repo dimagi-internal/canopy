@@ -1,0 +1,116 @@
+"""scripts.first_use.controls: a live page is only read; a page on this machine is pressed, and reaches nothing else."""
+from __future__ import annotations
+
+import asyncio
+import http.server
+import threading
+
+import pytest
+
+from scripts.first_use import controls as fc
+
+PAGE = """<!doctype html><title>Demo</title><h1>Demo</h1><p id=clock>0</p><p id=out></p><p id=notes></p>
+<button>Export report</button>
+<button onclick="out.innerHTML='Plan saved <button>Dismiss</button>'">Save plan</button>
+<form onsubmit="event.preventDefault();fetch('/api/note',{method:'POST',body:note.value}).then(()=>out.innerText='Saved')">
+<input id=note aria-label=Note oninput="fetch('/api/typed',{method:'POST',body:'x'})"><button>Add note</button></form>
+<button onclick="fetch('/api/lost',{method:'POST'})">Refresh</button>
+<button onclick="setTimeout(()=>fetch('/api/late'),2000)">Late</button>
+<button onclick="location='/other?archive=1'">Archive plan</button>
+<button disabled>Approve</button><div id=row>Row</div><x-card></x-card>
+<button onclick="menu.hidden=false">New plan</button><dialog id=menu2></dialog><div id=menu hidden><button onclick="fetch('/api/a')">Save</button></div>
+<button onclick="team.hidden=false">Edit team</button><div id=team hidden><button onclick="out.innerText='Team saved'">Save</button></div>
+<button onclick="far()">Far</button>
+<a href="#">Help</a><a href="/logout">Sign out</a><a href="http://FAR/away">Away</a>
+<script>setInterval(()=>{clock.innerText=Date.now();fetch('/api/poll')},400)
+function far(){const w=new Blob(['fetch(`http://FAR/worker`,{method:`POST`,mode:`no-cors`})'])
+new SharedWorker(URL.createObjectURL(w));new Worker(URL.createObjectURL(w));navigator.sendBeacon('http://FAR/beacon','x');new WebSocket('ws://FAR/ws')
+fetch('http://FAR/x',{method:'POST',mode:'no-cors'}).catch(()=>0);open('http://FAR/popup')}
+row.addEventListener('click',()=>0)
+customElements.define('x-card',class extends HTMLElement{connectedCallback(){this.attachShadow({mode:'open'}).innerHTML='<button>Inside</button>'}})
+fetch('/api/list').then(r=>r.text()).then(t=>notes.innerText=t)</script>"""
+
+
+@pytest.fixture
+def site(monkeypatch):
+    """A page on this machine, and a second server standing for a live one: reached by the machine's own name."""
+    got, far, notes = [], [], []
+
+    def serve(log, far_host=""):
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def _answer(self):
+                body = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+                log.append(f"{self.command} {self.path}")
+                if self.path == "/api/note":
+                    notes.append(body)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html")
+                self.end_headers()
+                self.wfile.write({"/": PAGE.replace("FAR", far_host), "/api/list": " ".join(notes)}.get(self.path, "ok").encode())
+
+            do_GET = do_POST = _answer
+
+            def log_message(self, *a):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("0.0.0.0", 0), Handler)  # noqa: S104 -- the far one must answer on 127.0.0.2
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+    other = serve(far)
+    home = serve(got, f"127.0.0.2:{other.server_port}")
+    yield home.server_port, got, far
+    home.shutdown()
+    other.shutdown()
+
+
+def _rows(text, title):
+    part = text.split(f"### {title}", 1)[1].split("###", 1)[0]
+    return {line.split(" | ")[0][2:]: line for line in part.splitlines() if line.startswith("| ") and "| Kind |" not in line}
+
+
+def test_a_copy_on_this_machine_is_pressed_and_reaches_nothing_else(site, tmp_path):
+    port, got, far = site
+    assert fc.main([f"http://127.0.0.1:{port}/"], ["anon"], tmp_path, 240, 0) == 0
+    text = (tmp_path / "controls.md").read_text()
+    assert set(_rows(text, "Did nothing")) == {"Export report", "Row", "Inside", "Help", "Save plan > Dismiss"}
+    assert set(_rows(text, "Changed only the screen")) == {"Save plan", "New plan", "Edit team", "Edit team > Save"}
+    asked = _rows(text, "Asked the server")
+    assert set(asked) == {"Add note", "Refresh", "Late", "Archive plan", "New plan > Save", "Far"}
+    assert "is there in a new browser" in asked["Add note"]
+    assert set(_rows(text, "Not pressed")) >= {"Approve", "Sign out", "Away", "Note"}
+    assert "could not get there" in asked["Far"]
+    assert far == [], "a request left this machine"
+    assert not [x for x in got if "logout" in x]
+
+
+def test_a_live_page_is_only_read(site, tmp_path, monkeypatch):
+    port, got, _ = site
+    monkeypatch.setattr(fc, "on_this_machine", lambda url: False)
+    assert fc.main([f"http://127.0.0.1:{port}/"], ["anon"], tmp_path, 60, 0) == 0
+    text = (tmp_path / "controls.md").read_text()
+    assert "NOTHING WAS PRESSED" in text and "Export report" in text and "only pressing tells" in text
+    assert {x for x in got} <= {"GET /", "GET /api/list", "GET /api/poll", "GET /favicon.ico"}
+
+
+def test_a_run_that_is_cut_says_what_it_did_not_reach(site, tmp_path):
+    port, _, _ = site
+    assert fc.main([f"http://127.0.0.1:{port}/"], ["anon"], tmp_path, 12, 0) == 3
+    text = (tmp_path / "controls.md").read_text()
+    assert "not reached in time; go on with --skip" in text and "Sign out" in text
+
+
+@pytest.mark.parametrize("url,local", [
+    ("http://localhost:8000/", True), ("http://127.0.0.1/", True), ("http://[::1]:3/", True), ("file:///tmp/a.html", True),
+    ("http://app.localhost:3/", True), ("https://labs.connect.dimagi.com/", False), ("http://localhost.example.org/", False),
+    ("http://127.0.0.1.nip.io/", False), ("http://127.0.0.1@example.org/", False), ("http://169.254.169.254/", False),
+    ("http://10.0.0.4/", False), ("http://0.0.0.0/", False),
+])
+def test_what_counts_as_this_machine(url, local):
+    assert fc.on_this_machine(url) is local
+
+
+def test_no_agents_token_goes_with_a_press(tmp_path, monkeypatch):
+    monkeypatch.setattr(fc.fw, "context_kwargs", lambda who: {"bearer": "secret"})
+    with pytest.raises(SystemExit):
+        asyncio.run(fc.look("http://localhost:1/", "self", 5, 0))

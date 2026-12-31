@@ -428,11 +428,11 @@ def install_chromium() -> bool:
 async def launch_chromium(p, args: list[str] | None = None):
     """Launch Chromium, installing it once if this Playwright's build is missing."""
     try:
-        return await p.chromium.launch(args=args or [])
+        return await p.chromium.launch(**({"args": args} if args else {}))
     except Exception as exc:  # noqa: BLE001 — anything but a missing build is re-raised below
         if MISSING_BROWSER not in str(exc) or not install_chromium():
             raise
-    return await p.chromium.launch(args=args or [])
+    return await p.chromium.launch(**({"args": args} if args else {}))
 
 
 async def walk(urls: list[str], identities: list[str], widths: list[int], out: pathlib.Path, max_shots: int) -> list[dict]:
