@@ -1323,6 +1323,9 @@ def own_file_not_there(rule, tool_name, subject, payload):
 _WORKTREE_REMOVAL = re.compile(r"(?<![\w./-])git\b[^\n;&|()`]*?\sworktree\s+remove\b[^\n;&|()`]*")
 _TEMP_FOLDER = re.compile(r"(?:/private)?/(?:tmp|var/tmp|var/folders/[\w+]+/[\w+]+/T)/[\w.+-]{8,}(?![\w+-]|\.\w)")
 _TRANSCRIPT_BYTES = 300_000_000
+#: A call that starts by going to a folder, in its own shell: nothing before it but comments and plain variables.
+_CD_FIRST = re.compile(r"""\A\s*(?:\#[^\n]*\n\s*|[A-Za-z_]\w*=(?:"[^"$`]*"|'[^']*'|[^\s;&|()$`'"]+)\s*(?:;|&&|\n)\s*)*
+                           cd\s+(?:"[^"`]*"|'[^']*'|[^\s;&|()`'"]+)[ \t]*(?:;|&&|\n|\|\|\s*(?:exit|return)\b)""", re.X)
 
 
 def _born(path):
@@ -1399,6 +1402,22 @@ def _made_by_this_session(folders, payload):
     return False
 
 
+def _removed_from_here(w, words, came, here, subject):
+    """The full path of what `git worktree remove ../wt` removes, "" when it is not certain. `came`: the folders the call
+    went to before it, `here`: where the session stands. Only `../` and `./`: a bare name is any worktree whose path ends so."""
+    if words[words[0] == "do"] != "git" or len(came) > 1 or came and not _CD_FIRST.match(subject):
+        return ""
+    folder, rest = came[0] if came else here, w[1:]
+    if came and not os.path.isabs(folder):
+        return ""
+    while rest[:1] == ["-C"] and len(rest) > 1:
+        folder, rest = os.path.join(folder, rest[1]), rest[2:]
+    if rest[:1] != ["worktree"] or not os.path.isabs(folder) or re.search(r"[*?\[{$`~]", folder) or not os.path.isdir(folder):
+        return ""
+    name = next((x for x in rest[2:] if not x.startswith("-")), "")
+    return os.path.normpath(os.path.join(os.path.realpath(folder), name)) if name.startswith(("../", "./")) else ""
+
+
 def own_scratch_worktree(rule, tool_name, subject, payload):
     """(passes, hint) for an agent's own `rule` on removing worktrees: it passes when every one the call removes is in a
     temporary folder this session made, and the rule has nothing else against the call."""
@@ -1407,26 +1426,39 @@ def own_scratch_worktree(rule, tool_name, subject, payload):
     rest, spelled = _WORKTREE_REMOVAL.subn("true", subject)
     if not spelled or matches(rule, tool_name, rest) or re.search(r"worktree\s+remove", rest):
         return False, ""
-    folders, places = [], {}
+    folders, places, came = [], {}, []
+    again, moves = False, 0         # does a part of the call run more than once or later, and how often it changes folder
     try:
         for words in _scan_commands(subject):
+            again = again or words[0] in ("for", "while", "until", "select", "function", "trap") or "()" in "".join(words[:2])
+            moves += any(os.path.basename(x) in ("cd", "pushd", "popd") for x in words)
             words = [x for x in words if x not in _SHELL_KEYWORDS or x == "for"]
             if words[:1] == ["read"] or words[:1] == ["for"] and (       # each turn of the loop has to be known
                     len(words) > _LOOP_ITEMS or any(x == _OPAQUE_ARGS or re.search(r"[*?\[{$`]", x) for x in words[3:])):
                 return False, ""
         for w, words in _commands_run(subject, _Line(payload.get("cwd") or "")):
             plain, prog = _redirects(w)[0], os.path.basename(w[0])
+            if prog in ("cd", "pushd", "popd"):
+                came.append(plain[1] if prog == "cd" and len(plain) == 2 else "")
             if prog in ("ln", "mv", "mount", "eval", "source", "."):    # the name could lead elsewhere by then
                 return False, ""
             if prog == "git" and "worktree" in plain and plain[plain.index("worktree") + 1:][:1] == ["remove"]:
                 names = [a for a in plain[plain.index("remove") + 1:] if a not in ("--force", "-f", "-ff")]
+                if len(names) == 1 and not names[0].startswith("/"):
+                    full = "" if again and moves > 1 else _removed_from_here(plain, words, came, payload.get("cwd") or "", subject)
+                    if not full or re.search(r"[*?\[{$`\s]", full):
+                        return False, ""
+                    names = [full]
+                    if os.path.realpath(full) == full and not matches(rule, tool_name, f"git worktree remove --force {full}"):
+                        places[id(words)] = words       # the rule itself lets this folder go when it is named in full
+                        continue
                 found = _TEMP_FOLDER.match(names[0]) if len(names) == 1 else None
                 if not found or os.path.normpath(names[0]) != names[0].rstrip("/") or re.search(r"[*?\[{$`]", names[0]) \
                         or os.path.realpath(names[0]) != names[0].rstrip("/"):
                     return False, ""
                 folders.append(found[0])
                 places[id(words)] = words
-        if len(places) == spelled and _made_by_this_session(set(folders), payload):
+        if len(places) == spelled and (not folders or _made_by_this_session(set(folders), payload)):
             return True, ""
     except (OSError, RecursionError, ValueError, IndexError):
         return False, ""

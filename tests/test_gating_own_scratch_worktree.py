@@ -213,3 +213,65 @@ def test_a_loop_with_one_folder_not_its_own_stays_refused(w, command):
     a, b, other = w.folder(), w.folder(), w.folder()
     w.said("A=$(mktemp -d); B=$(mktemp -d); echo $A $B", f"{a} {b}\n")
     assert refused(w.bash(command.replace("{a}", a).replace("{b}", b).replace("{o}", other))), command
+
+
+# A path written from the folder the call stands in: `cd <scratch>/repo; git worktree remove --force ../wt`.
+
+@pytest.mark.parametrize("command", [
+    "cd {d}/repo; git show --stat | grep tests/; git worktree remove --force ../wt; canopy agent set --slug ada",
+    "cd {d} && git -C repo worktree remove --force ../wt", "cd {d}\ngit -C repo worktree remove ../wt --force\nnohup bash -c 'cd repo; x' &",
+    "S={d}; cd $S; git -C repo worktree remove --force ../wt", "# tidy up\ncd '{d}/repo' || exit 1\ngit worktree remove -f ../wt",
+    "cd {d}/repo; for w in wt wt2; do git worktree remove --force ../$w; done; git branch -D a", "cd {d}; git worktree remove --force ./wt", "git -C {d}/repo worktree remove --force ../wt",
+])
+def test_a_path_from_where_the_call_stands_may_go(w, command):
+    """Refused twice after a full path was let through, each time with the other work in the call."""
+    d = w.folder()
+    (Path(d) / "repo").mkdir()
+    w.said(MAKE, d)
+    assert w.bash(command.replace("{d}", d)) == (0, ""), command
+
+
+def test_a_path_from_the_folder_the_session_stands_in_may_go(w):
+    d = w.folder()
+    (Path(d) / "repo").mkdir()
+    w.said(MAKE, d)
+    assert w.bash("git worktree remove --force ../wt", cwd=f"{d}/repo") == (0, "")
+    assert refused(w.bash("git worktree remove --force ../wt"))
+
+
+@pytest.mark.parametrize("command", [
+    "cd {o}/repo; git worktree remove --force ../wt", "cd {d}/repo; git worktree remove --force ../../{oname}/wt",
+    "cd {d}/repo; git worktree remove --force wt",                          # git takes any worktree whose path ends so
+    "cd {d}/none; git worktree remove --force ../wt", "(cd {d}/repo); git worktree remove --force ../wt",
+    "cd {d}/repo & git worktree remove --force ../wt", "cd {d}/repo | cat; git worktree remove --force ../wt",
+    "false && cd {d}/repo; git worktree remove --force ../wt", "cd {d}/repo; cd {o}/repo; git worktree remove --force ../wt",
+    "cd {d}/repo; cd -; git worktree remove --force ../wt", "cd {d}/repo; env -C {o}/repo git worktree remove --force ../wt",
+    "cd {d}/repo; for i in 1 2; do git worktree remove --force ../wt; cd {o}/repo; done", "cd {d}/link; git worktree remove --force ../wt",
+    "cd {d}/repo; for w in wt ../{oname}/wt; do git worktree remove --force ../$w; done", "for f in {d}/repo {o}/repo; do cd $f; git worktree remove --force ../wt; done",
+    "cd {d}/repo; for w in wt $OTHER; do git worktree remove --force ../$w; done", "cd {d}/repo; f() { cd {o}/repo; }; f; git worktree remove --force ../wt", "cd $X; git worktree remove --force ../wt",
+    "cd {d}/repo; bash -c 'cd {o}/repo; git worktree remove --force ../wt'", "cd {d}/repo; git -C $X worktree remove --force ../wt",
+    "cd {d}/repo; git worktree remove --force ../*", "cd {d}/repo; git -C {o}/repo worktree remove --force ../wt",
+    "cd repo; git worktree remove --force ../wt", "cd {d}/repo; git --git-dir={o}/repo -C {o}/repo worktree remove --force ../wt",
+])
+def test_a_path_from_a_folder_that_is_not_certain_stays_refused(w, command):
+    mine, other = w.folder(), w.folder()
+    for folder in (mine, other):
+        (Path(folder) / "repo").mkdir()
+    os.symlink(other + "/repo", mine + "/link")
+    w.said(MAKE, mine)
+    done = command.replace("{d}", mine).replace("{oname}", os.path.basename(other)).replace("{o}", other)
+    assert refused(w.bash(done)), command
+
+
+def test_where_the_agents_rule_lets_a_full_path_go_the_same_path_from_there_may_too(w, tmp_path):
+    """An agent's rule can name a folder it lets go, such as the session's scratchpad: how it is written changes nothing."""
+    pad, other = tmp_path / "scratchpad", tmp_path / "elsewhere"
+    for folder in (pad, other):
+        (folder / "repo").mkdir(parents=True)
+        (folder / "wt").mkdir()
+    rule = {**DENY[0], "pattern": r"git\b[^\n]*\bworktree\s+remove\b(?!\s+--force\s+\S+/scratchpad/)[^\n;&|]*\s--force\b"}
+    (w.repo / "config" / "gating.json").write_text(json.dumps({"slug": "ada", "channels": [], "deny": [rule], "approve": []}))
+    assert w.bash(f"git worktree remove --force {pad}/wt") == (0, "")
+    assert w.bash(f"cd {pad}; git -C repo worktree remove --force ../wt") == (0, "")
+    assert refused(w.bash(f"cd {other}; git -C repo worktree remove --force ../wt"))
+    assert refused(w.bash(f"cd {pad}; git -C repo worktree remove --force ../wt; git -C {other}/repo worktree remove --force ../wt"))
