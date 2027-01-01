@@ -209,6 +209,10 @@ action; "auto-merge armed" / "checks running" / "PR queued" is not a close. `plu
 holds the stop once for a PR you opened that is still open, not a draft and not in the merge queue,
 unless canopy waits for it (`canopy wait pr … --wake`).
 
+**Work asked for by email is answered on its thread, in every turn that has news**, also one canopy started after a wait:
+what you write in the session is mailed to nobody. `email_reply_guard.py` holds the stop once when nothing went out. With
+nothing new for them, end with `No reply due on the email thread: <why>`.
+
 ## Related skills
 - `<slug>:agent-turn-review` — YOUR wrapper, by full name; gates every outbound reply. Invoke the
   wrapper, never the fleet `canopy:agent-turn-review` directly.

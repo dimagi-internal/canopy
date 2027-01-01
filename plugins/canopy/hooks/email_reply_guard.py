@@ -1,0 +1,207 @@
+#!/usr/bin/env python3
+"""No ending a turn on work asked for by email with nothing said on the thread.
+
+What an agent writes in its session is mailed to nobody. Work that came by email often runs over several turns (canopy
+starts the later ones itself, when a wait or an approval ends), and each could end on a status or a question that only
+the session holds, while the sender hears nothing. This Stop hook holds such a turn once, until
+
+  - a reply went out on that thread,
+  - a draft of one waits for approval (an approval request or saved draft that names the thread; in a manual turn also
+    the draft the send was prepared with),
+  - the turn says why none is due ("No reply due on the email thread: <why>", or `canopy email mark-read|archive
+    <thread> --no-reply "<why>"`), or
+  - canopy will start the conversation again: the turn that follows answers.
+
+The thread is the envelope's `conversation.mail_thread` (canopy-web `apps/canopy_sessions/mail_work.py`): the one the work
+was last asked for on, null once somebody has written in the session itself. Every prompt makes an answer due, except one
+that asks for nothing: a move to another machine, a summary, canopy's own message into a running turn.
+
+Silent (exit 0) when somebody is in the conversation, when there is no such thread, and on any error.
+"""
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from caller_context import PRESENT_ORIGINS  # noqa: E402
+from open_pr_guard import _blocks, _text  # noqa: E402
+from reply_check import _run  # noqa: E402
+from status_line_guard import last_assistant_text, presence  # noqa: E402
+
+CALLER_ROOT = os.path.expanduser("~/.canopy/caller")
+_TURN = re.compile(r"[0-9a-fA-F-]{8,64}")
+#: At the start of a command, after what may stand before one: `cd x && `, `VAR=x `, `if `, `timeout 60 `.
+_AT = (r"(?:^|[\n;&|({]|\$\()\s*(?:(?:if|then|do|else|!|time|timeout\s+\S+|env|uv\s+run|uvx|command|\S*-env)\s+|[A-Za-z_]\w*=\S*\s+)*")
+_SEND = re.compile(_AT + r"(?:\S*/)?(?:canopy\s+email\s+send|[\w-]+-email)\b(?P<args>[^\n;|&]*)")
+#: The wrapper's other verbs, and its flags that send nothing.
+_NO_SEND = re.compile(r"^\s*(?:read|thread|inbox|dangling|owed|mark-read|archive|forward|why|client|preflight|review-receipt|fetch-attachment"
+                      r"|apply-filters)\b|(?:^|\s)(?:--help|-h)(?:\s|$)")
+_DRY = re.compile(r"(?:^|\s)--dry-run\b")
+_RECEIPT = re.compile(_AT + r"(?:\S*/)?(?:canopy\s+email|[\w-]+-email)\s+review-receipt\b")
+_DISPOSE = re.compile(_AT + r"(?:\S*/)?(?:(?:canopy\s+email|[\w-]+-email)\s+|[\w]+-)(?:mark-read|archive)\b(?P<args>[^\n;|&]*)")
+#: What a send prints once it has gone out, by either backend.
+_WENT = re.compile(r"['\"]message_?id['\"]:\s*['\"][\w<]", re.I)
+_WAIT = re.compile(_AT + r"(?:\S*/)?canopy\s+wait\b")
+_WAITS = re.compile(r"canopy waits for it until|canopy starts this conversation again at")
+#: The page such a wait is about, in what sets it and in canopy's message that it is over.
+_WAITS_FOR = re.compile(r"(https://\S+): canopy waits for it until")
+_OVER = re.compile(re.escape("Automatic message from canopy: the wait you set here is over. ") + r"(https://\S+)")
+_ABORT = re.compile(_AT + r"(?:\S*/)?canopy\s+turn\s+abort\b")
+_TOOL = re.compile(r"(?:^|__)(reply_mail_thread|send_mail|file_approval|save_mail_draft|wake_me_later|watch_pull_request|watch_workflow_run)$")
+#: The send's own options; `--attach-from-thread` names the thread a file comes from.
+_TO_THREAD = re.compile(r"(?<![\w-])--thread-id[=\s]+['\"]?([^\s'\"]+)")
+_NONE_DUE = re.compile(r"(?<![\"“'‘`\w])No (?:email )?reply (?:is )?due on the (?:e-?mail )?thread\**:\**\s*(?!<)\w", re.I)
+_REMINDED = "canopy email_reply_guard: this work was asked"
+_MOVED = "<!-- canopy:moved -->"
+_CANOPYS = "Automatic message from canopy:"
+_NOT_A_PROMPT = ("<task-notification", "<system-reminder", "<local-command", "<command-", "This session is being continued from")
+
+REASON = (
+    "canopy email_reply_guard: this work was asked for by email (thread {thread}), and nothing has gone out on that thread "
+    "since this turn began. What you write here is mailed to nobody, so the person who asked has not been told. Do one:\n"
+    "  - answer on the thread, with the result or the question you end on, after your own pre-send review:\n"
+    "      canopy email send --repo <agent repo> --reply-all --thread-id {thread} --subject \"Re: …\" --body-file <file>\n"
+    "    (read the thread first: an earlier turn may have said it){manual};\n"
+    "  - or, when they have nothing new to hear, end with the line: No reply due on the email thread: <why>\n"
+    "A question for them belongs in that reply, not only here. Then close as you would have: this reminder fires once."
+)
+MANUAL = ".\n    This is a manual turn: prepare it with --dry-run and file it for approval (`file_approval`, naming the thread)"
+
+
+def _envelope(session: str, env, root=None) -> dict:
+    root = root or CALLER_ROOT
+    path = env.get("CANOPY_CALLER") or ""
+    if not path:
+        turn = str((presence(session, root=root) or {}).get("turn_id") or "")
+        path = os.path.join(root, turn + ".json") if _TURN.fullmatch(turn) else ""
+    if not path:
+        return {}
+    with open(path, encoding="utf-8") as fh:
+        doc = json.load(fh)
+    return doc if isinstance(doc, dict) else {}
+
+
+def thread_of(envelope: dict) -> str:
+    talk, origin = envelope.get("conversation"), (envelope.get("trigger") or {}).get("origin")
+    if not isinstance(talk, dict) or origin in PRESENT_ORIGINS or str(origin or "").startswith("relay:"):
+        return ""
+    if "mail_thread" in talk:
+        return str(talk["mail_thread"] or "")
+    return str(talk.get("thread_id") or "") if origin == "email" else ""    # a canopy-web that does not say yet
+
+
+def _prompt(rec: dict) -> str:
+    """What was written to the agent in this record, "" when it is none."""
+    if any(rec.get(k) for k in ("isMeta", "isCompactSummary", "isSidechain")):
+        return ""
+    sent = rec.get("attachment")
+    if isinstance(sent, dict):
+        ours = sent.get("type") == "queued_command" and sent.get("commandMode") in (None, "prompt")
+        text = _text(sent.get("prompt")) if ours else ""
+    elif rec.get("type") == "user" and not any(b.get("type") == "tool_result" for b in _blocks(rec)):
+        text = _text((rec.get("message") or {}).get("content"))
+    else:
+        return ""
+    text = text.strip()
+    return "" if text.startswith(_NOT_A_PROMPT) or "(automatic: no person wrote it" in text[:400] else text
+
+
+def _names(thread: str, text: str) -> bool:
+    return bool(re.search(r"(?<![\w-])" + re.escape(thread) + r"(?![\w-])", text))
+
+
+def _settles(name: str, given: dict, said: str, failed: bool, thread: str, manual: bool, by_mail: bool) -> bool:
+    """Does this call, with what it answered, leave nothing owed on the thread?"""
+    tool = _TOOL.search(name)
+    if tool:
+        kind, asked = tool.group(1), json.dumps(given, ensure_ascii=False)
+        if failed:
+            return False
+        if kind in ("wake_me_later", "watch_pull_request", "watch_workflow_run"):
+            return True
+        return _names(thread, said if kind == "send_mail" else asked)
+    command = str(given.get("command") or "") if name == "Bash" else ""
+    if not re.search(r"email|canopy|mark-read|archive", command):
+        return False
+    run = _run(command)
+    if _WAIT.search(run) and _WAITS.search(said):       # it exits 3 when it has set one, which reads as a failure
+        return True
+    if failed and not (_WENT.search(said) and _names(thread, said)):     # it went out, and what followed it failed
+        return False
+    if _ABORT.search(run):
+        return True
+    for m in _DISPOSE.finditer(run):
+        if (by_mail or "--no-reply" in m["args"]) and (_names(thread, m["args"]) or _names(thread, said)):
+            return True
+    if manual and _RECEIPT.search(run):
+        return True
+    for m in _SEND.finditer(run):
+        if _NO_SEND.search(m["args"]) or _DRY.search(m["args"]) and not manual:
+            continue
+        to = _TO_THREAD.search(m["args"])
+        if to and _names(thread, to.group(1)) or _names(thread, said) and not (to and re.fullmatch(r"[\w-]{12,}", to.group(1))):
+            return True
+    return False
+
+
+def owed(lines, thread: str, manual: bool) -> bool:
+    """Is an answer on `thread` due, by this transcript?"""
+    due, by_mail, calls, waits = False, True, {}, set()
+    for line in lines:
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(rec, dict) or rec.get("isSidechain"):
+            continue
+        if text := _prompt(rec):
+            if not text.startswith(_MOVED):
+                due, by_mail = True, not text.startswith(_CANOPYS)
+                waits.difference_update(_OVER.findall(text))
+            continue
+        if due and _REMINDED in line and rec.get("isMeta"):       # once for one request, also over a move to another machine
+            due = False
+        for b in _blocks(rec):
+            if b.get("type") == "text" and rec.get("type") == "assistant" and _NONE_DUE.search(str(b.get("text") or "")):
+                due = False
+            if b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
+                calls[b.get("id")] = (str(b.get("name") or ""), b["input"])
+            elif due and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
+                (name, given), said = calls[b["tool_use_id"]], _text(b.get("content"))
+                due = not _settles(name, given, said, bool(b.get("is_error")), thread, manual, by_mail)
+                if not due and name == "Bash":
+                    waits.update(_WAITS_FOR.findall(said))
+    return due and not waits        # one of several waits is over: canopy starts the conversation again for the others
+
+
+def decide(data: dict, env=os.environ, root=None):
+    """The words that hold this stop, or None."""
+    try:
+        if data.get("stop_hook_active"):
+            return None
+        envelope = _envelope(str(data.get("session_id") or ""), env, root)
+        here = presence(str(data.get("session_id") or ""), root=root or CALLER_ROOT) or {}
+        thread = "" if here.get("present") else thread_of(envelope)
+        if not thread or _NONE_DUE.search(last_assistant_text(data)):
+            return None
+        manual = (envelope.get("turn_mode") or {}).get("mode") == "manual"
+        with open(data["transcript_path"], encoding="utf-8", errors="replace") as fh:
+            due = owed(fh, thread, manual)
+        return REASON.format(thread=thread, manual=MANUAL if manual else "") if due else None
+    except Exception:  # noqa: BLE001 -- a broken check never keeps a turn from ending
+        return None
+
+
+def main() -> int:
+    try:
+        reason = decide(json.load(sys.stdin))
+        if reason:
+            print(json.dumps({"decision": "block", "reason": reason}))
+    except Exception:  # noqa: BLE001
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
