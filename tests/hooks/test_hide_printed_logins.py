@@ -227,7 +227,7 @@ def test_a_long_output_is_cleaned_in_the_file_it_was_saved_to(tmp_path):
     saved.write_bytes(filler + LOG.encode() + filler)
     out = _hook({"stdout": "line\n" * 6000, "stderr": "", "interrupted": False, "isImage": False,
                  "persistedOutputPath": str(saved), "persistedOutputSize": saved.stat().st_size})
-    assert "updatedToolOutput" not in out, "the part Claude sees had nothing to hide"
+    assert out is None, "the part Claude sees had nothing to hide"
     assert saved.read_bytes() == filler + HIDDEN.encode() + filler
 
 

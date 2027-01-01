@@ -15,26 +15,32 @@ import shlex
 
 #: What is shown at once. Under Claude Code's 30,000, with room for the note.
 PART = 27_000
-#: A longer file is not read here: it would hold up the call.
-READ_MAX = 16 * 1024 * 1024
+#: A larger file is not read. Claude Code waits for this hook only so long; past that it shows the result with no secret hidden.
+READ_MAX = 1_000_000
 RANGES_NAMED = 6
 
 
 def _size(text: str) -> int:
     """Its length as Claude Code counts it, in UTF-16 units."""
-    return len(text) + sum(c > "\uffff" for c in text)
+    return len(text) if text.isascii() else len(text.encode("utf-16-le", "surrogatepass")) // 2
 
 
 def parts(lines: list[str]) -> list[tuple[int, int, int]]:
-    """(first line, last line, characters) of each part. A line longer than PART is one by itself."""
+    """(first line, last line, characters) of each part, up to one more than are named."""
     out: list[tuple[int, int, int]] = []
     for n, line in enumerate(lines, 1):
         size = _size(line)
         if out and out[-1][2] + size <= PART:
             out[-1] = (out[-1][0], n, out[-1][2] + size)
+        elif len(out) > RANGES_NAMED:
+            break
         else:
             out.append((n, n, size))
     return out
+
+
+def _binary(text: str) -> bool:
+    return "\0" in text or text.count("\ufffd") > len(text) // 10
 
 
 def fit(result, hide=lambda text: text) -> dict:
@@ -44,18 +50,19 @@ def fit(result, hide=lambda text: text) -> dict:
             or os.path.getsize(path) > READ_MAX):
         return {}
     with open(path, encoding="utf-8", errors="replace", newline="") as fh:
-        text = hide(fh.read())
+        text = fh.read()
+    if not text or _binary(text):
+        return {}
+    text = hide(text)
     lines = text.split("\n")  # as sed counts them, which str.splitlines does not
     lines = [line + "\n" for line in lines[:-1]] + lines[-1:] * bool(lines[-1])
     ranges, total = parts(lines), _size(text)
-    if not ranges:
-        return {}
-    longest, where = max((_size(line), -n) for n, line in enumerate(lines, 1))
+    longest, where = max(((_size(line), -n) for n, line in enumerate(lines, 1) if len(line) > PART // 2), default=(0, 0))
     kb, name = f"{total // 1000} KB", shlex.quote(path)
     if longest > PART:
         return {"additionalContext": f"[canopy] That output is {kb}, and its line {-where} alone is {longest} characters, more than "
-                                     f"one answer shows. Take the fields you need with jq or python, from {name} or by running the "
-                                     "command again into a file. `grep` and `head` would return that line whole."}
+                                     f"one answer shows. Take the fields you need with jq or python from {name}. "
+                                     "`grep` and `head` would return that line whole."}
     if total <= 2 * PART:
         _, last, _ = ranges[0]
         reads = "; ".join(f"sed -n '{a},{b}p' {name}" for a, b, _ in ranges[1:])
@@ -68,7 +75,7 @@ def fit(result, hide=lambda text: text) -> dict:
         new = {k: v for k, v in result.items() if k not in ("persistedOutputPath", "persistedOutputSize")}
         return {"updatedToolOutput": {**new, "stdout": shown + ("" if shown.endswith("\n") else "\n") * bool(note) + note}}
     named = ", ".join(f"{a}-{b}" for a, b, _ in ranges[:RANGES_NAMED])
-    more = f" and {len(ranges) - RANGES_NAMED} more" if len(ranges) > RANGES_NAMED else ""
+    more = " and so on" if len(ranges) > RANGES_NAMED else ""
     return {"additionalContext": f"[canopy] That output is {kb} in {len(lines)} lines, more than one answer shows. Find the lines you "
                                  f"need with `grep -n` in {name}, or read parts that each fit one answer, several calls at once: "
                                  f"`sed -n '<first>,<last>p'` of lines {named}{more}."}

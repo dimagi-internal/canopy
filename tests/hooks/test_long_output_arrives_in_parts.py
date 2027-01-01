@@ -7,9 +7,12 @@ import json
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
+
+from tests._speed import limit
 
 HOOKS = Path(__file__).resolve().parents[2] / "plugins/canopy/hooks"
 HOOK = HOOKS / "credential_guard.py"
@@ -87,6 +90,35 @@ def test_one_endless_line_is_not_cut_in_ranges_of_lines(tmp_path, text):
     answer, _ = _hook(tmp_path, text)
     assert "updatedToolOutput" not in answer and "jq" in answer["additionalContext"]
     assert "sed" not in answer["additionalContext"]
+    assert "again" not in answer["additionalContext"], "a command that changed something must not be run twice"
+
+
+@pytest.mark.parametrize("text", ["\n" * 16_000_000, "\n" * 999_999, "\U0001F600\n" * 199_999, "1\t\r\n" * 249_999, "x" * 999_999])
+def test_the_hiding_never_waits_for_this(tmp_path, text):
+    """16 MB of blank lines took 30 s: Claude Code gave the hook up, and with it the secret it had hidden."""
+    saved = tmp_path / "tool-results/b1.txt"
+    saved.parent.mkdir()
+    saved.write_bytes(text.encode())
+    start = time.process_time()
+    long_output.fit({"persistedOutputPath": str(saved)})
+    assert time.process_time() - start < limit(1)
+
+
+def test_an_output_too_large_to_read_is_still_hidden_and_keeps_its_preview(tmp_path):
+    token = "inventedtoken0123456789abcdef"
+    answer, saved = _hook(tmp_path, f"{token}\n" + "\n" * 2_000_000, env={"SOME_TOKEN": token})
+    assert token not in json.dumps(answer) and token not in saved.read_text()
+    assert "persistedOutputPath" in answer["updatedToolOutput"] and "additionalContext" not in answer
+
+
+@pytest.mark.parametrize("data", [b"\x7fELF\0" + b"text \n" * 7000, bytes(range(1, 256)) * 180, b"text \n" * 20_000 + b"\0"])
+def test_a_binary_file_keeps_its_short_preview(tmp_path, data):
+    assert _hook(tmp_path, data.decode("utf-8", "surrogateescape"))[0] == {}
+
+
+def test_text_in_an_older_encoding_is_no_binary_file(tmp_path):
+    answer, _ = _hook(tmp_path, "Le café était fermé, nous avons marché.\n".encode("latin-1").decode("utf-8", "surrogateescape") * 800)
+    assert "updatedToolOutput" in answer
 
 
 def test_a_secret_is_hidden_in_the_part_shown(tmp_path):
