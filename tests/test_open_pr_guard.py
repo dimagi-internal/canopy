@@ -546,13 +546,20 @@ def test_a_wait_set_with_canopy_webs_tool_carries_the_pr(stop, name, answer):
     assert stop(CREATED + _answered(name, ASKED_TO_WATCH, answer, "w1"), last_assistant_message="PR 7 is merging.") is None
 
 
+#: What `canopy wait` prints when canopy-web answers a second wait with "nothing to wait for" (`wait_cli.py`, `Held.unsettled`).
+NO_WAKE_UP = "https://github.com/o/r/pull/7: canopy sets no wake-up for this (conflict), so this call waits\n"
+
+
 @pytest.mark.parametrize("after", [
     _answered(WATCH, ASKED_TO_WATCH, NOTHING_TO_WAIT_FOR, "w2"),        # canopy-web takes the earlier wait back then
     _answered(STOP, {"repo": "O/R", "number": 7}, {"stopped": True}, "w2"),
     _answered(STOP, {"repo": "o/r", "number": 7}, {"stopped": False}, "w2"),
     _answered(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": True}, "w2"),
     _call(WAKE, "PR 7: OPEN\nhttps://github.com/o/r/pull/7: check_failed\nA check it must pass has already failed\n", "w2"),
-    _call("canopy wait pr 7 --merged", "canopy sets no wake-up for this (conflict), so this call waits\n", "w2"),
+    _call("canopy wait pr 7 --merged", NO_WAKE_UP, "w2"),
+    _call("canopy wait pr --seconds 200 7 --merged", NO_WAKE_UP, "w2"),       # however the number is written
+    _call('canopy wait pr "7" --merged', NO_WAKE_UP, "w2"),
+    _call("N=7; canopy wait pr $N --merged", NO_WAKE_UP, "w2"),
     OVER,
     _says("Automatic message from canopy: the time you set here has come. Look first at what you were waiting for.\n\n"
           "Another wait you set here is over too. https://github.com/o/r/pull/7 was closed without being merged. Look"),
@@ -570,6 +577,7 @@ def test_a_wait_that_ended_or_was_taken_back_carries_nothing(stop, after):
     _answered(STOP, {"repo": "o/r", "number": 7}, "HTTP error 409: Conflict", "w2", error=True),
     _answered(WATCH, ASKED_TO_WATCH, "HTTP error 409: Conflict", "w2", error=True),
     _answered(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": False}, "w2"),
+    _call("canopy wait pr 7 --repo o/other --merged", NO_WAKE_UP.replace("o/r", "o/other"), "w2"),     # the same number elsewhere
 ])
 def test_what_did_not_end_the_wait_leaves_it(stop, after):
     stop.prs["7"] = {}

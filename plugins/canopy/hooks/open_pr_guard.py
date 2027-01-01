@@ -45,9 +45,8 @@ _WAKE = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b")
 #: What `canopy wait` prints once canopy waits for the PR (`src/orchestrator/wait_cli.py`).
 _WAITS = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): canopy waits for it until (\S+)\s*$", re.M)
 #: The same when canopy-web says there is nothing to wait for. It has taken back a wait set earlier, and the PR may be open still.
-_NO_WAIT = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): (?:merged|closed|conflict|check_failed)\s*$", re.M)
-_NO_WAKE_UP = "canopy sets no wake-up for this ("
-_WAITED_PR = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b[^;&|\n]*?\s(\d+)\b")
+_NO_WAIT = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): "
+                      r"(?:(?:merged|closed|conflict|check_failed)\s*$|canopy sets no wake-up for this \()", re.M)
 #: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`), and what it adds for a second one.
 _WAIT_OVER = re.compile(r"(?:Automatic message from canopy: the wait you set here is over|Another wait you set here is over too)\. "
                         r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
@@ -115,14 +114,10 @@ def _is_ahead(when: str) -> bool:
         return False
 
 
-def _by_command(command: str, said: str, waits: dict) -> None:
+def _by_command(said: str, waits: dict) -> None:
     """What the answer of a `canopy wait` changes in ``waits``."""
     for m in _NO_WAIT.findall(said):
         waits.pop(_same(*m), None)
-    if _NO_WAKE_UP in said:
-        numbers = set(_WAITED_PR.findall(command))
-        for pr in [pr for pr in waits if pr[2] in numbers]:
-            del waits[pr]
     waits.update((_same(*m[:3]), m[3]) for m in _WAITS.findall(said))
 
 
@@ -168,7 +163,7 @@ def waited_for(lines) -> set:
                 if tool:
                     calls[b.get("id")] = (_by_tool, tool[1], ti)
                 elif _WAKE.search(str(ti.get("command") or "")):
-                    calls[b.get("id")] = (_by_command, str(ti["command"]))
+                    calls[b.get("id")] = (_by_command,)
             elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                 read, *asked = calls[b["tool_use_id"]]
                 read(*asked, _text(b.get("content")), waits)

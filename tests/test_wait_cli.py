@@ -1606,6 +1606,7 @@ def test_a_wake_up_that_is_used_up_is_never_said_to_be_set(turn):
     assert "without --wake" in again(turn, *args)[1]
     code, out, waited, asked = again(turn)
     assert code == 3 and waited > 200 and asked and "check_failed" in out and HELD not in out
+    assert "\nx: canopy sets no wake-up for this (check_failed), so this call waits\n" in f"\n{out}"     # `open_pr_guard` reads which PR
 
 
 def test_a_failed_pull_request_is_confirmed_within_the_time_after_a_pause(turn):

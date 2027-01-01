@@ -1350,7 +1350,7 @@ class Held:
             click.echo(f"canopy cannot start this conversation again for this, so this call waits: {exc}")
             return
         if not said["watching"]:        # the next read here says more
-            click.echo(f"canopy sets no wake-up for this ({said['outcome']}), so this call waits")
+            click.echo(f"{said['link']}: canopy sets no wake-up for this ({said['outcome']}), so this call waits")
             return
         self.woken(ask)
         _answer_now()
