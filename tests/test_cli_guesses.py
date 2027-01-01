@@ -100,3 +100,40 @@ class TestApi:
         with mock.patch("orchestrator.canopy_web.call", return_value=[]) as call:
             assert run("api", "/api/me/act-as-requests/").exit_code == 0
         call.assert_called_once()
+
+
+def test_sessions_show_prints_the_sessions_state_and_none_of_the_rest():
+    sid = "00000000-0000-0000-0000-000000000001"
+    with mock.patch("orchestrator.canopy_web.call", return_value={"session": {"id": sid}, "turns": ["x"]}) as call:
+        out = run("sessions", "show", sid, "--workspace", "w")
+    assert json.loads(out.output) == {"id": sid}
+    call.assert_called_once_with("GET", f"/api/canopy-sessions/{sid}/info", workspace="w")
+
+
+class TestUpdate:
+    def say(self, tmp_path, line):
+        plugin = tmp_path / "plugin"
+        (plugin / "scripts").mkdir(parents=True)
+        (plugin / "scripts" / "canopy-update-check.sh").write_text(f"echo '{line}'\n")
+        registry = tmp_path / ".claude" / "plugins"
+        registry.mkdir(parents=True)
+        (registry / "installed_plugins.json").write_text(
+            json.dumps({"plugins": {"canopy@canopy": [{"installPath": str(plugin)}]}}))
+        with mock.patch("pathlib.Path.home", return_value=tmp_path):
+            return run("update")
+
+    @pytest.mark.parametrize("line, hint", [
+        ("UP_TO_DATE 1.0.0", "Nothing to do"), ("UPGRADE_AVAILABLE 1.0.0 1.0.1", "canopy:update skill"),
+        ("ERROR read_only", "installs it by itself"),
+    ])
+    def test_it_says_what_was_found_and_what_to_do(self, tmp_path, line, hint):
+        out = self.say(tmp_path, line)
+        assert out.exit_code == 0 and line in out.output and hint in out.output
+
+    def test_a_failed_check_is_not_a_pass(self, tmp_path):
+        assert self.say(tmp_path, "ERROR fetch_failed").exit_code == 1
+
+    def test_no_plugin_is_said_plainly(self, tmp_path):
+        with mock.patch("pathlib.Path.home", return_value=tmp_path):
+            out = run("update")
+        assert out.exit_code == 1 and "could not be checked" in out.output

@@ -21,6 +21,8 @@ COMMANDS = {
     "runners": "runner list",
     "session": "sessions",
     "agent list": "agent landscape",
+    "agent whoami": "cred whoami",
+    "agent schedule create": "agent schedule add",
     "agent definition pull": "agent definition clone",
     "aws status": "aws requests",
     "aws roles": "aws requests",
@@ -98,6 +100,55 @@ def accept(root: click.Group) -> None:
                 if p.name == "slug":
                     p.envvar = "CANOPY_AGENT"
         find(root, parent).commands.setdefault(name, alias)
+    root.add_command(update_cmd)
+    find(root, "sessions").add_command(session_show_cmd)
+
+
+_UPDATE_SAYS = {
+    "UP_TO_DATE": "Nothing to do: this is the newest canopy.",
+    "UPGRADE_AVAILABLE": "This only looks. To install it, follow the canopy:update skill.",
+    "ERROR read_only": "A newer canopy is out. This machine installs it by itself: there is nothing to do here.",
+}
+
+
+@click.command("update", hidden=True)
+def update_cmd():
+    """Is a newer canopy plugin out? It looks and installs nothing: installing is the canopy:update skill's work."""
+    import json
+    import subprocess
+    from pathlib import Path
+
+    registry = Path.home() / ".claude" / "plugins" / "installed_plugins.json"
+    try:
+        entry = json.loads(registry.read_text(encoding="utf-8"))["plugins"]["canopy@canopy"][0]
+        script = Path(entry["installPath"]) / "scripts" / "canopy-update-check.sh"
+        said = subprocess.run(["bash", str(script)], capture_output=True, text=True, timeout=60).stdout.strip()
+    except (OSError, ValueError, LookupError, TypeError, subprocess.TimeoutExpired) as err:
+        raise click.ClickException(f"the installed canopy plugin could not be checked: {err}") from err
+    if not said:
+        raise click.ClickException("the installed canopy plugin's update check said nothing")
+    click.echo(said)
+    hint = next((text for start, text in _UPDATE_SAYS.items() if said.startswith(start)), "")
+    if hint:
+        click.echo(hint)
+    elif said.startswith("ERROR"):
+        raise SystemExit(1)
+
+
+@click.command("show", hidden=True)
+@click.argument("session_id", type=click.UUID)
+@click.option("--workspace", default=None, help="Read within ONE workspace.")
+def session_show_cmd(session_id, workspace):
+    """One canopy session's state (who, where, running or not) as JSON. Its messages are not in it."""
+    import json
+
+    from orchestrator import canopy_web
+
+    try:
+        got = canopy_web.call("GET", f"/api/canopy-sessions/{session_id}/info", workspace=workspace)
+    except (canopy_web.CanopyError, RuntimeError, OSError, ValueError) as err:
+        raise click.ClickException(str(err)) from err
+    click.echo(json.dumps(got["session"], indent=2, ensure_ascii=False))
 
 
 _HOLDS_A_KEY = re.compile(r"credential|secret|token|vault|sealed|mint|pat\b", re.I)
