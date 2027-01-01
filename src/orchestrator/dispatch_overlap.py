@@ -479,12 +479,19 @@ def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S, 
                  tuple(going.values()), unread[0] if unread else "")
 
 
+def _said_in_full(brief: Brief, repos: list) -> list:
+    """Those of `repos` the brief writes as owner/name; all of them when it writes none so. Beside one written in full,
+    another name ("cleared it in widgets-web") is as likely a product's."""
+    return [r for r in repos if re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-]|\.\w)", brief.text, re.I)] or repos
+
+
 def _look(brief: Brief, own_repo, ask) -> tuple:
     strong, near, others = [], [], []
     now = dt.datetime.now(dt.timezone.utc)
     repos = repos_of(brief, own_repo, ask)
     if not repos:
         return strong, near, others
+    told = _said_in_full(brief, repos)
     with ThreadPoolExecutor(8) as pool:
         lists = {repo: (pool.submit(ask, f"repos/{repo}/pulls?state=open&per_page=100"),
                         pool.submit(ask, f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"))
@@ -519,7 +526,10 @@ def _look(brief: Brief, own_repo, ask) -> tuple:
             elif (not p.get("merged_at") and _age_h(p.get("updated_at"), now) <= NOTE_DAYS * 24):
                 row["files"] = [_line(x, 120) for x in paths if _counts(x)] or [_line(x, 120) for x in paths]
                 same = [] if named else [_line(x, 120) for x in _both_name(brief, paths)]
-                (near if same else others).append({**row, **({"same_files": same} if same else {})})
+                if same:
+                    near.append({**row, "same_files": same})
+                elif repo in told:
+                    others.append(row)
         said = {(r["repo"], r["number"]) for r in strong}
         today = {}
         for (repo, f), got in changed.items():
@@ -603,6 +613,7 @@ def with_others(prompt: str, found: Found) -> str:
         opening, _, rest = prompt.strip().partition("\n\n")
         prompt = "\n\n".join(x for x in (opening.rstrip(), "\n".join(_NEAR + ln + "." for ln in near), rest.lstrip("\n")) if x)
     if lines := others_lines(found):
-        prompt = (f"{prompt.rstrip()}\n\n{_BELOW}other pull requests in the same repo when this was sent. Look at one "
+        repos = " and ".join(dict.fromkeys(r["repo"] for r in found.strong + found.others))
+        prompt = (f"{prompt.rstrip()}\n\n{_BELOW}other pull requests in {repos} when this was sent. Look at one "
                   "before you change the same files.\n" + "\n".join(lines))
     return prompt
