@@ -491,3 +491,114 @@ def test_every_input_is_read_in_time():
         began = time.time()
         rc.text_problems(text), rc.unasked(text)
         assert time.time() - began < 4, text[:20]
+
+
+# --- hands_commands: shell commands left for the person (1 Jan 2027; every example is invented) ---
+
+def _sh(commands="aws s3 mb s3://demo-bucket", lang=""):
+    return f"\n\n```{lang}\n{commands}\n```\n"
+
+
+@pytest.mark.parametrize("reply", [
+    "The bucket is missing. Once the change has merged, please run this on your laptop, from an up-to-date checkout:" + _sh(),
+    "**To install it, run this in your demo checkout.** Your login must be able to create roles:" + _sh("git pull\nbin/demo setup"),
+    "Someone with admin access has to apply it by hand, and I have no AWS login here. From an up-to-date `main`:" + _sh("python3 deploy/roles.py"),
+    "Two steps are left:\n\n3. From an up-to-date demo checkout, run:\n   ```bash\n   gh auth refresh -s repo\n   bin/demo setup\n   ```\n4. Delete the key.",
+    "You need to run these two commands:" + _sh("$ gcloud auth login\n$ gcloud projects list", "console"),
+    "Paste this into your terminal:" + _sh("export TOKEN=x\ncurl -H \"A: $TOKEN\" https://x.org", "zsh"),
+    "The last step:" + _sh("sudo systemctl restart demo", "sh") + "\nRun that in your terminal and paste the output here.",
+    "On your laptop, from the repo:\n~~~\nuv run demo migrate\n~~~",
+    "Merged. Now run the following command:" + _sh("git pull"),
+    "I can't do it from here, so run this:" + _sh(),                                     # says neither what was tried nor why
+    "Run this, and say yes if it asks:" + _sh("npm run release"),
+    "Run these in order:\r\n\r\n```\r\ngit fetch\r\ngit push origin main\r\n```\r\n",
+    "An admin needs to run this:" + _sh("me@laptop ~ % docker compose up -d"),
+    "Run this:" + _sh("# the bucket first\nREGION=eu aws s3 mb s3://demo"),
+    "Please run this:\n```\ncd demo\n./up.sh",                                             # the fence is never closed
+])
+def test_commands_handed_to_the_person_are_caught(reply):
+    assert "hands_commands" in rc.hands_commands(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    # what was tried, or why only they can
+    "**I can't run this one, even with your approval.** I checked both ways: the role you can approve blocks it. Please run this:" + _sh(),
+    "I asked for the role and AWS refused me. Please run this on your laptop:" + _sh(),
+    "I tried it with the role you approved, and it was denied. Run this on your laptop:" + _sh(),
+    "Agents are blocked from changing their own access, so this has to be you. Run this:" + _sh(),
+    "Only you can do this, because it asks for your fingerprint. Run this on your laptop:" + _sh(),
+    # shown, not handed over
+    "Agents can't change their own roles, so this needs your sign-in. Run this:" + _sh(),
+    "I ran this, and it returned at once:" + _sh(),
+    "The fix is live. Agents now run this at every start:" + _sh("git pull"),
+    "You can now run it from any checkout:" + _sh("uv run demo sync"),
+    "Here is the new README section:\n\n## Setup\nRun this:" + _sh("uv sync"),
+    "From a clean checkout of main I ran:" + _sh("uv run pytest"),
+    "I check out main and then run:" + _sh("uv run pytest"),
+    "**The command it now uses**" + _sh("git push origin main"),
+    "The error now says: run this:" + _sh("canopy login"),
+    "For example, run this:" + _sh("canopy projects list"),
+    "The nightly job will pull main, then run:" + _sh("uv run demo sync"),
+    "> Please run this:\n> ```\n> git pull\n> ```\n\nThat is the note I sent to the team's page.",
+    # for another day, or as they like
+    "It is fixed. If it ever goes missing again, run this to restore it:" + _sh("uv tool install demo"),
+    "**If it breaks again**\n\nRun this:" + _sh("uv tool install demo"),
+    "All done. To undo it, run this:" + _sh("git revert abc123"),
+    "Nothing is needed. If you want to look yourself, run:" + _sh("git log -3"),
+    # not shell
+    "Paste this into the page:" + _sh('{"a": 1}', "json"),
+    "Run this in the notebook:" + _sh("import os\nprint(os.getcwd())", "python"),
+    "Run this query on your copy:" + _sh("select * from visits", "sql"),
+    "Paste this into your chat with Hal:" + _sh("Please look at the demo page and tell me what is wrong."),
+    "Run this in Claude Code:" + _sh("/plugin update demo"),
+    "Please run this:" + _sh("# nothing here yet", "bash"),
+    "Paste this over the old text:" + _sh("git is a tool for versions.\nMake your own copy.", "text"),
+    # the tip for switching agents
+    "To talk to her here, run this:" + _sh("canopy agent use eva"),
+    # not a block: out of this check's reach, kept so on purpose
+    "1. Run `git pull`.\n2. Run `bin/demo setup`.",
+    "| Step | Run this |\n|---|---|\n| 1 | `git pull` |",
+    "", "```", "Run this:\n```\n```",
+])
+def test_commands_shown_explained_or_not_shell_pass(reply):
+    assert rc.hands_commands(reply) == {}
+
+
+@pytest.mark.parametrize("person, passes", [
+    ("Give me the command and I'll do it", True), ("what do I run?", True), ("What two aws commands?", True),
+    ("give Sam one block to paste into Terminal (not a Claude session)", True),
+    ("How do I install it on my other laptop?", True), ("give Sam one block to paste into a Terminal window", True),
+    ("sam@Sams-MacBook ~ % demo --version\nzsh: command not found: demo", True),            # already at the terminal with it
+    ("Why am I running commands? Don't we have a page for this?", False), ("Stop giving me commands", False),
+    ("I don't want commands", False), ("Can you ask for permission and run the command?", False), ("go ahead", False), ("", False),
+])
+def test_commands_the_person_asked_for_pass(person, passes):
+    assert (rc.hands_commands("Run this on your laptop:" + _sh(), person) == {}) is passes
+
+
+def test_the_hook_reads_who_asked_and_sends_the_same_commands_back_once(tmp_path, monkeypatch):
+    monkeypatch.setattr(rc.tempfile, "gettempdir", lambda: str(tmp_path))
+    said = tmp_path / "t.jsonl"
+
+    def ask(person, session, reply="Run this on your laptop:" + _sh()):
+        said.write_text(json.dumps({"type": "user", "message": {"role": "user", "content": person}}) + "\n")
+        return rc.problems({"last_assistant_message": reply, "transcript_path": str(said), "session_id": session})
+    assert ask("Give me the command", "a") == {}
+    said.write_text("".join(json.dumps({"type": "user", "message": {"role": "user", "content": p}}) + "\n" for p in ("What do I run?", "yes")))
+    assert rc.hands_commands("Run this:" + _sh(), rc._last_said({"transcript_path": str(said)})) == {}
+    assert "s3 mb" in ask("go ahead", "a")["hands_commands"]
+    assert ask("go ahead", "a", "It is still yours, for the reason I gave. Run this on your laptop:" + _sh()) == {}
+    assert ask("go ahead", "a", "Run this on your laptop:" + _sh("git push origin main"))
+    gone = {"last_assistant_message": "Run this on your laptop:" + _sh(), "transcript_path": str(tmp_path / "none"), "session_id": "b"}
+    assert "hands_commands" in rc.problems(gone)
+    assert "aws request" in rc.SAY["hands_commands"] and rc.SAY["hands_commands"].format(what="x")
+
+
+def test_a_long_reply_is_read_for_commands_in_time():
+    import time
+    for text in ("run this " * 11_000, "```\n" * 25_000, "```\ngit pull\n```\n" * 6000, "Run this:\n```\ngit pull\n```\n" * 4000, "a" * 100_000,
+                 "`" * 100_000, " " * 100_000 + "```\ngit x", "Run this:\n```\n" + "A=1 " * 25_000, "Run this:\n```\n" + "x@y " * 25_000, "\n" * 100_000,
+                 "I will and then " * 6000 + ":\n```\ngit pull\n```", "If you, run this. " * 5500 + "\n```\ngit pull\n```"):
+        began = time.time()
+        rc.hands_commands(text, text)
+        assert time.time() - began < 2, text[:20]

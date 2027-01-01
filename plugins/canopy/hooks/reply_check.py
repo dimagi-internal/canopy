@@ -14,6 +14,9 @@ Each check is a fact that can be read off the reply (or GitHub), not a judgment 
                the few that changed the plan were about something new, so the agent sorts that out, not this check
   wrong_host   a canopy link on a host that is not canopy's
   unasked      the last message of a run nobody watches asks a person for a decision, with no card or approval beside it
+  hands_commands  a block of shell commands the person is told to run, where the reply says neither what was tried nor why only
+               they can. Over 2,013 last replies of December 2026 ten did, and five of the six answers were an objection.
+               Only a fenced block: commands inside a sentence, a list or a table are let through
   not_live     a canopy-web change of this session that is waiting to merge, or merged with no deploy carrying it,
                and the reply says neither that it isn't live nor who deploys it (read off GitHub, whatever the words)
 
@@ -41,6 +44,7 @@ from itertools import islice
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from caller_context import PRESENT_ORIGINS  # noqa: E402
+from open_pr_guard import written  # noqa: E402
 from status_line_guard import presence  # noqa: E402
 
 WEB = "dimagi-internal/canopy-web"
@@ -143,6 +147,9 @@ SAY = {
     "wrong_host": "This is not canopy's address: {what}. Use the link canopy gave you for it.",
     "unasked": "Nobody is watching this run, and it ends on something a person must settle: {what}. If it is yours to settle, settle it. "
                "Else put it on their list (a card waiting on them, or an approval request; find the one it already has) and give its link beside it.",
+    "hands_commands": "You hand them commands to run: {what}. Try it yourself first: `canopy aws request` for an AWS step, `canopy agent cred "
+                      "request` for a stored value, acting as them while they are here (the canopy:act-as-you skill), or a page in canopy "
+                      "that does it. If it really is only theirs, keep the commands and say what you tried, what it answered, and why no page does it.",
     "not_live": "Merging does not deploy canopy-web, and no deploy carries {what}. Wait for the merge and deploy it now, or say it is not live and "
                 "who deploys it.",
 }
@@ -170,6 +177,111 @@ def unasked(reply: str) -> dict:
                 and not _LISTED.search(body[line:m.end() + 700]):
             return {"unasked": _short(body[line:m.end() + 200].split("\n")[0])}
     return {}
+
+
+# --- hands_commands: a block of shell commands the person is told to run ------------------------------------
+
+_FENCE = re.compile(r"[ \t]{0,12}(`{3,}|~{3,})[ \t]*([\w+.-]{0,30})")
+_SHELLS = {"bash", "sh", "shell", "zsh", "fish", "console", "terminal", "shell-session", "shellsession", "powershell", "ps1"}
+_PROMPT = re.compile(r"\s*(?:[\w.-]{1,40}@[\w.-]{1,60}[ :][^%$#]{0,60}[%$#] |[$%!] )?\s*")
+_PROGRAM = re.compile(r"(?:\w{1,40}=\S* +)*(?:(?:canopy|aws|gh|git|gog|gcloud|ssh|scp|sudo|curl|wget|uvx?|pipx?|pip3|python3?|node|npm|npx|pnpm|yarn|brew|apt|"
+                      r"apt-get|docker|kubectl|terraform|claude|make|inv|bash|sh|zsh|cd|export|source|echo|cat|ls|rm|cp|mv|mkdir|chmod|chown|grep|tail|"
+                      r"which|kill|pkill|launchctl|systemctl|defaults|security|xattr|psql|createdb)(?=\s|$)|(?:~|\.{1,2})?/?[\w.-]{1,60}/[\w./-]+(?=\s|$))")
+_PROSE_END = re.compile(r"[a-z]\.$")               # "git is a tool for versions." is a sentence
+_TIP = re.compile(r"canopy agent use\b")
+_DO = r"(?:run|paste|execute|type)\b(?=\W*$|:| (?:this|that|these|those|it|them|the|both|all|two|three|one|once|in|on|from|as)\b)"
+# told to run it: in so many words, or only by the place ("On your laptop:")
+_TOLD = re.compile(r"(?:^\W*(?:\d+\.\W*)?(?:(?:now|then|next|finally),? )?|[:;]\W+|\b(?:please|so) |\b(?:you|someone|somebody|Jonathan|admin(?:istrator)?|owner)\b[^.:;]{0,60}?"
+                   r"\b(?:can|need to|needs to|have to|has to|should|must|could) (?!now |also )(?:\w+ )?|\byou )" + _DO
+                   + r"|^\W*(?:on|in|from) (?:your|an up-to-date)\b[^:]{0,120}:\W*$", re.I)
+_THEN_RUN = re.compile(r"(?:,\W+|\b(?:and|then) )" + _DO, re.I)
+_NOT_YOU = re.compile(r"\b(?:I|we|(?:it|they)(?= will\b|['’]ll\b)|CI|job|script|hook|workflow|runner|agents?|says?|said)\b(?!['’]t)", re.I)
+# for another day, as they like, or an example
+_SOME_DAY = re.compile(r"\b(?:if|in case|whenever|next time|ever|should (?:it|this|that|they)|to (?:undo|roll|revert|switch back|go back|turn)|for example|e\.g\."
+                       r"|example|says?|said|tells?|prints?|shows?)\b", re.I)
+_AS_LIKED = re.compile(r"\byourself\b|\bif you(?:['’]d)? (?:ever|want|like|prefer|rather)\b|\bif (?:it|this|that)\b[^.]{0,40}\bagain\b|\boptional", re.I)
+_SOME_DAY_TITLE = re.compile(r"\W*(?:if|in case|whenever|next time|to (?:undo|roll|revert)|undo|rollback|optional)\b.{0,80}$", re.I)
+_PAGE = re.compile(r"\b(?:README|runbook)\b")       # a draft of a page, or what one says
+# what was tried and answered, or why it is only theirs
+_TRIED = re.compile(r"\bI(?:['’]ve| have)? (?:also )?(?:tried|checked (?:both|every|all)|asked (?:for|canopy|AWS))\b"
+                    r"|\b(?:refused|denied|blocked|rejected|stopped|turned) me\b|\bI(?: was|['’]m| am) (?:refused|denied|blocked|not allowed)\b"
+                    r"|\bmy (?:\w+ )?(?:request|call|try|attempt)s? (?:was|were|got) (?:refused|denied|blocked|rejected)\b"
+                    r"|\bagents (?:can['’]t|cannot|may not|are(?:n['’]t| not) allowed|are blocked)\b|\bonly (?:you|an? (?:\w+ )?(?:owner|admin\w*)) can\b|\bhas to be (?:you|an? (?:\w+ )?(?:owner|admin\w*))\b", re.I)
+_WANTS_THEM = re.compile(r"\b(?:what|which|give|send|show|paste)\b[^.?!\n]{0,40}\b(?:commands?|one-liner|snippet)\b|\bwhat (?:do|should|can|must) I (?:run|type|paste|do)\b"
+                         r"|\bhow (?:do|can|should|would) I\b|\b(?:commands?|blocks?|lines?|something) (?:for \w+ )?to (?:run|paste)\b"
+                         r"|\bI(?:['’]ll| will| can| want to) (?:run|paste) (?:it|this|that|them)\b", re.I)
+_UNWANTED = re.compile(r"\b(?:why|stop|no more|not)\b|n['’]t\b", re.I)
+_PASTED = re.compile(r"\w@[\w.-]{1,60}[ :][^\n%$#]{0,60}[%$#] |^\$ \w|\bcommand not found\b", re.M)
+
+
+def _fenced(reply: str):
+    """(language, lines, the prose before it in the whole reply, the prose since the last block, the line after it) for each block."""
+    found, prose, since, block = [], [], [], None
+    for line in reply.splitlines():
+        m = _FENCE.match(line)
+        if block:
+            if m and m.group(1).startswith(block[0]) and not m.group(2):
+                found.append([block[1], block[2], len(prose), since, ""])
+                since, block = [], None
+            else:
+                block[2].append(line)
+        elif m and "`" not in line[m.end():]:
+            block = (m.group(1), m.group(2).lower(), [])
+        elif line.strip() and not line.lstrip().startswith(">"):
+            line = _QUOTED.sub("", line[:3000])
+            if found and not since:
+                found[-1][4] = line
+            prose.append(line)
+            since.append(line)
+    if block:
+        found.append([block[1], block[2], len(prose), since, ""])
+    return found, prose
+
+
+def _first_command(lang: str, lines: list) -> str:
+    """The first command of a block of shell commands, past a `cd`. "" for anything else, and for the tip that switches agents."""
+    lines = [c for c in (_PROMPT.sub("", line[:500], count=1).rstrip() for line in lines) if c and not c.startswith("#")]
+    if not lines or all(_TIP.match(c) for c in lines) or re.match(r"/[\w:-]+(?:\s|$)", lines[0]):
+        return ""
+    if lang not in _SHELLS and (lang not in ("", "text", "txt", "plaintext") or not _PROGRAM.match(lines[0]) or _PROSE_END.search(lines[0])):
+        return ""
+    return re.split(r"[;|]|&&", next((c for c in lines if not c.startswith("cd ")), lines[0]))[0]
+
+
+def _told_to_run(since: list, after: str) -> bool:
+    if len(since) > 1 and _SOME_DAY_TITLE.match(since[-2]) or any(_PAGE.search(line) for line in since[-3:]):
+        return False
+    for said in _SENTENCE.split("\n".join(line[-600:] for line in since[-2:])):
+        m = _TOLD.search(said) or _THEN_RUN.search(said)
+        if m and not _SOME_DAY.search(said[:m.start()]) and not _AS_LIKED.search(said) \
+                and not (m.re is _THEN_RUN and _NOT_YOU.search(said[:m.start()])):
+            return True
+    first = _SENTENCE.split(after[:300])[0]
+    return bool(re.match(r"\W*(?:please |then |now )?(?:run|paste) (?:this|that|these|those|it|them)\b", first, re.I)) \
+        and not first.rstrip("* ").endswith(":") and not _AS_LIKED.search(first)
+
+
+def hands_commands(reply: str, person: str = "") -> dict:
+    """{"hands_commands": the first command}: shell commands the person is told to run, unless they asked for them, or it says what was tried."""
+    person = person[:20_000]
+    if _PASTED.search(person) or any((m := _WANTS_THEM.search(s)) and not _UNWANTED.search(s[:m.start()])
+                                       for s in _SENTENCE.split(person)):
+        return {}
+    blocks, prose = _fenced(reply)
+    for lang, lines, at, since, after in blocks:
+        if (what := _first_command(lang, lines)) and _told_to_run(since, after) \
+                and not _TRIED.search("\n".join(prose[max(0, at - 12):at + 4])):
+            return {"hands_commands": _short(what)}
+    return {}
+
+
+def _last_said(data: dict) -> str:
+    """The last three things a person (or the agent that sent the work) wrote here: "yes" answers for the one before it. "" when unreadable."""
+    try:
+        with open(data["transcript_path"], encoding="utf-8", errors="replace") as fh:
+            return "\n".join(said[:6000] for said in written(fh)[-3:])
+    except Exception:  # noqa: BLE001 -- then the reply alone is read
+        return ""
 
 
 def unattended(session: str, env=os.environ) -> bool:
@@ -357,8 +469,10 @@ def problems(data: dict, api=gh) -> dict:
     found = text_problems(reply)
     if unattended(session):
         found.update(unasked(reply))
+    if "```" in reply or "~~~" in reply:
+        found.update(hands_commands(reply) and hands_commands(reply, _last_said(data)))
     # asked again after it was sent back: the agent looked at it and kept it
-    found = {k: v for k, v in found.items() if k not in ("own_call", "own_start", "unasked")
+    found = {k: v for k, v in found.items() if k not in ("own_call", "own_start", "unasked", "hands_commands")
              or _first_time(session, [k + " " + " ".join(re.findall(r"\w+", v.lower())[-5:])], "agent-kept-questions")}
     try:
         with open(data["transcript_path"], encoding="utf-8", errors="replace") as fh:
