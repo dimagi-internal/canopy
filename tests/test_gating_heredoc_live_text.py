@@ -95,7 +95,10 @@ def test_a_folder_it_changes_to_ends_with_it():
 
 @pytest.mark.parametrize("call, folder", [
     ("cd /a; cat <<EOF; cd /b\n$(tool-z)\nEOF", "/a"), ("(cd /a; cat <<EOF)\n$(tool-z)\nEOF", "/a"),
-    ("cd /a\ncat <<EOF\n$(cd /b; tool-z)\nEOF", "/b"), ("cd /a; cat <<EOF | cat; cd /b\n`tool-z`\nEOF", "/a")])
+    ("cd /a\ncat <<EOF\n$(cd /b; tool-z)\nEOF", "/b"), ("cd /a; cat <<EOF | cat; cd /b\n`tool-z`\nEOF", "/a"),
+    ("cd /a; { cat; } <<EOF; cd /b\n$(tool-z)\nEOF", "/a"), ("cd /a; (cat) <<EOF; cd /b\n$(tool-z)\nEOF", "/a"),
+    ("cd /a; <<EOF; cd /b\n$(tool-z)\nEOF", "/a"), ("a[1<<2]=x\ncd /a\ny=$(tool-z)", "/a"),
+    ("cat <<A; cd /a; cat <<B; cd /b\n$(x; y)\nA\n$(tool-z)\nB", "/a")])
 def test_it_runs_in_the_folder_of_its_command(call, folder):
     folders, cwd = gating_guard._Folders(), "/"
     for words in gating_guard._scan_commands(call):
@@ -110,7 +113,9 @@ def test_it_runs_in_the_folder_of_its_command(call, folder):
 
 @pytest.mark.parametrize("call, refused", [
     ("cat <<EOF\n$(cat /var/www/app/.env)\nEOF", True), ("tee /tmp/x <<EOF\n`cat /var/www/app/.env`\nEOF", True),
-    ("cat <<'EOF'\n$(cat /var/www/app/.env)\nEOF", False), ("cat <<EOF\n$(ls -l /var/www/app/.env)\nEOF", False)])
+    ("cat <<'EOF'\n$(cat /var/www/app/.env)\nEOF", False), ("cat <<EOF\n$(ls -l /var/www/app/.env)\nEOF", False),
+    ("echo hi <<EOF\n$(cat /var/www/app/.env)\nEOF", False), ("cat /tmp/x <<EOF\n$(cat /var/www/app/.env)\nEOF", False),
+    ("cat - <<EOF\n$(cat /var/www/app/.env)\nEOF", True)])
 def test_a_servers_settings_printed_by_way_of_it(call, refused):
     assert bool(gating_guard.settings_lines_refusal(call, "/tmp")) is refused
 
@@ -127,6 +132,23 @@ def test_random_text_is_read_as_bash_reads_it():
         if bash_runs(call) and not rails_see(call):
             missed.append(call)
     assert not missed, missed[:3]
+
+
+def nested(rounds, call="echo hi"):
+    for k in range(rounds):
+        call = f"bash <<A{k}\nbash <<B{k}\n$({call}\n)\nB{k}\nA{k}"
+    return call
+
+
+@pytest.mark.parametrize("call", [
+    nested(24), "cat <<E\n$(" * 60, HEAD + "$((" * 2000 + "1" + "))" * 2000 + TAIL, HEAD + "$((1) " * 5000 + TAIL,
+    HEAD + "$(" * 3000 + "x" + ")" * 3000 + TAIL], ids=range(5))
+def test_nested_text_takes_no_time(world, call):  # noqa: F811
+    """The whole hook, as it runs before every call: one that takes too long stops nothing."""
+    envelope(world, EDITOR, relationship="owner")
+    began = time.monotonic()
+    assert hook(world, call + "\nCANOPY_TURN_ID=x canopy caller tier")[0] == 2
+    assert time.monotonic() - began < 8
 
 
 @pytest.mark.parametrize("text", ["$(" * 20000, "`" * 20001, "$((" * 15000, "$(x) " * 5000, "`x` " * 5000, "\\" * 50000])

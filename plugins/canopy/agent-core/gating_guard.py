@@ -230,16 +230,20 @@ def _heredoc_end(text, i, head, inside=False):
 _LIVE_TEXT = re.compile(r"\\.|\$\$|\$\(\(|\$\(|`", re.S)
 
 
+#: Characters read to find where each `$(` of one text closes: one inside another is read again for each.
+_LIVE_WORK = 300_000
+
+
 def _runs_in_text(body):
     """The commands bash runs in the text of a heredoc whose end word was not quoted: what each `$(…)` and each pair of
     backticks holds. A quote or a `#` means nothing there, a backslash keeps the next `$` or backtick as text, and `$$` is
     a number. bash gives up on one that is never closed; a `$(` then still holds all that follows, as where it closes can
-    be misread."""
+    be misread. Text made of very many of them is read no further: a guard that takes too long stops nothing."""
     if "$" not in body and "`" not in body:
         return []
     body = re.sub(r"(\\\\)|\\\n", lambda m: m[1] or "", body)       # a line that goes on is joined before it is read
-    found, i, n = [], 0, len(body)
-    while m := _LIVE_TEXT.search(body, i):
+    found, i, n, work = [], 0, len(body), 0
+    while (m := _LIVE_TEXT.search(body, i)) and work < _LIVE_WORK:
         i = m.end()
         if m[0][0] == "\\" or m[0] == "$$":
             continue
@@ -252,12 +256,13 @@ def _runs_in_text(body):
             continue
         start = m.start() + 2
         j = _substitution_end(body, start)
+        work += j - start
         if m[0] == "$((" and j < n and _is_sum(body[start:j]):
             continue                                   # a `$(…)` in the sum is found next
+        if j >= n and body.count("$(", start) > 50:
+            break
         found.append(body[start:j])
         i = j + 1
-        if j >= n:
-            break
     return found
 
 
@@ -307,14 +312,15 @@ def _statements(subject, bodies=None):
     if bodies is not None:
         bodies.extend(found)
         return list(out)
-    return [*out, *live]
+    seen = set(out)
+    return [*out, *(s for s in live if not (s in seen or seen.add(s)))]
 
 
 @functools.lru_cache(maxsize=32)                       # every `per_statement` rail asks for the same call's
 def _split_statements(subject):
     out, cur, pending, bodies, live = [], [], [], [], []
     piped_from = {}                                    # statement index -> the index whose output it reads
-    i, n, endless = 0, len(subject), False
+    i, n = 0, len(subject)
 
     def flush():
         s = "".join(cur).strip()
@@ -357,9 +363,6 @@ def _split_statements(subject):
             for head, index in pending:
                 ended = _heredoc_end(subject, i, head)
                 if ended is None:
-                    if not head.quoted and not endless:
-                        live.extend(s for run in _runs_in_text(subject[i:]) for s in _statements(run))
-                    endless = True
                     continue
                 start, (end, i) = i, ended
                 bodies.append((index, start, end, head.quoted))
@@ -3419,7 +3422,7 @@ class _Words(list):
     bodies = literal = ()  # its heredocs, and whether the delimiter of each is quoted
     fed = outputs = ()     # the text inside its `<(…)`, and inside each `$(…)` that is a word of its own
     ran = ()               # the text inside every `$(…)` the shell runs for it: not one in single quotes
-    told = ()              # those of them that are in the text of its heredocs
+    told = ()              # the text inside those in its heredocs, which it reads and does not get as words
     expands = frozenset()  # the names of the variables the shell fills in: not `'$X'`, nor `\\$X`
 
 
@@ -3473,6 +3476,7 @@ def _scan_commands(text, depth=0, group=()):
                 pipe.sink = words
             last, pipe = words, None
             cmds.append(words)
+        if words or pending_heredocs:                  # `{ cat; } <<EOF; cd x`: that text is not the `cd`'s
             words = _Words()
         if inner:
             cmds.extend(inner)
@@ -3534,7 +3538,8 @@ def _scan_commands(text, depth=0, group=()):
         if c == "\n":
             end_cmd()
             i += 1
-            for m, owner in pending_heredocs:
+            added = 0
+            for m, owner, before, where in pending_heredocs:
                 ended = _heredoc_end(text, i, m)
                 # The first that never ends is given to its program all the same, and what it holds is read as commands
                 # too. One after it stands in that text: given as well, each would double the reading.
@@ -3543,15 +3548,17 @@ def _scan_commands(text, depth=0, group=()):
                 endless = endless or ended is None
                 start, (stop, i) = i, ended or (n, i)
                 owner.bodies, owner.literal = (*owner.bodies, text[start:stop]), (*owner.literal, m.quoted)
-                runs = [] if m.quoted else _runs_in_text(text[start:stop])
-                owner.ran, owner.told = (*owner.ran, *runs), (*owner.told, *runs)
-                at = next((k for k in range(len(cmds) - 1, -1, -1) if cmds[k] is owner), None) if runs else None
-                where = group if at is None else owner.group
+                if m.quoted or ended is None:          # with no end, what follows is read as commands anyway
+                    continue
+                runs = _runs_in_text(text[start:stop])
+                owner.told = (*owner.told, *runs)
                 theirs = [w for body in runs if depth < _SCAN_DEPTH
-                          for w in _scan_commands(body, depth + 1, (*where, next(_GROUPS)))]
+                          # Two levels at once: a shell's text is read for these here and as commands later, each time.
+                          for w in _scan_commands(body, depth + 2, (*where, next(_GROUPS)))]
                 # Beside its command: a `cd` after that on the same line is not where these run.
-                at = len(cmds) if at is None else at + 1
+                at = before + added + bool(owner)
                 cmds[at:at] = theirs
+                added += len(theirs)
             pending_heredocs.clear()
             continue
         if c in " \t":
@@ -3562,7 +3569,7 @@ def _scan_commands(text, depth=0, group=()):
         if c == "<" and text.startswith("<<", i) and not text.startswith("<<<", i):
             m = _heredoc_head(text, i)
             if m:
-                pending_heredocs.append((m, words))
+                pending_heredocs.append((m, words, len(cmds), group))
                 end_word(); i = m.end; continue
         if c in "<>" or (c == "&" and text[i + 1:i + 2] == ">"):   # a redirect: `2>&1`, `cat>f`, `&>f`
             if in_word and not "".join(cur).isdigit():
@@ -4545,6 +4552,13 @@ def _prints_env(body, cwd):
         _reads_env(w, line) and _goes_to(w, words)[1] for w, words, line, _ in _all_runs(body, cwd))
 
 
+def _passed_on(plain, words):
+    """What the `$(…)` in the heredocs of a `cat` or `tee` hold, when it prints its input: `cat a_file` does not."""
+    prog = os.path.basename(plain[0]) if plain else ""
+    files = [a for a in plain[1:] if a == "-" or not a.startswith("-")]
+    return words.told if prog == "tee" or prog == "cat" and (not files or "-" in files) else ()
+
+
 def _names_shown(w, words, line):
     """The variables whose value echo, printf, cat or tee is given as text: in its words, a `<<<` or a heredoc. Only where the
     shell fills them in: `'$X'`, `\\$X` and a heredoc whose delimiter is quoted hold the name and no value."""
@@ -4597,7 +4611,7 @@ def env_to_disk_refusal(subject, cwd):
             shown = _names_shown(w, words, line)
             unset = shown - line.values.keys() - line.loops.keys()       # what this call set itself is no value of the file
             value = bool(shown & held) or (sourced or not where) and any(_is_secret_name(name, sourced) for name in unset) \
-                or any(_prints_env(body, line.cwd) for body in words.ran)
+                or any(_prints_env(body, line.cwd) for body in (*words.ran, *_passed_on(plain, words)))
         value = value or _reads_env(w, line)
         source = "" if value else _inline_python(w, words, line)
         if source and _ENV_WORDS.search(source):
@@ -4849,7 +4863,7 @@ def _prints_settings(subject, cwd, remote="", depth=0):
                 return True
             if prog != "cat" and any(prints(body) for body in words.ran):
                 return True
-        if prog in ("cat", "tee") and words.told and _goes_to(w, words)[1] and any(prints(body) for body in words.told):
+        if words.told and _goes_to(w, words)[1] and any(prints(body) for body in _passed_on(_redirects(w)[0], words)):
             return True
         if prog == "find" and any(x in ("-exec", "-execdir") and os.path.basename(one) in _PRINTERS and not _names_only(w[k + 1:])
                                   for k, (x, one) in enumerate(zip(w, w[1:]))) and _goes_to(w, words)[1]:
