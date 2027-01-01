@@ -908,3 +908,155 @@ def test_an_ignored_file_in_the_way_is_not_written_over(stack, theirs, mine):
     if "/" in mine:
         (stack.clone / mine).parent.rmdir()
     assert do()[0] == 0 and (stack.clone / theirs).read_text(encoding="utf-8") == "theirs\n" and (stack.clone / "x.log").exists()
+
+
+# --- a commit that arrives while this runs ----------------------------------------------------------------------------
+
+def late(w, cwd=None):
+    """Another process commits to the follow-up. False when git lets it not."""
+    folder = cwd or w.clone
+    (folder / "late").write_text("late\n", encoding="utf-8")
+    return not any(w.real(["git", *args], cwd=folder, capture_output=True).returncode for args in (("add", "late"), ("commit", "-qm", "LATE")))
+
+
+def test_a_commit_made_during_the_push_stays_on_the_local_branch(stack):
+    stack.before_push = lambda cmd, kw: late(stack) and None
+    code, out = do()
+    assert code == 1 and "LATE" in out and "was not touched" in out and stack.at("second")[:9] in out
+    assert stack.own("second") == ["c1", "c2"]                                      # pushed
+    assert stack.git("log", "-1", "--format=%s", "second") == "LATE" and stack.git("status", "--porcelain") == ""
+    stack.git(*re.search(r"git (rebase --onto .*)", out)[1].split())        # what it says to do
+    assert stack.sha("second^") == stack.at("second") and (stack.clone / "late").exists()
+
+
+def test_a_commit_made_in_a_new_worktree_during_the_push_stays(stack):
+    stack.git("switch", "-q", "main")
+
+    def meanwhile(cmd, kw):
+        stack.git("worktree", "add", "-q", str(stack.root / "wt"), "second")
+        assert late(stack, stack.root / "wt")
+    stack.before_push = meanwhile
+    code, out = do()
+    assert code == 1 and "LATE" in out and stack.git("log", "-1", "--format=%s", "second") == "LATE"
+    assert stack.git("status", "--porcelain", cwd=stack.root / "wt") == ""
+
+
+def test_a_branch_checked_out_elsewhere_during_the_push_stays(stack):
+    """Moving it would leave that folder's files at the old commit."""
+    stack.git("switch", "-q", "main")
+    stack.before_push = lambda cmd, kw: stack.git("worktree", "add", "-q", str(stack.root / "wt"), "second") or None
+    code, out = do()
+    assert code == 1 and "was not touched" in out and stack.git("status", "--porcelain", cwd=stack.root / "wt") == ""
+
+
+@pytest.mark.parametrize("to", ["main", "next"])
+def test_a_folder_switched_to_another_branch_during_the_push_stays(stack, to):
+    """`next` is new, at the very commit this started from."""
+    old = stack.sha()
+    stack.before_push = lambda cmd, kw: stack.git("switch", "-q", *(["-c"] if to == "next" else []), to) or None
+    here = stack.sha("main") if to == "main" else old
+    assert do()[0] == 1
+    assert stack.git("branch", "--show-current") == to and stack.sha() == here and stack.git("status", "--porcelain") == ""
+
+
+def test_a_file_edited_during_the_push_stays(stack):
+    def meanwhile(cmd, kw):
+        (stack.clone / "shared").write_text("edited\n", encoding="utf-8")
+    stack.before_push = meanwhile
+    old = stack.sha()
+    stack.git("switch", "-q", "main")
+    stack.git("pull", "-q", "origin", "main")
+    stack.commit("somebody's (#97)", shared=stack.line(28, "twenty-eight"))
+    stack.git("push", "-q", "origin", "main")
+    stack.git("switch", "-q", "second")
+    code, out = do()
+    assert code == 1 and "was not touched" in out and "not moved:" not in out and stack.sha() == old
+    assert (stack.clone / "shared").read_text(encoding="utf-8") == "edited\n" and stack.git("status", "--porcelain") == "M shared"
+
+
+@pytest.mark.parametrize("before, pushed", [("cherry-pick", False), ("read-tree -m", True)])
+def test_a_commit_at_another_moment_is_not_lost(stack, monkeypatch, before, pushed):
+    """While the commits are replayed: nothing is pushed. While the folder moves: git itself refuses that commit."""
+    run, made = subprocess.run, []
+
+    def meanwhile(cmd, **kw):
+        if not made and before in " ".join(cmd):
+            made.append(late(stack))
+        return run(cmd, **kw)
+    monkeypatch.setattr(subprocess, "run", meanwhile)
+    old = stack.at("second")
+    code, out = do()
+    assert made == [not pushed] and code == (0 if pushed else 1) and (stack.at("second") != old) is pushed, out
+    assert pushed or stack.git("log", "-1", "--format=%s", "second") == "LATE"
+    assert (stack.clone / "late").exists()
+
+
+# --- what comes on top of what the PR changed ---------------------------------------------------------------------------
+
+def on_main(w, title, *args, **files):
+    w.git("switch", "-q", "main")
+    w.git("pull", "-q", "origin", "main")
+    w.commit(title, *args, **files)
+    w.git("push", "-q", "origin", "main")
+    w.git("switch", "-q", "second")
+
+
+def test_a_copied_fix_that_was_taken_back_does_not_delete_mains(stack):
+    """The copy is left out, main has it. Its revert would be the PR's only word on that file."""
+    stack.commit("copy of the hotfix", hot="hotfix\n")
+    stack.git("revert", "--no-edit", "HEAD")
+    stack.pr(2, "second")
+    on_main(stack, "hotfix (#97)", hot="hotfix\n")
+    refuses(stack, "hot", "come on top")
+
+
+# --- a base that main took back ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("how", ["git revert", "by hand", "and then changed"])
+def test_a_base_reverted_on_main_is_not_left_out_silently(stack, how):
+    stack.git("reset", "-q", "--hard", "first")
+    stack.commit("c1", c="c\n")
+    stack.pr(2, "second")
+    stack.git("switch", "-q", "main")
+    stack.git("pull", "-q", "origin", "main")
+    stack.git("revert", "--no-edit", "HEAD")
+    if how == "by hand":
+        stack.commit("take it out again", "--amend")
+    if how == "and then changed":
+        stack.commit("another way (#98)", shared=stack.line(3, "three, another way"))
+    stack.git("push", "-q", "origin", "main")
+    stack.git("switch", "-q", "second")
+    refuses(stack, "#1", "reverted", "--after " + stack.sha("first")[:12])
+    assert do(2, "--after", stack.sha("first"))[0] == 0 and stack.own("second") == ["c1"]
+
+
+def test_a_base_reverted_and_put_back_is_merged(stack):
+    stack.git("switch", "-q", "main")
+    stack.git("pull", "-q", "origin", "main")
+    stack.git("revert", "--no-edit", "HEAD")
+    stack.git("revert", "--no-edit", "HEAD")
+    stack.git("push", "-q", "origin", "main")
+    stack.git("switch", "-q", "second")
+    assert do()[0] == 0 and stack.own("second") == ["c1", "c2"]
+
+
+# --- what a hook or an alias sets ------------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("conflict", [False, True])
+@pytest.mark.parametrize("names", [["GIT_DIR"], ["GIT_DIR", "GIT_WORK_TREE"], ["GIT_INDEX_FILE"], ["GIT_DIR", "GIT_COMMON_DIR", "GIT_PREFIX"]])
+def test_gits_own_variables_do_not_send_the_replay_into_this_folder(stack, names, conflict):
+    if conflict:
+        on_main(stack, "same line (#97)", shared=stack.line(3, "three, somebody"))
+    values = {"GIT_DIR": stack.clone / ".git", "GIT_COMMON_DIR": stack.clone / ".git", "GIT_WORK_TREE": stack.clone,
+              "GIT_INDEX_FILE": stack.clone / ".git" / "index", "GIT_PREFIX": ""}
+    old, reflog = stack.sha(), stack.git("reflog")
+    with pytest.MonkeyPatch.context() as m:
+        for name in names:
+            m.setenv(name, str(values[name]))
+        code, out = do()
+        assert all(os.environ[name] == str(values[name]) for name in names)
+    assert stack.git("branch", "--show-current") == "second" and stack.git("status", "--porcelain") == ""
+    if conflict:
+        assert code == 1 and "conflicts" in out and stack.sha() == old and stack.git("reflog") == reflog
+    else:
+        assert code == 0 and stack.sha() == stack.at("second") and stack.own("second") == ["c1", "c2"]

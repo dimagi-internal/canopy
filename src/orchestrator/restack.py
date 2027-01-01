@@ -2,11 +2,12 @@
 
 A merge queue squashes, so main gets the first PR's work as one new commit while the follow-up still carries the old
 ones and conflicts with it. This finds which commits are the follow-up's own, puts only those on the base branch, checks
-that they still change the same lines and that nothing else the PR changes went missing, and pushes.
+that they still change the same lines and that the PR as a whole changes what it did, no less and no more, and pushes.
 
 Every doubt is a refusal with nothing changed. The commits are replayed in a worktree of their own, so there is nothing
-to undo in the caller's folder; that one moves last, after the push. What is about to be pushed is noted in
-`refs/canopy/restack-{old,new}/<branch>` first, so a run cut off in between is finished by the next one.
+to undo in the caller's folder; that one moves last, after the push, and only from where it was at the start. What is
+about to be pushed is noted in `refs/canopy/restack-{old,new}/<branch>` first, so a run cut off in between is finished by
+the next one.
 """
 from __future__ import annotations
 
@@ -17,7 +18,7 @@ import subprocess
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 from urllib.parse import quote
 
 from orchestrator import wait_cli
@@ -33,6 +34,9 @@ _MERGED_QUERY = ("query($owner:String!,$name:String!,$number:Int!){repository(ow
 #: How a squash-merged PR is named on the base branch.
 _SQUASH_TITLE = re.compile(r"\(#(\d+)\)\s*$", re.M)
 _UNDER_WAY = ("rebase-merge", "rebase-apply", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")
+#: What git's own variables may still say here: who commits, how to reach the remote, the user's settings. All others (GIT_DIR,
+#: GIT_WORK_TREE, GIT_INDEX_FILE ...), which a hook or an alias sets, would send a command meant for one folder into another.
+_KEPT = re.compile(r"GIT_(SSH|ASKPASS|TERMINAL_PROMPT|AUTHOR_|COMMITTER_|CONFIG|TRACE|SSL_|HTTP_|PROXY_|ALLOW_PROTOCOL|PROTOCOL|EXEC_PATH)")
 #: The replay runs no hook of the repo, fetches no large files and reuses no recorded resolution.
 _QUIET = ("-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=false")
 
@@ -41,8 +45,8 @@ class Refused(Exception):
     """The PR is not moved and nothing has changed; the message says why."""
 
 
-class BaseNotSet(Exception):
-    """Moved and pushed, and GitHub did not take the new base."""
+class Unfinished(Exception):
+    """Moved and pushed; GitHub did not take the new base, or this clone went on meanwhile and was left as it is."""
 
 
 class NotYet(Exception):
@@ -94,6 +98,21 @@ class _Git:
             raise Unreadable(f"`git ls-remote {remote}`: {_said(r)}")
         return {ref: sha for sha, ref in (line.split("\t") for line in r.stdout.splitlines()) if ref in refs}
 
+    def swap(self, ref: str, old: str, new: str, meanwhile: Callable[[], bool]) -> bool:
+        """Move ``ref`` if it is still at ``old`` and ``meanwhile()`` is well. git holds the ref locked until that is done, so
+        a commit another process makes comes before all of it, and is seen, or after, and is on top of ``new``."""
+        asked = f"start\nupdate {ref} {new} {old}\nprepare\n"
+        try:
+            with subprocess.Popen(["git", "update-ref", "-m", "canopy queue restack", "--stdin"], cwd=self.folder, text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as p:
+                print(asked, end="", file=p.stdin, flush=True)
+                if [p.stdout.readline(), p.stdout.readline()] != ["start: ok\n", "prepare: ok\n"] or not meanwhile():
+                    return False        # closing its input undoes the transaction
+                print("commit", file=p.stdin, flush=True)
+                return p.stdout.readline() == "commit: ok\n"
+        except (OSError, Refused):
+            return False
+
     def fetch(self, remote: str, *shas: str) -> bool:
         """Get these commits, touching no ref."""
         lacking = [s for s in shas if not self.sha(s)]
@@ -109,11 +128,22 @@ def _few(items: list, show: int = 5) -> str:
 
 
 def restack(number: int, repo: str = "", after: str = "") -> str:
-    """Do it; what was done, as text. Raises `Refused`, `NotYet` or `Unreadable`, and then the PR is as it was."""
-    top = _Git(".").run("rev-parse", "--show-toplevel").stdout.strip()
-    if not top:
-        raise Refused("this folder is not a checkout of its repo. Run this in one")
-    return _Move(_Git(top), number, repo).run(after)
+    """Do it; what was done, as text. Raises `Refused`, `NotYet` or `Unreadable`, and then the PR is as it was, or `Unfinished`."""
+    with _no_git_variables():
+        top = _Git(".").run("rev-parse", "--show-toplevel").stdout.strip()
+        if not top:
+            raise Refused("this folder is not a checkout of its repo. Run this in one")
+        return _Move(_Git(top), number, repo).run(after)
+
+
+@contextmanager
+def _no_git_variables() -> Iterator[None]:
+    """For every git this starts, `wait_cli`'s and gh's too."""
+    held = {k: os.environ.pop(k) for k in list(os.environ) if k.startswith("GIT_") and not _KEPT.match(k)}
+    try:
+        yield
+    finally:
+        os.environ.update(held)
 
 
 class _Move:
@@ -135,6 +165,7 @@ class _Move:
             raise Refused(f"this folder is not a checkout of {self.repo}. Run this in one")
         #: Merged PRs found under this one: {number: what GitHub says of it}.
         self.merged: dict[int, dict] = {}
+        self.began = self._now()
         #: A merge driver of the user's can keep one side and say nothing, which looks like "has it all". Without it: a conflict.
         drivers = git.run("config", "--name-only", "--get-regexp", r"^merge\..*\.driver$").stdout.splitlines()
         self.quiet = (*_QUIET, *(a for name in drivers for a in ("-c", f"{name}=false")))
@@ -165,6 +196,8 @@ class _Move:
                               f"leave out. If some did, name the last one that is not its own: {self._command()} --after <commit>")
             text = [*([finished] if finished else []), "its own commits are where they belong: none had to move"]
             return self._done(text, retarget)
+        if not after:
+            self._merged_is_still_there()
         mine = self._mine()
         own = [c for c in mine if c not in below]
         if not any(len(self._parents(c)) < 2 for c in own):
@@ -172,7 +205,7 @@ class _Move:
         last = [c for c in mine if c in below][-1]
         with self._worktree() as tree:
             new, moved, dropped = self._replay(tree, own, last)
-            self._nothing_is_lost(tree, new, after)
+            self._changes_the_same(tree, new, after)
             self._folder_can_follow(new)
             self._push(tree, new)
         text = [f"PR #{self.number}: {len(moved)} commit{'s' * (len(moved) != 1)} of its own moved onto {onto_name} and pushed "
@@ -183,12 +216,18 @@ class _Move:
         if dropped:
             text += [f"left out, because {onto_name} already has all they change:", *(f"  {self._title(c)}" for c in dropped)]
         text.append(f"undo: git push --force-with-lease={self.branch}:{new} {self.remote} {self.head}:refs/heads/{self.branch}")
-        self._move_the_folder(self.head, new)
-        return self._done(text, retarget)
+        left = self._move_the_folder(self.head, new)
+        try:
+            said = self._done(text, retarget)
+        except Unfinished as exc:
+            raise Unfinished(f"{exc}\n{left}".strip()) from exc
+        if left:
+            raise Unfinished(f"{said}\n{left}")
+        return said
 
     def _done(self, text: list[str], retarget: bool) -> str:
         if retarget and (said := self._set_base()):
-            raise BaseNotSet("\n".join([*text, f"its base on GitHub is still `{self.base}`, which is merged: {said}. Run this again, or: "
+            raise Unfinished("\n".join([*text, f"its base on GitHub is still `{self.base}`, which is merged: {said}. Run this again, or: "
                                         f"gh pr edit {self.number} --repo {self.repo} --base {self.onto_name}"]))
         if retarget:
             text.append(f"its base on GitHub was `{self.base}`, which is merged; it is {self.onto_name} now")
@@ -215,6 +254,10 @@ class _Move:
 
     # --- the folder this runs in ---
 
+    def _now(self) -> tuple[str, str, str]:
+        """(the branch this folder is on, or "", its commit, where the PR's branch is in this clone)."""
+        return (self.git.run("branch", "--show-current").stdout.strip(), self.git.sha("HEAD"), self.git.sha(f"refs/heads/{self.branch}"))
+
     def _folder_is_quiet(self) -> None:
         for name in _UNDER_WAY:
             if (Path(self.git.folder) / self.git("rev-parse", "--git-path", name)).exists():
@@ -223,6 +266,11 @@ class _Move:
             raise Refused(f"this folder has uncommitted changes: {_few([c[3:] for c in changed])}. Commit them first")
         if self.git("rev-parse", "--is-shallow-repository") == "true":
             raise Refused(f"this clone is shallow, so where the commits came from is cut off. First: git fetch --unshallow {self.remote}")
+        if where := self._elsewhere():
+            raise Refused(f"`{self.branch}` is checked out in another worktree, which may have work going on. Run this there: {where}")
+
+    def _elsewhere(self) -> str:
+        """Another worktree that has the PR's branch, or ""."""
         where = ""
         for line in self.git.lines("worktree", "list", "--porcelain"):
             key, _, value = line.partition(" ")
@@ -236,11 +284,12 @@ class _Move:
                     note = Path(where) / _Git(where)("rev-parse", "--git-path", f"{state}/head-name")
                     busy = busy or note.is_file() and note.read_text(encoding="utf-8").strip() == f"refs/heads/{self.branch}"
             if busy:
-                raise Refused(f"`{self.branch}` is checked out in another worktree, which may have work going on. Run this there: {where}")
+                return where
+        return ""
 
     def _here(self, commit: str) -> bool:
-        """Is this folder at the PR's ``commit`` on no branch, or at it or behind on the PR's branch or one that tracks it?"""
-        on, at = self.git.run("branch", "--show-current").stdout.strip(), self.git.sha("HEAD")
+        """Was this folder at the PR's ``commit`` on no branch, or at it or behind on the PR's branch or one that tracks it?"""
+        on, at, _ = self.began
         if not on or not self.git.within(at, commit):
             return at == commit
         return on == self.branch or self.git.run("config", f"branch.{on}.merge").stdout.strip() == f"refs/heads/{self.branch}"
@@ -248,7 +297,7 @@ class _Move:
     def _nobodys_commits_are_lost(self) -> None:
         """The remote's branch is what is moved, so this clone may hold nothing of the PR that is not in it."""
         folder = wait_cli._folder({**self.pr, "headRefOid": self.head})
-        held = [(f"`{self.branch}`", self.git.sha(f"refs/heads/{self.branch}"))]
+        held = [(f"`{self.branch}`", self.began[2])]
         # A branch of another name that tracks this one may be the next change, pushed under its own name.
         if folder and not (folder[2] != self.branch and self.git.run("branch", "-r", "--contains", folder[0]).stdout.strip()):
             held.append((f"this folder's {folder[2]}", folder[0]))
@@ -266,19 +315,21 @@ class _Move:
         return self.git.lines("log", "--format=%h %s", f"{lacks}..{has}")
 
     def _folder_can_follow(self, new: str) -> None:
-        """Before anything is pushed: would this folder's files move along without writing over an untracked one?"""
+        """Before anything is pushed: is all as it was, and would the files move along without writing over an untracked one?"""
+        if self._now() != self.began:
+            raise Refused("somebody committed or switched branches in this clone while this ran. Nothing was changed. Run this again")
         if self._here(self.head):
             if own := self._in_the_way(new):
                 raise Refused(f"this folder has files git does not track (ignored ones too) where {self.onto_name} has its own: "
                               f"{_few(own)}. Move them away first")
             self.git.run("update-index", "-q", "--refresh")
-            r = self.git.run("read-tree", "-n", "-m", "-u", "HEAD", new)
+            r = self.git.run("read-tree", "-n", "-m", "-u", self.began[1], new)
             if r.returncode:
                 raise Refused(f"this folder's files cannot follow: {_said(r)}. Move them away first")
 
     def _in_the_way(self, new: str) -> list[str]:
         """Untracked files where ``new`` adds one. `read-tree` stops at most of them, and writes over an ignored one."""
-        added = self.git.whole("diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", "HEAD", new).split("\0")[:-1]
+        added = self.git.whole("diff-tree", "-r", "-z", "--name-only", "--no-renames", "--diff-filter=A", self.began[1], new).split("\0")[:-1]
         there = set()
         for name in added:
             for path in (Path(name), *Path(name).parents[:-1]):
@@ -287,16 +338,31 @@ class _Move:
                     there.add(f":(literal){path}")
         return self.git.whole("ls-files", "--others", "-z", "--", *sorted(there)).split("\0")[:-1] if there else []
 
-    def _move_the_folder(self, old: str, new: str) -> None:
-        """This folder and the local branch, from the old commits to the pushed ones."""
-        if self._here(old):
+    def _move_the_folder(self, old: str, new: str) -> str:
+        """This folder and the local branch, from the commits they were at when this began to the pushed ones. What could not
+        be moved, because somebody worked here meanwhile, or ""."""
+        on, at, local = self.began
+
+        def files() -> bool:
             self.git.run("update-index", "-q", "--refresh")
-            self.git("read-tree", "-m", "-u", "HEAD", new)
-            self.git("update-ref", "-m", "canopy queue restack", "HEAD", new)
-        local = f"refs/heads/{self.branch}"
-        if (sha := self.git.sha(local)) and sha != new:
-            self.git("update-ref", "-m", "canopy queue restack", local, new, sha)
+            return self._now() == self.began and not self._in_the_way(new) and self.git.has("read-tree", "-m", "-u", at, new)
+        moves = []
+        if along := self._here(old):
+            moves.append((f"refs/heads/{on}" if on else "HEAD", at, files))
+        if local and local != new and not (along and on == self.branch):
+            moves.append((f"refs/heads/{self.branch}", local, lambda: self._now()[0] != self.branch and not self._elsewhere()))
+        for ref, was, well in moves:
+            if not self.git.swap(ref, was, new, well):
+                name, now = ref.removeprefix("refs/heads/"), self.git.sha(ref)
+                text = (f"the PR is pushed, at {new[:9]}; `{name}` in this clone was not touched, because somebody worked here meanwhile. "
+                        f"It is at {(now or 'no commit')[:9]}")
+                if now and now != was:
+                    since = self._titles(now, was)
+                    text += (f", with what was not pushed: {_few(since)}. To put that on top of the pushed commits, where `{name}` is "
+                             f"checked out: git rebase --onto {new} {was} {name}")
+                return text
         self._forget()
+        return ""
 
     # --- which commits are not its own ---
 
@@ -448,6 +514,24 @@ class _Move:
                                   f"{_few([self._title(c) for c in once])}. Moving them along could bring back what #{n} took out. "
                                   f"{self._say_which()}")
 
+    def _merged_is_still_there(self) -> None:
+        """A base that main took back is merged for GitHub, and this PR may be there to bring it in again."""
+        with self._worktree() as tree:
+            for n, m in self.merged.items():
+                sha = m["mergeCommit"]["oid"]
+                whole = self.git("commit-tree", f"{sha}^{{tree}}", "-p", f"{sha}^1", "-m", "all of it")
+                made, lacks = self._on_top(tree, self.onto, whole)
+                if not lacks:
+                    continue
+                # All of it could be put in once more, or a commit since says so and the rest was changed again after that.
+                again = made and _changes(self.git, self.git("commit-tree", made, "-p", self.onto, "-m", "again")) == _changes(self.git, whole)
+                says = rf"This reverts commit {sha[:7]}|^Reverts \S*#{n}\b|^Revert \"(?!Revert ).*\(#{n}\)\""
+                if again or re.search(says, self.git("log", "--format=%B", f"{sha}..{self.onto}"), re.M):
+                    last = [c for c in self._mine() if self.git.within(c, m["headRefOid"])]
+                    raise Refused(f"#{n} was merged, and {self.onto_name} does not have its work any more: it looks reverted. Moved, this PR "
+                                  f"would not bring it back. If it should, put that work in new commits (`git revert` of the revert). "
+                                  f"If it should stay out: {self._command()} --after {last[-1][:12] if last else '<the last commit of #' + str(n) + '>'}")
+
     # --- the move ---
 
     @contextmanager
@@ -499,36 +583,44 @@ class _Move:
             raise Refused("the moved commits are not as many as they were. Nothing was changed")
         return new, moved, dropped
 
-    def _lacks(self, tree: _Git, at: str, commit: str) -> list[str]:
-        """The files in which ``at`` does not have all that ``commit`` changes: putting it on top would still do something."""
+    def _on_top(self, tree: _Git, at: str, commit: str) -> tuple[str, list[str]]:
+        """(the files as they are with ``commit`` put on top of ``at``, or "" on a conflict; which of them that changes)."""
         tree(*self.quiet, "checkout", "--quiet", "--force", "--detach", at)
         r = tree.run(*self.quiet, "cherry-pick", "--no-commit", commit)
         files = tree.lines("diff-index", "--cached", "--name-only", "--ignore-submodules=none", "HEAD")
+        made = "" if r.returncode else tree("write-tree")
         tree(*self.quiet, "reset", "--quiet", "--hard")
-        return files or ([_said(r)] if r.returncode else [])
+        return made, files or ([_said(r)] if r.returncode else [])
 
-    def _nothing_is_lost(self, tree: _Git, new: str, after: str) -> None:
-        """Whatever was sorted how: all that the PR changes, as one commit on what it was built on, must be in ``new``.
-        It was built on a version of the merged PR, or on an earlier commit of one, with as much of main as it has itself."""
+    def _lacks(self, tree: _Git, at: str, commit: str) -> list[str]:
+        """The files in which ``at`` does not have all that ``commit`` changes: putting it on top would still do something."""
+        return self._on_top(tree, at, commit)[1]
+
+    def _changes_the_same(self, tree: _Git, new: str, after: str) -> None:
+        """Whatever was sorted how: all that the PR changes, as one commit from what it was built on, put on the base branch must
+        give exactly ``new``, nothing less and nothing on top. It was built on a version of the merged PR, or on an earlier
+        commit of one, with as much of main as it has itself."""
         if after:
             bases = [self.git.sha(after)]
         else:
             heads = [v for n in self.merged for v in self._versions(n)]
             bases = [b for v in heads for b in (self.git.run("merge-base", self.head, v).stdout.strip(), v) if b]
         main = self.git("merge-base", self.head, self.onto)
-        lost: list[list[str]] = []
+        wrong: list[list[str]] = []
         for base in dict.fromkeys(bases):
             tree(*self.quiet, "checkout", "--quiet", "--force", "--detach", base)
             if not tree.has(*self.quiet, "merge", "--quiet", "--no-ff", "--no-gpg-sign", "-m", "base", main):
                 tree(*self.quiet, "reset", "--quiet", "--hard")
                 continue
             whole = tree("commit-tree", f"{self.head}^{{tree}}", "-p", "HEAD", "-m", "all of it")
-            lacks = self._lacks(tree, new, whole)
-            if not lacks:
-                return
-            lost.append(lacks)
-        where = f" in {_few(min(lost, key=len), 20)}" if lost else ""
-        raise Refused(f"moved, something this PR changes would be lost or different{where}. Nothing was changed"
+            made, files = self._on_top(tree, self.onto, whole)
+            if made:
+                files = tree.lines("diff-tree", "-r", "--name-only", "--no-renames", made, new)
+                if not files:
+                    return
+            wrong.append(files)
+        where = f" in {_few(min(wrong, key=len), 20)}" if wrong else ""
+        raise Refused(f"moved, something this PR changes would be lost or different, or something come on top{where}. Nothing was changed"
                       + ("" if after else f". If the wrong commits were taken for merged: {self._say_which()}"))
 
     def _merge_holds_nothing(self, tree: _Git, merge: str) -> None:
@@ -578,13 +670,15 @@ class _Move:
         if new != self.head:
             self._forget()
             return ""
-        at = {self.git.sha(f"refs/heads/{self.branch}") or old}
+        at = {self.began[2] or old}
         if self._here(old):
-            at.add(self.git.sha("HEAD"))
+            at.add(self.began[1])
         if at != {old}:
             return ""           # it went on since; whether that loses anything is looked at next
         self._folder_can_follow(new)
-        self._move_the_folder(old, new)
+        if left := self._move_the_folder(old, new):
+            raise Unfinished(left)
+        self.began = self._now()
         return f"PR #{self.number} was moved and pushed by a run that was cut off: this clone is now at {new[:9]} too (it was at {old[:9]})"
 
     def _set_base(self) -> str:

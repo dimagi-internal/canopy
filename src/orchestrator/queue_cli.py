@@ -220,14 +220,14 @@ def restack_cmd(number: int, repo: str, after: str):
     with what was there; only then is it pushed, and never over a commit it did not see. On a conflict, or any doubt,
     nothing has changed. It does not merge the PR.
 
-    Exit 0 moved and pushed, 1 refused (it says why), 3 GitHub has not taken in the last push, 4 GitHub could not be read.
+    Exit 0 moved and pushed, 1 refused or not all done (it says which), 3 GitHub has not taken in the last push, 4 GitHub could not be read.
     """
     try:
         click.echo(restack.restack(number, repo, after))
     except restack.Refused as exc:
         click.echo(f"PR #{number} is not moved: {exc}")
         raise SystemExit(BAD) from exc
-    except restack.BaseNotSet as exc:
+    except restack.Unfinished as exc:
         click.echo(str(exc))
         raise SystemExit(BAD) from exc
     except restack.NotYet as exc:
