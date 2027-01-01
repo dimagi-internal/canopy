@@ -3971,12 +3971,15 @@ def email_read(repo, agent, account, client, thread_id):
 
 
 class _GmailQuery(click.Command):
-    """Lets a word of the query start with a minus (`-from:ann@example.org`), as Gmail writes "not"."""
+    """Lets a query start with a minus (`-from:ann@example.org`), as Gmail writes "not".
+
+    Only what cannot be a mistyped flag: `-max 5` or `-json`, searched for, would answer that there is no such mail."""
 
     MARK = "\0"
+    NOT = re.compile(r"""-(?:\w+:|["({]|[^-].*\s)""")
 
     def parse_args(self, ctx, args):
-        return super().parse_args(ctx, [self.MARK + a if re.match(r"-[^-].", a) else a for a in args])
+        return super().parse_args(ctx, [self.MARK + a if self.NOT.match(a) else a for a in args])
 
 
 def _search_line(row: dict) -> str:
@@ -3994,7 +3997,7 @@ def _search_line(row: dict) -> str:
 @email_group.command("search", cls=_GmailQuery)
 @_with_identity_options
 @click.option("--max", "--limit", "most", type=click.IntRange(1, 100), default=20, show_default=True,
-              help="The most threads to show, newest first.")
+              help="The most threads to show.")
 @click.option("--json", "-j", "as_json", is_flag=True,
               help="Emit JSON: {account, more, threads}, each thread as `gog gmail search` gives it.")
 @click.argument("query", nargs=-1, required=True)

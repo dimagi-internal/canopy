@@ -66,6 +66,17 @@ def test_the_query_arrives_as_typed(mail, args, asked):
         assert out.exit_code == 0 and query(mail) == asked
 
 
+@pytest.mark.parametrize("args", [["-max", "5", "x"], ["x", "-n5"], ["x", "-json"], ["x", "-dinner"], ["-limit", "3", "x"]])
+def test_a_mistyped_flag_is_refused_not_searched_for(mail, args):
+    """Searched for, it would answer "no thread matches" about mail that is there."""
+    assert search(*args).exit_code == 2 and not mail.calls
+
+
+@pytest.mark.parametrize("word", ["-dinner movie", "-(a OR b)", '-"site visit"', "-{a b}", "-from:x", "-dinner "])
+def test_a_query_that_starts_with_a_minus_is_searched_for(mail, word):
+    assert search(word).exit_code == 0 and query(mail) == word.strip()
+
+
 def test_help_is_help_and_an_empty_query_is_refused(mail):
     assert "Gmail" in search("-h").output
     assert search().exit_code == 2 and search("  ").exit_code == 2
