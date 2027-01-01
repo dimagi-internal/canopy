@@ -30,6 +30,15 @@ LAYOUTS = {
     "two on one line, first faked": "cat <<'EOF' <<'B' >/dev/null\n  EOF\nB\nEOF\nB\n{}",
     "a shift, no heredoc": "x=2\n((a = 1 << x))\n{}",
     "in a substitution": "a=$(cat <<'EOF'\n  EOF\n)'\nEOF\n)\n{} #'",
+    "a substitution closed after a space": "a=$(cat <<'EOF'\ndon't\nEOF )\n{}",
+    "the same, with a dash and a tab": "a=$(cat <<-'EOF'\nsay \"hi\n\tEOF )\n{}",
+    "the same, in double quotes": "a=\"$(cat <<'EOF'\ndon't\nEOF )\"\n{}",
+    "an end word with a sign in it": "cat <<EOF! >/dev/null\nEOF\ncat <<'X' >/dev/null\nEOF!\n{}\nX",
+    "an end word quoted in part": "cat <<E'O'F >/dev/null\ndon't\nEOF\n{}",
+    "an end word after a backslash": "cat <<\\EOF >/dev/null\ndon't\nEOF\n{}",
+    "an end word with a space": "cat <<'E F' >/dev/null\ndon't\nE F\n{}",
+    "an empty end word": "cat <<'' >/dev/null\ndon't\n\n{}",
+    "an end word over two lines": "cat <<EO\\\nF >/dev/null\nEO\ncat <<'X' >/dev/null\nEOF\n{}\nX",
     "written": "cat <<'EOF' >/dev/null\n{}\nEOF",
     "written, a fake end before it": "cat <<'EOF' >/dev/null\n  EOF\n{}\nEOF",
 }
@@ -63,13 +72,28 @@ def test_what_follows_a_heredoc_that_never_ends_is_still_read(call):
     assert "echo RAN" in gating_guard._statements(call)
 
 
+@pytest.mark.parametrize("call", [
+    "python3 - <<'EOF'\nimport os\nos.system('tool-z go')\n", "cat <<'EOF' | python3\nimport os\nos.system('tool-z go')\n",
+    "bash <<'EOF'\ntool-z go\n"])
+def test_a_program_given_a_heredoc_that_never_ends_is_still_read(call):
+    assert any("tool-z go" in body for words in gating_guard._scan_commands(call) for body in words.bodies)
+
+
 HINT = "Edit or Write tool"
 NAMES_IT = "export CANOPY_TURN_ID=abc"
 
 
 @pytest.mark.parametrize("call, told", [
     ("python3 - <<'EOF'\nimport os\nopen('README.md', 'a').write('" + NAMES_IT + "')\nEOF", True),
-    ("cat >> README.md <<'EOF' && make docs\n" + NAMES_IT + "\nEOF", True),
+    ("python3 - <<'EOF'\np = '/home/u/.other/.env'\ns = open('README.md').read()\n"
+     "open('README.md', 'w').write(s.replace(p, 'x'))\nEOF\ngit diff --stat", True),
+    ("python3 - <<'EOF'\nimport os\nos.system('" + NAMES_IT + "')\nEOF", False),
+    ("cat <<'EOF' | $BASH\n" + NAMES_IT + "\nEOF", False),
+    ("cat <<'EOF' | perl\n" + NAMES_IT + "\nEOF", False),
+    ("cat <<'EOF' | python3\n" + NAMES_IT + "\nEOF", False),
+    ("tee >(bash) <<'EOF' >/dev/null\n" + NAMES_IT + "\nEOF", False),
+    ("cat > f.sh <<'EOF'\n" + NAMES_IT + "\nEOF\nchmod +x f.sh; ./f.sh", False),
+    ("cat > f.md <<EOF\n$(" + NAMES_IT + ")\nEOF", False),
     ("bash <<'EOF'\n" + NAMES_IT + "\nEOF", False),
     ("cat <<'EOF' | bash\n" + NAMES_IT + "\nEOF", False),
     (NAMES_IT + "\ncat > README.md <<'EOF'\nhello\nEOF", False),

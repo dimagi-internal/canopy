@@ -163,17 +163,32 @@ import time
 # `grep -E 'a|ssh-keygen'`) look like a statement that STARTS with the command, so a rail
 # anchored at the statement start fired on prose. Every piece is still raw text (quotes kept),
 # and a statement is never smaller than a real one, so a violation inside one still matches it.
-_HEREDOC_HEAD = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z0-9_.-]+)\2")
+_HEREDOC_HEAD = re.compile(r"<<(?!<)(-?)(?:[ \t]|\\\n)*((?:\$?'[^']*'|\$?\"(?:[^\"\\]|\\.)*\"|\\.|[^\s'\"\\;&|<>()])+)", re.S)
+_Heredoc = collections.namedtuple("_Heredoc", "dash word quoted end")
 _SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh")
 _ANSI_STRING = re.compile(r"(?:[^'\\]|\\.)*", re.S)
 # Text in which no character means anything to the shell, so a reader can take it in one step.
 _PLAIN_TEXT = re.compile(r"[\w./:=,@%+~^*?\[\]!-]+")
 
 
+def _heredoc_head(text, i):
+    """The heredoc that `<<` at `text[i]` opens: (its dash, its end word, whether that was quoted, the index after it), or
+    None. The word is any shell word, and quoting a part of it (`E'O'F`, `\\EOF`) quotes the text."""
+    m = _HEREDOC_HEAD.match(text, i)
+    if not m:
+        return None
+    raw = m.group(2).replace("\\\n", "")
+    word = re.sub(r"\$?'([^']*)'|\$?\"((?:[^\"\\]|\\.)*)\"|\\(.)",
+                  lambda q: q[1] if q[1] is not None else q[3] if q[2] is None else re.sub(r'\\([$`"\\])', r"\1", q[2]),
+                  raw, flags=re.S)
+    return _Heredoc(m.group(1), word, bool(re.search(r"['\"\\]", raw)), m.end()) if raw else None
+
+
 def _heredoc_end(text, i, head, inside=False):
     """Where the body that starts at `text[i]` of the heredoc `head` opened stops, and the index after its end line, as
     bash reads it: the end word alone on a line, with tabs before it only for `<<-`. Where that word was not quoted, a
-    line ending in a backslash goes on in the next. `inside` a `$(…)`, `EOF)` ends it too, and the index is at the `)`.
+    line ending in a backslash goes on in the next. `inside` a `$(…)`, a line that starts with the word and has a `)`
+    ends it too, and the index is right after the word; so does such a last line, as `text` may be what a `$(…)` held.
     None when it never ends. bash then runs nothing after it, but `((1 << x))` looks the same and is no heredoc: read
     what follows as commands."""
     n, at, line = len(text), i, ""
@@ -181,14 +196,14 @@ def _heredoc_end(text, i, head, inside=False):
         j = text.find("\n", i)
         j = n if j < 0 else j
         line, i = line + text[i:j], j + 1
-        if not head.group(2) and (len(line) - len(line.rstrip("\\"))) % 2:
+        if not head.quoted and (len(line) - len(line.rstrip("\\"))) % 2 and j < n:
             line = line[:-1]
             continue
-        word = line.lstrip("\t") if head.group(1) else line
-        if word == head.group(3):
+        word = line.lstrip("\t") if head.dash else line
+        if word == head.word:
             return at, min(n, i)
-        if inside and word.startswith(head.group(3) + ")"):
-            return at, j - len(word) + len(head.group(3))
+        if head.word and word.startswith(head.word) and (j == n or inside and ")" in word[len(head.word):]):
+            return at, j - len(word) + len(head.word)
         at, line = i, ""
     return None
 
@@ -260,19 +275,21 @@ def _split_statements(subject):
             j = min(n, _substitution_end(subject, i + 2) + 1)
             cur.append(subject[i:j]); i = j; continue
         if subject.startswith("<<", i) and not subject.startswith("<<<", i):
-            m = _HEREDOC_HEAD.match(subject, i)
+            m = _heredoc_head(subject, i)
             if m:
                 pending.append((m, len(out)))
-                cur.append(m.group(0)); i = m.end(); continue
+                cur.append(subject[i:m.end]); i = m.end; continue
         if c == "\n":
             flush(); i += 1
             line_end = len(out)
             for head, index in pending:
                 ended = _heredoc_end(subject, i, head)
                 if ended is None:
+                    if index < line_end and fed_to_shell(index):
+                        out.extend(_statements(subject[i:]))
                     continue
                 start, (end, i) = i, ended
-                bodies.append((index, start, end, bool(head.group(2))))
+                bodies.append((index, start, end, head.quoted))
                 if index < line_end and fed_to_shell(index):
                     out.extend(_statements(subject[start:end]))
             pending = []
@@ -352,14 +369,14 @@ def _blank_inert(subject, chars=";|&\n"):
             elif subject.startswith("$(", i) or subject[i] == "`":
                 spans.append((start, i))
                 tick = subject[i] == "`"
-                i = start = code(i + (1 if tick else 2), "`" if tick else ")", spans)
+                i = start = code(i + (1 if tick else 2), "`" if tick else ")", spans, not tick)
             else:
                 i += 1
         i = min(i, end)
         spans.append((start, i))
         return i
 
-    def code(i, closer, parent):
+    def code(i, closer, parent, comsub=False):
         """Scan commands up to the unquoted `closer`; returns the index after it. The text of
         a nested scan is the enclosing pipeline's too (`bash -c "$(cat <<EOF …)"`)."""
         spans, words, heredocs = [], [], []
@@ -399,7 +416,8 @@ def _blank_inert(subject, chars=";|&\n"):
                 i = expanding(i + 1, '"', spans) + 1
                 words.append("_")
             elif c == "`" or c == "(" or subject.startswith("$(", i):
-                i = code(i + (2 if c == "$" else 1), "`" if c == "`" else ")", spans)
+                i = code(i + (2 if c == "$" else 1), "`" if c == "`" else ")", spans,
+                         c != "`" and (comsub or c == "$" or subject[i - 1:i] in ("<", ">")))
                 words.append("_")
             elif subject.startswith("${", i):          # `${x# }`: no comment, no quote
                 j = subject.find("}", i)
@@ -413,19 +431,18 @@ def _blank_inert(subject, chars=";|&\n"):
             elif subject.startswith("<<<", i):
                 words.append(" ")
                 i += 3
-            elif c == "<" and _HEREDOC_HEAD.match(subject, i):
-                m = _HEREDOC_HEAD.match(subject, i)
-                heredocs.append(m)
+            elif c == "<" and _heredoc_head(subject, i):
+                heredocs.append(_heredoc_head(subject, i))
                 words.append(" ")
-                i = m.end()
+                i = heredocs[-1].end
             elif c == "\n":
                 i += 1
                 for m in heredocs:
-                    ended = _heredoc_end(subject, i, m)
+                    ended = _heredoc_end(subject, i, m, comsub)
                     if ended is None:                  # not a heredoc after all (`1 << x`)
                         continue
                     stop, after = ended
-                    if m.group(2):
+                    if m.quoted:
                         spans.append((i, stop))
                     else:
                         expanding(i, stop, spans)
@@ -2917,16 +2934,27 @@ def _find_refused(command, refusal, judge, found):
         found["next"] = judge(_without(command, lines))
 
 
+#: What a python program starts another program, or runs text, with.
+_PY_RUNS = re.compile(r"subprocess|system|popen|spawn|exec|eval|compile|__|importlib|runpy|pty|\brun\b|environ", re.I)
+
+
 def _without_written_text(command):
-    """`command` without the text it hands by heredoc to a program that writes files, None when it holds no such text
-    or something in the call could run it."""
+    """`command` without the text it hands by heredoc to `cat`, `tee` or a python program that starts nothing. None when it
+    holds no such text, or when any command in it is not one of `_TEXT_COMMANDS` or not a plain one: it could run the text."""
     bodies, blanked = [], command
     statements = _statements(command, bodies)
-    for index, start, end, _ in bodies:
-        words = _strip_wrappers(statements[index].split()) if index < len(statements) else []
-        if words and re.fullmatch(r"cat|tee|python[\d.]*", os.path.basename(words[0])):
-            blanked = blanked[:start] + re.sub(r"[^\n]", " ", command[start:end]) + blanked[end:]
-    return None if blanked == command or _TEXT_RUNNER.search(re.sub(r"\bpython[\d.]*", "", blanked)) else blanked
+    words = [(_text_words(s) or ([""],))[0] for s in statements]
+    if not bodies or not all(w[0] for w in words):
+        return None
+    for index, start, end, quoted in bodies:
+        body = command[start:end]
+        python = words[index][0] in ("python", "python3")
+        if not quoted and re.search(r"[`$]", body) or python and _PY_RUNS.search(body):
+            return None
+        if python or words[index][0] in ("cat", "tee"):
+            blanked = blanked[:start] + re.sub(r"[^\n]", " ", body) + blanked[end:]
+    fed = [k for k, w in enumerate(words) if w[0].startswith("python") and not any(b[0] == k for b in bodies)]
+    return None if blanked == command or fed else blanked
 
 
 #: Programs whose next words say what they do. Of any other only the name is shown: what follows can be a secret.
@@ -3259,10 +3287,10 @@ def _substitution_end(text, i):
         if c == "\\":
             i += 2; continue
         if c == "<" and text.startswith("<<", i):
-            m = None if text.startswith("<<<", i) else _HEREDOC_HEAD.match(text, i)
+            m = None if text.startswith("<<<", i) else _heredoc_head(text, i)
             if m:
                 heredocs.append(m)
-            i = m.end() if m else i + 3; continue
+            i = m.end if m else i + 3; continue
         if c == "\n" and heredocs:                     # a body may hold any quote or bracket
             i += 1
             for m in heredocs:
@@ -3414,10 +3442,9 @@ def _scan_commands(text, depth=0, group=()):
             i += 1
             for m, owner in pending_heredocs:
                 ended = _heredoc_end(text, i, m)
-                if ended is None:
-                    continue
-                start, (stop, i) = i, ended
-                owner.bodies, owner.literal = (*owner.bodies, text[start:stop]), (*owner.literal, bool(m.group(2)))
+                # One that never ends is given to its program all the same, and what it holds is read as commands too.
+                start, (stop, i) = i, ended or (n, i)
+                owner.bodies, owner.literal = (*owner.bodies, text[start:stop]), (*owner.literal, m.quoted)
             pending_heredocs.clear()
             continue
         if c in " \t":
@@ -3426,10 +3453,10 @@ def _scan_commands(text, depth=0, group=()):
             j = text.find("\n", i)
             i = n if j < 0 else j; continue
         if c == "<" and text.startswith("<<", i) and not text.startswith("<<<", i):
-            m = _HEREDOC_HEAD.match(text, i)
+            m = _heredoc_head(text, i)
             if m:
                 pending_heredocs.append((m, words))
-                end_word(); i = m.end(); continue
+                end_word(); i = m.end; continue
         if c in "<>" or (c == "&" and text[i + 1:i + 2] == ">"):   # a redirect: `2>&1`, `cat>f`, `&>f`
             if in_word and not "".join(cur).isdigit():
                 end_word()
