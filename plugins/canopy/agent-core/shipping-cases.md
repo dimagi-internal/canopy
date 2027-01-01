@@ -395,3 +395,15 @@ gets **verified, not asserted**.
 On a laptop turn (no variable), take the first name from the caller envelope (`who_is_asking`) when
 someone other than your owner caused the work. Nobody in particular (a schedule, your own backlog), or
 no name = no trailer.
+
+## Before the merge: a fresh review, and a run over real records
+
+**Consent, who may see what, counting people for privacy, or a whole new part of the system.** An agent that did
+not write the change reviews its diff before the merge. Give it the change and what it must guarantee, not your
+conclusion. Fix what it finds, then merge, and say in the PR that it was done. A review after the deploy finds the
+same faults while they are live.
+
+**A change that counts, filters, dates or migrates existing records.** Run the new rule over the real records,
+read-only, and read a few rows on each side of it yourself: tests hold only the rows you thought of. Check which
+moment a date field records (when it happened, or when it was stored) and whether a list stops at a limit. For a
+data migration, also say what the version still serving does to the same rows meanwhile.
