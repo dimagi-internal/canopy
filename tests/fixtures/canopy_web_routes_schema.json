@@ -1597,6 +1597,11 @@
     "operationId": "watch_pull_request"
    }
   },
+  "/api/canopy-sessions/pull-request-watches/seen": {
+   "post": {
+    "operationId": "saw_pull_request"
+   }
+  },
   "/api/canopy-sessions/pull-request-watches/stop": {
    "post": {
     "operationId": "stop_watching_pull_request"
@@ -1691,6 +1696,11 @@
   "/api/canopy-sessions/wake-up": {
    "post": {
     "operationId": "wake_me_later"
+   }
+  },
+  "/api/canopy-sessions/workflow-run-watches/stop": {
+   "post": {
+    "operationId": "stop_watching_workflow_run"
    }
   },
   "/api/canopy-sessions/{session_id}": {
