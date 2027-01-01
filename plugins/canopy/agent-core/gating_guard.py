@@ -227,6 +227,48 @@ def _heredoc_end(text, i, head, inside=False):
     return None
 
 
+_LIVE_TEXT = re.compile(r"\\.|\$\(\(|\$\(|`", re.S)
+
+
+def _runs_in_text(body):
+    """The commands bash runs in the text of a heredoc whose end word was not quoted: what each `$(…)` and each pair of
+    backticks holds. A quote or a `#` means nothing there, and a backslash keeps the next `$` or backtick as text. One
+    that is never closed holds all that follows."""
+    if "$" not in body and "`" not in body:
+        return []
+    body = re.sub(r"(\\\\)|\\\n", lambda m: m[1] or "", body)       # a line that goes on is joined before it is read
+    found, i, n = [], 0, len(body)
+    while m := _LIVE_TEXT.search(body, i):
+        i = m.end()
+        if m[0][0] == "\\":
+            continue
+        if m[0] == "`":
+            j = _quoted_end(body, m.start())
+            closed = j - 1 >= i and body[j - 1] == "`"
+            found.append(re.sub(r"\\([$`\\])", r"\1", body[i:j - 1 if closed else n]))
+            i = j
+            continue
+        start = m.start() + 2
+        j = _substitution_end(body, start)
+        if m[0] == "$((" and j < n and _is_sum(body[start:j]):
+            continue                                   # a `$(…)` in the sum is found next
+        found.append(body[start:j])
+        i = j + 1
+        if j >= n:
+            break
+    return found
+
+
+def _is_sum(inside):
+    """Is `(…)`, what a `$(` holds, one bracket from its first sign to its last? `(a); (b)` is two commands."""
+    depth = 0
+    for m in re.finditer(r"[()]", inside):
+        depth += 1 if m[0] == "(" else -1
+        if not depth:
+            return m.end() == len(inside)
+    return False
+
+
 def _quoted_end(text, i):
     """The index just past the quoted string or backtick span starting at `text[i]`."""
     q, n = text[i], len(text)
@@ -251,17 +293,19 @@ def _statements(subject, bodies=None):
 
     A heredoc body is data (a file being written, a PR body), so it is no statement of its
     own; the exception is a body fed to a shell (`bash <<EOF`, `cat <<EOF | sudo bash`), whose
-    lines are statements.
-    `bodies`, a list, is given each body: (index of its statement, start, end, delimiter quoted)."""
-    out, found = _split_statements(subject)
+    lines are statements. What a `$(…)` in a body runs comes last.
+    `bodies`, a list, is given each body: (index of its statement, start, end, delimiter quoted). Who asks for them looks
+    for a `$(…)` there itself, and gets the statements that stand in the call."""
+    out, found, live = _split_statements(subject)
     if bodies is not None:
         bodies.extend(found)
-    return list(out)
+        return list(out)
+    return [*out, *live]
 
 
 @functools.lru_cache(maxsize=32)                       # every `per_statement` rail asks for the same call's
 def _split_statements(subject):
-    out, cur, pending, bodies = [], [], [], []
+    out, cur, pending, bodies, live = [], [], [], [], []
     piped_from = {}                                    # statement index -> the index whose output it reads
     i, n = 0, len(subject)
 
@@ -309,6 +353,9 @@ def _split_statements(subject):
                     continue
                 start, (end, i) = i, ended
                 bodies.append((index, start, end, head.quoted))
+                if not head.quoted:
+                    for run in _runs_in_text(subject[start:end]):
+                        live.extend(_statements(run))
                 if index < line_end and fed_to_shell(index):
                     out.extend(_statements(subject[start:end]))
             pending = []
@@ -326,7 +373,7 @@ def _split_statements(subject):
             flush(); i += 1; continue
         cur.append(c); i += 1
     flush()
-    return tuple(out), tuple(bodies)
+    return tuple(out), tuple(bodies), tuple(live)
 
 
 @functools.lru_cache(maxsize=32)
@@ -3485,6 +3532,10 @@ def _scan_commands(text, depth=0, group=()):
                 endless = endless or ended is None
                 start, (stop, i) = i, ended or (n, i)
                 owner.bodies, owner.literal = (*owner.bodies, text[start:stop]), (*owner.literal, m.quoted)
+                runs = [] if m.quoted else _runs_in_text(text[start:stop])
+                owner.ran = (*owner.ran, *runs)
+                for body in runs if depth < _SCAN_DEPTH else ():
+                    cmds.extend(_scan_commands(body, depth + 1, (*group, next(_GROUPS))))
             pending_heredocs.clear()
             continue
         if c in " \t":
