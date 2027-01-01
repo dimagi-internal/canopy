@@ -361,7 +361,7 @@ canopy queue restack <n> --repo <owner>/<repo> && canopy queue merge <n> --repo 
 ```
 
 It moves and pushes only that PR's own commits, or refuses, says why and changes nothing. When it cannot tell which
-are its own, name the last one that is not with `--after <commit>`. On a conflict it prints the rebase to do by hand.
+are its own, name the last one that is not with `--after <commit>`; everything in the commits up to there is left out. On a conflict it prints the rebase to do by hand.
 Three deep: one at a time, from the bottom, each after the one below it has merged.
 
 When the second does not need the first's code, branch it from main instead.

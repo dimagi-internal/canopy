@@ -10,6 +10,7 @@ import subprocess
 import pytest
 from click.testing import CliRunner
 
+from orchestrator import restack
 from orchestrator.cli import main
 
 
@@ -39,7 +40,7 @@ class World:
 
     def write(self, **files):
         for name, text in files.items():
-            (self.clone / name).write_text(text, encoding="utf-8")
+            (self.clone / name).write_bytes(text.encode())
             self.git("add", name)
 
     def commit(self, title, *args, **files):
@@ -590,7 +591,7 @@ def test_the_next_change_built_on_this_one_stays_where_it_is(stack):
 # --- a push that is cut off ---------------------------------------------------------------------------------------
 
 def cut_off(cmd):
-    return subprocess.CompletedProcess(cmd, 128, "", "fatal: the remote end hung up unexpectedly")
+    return subprocess.CompletedProcess(cmd, 128, b"", b"fatal: the remote end hung up unexpectedly")
 
 
 def test_a_push_that_never_arrived_changes_nothing(stack):
@@ -655,3 +656,255 @@ def test_binary_files_and_removed_ones_move_whole(stack):
     stack.pr(2, "second")
     assert do()[0] == 0
     assert (stack.clone / "blob").read_bytes() == bytes(range(256)) * 20 and not (stack.clone / "c").exists()
+
+
+# --- a commit of the merged PR that the follow-up changed -----------------------------------------------------------
+
+@pytest.fixture
+def rewritten(w):
+    """#1 (a1, a2); the follow-up starts from it, and ``how`` may rewrite #1's commits there before its own c1."""
+    def make(how, late=None):
+        w.git("switch", "-q", "-c", "first")
+        w.commit("a1", shared=w.line(3, "three, first"))
+        w.commit("a2", a="a\n", other="1\n2\n3\n4\n5\n6\n7\n8\n")
+        w.pr(1, "first")
+        w.git("switch", "-q", "-c", "second")
+        how()
+        w.commit("c1", c="c\n")
+        w.pr(2, "second")
+        if late:
+            w.git("switch", "-q", "first")
+            late()
+            w.pr(1, "first")
+            w.git("switch", "-q", "second")
+        w.squash(1)
+        return w
+    return make
+
+
+def autosquash(w, *, onto="main", **files):
+    def how():
+        w.write(**files)
+        w.git("commit", "-q", "--fixup", "HEAD")
+        w.git("-c", "sequence.editor=true", "rebase", "-q", "-i", "--autosquash", onto)
+    return how
+
+
+def amend(w, **files):
+    return lambda: w.commit("a2", "--amend", **files)
+
+
+@pytest.mark.parametrize("files", [{"a": "a\nmy own line\n"}, {"mine": "a whole new file\n"}, {"a": "a  \n"}, {"a": "a\r\n"}])
+@pytest.mark.parametrize("fold", [autosquash, amend])
+def test_a_fix_folded_into_a_commit_of_the_merged_pr_is_not_lost(w, rewritten, fold, files):
+    """Same author, time and title as the merged one; the content says it is not the same. White space counts."""
+    rewritten(fold(w, **files))
+    refuses(w, "a2", "other content than in #1", "--after " + w.sha("second^")[:12], "a commit of its own")
+    # Split out, as it says, it moves.
+    w.git("reset", "-q", "--hard", "first")
+    w.commit("my fix", **files)
+    w.commit("c1", c="c\n")
+    w.pr(2, "second")
+    assert do()[0] == 0 and w.own("second") == ["my fix", "c1"]
+
+
+def test_a_changed_commit_of_the_merged_pr_is_left_out_when_told(w, rewritten):
+    rewritten(amend(w, a="a\nmy own line\n"))
+    assert do(2, "--after", w.sha("second^"))[0] == 0 and w.own("second") == ["c1"]
+
+
+def test_a_changed_commit_whose_change_is_all_in_main_is_left_out(w, rewritten):
+    """Somebody made the same fix on main. The other of these two has nothing but what main has."""
+    w = rewritten(amend(w, a="a\nmy own line\n"))
+    w.git("switch", "-q", "main")
+    w.git("pull", "-q", "origin", "main")
+    w.commit("the same fix (#97)", a="a\nmy own line\n")
+    w.git("push", "-q", "origin", "main")
+    w.git("switch", "-q", "second")
+    assert do()[0] == 0 and w.own("second") == ["c1"]
+
+
+def test_another_commit_of_the_same_title_and_second_is_not_lost(w, rewritten):
+    def twin():
+        at = w.git("log", "-1", "--format=%aI")
+        w.commit("a2", f"--date={at}", mine="mine\n")
+    rewritten(twin)
+    assert w.git("log", "-2", "--format=%at %s", "second^").splitlines()[0] == w.git("log", "-1", "--format=%at %s", "first")
+    refuses(w, "a2", "other content than in #1")
+
+
+def test_base_and_follow_up_both_amended_the_same_commit(w, rewritten):
+    rewritten(amend(w, a="a\nmy own line\n"), late=amend(w, a="a\ntheir line\n"))
+    refuses(w, "a2", "other content than in #1")
+
+
+def test_a_rebased_follow_up_whose_base_is_as_it_was(w, rewritten):
+    """Other commits, the same content: main came under them."""
+    def how():
+        w.git("switch", "-q", "main")
+        w.commit("somebody's (#50)", m="m\n")
+        w.git("push", "-q", "origin", "main")
+        w.git("switch", "-q", "second")
+        w.git("rebase", "-q", "main")
+    rewritten(how)
+    w.git("switch", "-q", "main")
+    w.git("pull", "-q", "origin", "main")
+    w.commit("the same file again (#51)", m="m, again\n")
+    w.git("push", "-q", "origin", "main")
+    w.git("switch", "-q", "second")
+    assert w.sha("second~2") != w.sha("first^") and do()[0] == 0 and w.own("second") == ["c1"]
+
+
+def test_a_follow_up_that_merged_main_in_and_main_went_on(w):
+    merged_back(w, by_hand=False)
+    w.git("switch", "-q", "main")
+    w.git("pull", "-q", "origin", "main")
+    w.commit("the same file (#52)", m="m, a third time\n")
+    w.git("push", "-q", "origin", "main")
+    w.git("switch", "-q", "second")
+    assert do()[0] == 0 and w.own("second") == ["c1", "c2"]
+
+
+def test_the_base_got_another_commit_after_the_follow_up_branched(w, rewritten):
+    rewritten(lambda: None, late=lambda: w.commit("a3", a="a3\n"))
+    assert do()[0] == 0 and w.own("second") == ["c1"]
+
+
+@pytest.mark.parametrize("with_more", [False, True])
+def test_a_commit_of_the_merged_pr_split_in_two(w, rewritten, with_more):
+    """The first half keeps author, time and title. Both halves are in main, unless one holds more."""
+    def split():
+        w.git("rm", "-q", "--cached", "other")
+        w.git("commit", "-q", "--amend", "-m", "a2")
+        w.commit("a2, second half", other=(w.clone / "other").read_text(encoding="utf-8") + "mine\n" * with_more)
+    rewritten(split)
+    if with_more:
+        refuses(w, "a2, second half")
+    else:
+        assert do()[0] == 0 and w.own("second") == ["c1"]
+
+
+def test_a_cherry_pick_of_the_merged_prs_commit(w):
+    """The follow-up starts from main and picks a2 over: as it was, or with a conflict resolved its own way."""
+    w.git("switch", "-q", "-c", "first")
+    w.commit("a1", shared=w.line(3, "three, first"))
+    w.commit("a2", shared=w.line(3, "three, second"), a="a\n")
+    w.pr(1, "first")
+    w.git("switch", "-q", "-c", "second", "main")
+    w.commit("c0", shared=w.line(3, "three, mine"))
+    w.real(["git", "cherry-pick", "first"], cwd=w.clone, capture_output=True)
+    w.write(shared=w.git("show", "main:shared").replace("3\n", "three, second and mine\n", 1) + "\n")
+    w.git("-c", "core.editor=true", "cherry-pick", "--continue")
+    w.commit("c1", c="c\n")
+    w.pr(2, "second")
+    w.squash(1)
+    refuses(w, "a2", "other content than in #1")
+
+
+def test_a_clean_cherry_pick_above_its_own_commits_is_asked_about(w):
+    w.git("switch", "-q", "-c", "first")
+    w.commit("a1", a="a\n")
+    w.pr(1, "first")
+    w.git("switch", "-q", "-c", "second", "main")
+    w.commit("c0", z="z\n")
+    w.git("cherry-pick", "first")
+    w.commit("c1", c="c\n")
+    w.pr(2, "second")
+    w.squash(1)
+    refuses(w, "not clear whose", "c0")
+
+
+@pytest.mark.parametrize("folded", [False, True])
+def test_an_empty_commit_of_the_merged_pr(w, folded):
+    """"Start CI" in #1, and the follow-up put its own work into that one."""
+    w.git("switch", "-q", "-c", "first")
+    w.commit("a1", a="a\n")
+    w.commit("Start CI")
+    w.pr(1, "first")
+    w.git("switch", "-q", "-c", "second")
+    if folded:
+        w.commit("Start CI", "--amend", mine="mine\n")
+    w.commit("c1", c="c\n")
+    w.pr(2, "second")
+    w.squash(1)
+    if folded:
+        refuses(w, "Start CI", "other content than in #1")
+    else:
+        assert do()[0] == 0 and w.own("second") == ["c1"]
+
+
+# --- the last look before the push ------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("files", [{"a": "a\nmy own line\n"}, {"mine": "a whole new file\n"}])
+def test_what_the_pr_changes_is_compared_as_a_whole_whoever_said_what_is_merged(w, rewritten, monkeypatch, files):
+    """Should the sorting ever be wrong again: here it takes the changed a2 for #1's, by force."""
+    rewritten(amend(w, **files))
+
+    def wrong(self):
+        self._read_merged(1)
+        return set(self._mine()[:2])
+    monkeypatch.setattr(restack._Move, "_below", wrong)
+    refuses(w, "would be lost", *files)
+
+
+def test_a_merge_driver_of_the_repo_cannot_hide_a_loss(stack):
+    """`merge=ours` with a driver that keeps main's file: the move would come out empty, and look like main had it all."""
+    stack.git("config", "merge.ours.driver", "true")
+    stack.commit("attributes", **{".gitattributes": "c merge=ours\n"})
+    stack.commit("c3", c="c, mine\n")
+    stack.pr(2, "second")
+    stack.git("switch", "-q", "main")
+    stack.git("pull", "-q", "origin", "main")
+    stack.commit("somebody's (#97)", **{"c": "theirs\n", ".gitattributes": "c merge=ours\n"})
+    stack.git("push", "-q", "origin", "main")
+    stack.git("switch", "-q", "second")
+    refuses(stack, "conflicts with main in c")
+
+
+# --- the user's own settings, and files git does not watch --------------------------------------------------------------
+
+@pytest.mark.parametrize("cleanup", ["strip", "scissors", "whitespace", "default", "verbatim"])
+def test_messages_are_kept_byte_for_byte(stack, cleanup):
+    message = "c3\n\n\n# a heading\n#1 in a list  \n\n# ------------------------ >8 ------------------------\nbelow\n\n\n"
+    stack.write(d="d\n")
+    stack.git("commit", "-q", "--cleanup=verbatim", "-m", message)
+    stack.pr(2, "second")
+    stack.git("config", "commit.cleanup", cleanup)
+
+    def raw():
+        return stack.real(["git", "cat-file", "commit", "second"], cwd=stack.origin, capture_output=True).stdout.partition(b"\n\n")[2]
+    was = raw()
+    assert b"# a heading" in was and was.endswith(b"\n\n\n")
+    assert do()[0] == 0 and raw() == was
+
+
+def test_a_message_in_another_encoding_is_kept(stack):
+    stack.git("config", "i18n.commitEncoding", "ISO-8859-1")
+    (stack.root / "message").write_bytes("caf\u00e9\n".encode("latin-1"))
+    stack.git("commit", "-q", "--allow-empty", "-F", str(stack.root / "message"))
+    stack.pr(2, "second")
+    stack.git("config", "--unset", "i18n.commitEncoding")
+    assert do()[0] == 0
+    raw = stack.real(["git", "cat-file", "commit", "second"], cwd=stack.origin, capture_output=True).stdout
+    assert b"encoding ISO-8859-1" in raw and raw.endswith("caf\u00e9\n".encode("latin-1"))
+
+
+@pytest.mark.parametrize("theirs, mine", [("local.env", "local.env"), ("conf/a", "conf"), ("conf", "conf/a")])
+def test_an_ignored_file_in_the_way_is_not_written_over(stack, theirs, mine):
+    stack.git("switch", "-q", "main")
+    stack.git("pull", "-q", "origin", "main")
+    (stack.clone / theirs).parent.mkdir(exist_ok=True)
+    stack.commit("new file (#98)", **{theirs: "theirs\n"})
+    stack.git("push", "-q", "origin", "main")
+    stack.git("switch", "-q", "second")
+    with open(stack.clone / ".git" / "info" / "exclude", "a", encoding="utf-8") as f:
+        f.write("local.env\nconf\n*.log\n")
+    (stack.clone / "x.log").write_text("harmless\n", encoding="utf-8")
+    (stack.clone / mine).parent.mkdir(exist_ok=True)
+    (stack.clone / mine).write_text("mine, ignored\n", encoding="utf-8")
+    refuses(stack, mine, "Move them away")
+    assert (stack.clone / mine).read_text(encoding="utf-8") == "mine, ignored\n"
+    (stack.clone / mine).unlink()
+    if "/" in mine:
+        (stack.clone / mine).parent.rmdir()
+    assert do()[0] == 0 and (stack.clone / theirs).read_text(encoding="utf-8") == "theirs\n" and (stack.clone / "x.log").exists()
