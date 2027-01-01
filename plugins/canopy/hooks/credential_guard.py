@@ -475,6 +475,25 @@ def hide_printed_logins(data: dict) -> dict | None:
     return {"hookSpecificOutput": {"hookEventName": "PostToolUse", "updatedToolOutput": cleaned}}
 
 
+def _with_long_output(data: dict, out: dict | None) -> dict | None:
+    """`out`, with what Claude sees of an output too long for one answer (long_output.py). Here, not in a hook of its
+    own: of two hooks that replace one result, either may win, and the other could show the secret again."""
+    if data.get("tool_name") != "Bash" or data.get("hook_event_name") != "PostToolUse" or (out or {}).get("continue") is False:
+        return out
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import long_output
+        add = long_output.fit(data.get("tool_response"), hide_secrets)
+    except Exception:  # noqa: BLE001 — a convenience: never at the cost of the answer above
+        return out
+    if not add:
+        return out
+    said = (out or {}).get("hookSpecificOutput", {})
+    if said.get("additionalContext") and add.get("additionalContext"):
+        add["additionalContext"] = f"{said['additionalContext']}\n{add['additionalContext']}"
+    return {**(out or {}), "hookSpecificOutput": {"hookEventName": "PostToolUse", **said, **add}}
+
+
 def current_turn(session_id: str, *, root=None) -> str:
     if not session_id or not _SID.match(session_id):
         return ""
@@ -770,6 +789,7 @@ def main(argv) -> int:
             if hidden:
                 out = {**(out or {}), "hookSpecificOutput": {**(out or {}).get("hookSpecificOutput", {}),
                                                              **hidden["hookSpecificOutput"]}}
+            out = _with_long_output(data, out)
         if out:
             print(json.dumps(out))
     except Exception:  # noqa: BLE001 — never wedge a session on a broken guard
