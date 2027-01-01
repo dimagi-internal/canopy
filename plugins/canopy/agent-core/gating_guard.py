@@ -163,7 +163,8 @@ import time
 # `grep -E 'a|ssh-keygen'`) look like a statement that STARTS with the command, so a rail
 # anchored at the statement start fired on prose. Every piece is still raw text (quotes kept),
 # and a statement is never smaller than a real one, so a violation inside one still matches it.
-_HEREDOC_HEAD = re.compile(r"<<(?!<)(-?)(?:[ \t]|\\\n)*((?:\$?'[^']*'|\$?\"(?:[^\"\\]|\\.)*\"|\\.|[^\s'\"\\;&|<>()])+)", re.S)
+_HEREDOC_HEAD = re.compile(r"<<(?!<)(?:\\\n)*(-?)(?:[ \t]|\\\n)*"
+                           r"((?:\$?'[^']*'|\$?\"(?:[^\"\\]|\\.)*\"|\\.|[^ \t\n'\"\\;&|<>()])+)", re.S)
 _Heredoc = collections.namedtuple("_Heredoc", "dash word quoted end")
 _SHELL_NAMES = ("bash", "sh", "zsh", "dash", "ksh")
 _ANSI_STRING = re.compile(r"(?:[^'\\]|\\.)*", re.S)
@@ -173,14 +174,24 @@ _PLAIN_TEXT = re.compile(r"[\w./:=,@%+~^*?\[\]!-]+")
 
 def _heredoc_head(text, i):
     """The heredoc that `<<` at `text[i]` opens: (its dash, its end word, whether that was quoted, the index after it), or
-    None. The word is any shell word, and quoting a part of it (`E'O'F`, `\\EOF`) quotes the text."""
+    None. The word is any shell word, and quoting a part of it (`E'O'F`, `\\EOF`) quotes the text. None for a shift in
+    `((…))`, and for a word with a substitution in it: what ends that one is not guessed at."""
     m = _HEREDOC_HEAD.match(text, i)
-    if not m:
+    if not m or re.search(r"`|\$\{", m.group(2)) or text[m.end() - 1:m.end() + 1] == "$(":
+        return None
+    line = text.rfind("\n", 0, i) + 1
+    opened = text.rfind("((", line, i)
+    if opened >= 0 and not re.search(r"\)\)|['\"\\]", text[opened:i]) and re.match(r"[^\n'\"]*?\)\)", text[m.end():m.end() + 400]):
         return None
     raw = m.group(2).replace("\\\n", "")
-    word = re.sub(r"\$?'([^']*)'|\$?\"((?:[^\"\\]|\\.)*)\"|\\(.)",
-                  lambda q: q[1] if q[1] is not None else q[3] if q[2] is None else re.sub(r'\\([$`"\\])', r"\1", q[2]),
-                  raw, flags=re.S)
+
+    def plain(q):
+        if q[1] is not None:
+            return _unescaped(q[1])
+        if q[2] is not None:
+            return q[2]
+        return q[4] if q[3] is None else re.sub(r'\\([$`"\\])', r"\1", q[3])
+    word = re.sub(r"\$'([^']*)'|'([^']*)'|\$?\"((?:[^\"\\]|\\.)*)\"|\\(.)", plain, raw, flags=re.S)
     return _Heredoc(m.group(1), word, bool(re.search(r"['\"\\]", raw)), m.end()) if raw else None
 
 
@@ -192,6 +203,8 @@ def _heredoc_end(text, i, head, inside=False):
     None when it never ends. bash then runs nothing after it, but `((1 << x))` looks the same and is no heredoc: read
     what follows as commands."""
     n, at, line = len(text), i, ""
+    if text.find(head.word, i) < 0 and (head.quoted or "\\\n" not in text):
+        return None                                    # the quick answer, for a call with many of them
     while i < n:
         j = text.find("\n", i)
         j = n if j < 0 else j
@@ -285,8 +298,6 @@ def _split_statements(subject):
             for head, index in pending:
                 ended = _heredoc_end(subject, i, head)
                 if ended is None:
-                    if index < line_end and fed_to_shell(index):
-                        out.extend(_statements(subject[i:]))
                     continue
                 start, (end, i) = i, ended
                 bodies.append((index, start, end, head.quoted))
@@ -2935,26 +2946,33 @@ def _find_refused(command, refusal, judge, found):
 
 
 #: What a python program starts another program, or runs text, with.
-_PY_RUNS = re.compile(r"subprocess|system|popen|spawn|exec|eval|compile|__|importlib|runpy|pty|\brun\b|environ", re.I)
+_PY_RUNS = re.compile(r"subprocess|system|popen|spawn|exec|eval|getattr|globals|vars\(|timeit|ctypes|__|importlib|runpy"
+                      r"|\bpty\b|\brun\b|environ", re.I)
+#: Commands beside which written text stays text.
+_BESIDE_TEXT = frozenset({"cat", "cd", "echo", "grep", "head", "ls", "mkdir", "pwd", "tail", "tee", "true", "wc"})
 
 
 def _without_written_text(command):
     """`command` without the text it hands by heredoc to `cat`, `tee` or a python program that starts nothing. None when it
-    holds no such text, or when any command in it is not one of `_TEXT_COMMANDS` or not a plain one: it could run the text."""
+    holds no such text, or when anything else in the call could run it."""
     bodies, blanked = [], command
     statements = _statements(command, bodies)
-    words = [(_text_words(s) or ([""],))[0] for s in statements]
-    if not bodies or not all(w[0] for w in words):
+    parsed = [_text_words(s) for s in statements]
+    if not bodies or None in parsed:
         return None
-    for index, start, end, quoted in bodies:
-        body = command[start:end]
-        python = words[index][0] in ("python", "python3")
-        if not quoted and re.search(r"[`$]", body) or python and _PY_RUNS.search(body):
+    for k, (words, written, _) in enumerate(parsed):
+        python = words[0] in ("python", "python3") and words[1:] in ([], ["-"]) and any(b[0] == k for b in bodies)
+        git = words[0] == "git" and words[1:2] in (["add"], ["diff"], ["status"])
+        if not (python or git or words[0] in _BESIDE_TEXT) or any(
+                _ENVIRONMENT_FILE.search(f) for f in written + (words[1:] if words[0] == "tee" else [])):
             return None
-        if python or words[index][0] in ("cat", "tee"):
+    for index, start, end, quoted in bodies:
+        body, name = command[start:end], parsed[index][0][0]
+        if not quoted and re.search(r"[`$]", body) or name.startswith("python") and _PY_RUNS.search(body):
+            return None
+        if name.startswith("python") or name in ("cat", "tee"):
             blanked = blanked[:start] + re.sub(r"[^\n]", " ", body) + blanked[end:]
-    fed = [k for k, w in enumerate(words) if w[0].startswith("python") and not any(b[0] == k for b in bodies)]
-    return None if blanked == command or fed else blanked
+    return None if blanked == command else blanked
 
 
 #: Programs whose next words say what they do. Of any other only the name is shown: what follows can be a secret.
@@ -3361,7 +3379,7 @@ def _scan_commands(text, depth=0, group=()):
     cmds, words, cur = [], _Words(), []
     inner, last, pipe, group_floor = [], None, None, len(group)
     i, n = 0, len(text)
-    pending_heredocs = []
+    pending_heredocs, endless = [], False
     in_word = False
 
     def end_word():
@@ -3442,7 +3460,11 @@ def _scan_commands(text, depth=0, group=()):
             i += 1
             for m, owner in pending_heredocs:
                 ended = _heredoc_end(text, i, m)
-                # One that never ends is given to its program all the same, and what it holds is read as commands too.
+                # The first that never ends is given to its program all the same, and what it holds is read as commands
+                # too. One after it stands in that text: given as well, each would double the reading.
+                if ended is None and endless:
+                    continue
+                endless = endless or ended is None
                 start, (stop, i) = i, ended or (n, i)
                 owner.bodies, owner.literal = (*owner.bodies, text[start:stop]), (*owner.literal, m.quoted)
             pending_heredocs.clear()

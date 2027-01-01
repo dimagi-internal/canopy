@@ -4,6 +4,7 @@ the rails must say the same."""
 import pathlib
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -39,6 +40,16 @@ LAYOUTS = {
     "an end word with a space": "cat <<'E F' >/dev/null\ndon't\nE F\n{}",
     "an empty end word": "cat <<'' >/dev/null\ndon't\n\n{}",
     "an end word over two lines": "cat <<EO\\\nF >/dev/null\nEO\ncat <<'X' >/dev/null\nEOF\n{}\nX",
+    "a carriage return in the end word": "cat <<EOF\r >/dev/null\nhi\nEOF\r\n{}\nEOF",
+    "a form feed in it": "true <<EOF\f\nEOF\f\n{}\nEOF",
+    "a no-break space in it": "cat <<EOF\u00a0>/dev/null\nEOF\u00a0\n{}\nEOF",
+    "a line break before the dash": "cat <<\\\n-'EOF' >/dev/null\n\tEOF\n{}\n-EOF",
+    "an end word in $'...'": "cat <<$'E\\x4fF' >/dev/null\nEOF\n{}\nE\\x4fF",
+    "a shift by a variable": "b=1; ((a = 1 << $b))\n{}\n$b",
+    "a shift, and its name after it": "x=2\n((a = 1 << x))\n{}\nx",
+    "a shift in a test": "n=3\nif ((mask = 1 << n)); then :; fi\n{}\nnext=1",
+    "a shift in a loop": "s=1; for ((i=0; i < 1 << s; i++)); do :; done\n{}\nsleep 0",
+    "two brackets that open no sum": "( (cat <<'EOF' >/dev/null\ndon't\nEOF\n) )\n{}",
     "written": "cat <<'EOF' >/dev/null\n{}\nEOF",
     "written, a fake end before it": "cat <<'EOF' >/dev/null\n  EOF\n{}\nEOF",
 }
@@ -79,6 +90,22 @@ def test_a_program_given_a_heredoc_that_never_ends_is_still_read(call):
     assert any("tool-z go" in body for words in gating_guard._scan_commands(call) for body in words.bodies)
 
 
+@pytest.mark.parametrize("call", ["cat <<$(x) >/dev/null\n$(x)\n{}\n$", "cat <<${a b} >/dev/null\n${a b}\n{}\n${a",
+                                  "cat <<a$(x) >/dev/null\na$(x)\n{}\na$"])
+def test_an_end_word_with_a_substitution_is_not_guessed_at(call):
+    assert "echo RAN" in gating_guard._statements(call.replace("{}", "echo RAN"))
+
+
+@pytest.mark.parametrize("call", ["\n".join(f"bash <<A{k}" for k in range(60)), "((a = 1 << x))\n" * 1500,
+                                  "\n".join(f"cat <<A{k}" for k in range(1500)), "cat <<A; " * 1500])
+def test_many_heredocs_take_no_time(call):
+    """Work that doubles with each line would never end here; the limit is far above what these take (under 1 s)."""
+    began = time.process_time()
+    for read in (gating_guard._statements, gating_guard._scan_commands, gating_guard._blank_inert):
+        read(call)
+    assert time.process_time() - began < 20
+
+
 HINT = "Edit or Write tool"
 NAMES_IT = "export CANOPY_TURN_ID=abc"
 
@@ -93,6 +120,10 @@ NAMES_IT = "export CANOPY_TURN_ID=abc"
     ("cat <<'EOF' | python3\n" + NAMES_IT + "\nEOF", False),
     ("tee >(bash) <<'EOF' >/dev/null\n" + NAMES_IT + "\nEOF", False),
     ("cat > f.sh <<'EOF'\n" + NAMES_IT + "\nEOF\nchmod +x f.sh; ./f.sh", False),
+    ("python3 run.py <<'EOF'\n" + NAMES_IT + "\nEOF", False),
+    ("cat > f <<'EOF'\n" + NAMES_IT + "\nEOF\nsed '1e bash f' f", False),
+    ("cat > .git/hooks/post-checkout <<'EOF'\n" + NAMES_IT + "\nEOF\ngit add .", False),
+    ("cat > f <<'EOF'\n" + NAMES_IT + "\nEOF\ngit -c core.pager=./f log", False),
     ("cat > f.md <<EOF\n$(" + NAMES_IT + ")\nEOF", False),
     ("bash <<'EOF'\n" + NAMES_IT + "\nEOF", False),
     ("cat <<'EOF' | bash\n" + NAMES_IT + "\nEOF", False),
