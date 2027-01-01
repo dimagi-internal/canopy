@@ -202,6 +202,7 @@ class _Move:
         own = [c for c in mine if c not in below]
         if not any(len(self._parents(c)) < 2 for c in own):
             raise Refused("it has no commit of its own: all of them came with what is merged. Close it, or push its work first")
+        self._none_is_an_open_ones(own)
         last = [c for c in mine if c in below][-1]
         with self._worktree() as tree:
             new, moved, dropped = self._replay(tree, own, last)
@@ -305,8 +306,14 @@ class _Move:
             if not sha or self.git.within(sha, self.head):
                 continue
             if self.git.within(self.head, sha):
-                raise Refused(f"{name} has commits that were never pushed: {_few(self._titles(sha, self.head))}. Push them first: "
-                              f"git push {self.remote} {sha[:9]}:refs/heads/{self.branch}")
+                never = f"{name} has commits that were never pushed: {_few(self._titles(sha, self.head))}. "
+                into = f"git push {self.remote} {sha[:9]}:refs/heads/{self.branch}"
+                on = self.began[0]
+                if name == f"`{self.branch}`" or not on:
+                    raise Refused(f"{never}Push them first: {into}")
+                # Under another name they may as well be the next PR's, and pushing those here would put them in this one.
+                raise Refused(f"{never}If they are the next change, push them under their own name: git push -u {self.remote} {on}. "
+                              f"If they belong to PR #{self.number}, push them to `{self.branch}`")
             raise Refused(f"{name} ({sha[:9]}) and the branch on {self.remote} ({self.head[:9]}) each have commits the other lacks, "
                           f"and moving one would lose the other's. Only here: {_few(self._titles(sha, self.head))}; "
                           f"only there: {_few(self._titles(self.head, sha))}. Bring them together first")
@@ -467,6 +474,13 @@ class _Move:
                         "the rest a commit of its own, push, and run this again. To leave it out with everything in it: "
                         f"{self._command()} --after {lost[-1][:12]}")
         return set(changed)
+
+    def _none_is_an_open_ones(self, own: list[str]) -> None:
+        """An open PR that ends below this one's last commit is one this was built on. (One built on this ends above it.)"""
+        for n in wait_cli.open_with(self.number, self.asked_repo, set(own)):
+            found = wait_cli._pull_request(_MERGED_QUERY, n, self.asked_repo)
+            if found and found["headRefOid"] in own and found["headRefOid"] != self.head:
+                raise Refused(f"it is built on #{n}, which is not merged yet, and would bring that one's commits along. Run this once it is")
 
     def _say_which(self) -> str:
         return f"Name the last commit that is not this PR's own: {self._command()} --after <commit>"

@@ -305,6 +305,14 @@ def merged_below(number: int, repo: str) -> Optional[tuple[int, str, bool]]:
     return (*last, last[1] == commits[-1]["commit"]["oid"]) if last else None
 
 
+def open_with(number: int, repo: str, commits: set[str]) -> list[int]:
+    """The other open PRs that hold any of these commits of this PR."""
+    nodes = ((_pull_request(_BUILT_ON_QUERY, number, repo).get("commits")) or {}).get("nodes") or []
+    return sorted({other["number"] for c in (n["commit"] for n in nodes) if c["oid"] in commits
+                   for other in (c.get("associatedPullRequests") or {}).get("nodes") or []
+                   if other["number"] != number and other["state"] == "OPEN"})
+
+
 def rebase_by_hand(base: str, last: str) -> str:
     """The raw form of `canopy queue restack`."""
     return f"git fetch origin {base} && git rebase --onto origin/{base} {last} && git push --force-with-lease"

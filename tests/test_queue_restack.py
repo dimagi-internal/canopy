@@ -266,6 +266,15 @@ def test_refused_when_this_clone_has_commits_that_were_never_pushed(stack):
     refuses(stack, "never pushed", "c3")
 
 
+def test_the_next_change_under_its_own_name_is_not_to_be_pushed_into_this_pr(stack):
+    """`git switch -c third origin/second` tracks #2's branch. Its commits may be the next PR's, which nobody can tell here."""
+    stack.git("fetch", "-q", "origin")
+    stack.git("switch", "-q", "-c", "third", "--track", "origin/second")
+    stack.commit("d1", d="d\n")
+    out = refuses(stack, "never pushed", "d1", "third")
+    assert ":refs/heads/second" not in out and "git push -u origin third" in out
+
+
 def test_refused_when_both_sides_have_commits(stack):
     here = stack.sha()
     stack.commit("somebody's", d="d\n")
@@ -468,6 +477,24 @@ def test_the_top_one_moves_once_after_both_lower_ones_merged(w):
     w.squash(2)
     w.git("switch", "-q", "three")
     assert do(3)[0] == 0 and w.own("three") == ["three a", "three b"]
+
+
+def test_refused_while_the_one_in_between_is_still_open(w):
+    """All against main, #1 merged: #2's commits are not #3's own, and merging #3 would merge them unseen."""
+    three(w, "main", "main", "main")
+    w.squash(1)
+    out = refuses(w, "built on #2", "not merged yet", number=3, branch="three")
+    assert "queue merge 3" not in out
+
+
+def test_an_open_pr_built_on_this_one_does_not_stop_it(w):
+    """Also when this one went on after the other was started from it."""
+    three(w, "main", "main", "main")
+    w.git("switch", "-q", "two")
+    w.commit("two c", c="c\n")
+    w.pr(2, "two")
+    w.squash(1)
+    assert do(2)[0] == 0 and w.own("two") == ["two a", "two b", "two c"]
 
 
 def test_a_base_merged_into_another_open_branch_is_not_in_main_yet(w):

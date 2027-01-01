@@ -26,6 +26,8 @@ def judge(command):
     f"git -C /w/repo push origin b\n{QUEUE}",
     "git push && gh pr merge --auto 7",
     f"git push && {QUEUE} && echo --match-head-commit",
+    f"canopy queue restack 7 && {QUEUE}",                           # it pushes too
+    f"canopy queue restack 7 --repo o/r --after abc123; {QUEUE}",
 ])
 def test_queueing_right_after_a_push_is_refused_with_the_bound_form(command):
     code, _, err = judge(command)
@@ -41,6 +43,8 @@ def test_queueing_right_after_a_push_is_refused_with_the_bound_form(command):
     QUEUE,
     f"{QUEUE}; git push origin other",
     "git push; gh pr view 7",
+    "canopy queue restack 7 && canopy queue merge 7",
+    f"canopy queue restack --help; {QUEUE}",
     f"git commit -m 'never git push; {QUEUE}'",
     f"cat > notes.md <<'EOF'\ngit push\n{QUEUE}\nEOF",
 ])
