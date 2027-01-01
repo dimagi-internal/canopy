@@ -334,6 +334,16 @@ def test_agent_tasks_prints_a_short_row_per_card(fake_http):
     assert (row["next_action"], row["priority"], row["ask_open"]) == ("", 0, False)
 
 
+@pytest.mark.parametrize("more", [[], ["--open"], ["--full"]])
+def test_a_list_has_one_card_to_a_line(fake_http, more):
+    """`canopy agent tasks | grep <word>` returned the whole board, 400 KB on one line, in one session of ten."""
+    _big_board(fake_http, 3)
+    out = CliRunner().invoke(main, ["agent", "tasks", "--slug", "echo", *more]).stdout
+    cards = json.loads(out)
+    lines = [line.rstrip(",") for line in out.splitlines()]
+    assert cards and lines[0] == "[" and lines[-1] == "]" and [json.loads(line) for line in lines[1:-1]] == cards
+
+
 def test_agent_tasks_full_prints_the_whole_card(fake_http):
     assert _board_of(fake_http, _LONG_CARD, "--full") == _LONG_CARD
 

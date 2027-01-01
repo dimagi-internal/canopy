@@ -1,4 +1,4 @@
-"""The turn and ship procedures arrive whole: a longer file is cut to a preview, and the turn runs from its headings."""
+"""The procedures a turn reads arrive whole: a longer file is cut to a preview, and the turn runs from its headings."""
 import re
 from pathlib import Path
 
@@ -9,7 +9,7 @@ CORE = Path(__file__).resolve().parents[1] / "plugins" / "canopy" / "agent-core"
 ONE_READ = 28_000
 
 
-@pytest.mark.parametrize("path", sorted([*CORE.glob("turn*.md"), *CORE.glob("shipping*.md")]), ids=lambda p: p.name)
+@pytest.mark.parametrize("path", sorted(CORE.glob("**/*.md")), ids=lambda p: p.name)
 def test_each_file_of_the_procedures_fits_one_read(path):
     size = len(path.read_text(encoding="utf-8"))
     assert size <= ONE_READ, (f"{path.name} is {size} characters, over the {ONE_READ} one read returns. Move the detail "
@@ -33,6 +33,7 @@ def test_turn_and_shipping_fit_one_read_together():
     ("turn.md", "what yes and no each do"),                  # a question asked mid-turn never reaches turn-close.md
     ("turn.md", "the whole command, one you know works today"),
     ("turn.md", "one file per command"),                     # two side files together may be cut
+    ("turn.md", "prints 25 KB at most"),                     # half of the sessions printed more in one command
     ("shipping.md", "finish the rest, say in your reply what is left"),
     ("shipping.md", "a helper agent leaves this to the main session"),
     ("shipping.md", 'gh pr create --head "$(git branch --show-current)"'),   # without it gh refuses a pushed branch

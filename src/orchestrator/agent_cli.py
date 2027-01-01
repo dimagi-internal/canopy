@@ -30,7 +30,8 @@ def _client(slug, **identity):
 
 
 def _emit(obj):
-    click.echo(json.dumps(obj))
+    """JSON; of a list, each record on a line of its own, so that `| grep` and `| head` give records, not the whole list."""
+    click.echo("[\n" + ",\n".join(map(json.dumps, obj)) + "\n]" if obj and isinstance(obj, list) else json.dumps(obj))
 
 
 @click.group()
@@ -1252,7 +1253,7 @@ def agent_tasks(slug, open_only, statuses, stale, full, brief, _as_json):
     a board's signal is its handful of unresolved tasks, while its payload grows without
     bound as tasks close.
 
-    A card is a short row: empty and internal fields are left out and long texts show only their end, with
+    One card to a line, so `| grep` and `| head` give whole cards. A card is a short row: empty and internal fields are left out and long texts show only their end, with
     `notes_chars` giving the whole length. `canopy agent task <key>` reads one card whole.
     """
     if open_only and statuses:
