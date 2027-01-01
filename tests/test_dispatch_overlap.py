@@ -491,6 +491,65 @@ def test_the_note_names_the_repo_and_leaves_out_one_the_brief_only_mentions(worl
     assert "same repo" not in said
 
 
+@pytest.mark.parametrize("brief", [
+    "From Ada. Widgets Brain found a problem in how you work (finding 1062). Make the limit 13 days.",
+    "Finding 1062: wait with `widgets agent wait` and read plugins/widgets/turn.md first.",
+    "Fix src/door_book.py. Widgets told you so, and hal:turn says how.",
+])
+def test_a_product_a_person_or_a_command_with_a_repos_name_is_not_that_repo(world, brief):
+    """Two agents were sent to look at pull requests of a repo that only shares its name with the product in the brief."""
+    world.own = "https://github.com/acme/hal"
+    world.prs = [_pr(title="Colours", files=["x.py"])]
+    r = _send(brief)
+    assert r.exit_code == 0 and "added by canopy" not in _sent(world) and "Colours" not in r.stderr
+
+
+@pytest.mark.parametrize("says", ["It is yours to fix: your repo, your skill.", "Both changes are in\nyour own repo.",
+                                  "Your repository has it. acme/widgets PR 9 ended the other half.",
+                                  "The fault is not in acme/widgets but in your own repo.", "Ask nobody. Do it in your repo."])
+def test_your_own_repo_is_the_agents(world, monkeypatch, says):
+    _elsewhere(world, monkeypatch, _pr(title="Colours", files=["x.py"], head=f"{REPO}-web"))
+    world.own, world.prs = f"https://github.com/{REPO}-web", [_pr(30, title="Shapes", files=["y.py"])]
+    _send(f"From Ada. Widgets Brain found this (finding 1062). {says}")
+    said = _sent(world)
+    assert "PR 12 in acme/widgets-web" in said and "PR 30" not in said
+
+
+def test_a_file_in_no_named_repo_is_in_the_agents_own(world):
+    world.prs = [_pr(title="Colours", files=["x.py"])]
+    _send("bin/door_slides.py crashes on the cloud runner. Make it start.")
+    assert "PR 12 in acme/widgets " in _sent(world)
+
+
+def test_a_second_repo_to_change_is_listed_beside_your_own(world, monkeypatch):
+    _elsewhere(world, monkeypatch, _pr(title="Colours", files=["x.py"], head=f"{REPO}-web"))
+    world.own, world.prs = f"https://github.com/{REPO}-web", [_pr(30, title="Shapes", files=["y.py"])]
+    _send("Change the door in your own repo, then the same in acme/widgets.")
+    assert "PR 12 in acme/widgets-web" in _sent(world) and "PR 30 in acme/widgets " in _sent(world)
+
+
+@pytest.mark.parametrize("says", [
+    "The fault is not in your own repo but in acme/widgets.", "Do not change the page, your own repo or the docs. Fix acme/widgets.",
+    "Fix acme/widgets, and don\u2019t touch your repo.", "Change acme/widgets rather than your own repo."])
+def test_a_brief_that_rules_out_your_repo_is_not_about_it(world, monkeypatch, says):
+    _elsewhere(world, monkeypatch, _pr(title="Colours", files=["x.py"], head=f"{REPO}-web"))
+    world.own, world.prs = f"https://github.com/{REPO}-web", [_pr(30, title="Shapes", files=["y.py"])]
+    _send(says)
+    assert "PR 30 in acme/widgets " in _sent(world) and "PR 12" not in _sent(world)
+
+
+def test_the_same_work_in_your_own_repo_stops_it_though_the_brief_does_not_name_it(world):
+    world.own, world.prs = f"https://github.com/{REPO}", [_pr(title="Finding 1062: a limit in days")]
+    assert _stopped(world, _send("The widgets-web page is slow (finding 1062). Fix it in your own repo."))
+
+
+def test_a_clone_address_is_the_repo(world):
+    world.prs = [_pr(title="Colours", files=["x.py"])]
+    r = _send("Work in https://github.com/acme/widgets.git and make the door blue.")
+    assert "PR 12 in acme/widgets " in _sent(world)
+    assert "Other open pull requests in acme/widgets " in r.stderr and "same repo" not in r.stderr
+
+
 def test_the_same_work_in_a_repo_the_brief_only_mentions_still_stops_it(world, monkeypatch):
     _elsewhere(world, monkeypatch, _pr(body="Closes acme/widgets#7", head=f"{REPO}-web"))
     assert _stopped(world, _send("Fix issue #7 in acme/widgets, seen first in widgets-web"))

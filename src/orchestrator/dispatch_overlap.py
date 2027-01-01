@@ -152,7 +152,7 @@ def _counts(path: str) -> bool:
 
 def read_brief(text: str) -> Brief:
     text = text or ""
-    refs = [(m[1], m[2], int(m[3] or 0)) for m in _LINK.finditer(text) if m[1].lower() not in _NOT_OWNERS]
+    refs = [(m[1], m[2].removesuffix(".git"), int(m[3] or 0)) for m in _LINK.finditer(text) if m[1].lower() not in _NOT_OWNERS]
     refs += [(m[1], m[2], int(m[3])) for m in _REF.finditer(text)]
     numbers = {int(n) for m in _NUMBER.finditer(text) for n in re.findall(r"\d+", m[0])}
     short = tuple((m[1], int(m[2])) for m in _SHORT_REF.finditer(text))
@@ -366,12 +366,13 @@ def _named_repos(brief: Brief, known: list) -> list:
 
 def repos_of(brief: Brief, own_repo, get) -> list:
     """The owner/name of each repo the brief is about, [] when it cannot be told. `own_repo()` gives the target
-    agent's own, or "owner/" when only the organisation is known; it is the answer only for a brief that names a file
-    or a finding and no repo."""
+    agent's own, or "owner/" when only the organisation is known; it is the answer for a brief that says "your repo", and
+    for one that names a file or a finding and no repo."""
+    yours = [own for own in [own_repo()] if own.partition("/")[2]] if _stands(brief, _YOUR_REPO) else []
     said = list(dict.fromkeys(f"{o}/{r}" for o, r, _ in brief.refs))
     if said:
-        return said[:MAX_REPOS]
-    own = own_repo()
+        return list(dict.fromkeys(yours + said))[:MAX_REPOS]
+    own = yours[0] if yours else own_repo()
     if not own:
         return []
     owner, _, name = own.partition("/")
@@ -379,7 +380,7 @@ def repos_of(brief: Brief, own_repo, get) -> list:
     named = _named_repos(brief, [r["name"] for r in rows if isinstance(r, dict) and r.get("name")])
     if not named and name and (brief.files or brief.findings):
         return [own]
-    return [f"{owner}/{n}" for n in named][:MAX_REPOS]
+    return list(dict.fromkeys(yours + [f"{owner}/{n}" for n in named]))[:MAX_REPOS]
 
 
 def _line(text, limit: int = 100) -> str:
@@ -479,10 +480,41 @@ def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S, 
                  tuple(going.values()), unread[0] if unread else "")
 
 
-def _said_in_full(brief: Brief, repos: list) -> list:
-    """Those of `repos` the brief writes as owner/name; all of them when it writes none so. Beside one written in full,
-    another name ("cleared it in widgets-web") is as likely a product's."""
-    return [r for r in repos if re.search(rf"(?<![\w-]){re.escape(r)}(?![\w-]|\.\w)", brief.text, re.I)] or repos
+_YOUR_REPO = re.compile(r"\byour\s+(?:own\s+)?repo(?:sitory)?\b", re.I)
+_RULED_OUT = re.compile(r"\b(?:not|never|nothing|outside|except|(?:rather|other)\s+than|instead\s+of|\w+n['\u2019]t)\b(?![^.;:!?]*\bbut\b)[^.;:!?]{0,80}$", re.I)
+
+
+def _stands(brief: Brief, name: "re.Pattern") -> bool:
+    """Whether `name` is said in the brief, and not only to rule it out ("do not touch ...")."""
+    return any(not _RULED_OUT.search(brief.text[max(0, m.start() - 120):m.start()]) for m in name.finditer(brief.text))
+
+
+def _noted_repos(brief: Brief, repos: list, own_repo) -> list:
+    """Those of `repos` whose other open pull requests the brief is told of: the ones it is plainly to change, none when it
+    names none. Looking for the same work in a repo too many costs nothing; listing one sends the agent to read changes
+    that cannot touch its own.
+
+    The agent's own when the brief says "your repo", with any it writes as owner/name and not as one pull request of it.
+    Else those written as owner/name: beside one, another name ("cleared it in widgets-web") is as likely a
+    product's. Else the agent's own for a file in no named repo. Else the names that can only be a repo's: "Canopy Brain",
+    "From Ada" and `canopy agent` are not."""
+    def written(repo: str, after: str) -> bool:
+        return _stands(brief, re.compile(rf"(?<![\w-]){re.escape(repo)}(?:\.git)?{after}", re.I))
+
+    if _stands(brief, _YOUR_REPO) and (own := own_repo()) in repos:
+        return [r for r in repos if r == own or written(r, r"(?![\w/#-]|\.\w|\s+(?:PRs?|pull|issues?|#)\b|\s+#)")]
+    if full := [r for r in repos if written(r, r"(?![\w-]|\.\w)")]:
+        return full
+    if brief.files and repos == [own_repo()]:
+        return repos
+    return [r for r in repos if _only_a_repo(brief, r.rpartition("/")[2])]
+
+
+def _only_a_repo(brief: Brief, name: str) -> bool:
+    """Whether `name` stands in the brief as a repo's: with a hyphen, beside "repo", alone between backticks, or as name#12."""
+    n = re.escape(name)
+    return bool("-" in name or re.search(rf"\brepo(?:sitory)?:?\s+`?{n}(?![\w-]|\.\w)|(?<![\w./-]){n}(?:`?\s+repo(?:sitory)?\b|#\d)|`{n}`",
+                                         brief.text, re.I))
 
 
 def _look(brief: Brief, own_repo, ask) -> tuple:
@@ -491,7 +523,7 @@ def _look(brief: Brief, own_repo, ask) -> tuple:
     repos = repos_of(brief, own_repo, ask)
     if not repos:
         return strong, near, others
-    told = _said_in_full(brief, repos)
+    told = _noted_repos(brief, repos, own_repo)
     with ThreadPoolExecutor(8) as pool:
         lists = {repo: (pool.submit(ask, f"repos/{repo}/pulls?state=open&per_page=100"),
                         pool.submit(ask, f"repos/{repo}/pulls?state=closed&sort=updated&direction=desc&per_page=100"))
@@ -592,6 +624,10 @@ def others_lines(found: Found) -> list:
     return out + ([f"- and {len(rows) - MAX_LINES} more"] if len(rows) > MAX_LINES else [])
 
 
+def others_repos(found: Found) -> str:
+    return " and ".join(dict.fromkeys(r["repo"] for r in found.strong + found.others))
+
+
 _NEAR, _BELOW = "Added by canopy: ", "For your information, added by canopy and not part of the request: "
 
 
@@ -613,7 +649,6 @@ def with_others(prompt: str, found: Found) -> str:
         opening, _, rest = prompt.strip().partition("\n\n")
         prompt = "\n\n".join(x for x in (opening.rstrip(), "\n".join(_NEAR + ln + "." for ln in near), rest.lstrip("\n")) if x)
     if lines := others_lines(found):
-        repos = " and ".join(dict.fromkeys(r["repo"] for r in found.strong + found.others))
-        prompt = (f"{prompt.rstrip()}\n\n{_BELOW}other pull requests in {repos} when this was sent. Look at one "
+        prompt = (f"{prompt.rstrip()}\n\n{_BELOW}other pull requests in {others_repos(found)} when this was sent. Look at one "
                   "before you change the same files.\n" + "\n".join(lines))
     return prompt
