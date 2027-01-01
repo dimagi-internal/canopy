@@ -41,12 +41,11 @@ _CREATE = re.compile(r"\bgh\s+pr\s+create\b")
 #: `gh pr create` prints the new PR's address on a line of its own.
 _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s*$", re.M)
 #: Without `--wake` too: a second wait in a turn sets the wake-up itself.
-_WAKE = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b")
-#: What `canopy wait` prints once canopy waits for the PR (`src/orchestrator/wait_cli.py`).
-_WAITS = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): canopy waits for it until (\S+)\s*$", re.M)
-#: The same when canopy-web says there is nothing to wait for. It has taken back a wait set earlier, and the PR may be open still.
-_NO_WAIT = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): "
-                      r"(?:(?:merged|closed|conflict|check_failed)\s*$|canopy sets no wake-up for this \()", re.M)
+_WAKE = re.compile(r"""\bcanopy["']?[\s\\]+wait[\s\\]+(?:pr|deploy)\b""")
+#: What `canopy wait` prints about a PR (`src/orchestrator/wait_cli.py`): canopy waits for it until then, or canopy-web says there is
+#: nothing to wait for. With the second it has taken back a wait set earlier, and the PR may be open still.
+_SAID = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): (?:canopy waits for it until (\S+)\s*$|"
+                   r"(?:merged|closed|conflict|check_failed)\s*$|canopy sets no wake-up for this \()", re.M)
 #: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`), and what it adds for a second one.
 _WAIT_OVER = re.compile(r"(?:Automatic message from canopy: the wait you set here is over|Another wait you set here is over too)\. "
                         r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
@@ -116,9 +115,10 @@ def _is_ahead(when: str) -> bool:
 
 def _by_command(said: str, waits: dict) -> None:
     """What the answer of a `canopy wait` changes in ``waits``."""
-    for m in _NO_WAIT.findall(said):
-        waits.pop(_same(*m), None)
-    waits.update((_same(*m[:3]), m[3]) for m in _WAITS.findall(said))
+    for *pr, until in _SAID.findall(said):      # in the order said: one command may set a wait and have it taken back
+        waits.pop(_same(*pr), None)
+        if until:
+            waits[_same(*pr)] = until
 
 
 def _by_tool(tool: str, asked: dict, said: str, waits: dict) -> None:

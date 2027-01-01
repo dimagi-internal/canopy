@@ -560,6 +560,8 @@ NO_WAKE_UP = "https://github.com/o/r/pull/7: canopy sets no wake-up for this (co
     _call("canopy wait pr --seconds 200 7 --merged", NO_WAKE_UP, "w2"),       # however the number is written
     _call('canopy wait pr "7" --merged', NO_WAKE_UP, "w2"),
     _call("N=7; canopy wait pr $N --merged", NO_WAKE_UP, "w2"),
+    _call("for i in 1 2 3; do canopy wait pr 7 --merged; done", WAITS + "\n" + NO_WAKE_UP, "w2"),       # the last one said counts
+    _call('"$HOME/.local/bin/canopy" wait \\\n  pr 7 --merged', NO_WAKE_UP, "w2"),
     OVER,
     _says("Automatic message from canopy: the time you set here has come. Look first at what you were waiting for.\n\n"
           "Another wait you set here is over too. https://github.com/o/r/pull/7 was closed without being merged. Look"),
@@ -582,6 +584,16 @@ def test_a_wait_that_ended_or_was_taken_back_carries_nothing(stop, after):
 def test_what_did_not_end_the_wait_leaves_it(stop, after):
     stop.prs["7"] = {}
     assert stop(CREATED + WATCHED + after) is None
+
+
+@pytest.mark.parametrize("cmd,said", [
+    ("canopy wait pr 7 --merged; canopy wait pr 7 --merged", NO_WAKE_UP + WAITS),        # taken back, then set again
+    ('"canopy" wait pr 7 --merged --wake', WAITS),
+    ("canopy wait \\\n  pr 7 --merged --wake", WAITS),
+])
+def test_a_wait_set_last_or_written_another_way_carries_the_pr(stop, cmd, said):
+    stop.prs["7"] = {}
+    assert stop(CREATED + _call(cmd, said, "t2")) is None
 
 
 @pytest.mark.parametrize("name,asked,answer", [
