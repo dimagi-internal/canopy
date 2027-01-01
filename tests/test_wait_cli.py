@@ -1794,12 +1794,17 @@ def test_a_merge_seen_here_takes_the_wake_up_for_it_back(turn, args, moved):
     ([("in_progress", "")], 3, {"until": "merged"}, "Nothing waits for the deploy now"),
     ([("completed", "failure")], 1, {"until": "merged"}, "Nothing waits for the deploy now"),
 ])
-def test_a_wait_for_the_deploy_says_what_it_saw(turn, deploys, runs, code, until, says):
+@pytest.mark.parametrize("args", [("--seconds", "0"), ("--wake",)])
+def test_a_wait_for_the_deploy_says_what_it_saw(turn, deploys, args, runs, code, until, says):
     """"merged as ..." was read there, and the wait for the merge still started the conversation again."""
     turn["now_is"]("2026-12-25T09:00:00+00:00")       # past when a newer run may still be listed late
     deploys["runs"] = [[deploy_run(9, *runs[0], sha=NEWER)]]
     turn["web"]["answer"] = {"stopped": True}
-    got, out, asked = told(turn, "deploy", "7", "--seconds", "0")
+    if code == 3 and args == ("--wake",):
+        turn["web"]["answer"] = YES
+        assert told(turn, "deploy", "7", *args)[::2] == (3, [])     # the wait it sets takes the place of the one for the merge
+        return
+    got, out, asked = told(turn, "deploy", "7", *args)
     assert got == code and says in out
     assert asked == [("POST", f"{WATCHES}/seen", {"repo": "o/r", "number": 7, **until})]
 

@@ -944,9 +944,11 @@ def _since(start: str, end) -> float:
     return (at(end) - at(start)).total_seconds()
 
 
-def read_deploy(number: int, repo: str, workflow: str) -> Reading:
-    """Has a deploy carrying this merged PR finished?"""
-    return Deploys(number, repo, workflow).reading(workflow)
+def read_deploy(number: int, repo: str, workflow: str, merged: list) -> Reading:
+    """Has a deploy carrying this merged PR finished? ``merged`` is given whether the PR is merged."""
+    deploys = Deploys(number, repo, workflow)
+    merged[:] = [deploys.state == "MERGED"]
+    return deploys.reading(workflow)
 
 
 #: The commit `auto-version-bump.yml` pushes to main after a merge: the first version with that merge in it.
@@ -1387,14 +1389,14 @@ def _ask_to_wake(repo: str, path: str, asked: dict) -> dict:
     raise RuntimeError("canopy-web's answer cannot be read")
 
 
-def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **asked) -> None:
+def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, merged: Optional[list] = None, **asked) -> None:
     """Ask canopy to start this conversation again when the PR is settled. Read here first: what is settled
-    already, or will never settle (nothing will merge it), is answered now, as without --wake."""
+    already, or will never settle (nothing will merge it), is answered now, as without --wake. ``merged``: as in `read_deploy`."""
     code, text = wait_until(_first_say(read), INTERVAL, confirm=True)
     held = Held(repo, **{k: v for k, v in asked.items() if k != "hours"}) if path == _WAKE_PATH else None
     if code != NOT_YET:
         if held:
-            held.over(code)
+            held.over(code, merged=any(merged or ()))
         elif path == _RUN_PATH:
             _run_over(code, asked["run_id"], repo)
         _finish(code, text)
@@ -1540,15 +1542,15 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     wait on it there sets the wake-up instead, as --wake does.
     To start one: canopy deploy NUMBER.
     """
+    merged: list = []
     if wake:
-        _wake(lambda: read_deploy(number, repo, workflow), number=number, repo=repo, until="deployed",
+        _wake(lambda: read_deploy(number, repo, workflow, merged), merged=merged, number=number, repo=repo, until="deployed",
               workflow=workflow, hours=hours)
     hint = _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo)
     may_leave = bool(hint) and ctx.get_parameter_source("seconds") is click.core.ParameterSource.DEFAULT
     held = Held(repo, seconds, number=number, until="deployed", workflow=workflow)
     left: list = []
     missing: list = []
-    merged: list = []
 
     def read():         # asked at every read: a deploy just started is not listed at the first
         deploys = Deploys(number, repo, workflow)
