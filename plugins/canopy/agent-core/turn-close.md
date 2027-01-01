@@ -174,6 +174,8 @@ points at the rule that defines it:**
 1. `<slug>:agent-turn-review` ran on every outbound reply.
 2. Skill-development self-check answered (Step 3).
 2a. `projects:` line present (`clean` is fine; a missing line is not).
+2b. In an unattended turn, each defect you found and left (outside your task, or not fixed) is a card on the board of the
+   agent whose repo it is (`canopy agent add --slug <agent>`), named in the summary: nobody reads it if it is only said there.
 3. Published to canopy-web ONLY if the human asked.
 4. Summary legible and decidable (vocabulary, names and recommendation rules above).
 5. If ending on `⏸`, the thing named is genuinely THEIRS.
