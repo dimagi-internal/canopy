@@ -1388,7 +1388,7 @@ def _run_over(code: int, run_id: int, repo: str) -> None:
 
 
 def _deploys_over(repo: str) -> None:
-    """A run just passed here. When that put live a pull request whose deploy this conversation is to be woken for, its
+    """A run or a deploy just passed here. When that put live a pull request whose deploy this conversation is to be woken for, its
     wake-up goes too. Read anew for each: the run may be of something else, or a deploy without the change."""
     held = Held(repo)
     try:
@@ -1622,6 +1622,8 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL, pause=held.pause(seconds))
     code = NOT_YET if left else code
     held.over(code, merged=any(merged))
+    if code == 0:
+        _deploys_over(repo)     # one deploy often carries several pull requests
     _finish(code, text, hint)
 
 

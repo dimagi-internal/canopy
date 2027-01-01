@@ -1915,6 +1915,14 @@ def test_a_deploy_seen_through_its_run_takes_the_wake_up_back(turn, deploys, mon
     assert code == 0 and DEPLOYED_7 in asked and TAKEN in out and "run 9 (Deploy): success" in out
 
 
+@pytest.mark.parametrize("ended, taken", [(("completed", "success"), True), (("completed", "failure"), False), (("in_progress", ""), False)])
+def test_one_deploy_of_two_pull_requests_takes_both_wake_ups_back(turn, deploys, monkeypatch, ended, taken):
+    """The agent merged two, is to be woken for one's deploy, and watches the other's: the same run put both live."""
+    _a_deploy_wait_then_its_run(turn, deploys, monkeypatch, (None, "run 9 (Deploy): in_progress"), [deploy_run(9, "in_progress", sha=NEWER)])
+    deploys["runs"] = [[deploy_run(9, *ended, sha=NEWER)]]
+    assert (DEPLOYED_7 in told(turn, "deploy", "8", "--repo", "o/r", "--seconds", "0")[2]) is taken
+
+
 @pytest.mark.parametrize("run, listed", [
     ((0, "run 4 (Nightly): success"), ("in_progress", "")),             # another run passed: the deploy still goes on
     ((0, "run 4 (Nightly): success"), ("completed", "failure")),
