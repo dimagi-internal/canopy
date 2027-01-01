@@ -6,8 +6,9 @@ conflicts. `agent-core/turn.md` says a turn that opened a PR does not close with
 state read. This Stop hook reads the session's transcript for the PRs `gh pr create` made, asks
 GitHub about each, and blocks the stop once when one is open, not a draft and not in the merge
 queue. Auto-merge alone is not enough: it waits for checks that may fail after the turn is gone.
-With `canopy wait pr <n> --merged --wake` set it is: canopy starts the conversation again when the PR merges, fails or
-gets stuck, so a PR it still waits for is not held (`waited_for`), and the person is not told the same thing twice.
+With `canopy wait pr <n> --merged --wake` set it is, and so with canopy-web's tool `watch_pull_request`: canopy starts the
+conversation again when the PR merges, fails or gets stuck, so a PR it still waits for is not held (`waited_for`), and the
+person is not told the same thing twice.
 
 A turn that ends by asking a person who is in the conversation whether to merge or publish it, or by
 telling them it waits for their word, is not held (`pr_words.told`): they already have what the reminder asks for, and
@@ -43,9 +44,19 @@ _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s
 _WAKE = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b")
 #: What `canopy wait` prints once canopy waits for the PR (`src/orchestrator/wait_cli.py`).
 _WAITS = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): canopy waits for it until (\S+)\s*$", re.M)
-#: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`).
-_WAIT_OVER = re.compile(r"Automatic message from canopy: the wait you set here is over\. "
+#: The same when canopy-web says there is nothing to wait for. It has taken back a wait set earlier, and the PR may be open still.
+_NO_WAIT = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): (?:merged|closed|conflict|check_failed)\s*$", re.M)
+_NO_WAKE_UP = "canopy sets no wake-up for this ("
+_WAITED_PR = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b[^;&|\n]*?\s(\d+)\b")
+#: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`), and what it adds for a second one.
+_WAIT_OVER = re.compile(r"(?:Automatic message from canopy: the wait you set here is over|Another wait you set here is over too)\. "
                         r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
+#: canopy-web's own tools for it, whatever the server is called (`apps/canopy_sessions/pr_watch_api.py`). `wake_me_later`
+#: and `watch_workflow_run` are not here: a time and a run name no PR, so they end whatever becomes of this one.
+_WATCH_TOOL = re.compile(r"mcp__.+__(watch_pull_request|stop_watching_pull_request|saw_pull_request)")
+_PR_LINK = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
+#: What a wait may be for. Both also end when the PR is closed, conflicts, fails a check it must pass or leaves the queue.
+_UNTIL = ("merged", "deployed")
 _QUERY = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
           "{pullRequest(number:$p){state isDraft isInMergeQueue headRefOid}}}")
 
@@ -104,11 +115,44 @@ def _is_ahead(when: str) -> bool:
         return False
 
 
+def _by_command(command: str, said: str, waits: dict) -> None:
+    """What the answer of a `canopy wait` changes in ``waits``."""
+    for m in _NO_WAIT.findall(said):
+        waits.pop(_same(*m), None)
+    if _NO_WAKE_UP in said:
+        numbers = set(_WAITED_PR.findall(command))
+        for pr in [pr for pr in waits if pr[2] in numbers]:
+            del waits[pr]
+    waits.update((_same(*m[:3]), m[3]) for m in _WAITS.findall(said))
+
+
+def _by_tool(tool: str, asked: dict, said: str, waits: dict) -> None:
+    """The same for one of canopy-web's tools. An answer that is no JSON object is a refusal, which changes nothing."""
+    try:
+        answer = json.loads(said)
+    except ValueError:
+        return
+    if not isinstance(answer, dict):
+        return
+    if tool != "watch_pull_request":
+        # After a stop there is no wait, whether there was one or not. `saw` may leave one for the deploy as it is.
+        if answer.get("stopped") is True or (tool == "stop_watching_pull_request" and answer.get("stopped") is False):
+            owner, _, repo = str(asked.get("repo") or "").strip().partition("/")
+            waits.pop(_same(owner, repo, str(asked.get("number"))), None)
+        return
+    link = _PR_LINK.fullmatch(str(answer.get("link") or ""))
+    if not link:
+        return
+    waits.pop(_same(*link.groups()), None)      # a new answer takes the place of the wait there was, also "nothing to wait for"
+    if answer.get("watching") is True and answer.get("until") in _UNTIL:
+        waits[_same(*link.groups())] = str(answer.get("expires_at"))
+
+
 def waited_for(lines) -> set:
     """The PRs canopy will start this conversation again for: a wait was set here, and has neither ended nor run out."""
-    calls, waits = set(), {}
+    calls, waits = {}, {}
     for line in lines:
-        if "canopy" not in line and "tool_result" not in line:
+        if "canopy" not in line and "tool_result" not in line and "pull_request" not in line:
             continue
         try:
             rec = json.loads(line)
@@ -118,10 +162,16 @@ def waited_for(lines) -> set:
         for b in blocks:
             if b.get("type") == "tool_use":
                 ti = b.get("input")
-                if isinstance(ti, dict) and _WAKE.search(str(ti.get("command") or "")):
-                    calls.add(b.get("id"))
+                if not isinstance(ti, dict):
+                    continue
+                tool = _WATCH_TOOL.fullmatch(str(b.get("name") or ""))
+                if tool:
+                    calls[b.get("id")] = (_by_tool, tool[1], ti)
+                elif _WAKE.search(str(ti.get("command") or "")):
+                    calls[b.get("id")] = (_by_command, str(ti["command"]))
             elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
-                waits.update((_same(*m[:3]), m[3]) for m in _WAITS.findall(_text(b.get("content"))))
+                read, *asked = calls[b["tool_use_id"]]
+                read(*asked, _text(b.get("content")), waits)
         if waits and not any(b.get("type") == "tool_result" for b in blocks):
             for said in written([line]):
                 for m in _WAIT_OVER.findall(said):
