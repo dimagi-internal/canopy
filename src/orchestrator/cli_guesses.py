@@ -23,7 +23,7 @@ COMMANDS = {
     "agent list": "agent landscape",
     "agent whoami": "cred whoami",
     "agent task-add": "agent add",
-    "agent schedules": "agent schedule",
+    "agent schedules": "agent schedule list",
     "agent schedule create": "agent schedule add",
     "agent definition list": "agent definition files",
     "agent definition ls": "agent definition files",
@@ -32,7 +32,6 @@ COMMANDS = {
     "aws roles": "aws requests",
     "email list": "email inbox",
     "sessions export": "runner export",
-    "wait checks": "wait pr",
 }
 #: Aliases typed with no agent named: in an agent's session they are about that agent.
 OWN_AGENT = {"agent list"}
@@ -105,6 +104,7 @@ def accept(root: click.Group) -> None:
                 if p.name == "slug":
                     p.envvar = "CANOPY_AGENT"
         find(root, parent).commands.setdefault(name, alias)
+    _drop_flags(find(root, "agent schedules"), ("list",))    # `agent schedules list` is the same list
     root.add_command(update_cmd)
     find(root, "sessions").add_command(session_show_cmd)
 

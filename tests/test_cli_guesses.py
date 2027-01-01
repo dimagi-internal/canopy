@@ -38,11 +38,18 @@ def test_a_guessed_flag_reaches_the_command(args):
 
 
 @pytest.mark.parametrize("typed, real", [
-    ("agent schedules", "agent schedule"), ("agent definition ls", "agent definition files"),
-    ("agent definition list", "agent definition files"), ("wait checks", "wait pr"),
+    ("agent schedules", "agent schedule list"), ("agent definition ls", "agent definition files"),
+    ("agent definition list", "agent definition files"),
 ])
 def test_what_was_still_typed_wrong_in_late_december(typed, real):
     assert cli_guesses.find(main, typed).callback is cli_guesses.find(main, real).callback
+
+
+@pytest.mark.parametrize("args", [["--slug", "ada"], ["list", "--slug", "ada"], ["--agent", "ada"]])
+def test_agent_schedules_lists_them(args):
+    cmd = cli_guesses.find(main, "agent schedules")
+    assert cmd.make_context("schedules", args).params["slug"] == "ada"
+    assert run("agent", "schedule", "list", "list", "--slug", "ada").exit_code == 2, "the real command is unchanged"
 
 
 def test_the_flags_value_lands_under_the_real_name():
