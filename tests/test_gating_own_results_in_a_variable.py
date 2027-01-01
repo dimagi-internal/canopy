@@ -281,3 +281,13 @@ def test_a_variable_made_from_another(w, say):  # noqa: F811
     for command in ("D={folder}; F=$D/..; ls $F", "D={folder}; F=$D/link.txt; cat $F", "D={folder}; D=$D/..; ls $D",
                     "D={folder}; F=$D/big.txt; ls ${F%/*/*}", "D={project}; F=$D/{other}.jsonl; cat $F"):
         assert refused(w.bash(say(command))), command
+
+
+@pytest.mark.parametrize("program", ["cp", "mv", "rsync", "install"])
+def test_a_copy_on_the_line_after_the_path_is_one_too(w, say, program):  # noqa: F811
+    """For an agent with no session-files rail of its own, canopy's copy rule is the only one that sees it."""
+    w.rails([])
+    w.turn(brain_run=None)
+    for path in ("{theirs}", "{transcript}", "{project}/{other}.jsonl", "{file}"):
+        assert w.bash(say(f"F={path}\n{program} $F /tmp/x"))[0] == 2, path
+        assert w.bash(say(f"T=/tmp/x\n{program} {path} $T"))[0] == 2, path
