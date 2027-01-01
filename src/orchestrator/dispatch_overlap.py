@@ -531,20 +531,25 @@ def _called_a_repo(brief: Brief, name: str) -> bool:
     """Whether the brief calls `name` a repo, or says that a file is in it."""
     n = re.escape(name)
     more = r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)`?[\w-]+`?){0,4}"
-    return (_stands(brief.text, re.compile(rf"\brepo(?:s|sitory|sitories)?\W{{1,6}}{n}(?![\w-]|\.\w)"
-                                           rf"|(?<![\w./-]){n}`?{more}\s+repo(?:s|sitory|sitories)?\b", re.I))
+    return (_stands(brief.text, re.compile(rf"(?<![\w./-]){n}`?{more}\s+repo(?:s|sitory|sitories)?\b", re.I))
+            or _stands(brief.text, re.compile(rf"\b[Rr]epo(?:s|sitory|sitories)?[:*]{{0,3}}[ \t]+`?{n}(?![\w-]|\.\w)"))
             or _stands(_FILE.sub("FILE", brief.text), re.compile(
                 rf"FILE\W{{0,3}}\s+(?:in|of|from)\s+`?{n}(?![\w-])|\b[Ii]n\s+`?{n}(?![\w-])[^.;!?\n]{{0,60}}FILE")))
 
 
 def _may_be_a_repo(brief: Brief, name: str) -> bool:
     """Whether `name` reads as a repo's where nothing in the brief says which it is about: a name with a hyphen, one pull
-    request of it, "in canopy", "canopy: ..." on a line of its own, or a path that starts with it."""
+    request of it, "in canopy", "the canopy CLI", "canopy: ..." on a line of its own, or a path that starts with it. Written small, as the
+    repo is: "Canopy Brain" is the product."""
     n = re.escape(name)
     if "-" in name:
         return _stands(brief.text, re.compile(rf"(?<![\w.-]){n}(?![\w-]|\.\w)", re.I))
     return (_stands(brief.text, re.compile(rf"(?<![\w./-]){n}(?:#|\s+(?:PRs?|pull\s+requests?|issues?)\s+#?)\d", re.I))
-            or _stands(brief.text, re.compile(rf"\b(?:[Ii]n|[Oo]n)\s+`?{n}(?![\w-]|[./]\w)|^{n}:\s|(?<![\w./-]){n}/[\w-]+/", re.M)))
+            or _stands(_FILE.sub("FILE", brief.text), re.compile(
+                rf"(?<![\w./-])(?:{n}|{n.capitalize()})(?:['\u2019]s(?:\s+\w+)?)?\s+`?(?:FILE|(?:CLI|plugin|bug)\b)|FILE`?\s+\({n}\)"))
+            or _stands(brief.text, re.compile(
+                rf"\b(?:[Ii]n|[Oo]n|[Ii]nto|[Tt]o|[Ff]or|[Aa]gainst|[Cc]hange|[Ff]ix|[Ss]hip)\s+(?:the\s+)?`?{n}(?![\w-]|[./]\w|['\u2019]s)"
+                rf"|^{n}:\s|(?<![\w./-]){n}/[\w-]+/", re.M)))
 
 
 def _look(brief: Brief, own_repo, ask) -> tuple:

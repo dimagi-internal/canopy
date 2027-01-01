@@ -511,7 +511,8 @@ def test_a_product_a_person_or_a_command_with_a_repos_name_is_not_that_repo(worl
                                   "The fault is not in acme/widgets but in your own repo.", "Ask nobody. Do it in your repo.",
                                   "Don't wait for anyone, fix it in your own repo.", "Fix your skill. Half is live (widgets PR 9).",
                                   "Your door skill is wrong.",
-                                  "Learning found these in your own repos."])
+                                  "Learning found these in your own repos.", "Fix it in your own repo. Widgets Brain found it.",
+                                  "In your own repo:\n\nWidgets Brain finding 1062: a limit."])
 def test_your_own_repo_is_the_agents(world, monkeypatch, says):
     _elsewhere(world, monkeypatch, _pr(title="Colours", files=["x.py"], head=f"{REPO}-web"))
     world.own, world.prs = f"https://github.com/{REPO}-web", [_pr(30, title="Shapes", files=["y.py"])]
@@ -557,6 +558,8 @@ def test_the_same_work_in_your_own_repo_stops_it_though_the_brief_does_not_name_
     "Finish widgets PR 9: finding 1062 is half fixed.", "Repo: widgets. Paint the door.",
     "Fix finding 1062 in widgets. The door is slow.", "Open a PR on widgets for finding 1062.", "**Repo:** widgets\n\nFinding 1062.",
     "widgets: src/a_door.py is slow. Fix and merge.", "Change widgets/src/a_door.py.", "Finding 1062. Repos: widgets and hal.",
+    "Fix widgets' src/a_door.py: it blocks a read.".replace("s'", "s's"), "Widgets's hook src/a_door.py blocks a read.",
+    "The widgets CLI lists the wrong doors in src/b_door.py.", "Finding 1062 is a widgets bug.", "The fix is for widgets (finding 1062).",
     "Finding 1062, in widgets. Merge and deploy as your shipping skill says.",
     "Finding 1062, in acme/widgets. No change in your repo.", "Finding 1062. Fix the widgets repo. Leave your repo alone.",
     "The fix for finding 1062 is in the widgets repo; your skill reads it right.", "In `widgets`, fix bin/door-book."])
