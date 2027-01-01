@@ -179,10 +179,16 @@ def _heredoc_head(text, i):
     m = _HEREDOC_HEAD.match(text, i)
     if not m or re.search(r"`|\$\{", m.group(2)) or text[m.end() - 1:m.end() + 1] == "$(":
         return None
-    line = text.rfind("\n", 0, i) + 1
-    opened = text.rfind("((", line, i)
-    if opened >= 0 and not re.search(r"\)\)|['\"\\]", text[opened:i]) and re.match(r"[^\n'\"]*?\)\)", text[m.end():m.end() + 400]):
-        return None
+    opened = text.rfind("((", text.rfind("\n", 0, i) + 1, i)
+    if opened >= 0 and not re.search(r"['\"\\]", text[opened:i] + m.group(2)) \
+            and re.match(r"[^\n'\"]*?\)\)", text[m.end():m.end() + 400]):
+        depth = 0
+        for bracket in re.findall(r"[()]", text[opened + 2:i]):
+            depth += 1 if bracket == "(" else -1
+            if depth < 0:
+                break
+        else:
+            return None
     raw = m.group(2).replace("\\\n", "")
 
     def plain(q):
@@ -215,7 +221,7 @@ def _heredoc_end(text, i, head, inside=False):
         word = line.lstrip("\t") if head.dash else line
         if word == head.word:
             return at, min(n, i)
-        if head.word and word.startswith(head.word) and (j == n or inside and ")" in word[len(head.word):]):
+        if head.word and word.startswith(head.word) and (")" in word[len(head.word):] if inside else j == n):
             return at, j - len(word) + len(head.word)
         at, line = i, ""
     return None
@@ -268,7 +274,7 @@ def _split_statements(subject):
     def fed_to_shell(index):
         """Does a shell read what statement `index` is given on stdin, itself or down its pipe?"""
         while index is not None and index < len(out):
-            words = _strip_wrappers(out[index].split())
+            words = _strip_wrappers(re.split(r"[\s<>]+", out[index]))
             if words and os.path.basename(words[0]) in _SHELL_NAMES:
                 return True
             index = next((k for k, source in piped_from.items() if source == index), None)
@@ -287,7 +293,9 @@ def _split_statements(subject):
         if subject.startswith("$(", i):
             j = min(n, _substitution_end(subject, i + 2) + 1)
             cur.append(subject[i:j]); i = j; continue
-        if subject.startswith("<<", i) and not subject.startswith("<<<", i):
+        if subject.startswith("<<<", i):
+            cur.append("<<<"); i += 3; continue
+        if subject.startswith("<<", i):
             m = _heredoc_head(subject, i)
             if m:
                 pending.append((m, len(out)))
@@ -3300,6 +3308,16 @@ def repo_key(text):
 def _substitution_end(text, i):
     """The index of the `)` closing a `$(` whose body starts at `i` (len(text) if none)."""
     depth, n, heredocs = 1, len(text), []
+    if text[i:i + 1] == "(":                            # `$((…))`, a sum over any number of lines
+        for m in re.compile(r"[()'\"`\\#]").finditer(text, i + 1):
+            if m[0] not in "()":
+                break
+            depth += 1 if m[0] == "(" else -1
+            if not depth:
+                if text[m.start() + 1:m.start() + 2] == ")":
+                    return m.start() + 1
+                break
+        depth = 1
     while i < n:
         c = text[i]
         if c == "\\":
