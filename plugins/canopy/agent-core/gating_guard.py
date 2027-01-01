@@ -1352,11 +1352,14 @@ def _spellings(folder):
     return [folder] + ([h + folder[len(home):] for h in ("~", "$HOME", "${HOME}")] if under else [])
 
 
+_SHELLS_OWN = {"HOME", "PWD", "OLDPWD", "CDPATH", "REPLY", "BASH_ENV", "ENV", "PATH", "_"}
+
+
 def _written_out(tool_name, subject, folders, rounds=5):
     """`subject` with each variable that this command sets once to the plain path of one of its own `folders`, or of
     something directly in it, written out where it is used. One that is set twice, trimmed, looked up by name or touched
     in any way but `$NAME` stays as it is, and so the call stays refused."""
-    if tool_name != "Bash" or not folders or re.search(r"\b(?:IFS|eval|source|set\s+--)(?![\w-])|(?:^|[;\n&|({])\s*\.\s", subject):
+    if tool_name != "Bash" or not folders or re.search(r"\b(?:IFS|eval|source|set\s+--)(?![\w-])|(?:^|[;\n&|({])\s*\.\s|\$\{!", subject):
         return subject
     places = "|".join(re.escape(x) for f in folders for x in _spellings(f))
     # A command of its own, so that it holds for what follows it.
@@ -1366,6 +1369,8 @@ def _written_out(tool_name, subject, folders, rounds=5):
     for name, q, path in {(m["name"], m["q"], m["path"]) for m in setting.finditer(subject)}:
         if q and path[0] == "~" or q == "'" and path[0] == "$":
             continue                                # the shell would not expand it
+        if name in _SHELLS_OWN:
+            continue                                # `~`, `cd`, `cd -` and `~+` read these without naming them
         text = setting.sub(lambda m: m["before"] + "\0=" + _OWN_FILES if m["name"] == name else m[0], subject, count=0)
         if text.count("\0=") != 1 or re.search(r"\$\{?%s(?!\w)" % name, text.partition("\0=")[0]):
             continue

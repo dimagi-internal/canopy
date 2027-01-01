@@ -306,3 +306,10 @@ def test_a_search_through_the_variable_does_not_open_a_saved_brain_page(w, say):
 
 def test_a_variable_handed_to_the_shells_own_arguments_stays_refused(w, say):  # noqa: F811
     assert refused(w.bash(say("D={folder}; set -- $D; cd $1; cat x")))
+
+
+@pytest.mark.parametrize("command", [
+    "HOME={folder}; cat ~/a.txt", "OLDPWD={folder}; cd -; cat mcp*", "PWD={folder}; cat ~+/mcp*",
+    r"D={folder}; printf -v x '\x44'; cat ${{!x}}/mcp*"])
+def test_a_name_the_shell_reads_by_itself_stays_refused(w, say, command):  # noqa: F811
+    assert refused(w.bash(command.replace("${{!x}}", "${!x}").replace("{folder}", str(w.folder))))
