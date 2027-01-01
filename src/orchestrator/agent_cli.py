@@ -2857,17 +2857,15 @@ def _turn_reads(slug: str, mine: str) -> list:
     since = quote((_dt.datetime.now(_dt.timezone.utc) - _dt.timedelta(hours=LAUNCHED_HOURS)).isoformat())
     going = f"status={','.join(TURN_OPEN)}&limit=100"
 
-    def read(path):
-        return lambda: canopy_web.call("GET", path)
-
     def children():
         # A flat list answers from the home organisation alone, and a turn may dispatch into another.
         pins = [ws for org in canopy_web.organisation_pins() for ws in org]
         return [row for ws in pins for row in
                 canopy_web.call("GET", f"/api/w/{quote(ws)}/harness/turns/?parent_turn={quote(mine)}&{going}") or []]
 
-    return ([read(f"{TURNS_PATH}?agent={quote(slug)}&{going}"),
-             read(f"{TURNS_PATH}?agent={quote(slug)}&status=done&since={since}&limit=100")] + ([children] if mine else []))
+    return ([lambda: canopy_web.call("GET", f"{TURNS_PATH}?agent={quote(slug)}&{going}"),
+             lambda: canopy_web.call("GET", f"{TURNS_PATH}?agent={quote(slug)}&status=done&since={since}&limit=100")]
+            + ([children] if mine else []))
 
 
 def _open_cards(slug: str, names: list[str], text: str) -> list[dict]:

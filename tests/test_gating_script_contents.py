@@ -5,11 +5,12 @@ when a call runs a shell script that is not in a repository as committed, the ra
 import importlib.machinery
 import importlib.util
 import json
-import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
+
+from tests._copies import writable_copy
 
 PLUGIN = Path(__file__).parent.parent / "plugins" / "canopy"
 BAD = "#!/bin/bash\necho start\nps aux\n"
@@ -180,7 +181,7 @@ def test_a_copy_of_a_committed_script_runs(call):
 def _installed(tmp_path, monkeypatch):
     """This plugin as a machine has it: a copy in no repository, its own guard judging the call."""
     root = tmp_path / "cache" / "canopy"
-    shutil.copytree(PLUGIN, root, ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
+    writable_copy(PLUGIN, root, "node_modules", "__pycache__")
     monkeypatch.delenv("CANOPY_PLUGIN_DIR", raising=False)
     loader = importlib.machinery.SourceFileLoader("gating_guard_installed", str(root / "agent-core" / "gating_guard.py"))
     guard = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))

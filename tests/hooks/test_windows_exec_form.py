@@ -24,6 +24,7 @@ from pathlib import Path
 import pytest
 
 from orchestrator import doctor
+from tests._copies import writable_copy
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGIN = ROOT / "plugins" / "canopy"
@@ -240,8 +241,7 @@ sys.exit(subprocess.run(tokens).returncode)
 @pytest.fixture
 def exec_env(tmp_path, monkeypatch):
     """A staged canopy and a stand-in cmd.exe, on a box where sh does not run."""
-    staged = tmp_path / "plugins" / "staged"
-    shutil.copytree(PLUGIN, staged, ignore=shutil.ignore_patterns("node_modules", ".git", "__pycache__"))
+    staged = writable_copy(PLUGIN, tmp_path / "plugins" / "staged", "node_modules", ".git", "__pycache__")
     monkeypatch.setattr(flu, "PLUGINS_DIR", tmp_path / "plugins")
     monkeypatch.setattr(flu, "EXEC_FORM_MARKER", tmp_path / "canopy" / "hooks-exec-form")
     monkeypatch.setattr(flu, "_sh_works", lambda: False)

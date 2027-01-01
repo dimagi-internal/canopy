@@ -44,7 +44,7 @@ so each is unit testable without a network:
               asking for an answer its owner has already given on that very thread. Any
               report on the card (a note, a new next action, closing it) clears it.
   h. OLD    — an open task filed and last reported on over 30 days ago, with no newer mail on
-              its thread. Nobody is waiting for it any more: close it, and write to nobody
+              its thread. Nobody is waiting for it: close it, and write to nobody
               about it. An old card left `in_progress` reads as a promise still owed, and an
               agent tidying its board once acted on one, two months late. `backlog` is parked
               on purpose and is left out.

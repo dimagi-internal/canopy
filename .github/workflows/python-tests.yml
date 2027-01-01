@@ -75,9 +75,13 @@ jobs:
 
       - name: Run pytest (full suite; playwright package only, no browsers)
         if: steps.tested.outputs.done != 'true'
+        # On a pull request as on an agent's machine, with its variables, home folder and programs made up, so a
+        # test that depends on the machine fails here. In the queue and on main as it is.
+        env:
+          PYTEST: ${{ github.event_name == 'pull_request' && 'python scripts/test_as_on_a_runner.py' || 'pytest' }}
         run: |
           uv sync --extra browser
-          uv run pytest -q -p no:cacheprovider -n logical -m "not advisory" --durations=15
+          uv run $PYTEST -q -p no:cacheprovider -n logical -m "not advisory" --durations=15
 
       # The plugin's TypeScript tests. gws-tests.yml shows them on the pull request, but its path filter
       # keeps it from being a required check, so here a failing one cannot leave the queue.

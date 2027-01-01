@@ -41,6 +41,7 @@ UNRESOLVED_CEILING = {
     "src/orchestrator/secret_cli.py": 1,
     "src/orchestrator/vault_keeper.py": 4,     # paths in the keeper's work items (grant, reseal, rotate)
     "src/orchestrator/vault_zk_cli.py": 7,
+    "src/orchestrator/wait_cli.py": 1,         # one helper sets every kind of wait: its caller names the route
     "src/orchestrator/workspace_cli.py": 1,
 }
 

@@ -489,7 +489,7 @@ def test_a_pr_canopy_waits_for_is_carried_and_gets_no_second_message(stop):
     stop.prs["7"] = {}
     _present(stop)
     assert stop(CREATED + _call(WAKE, WAITS, "t2"), last_assistant_message="PR 7 is merging.") is None
-    # The wait ended and nothing carries the PR any more, so it is held then, and passes again once a new wait is set.
+    # The wait ended and nothing carries the PR, so it is held then, and passes again once a new wait is set.
     ended = CREATED + _call(WAKE, WAITS, "t2") + OVER
     assert stop(ended + _call(WAKE, WAITS, "t3")) is None
     assert "o/r#7" in stop(ended)["reason"]

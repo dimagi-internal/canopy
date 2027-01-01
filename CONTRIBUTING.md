@@ -123,9 +123,14 @@ that reads a page at the root, in `docs/` or in `plugins/`) and then the `docs-c
 A test that opens such a page and is not on the list fails and says to add it (`tests/docs_reads.py`). It uses a throwaway `HOME` and an
 environment holding only `PATH` and the uv cache location, so your real tokens, device keys and
 `CANOPY_*` / `GH_*` variables are never read; `tests/test_hermetic_env.py` fails the run if that
-stops being true. Use it before pushing a docs change. The full suite is still `uv run pytest`
-(several minutes, and on a machine with real credentials some token and device-key tests can fail
-for reasons unrelated to your change).
+stops being true. Use it before pushing a docs change. The full suite is still `uv run --extra browser pytest`.
+
+### A test that fails on your machine only
+
+`tests/conftest.py` gives every test an empty home folder and an environment with none of the machine's own variables
+(a list of what stays, not of what goes). A test that needs a variable or a file sets it. A test that fails here and not in
+CI still reads something of this machine: add what it is to `scripts/test_as_on_a_runner.py`, which runs tests with an
+agent's turn made up around them, see it fail there, then fix it. CI runs pull requests that way.
 
 To check the canopy-web labels against a canopy-web checkout too:
 `CANOPY_WEB_PATH=~/src/canopy-web scripts/test-docs.sh` (the one variable the script passes through).

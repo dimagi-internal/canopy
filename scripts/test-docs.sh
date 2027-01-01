@@ -33,7 +33,7 @@ run() {
     GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 \
     GIT_AUTHOR_NAME=test GIT_AUTHOR_EMAIL=test@example.com \
     GIT_COMMITTER_NAME=test GIT_COMMITTER_EMAIL=test@example.com \
-    LANG=C.UTF-8 TMPDIR="$home" TEST_DOCS_HERMETIC=1 \
+    LANG=C.UTF-8 TMPDIR="$home" \
     ${CANOPY_WEB_PATH:+CANOPY_WEB_PATH="$CANOPY_WEB_PATH"} \
     "$@"
 }

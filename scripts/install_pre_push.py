@@ -23,10 +23,11 @@ exec bash {HOOK} "$@"
 """
 
 
-def install(root: Path = ROOT) -> bool:
-    """True when the hook was put there now."""
+def install(root: Path = ROOT, home: str = "") -> bool:
+    """True when the hook was put there now. `home` is where the person's git settings are."""
     def git(*args: str) -> str:
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+        env["HOME"] = home or env.get("HOME", "")
         return subprocess.run(["git", *args], cwd=root, env=env, capture_output=True, text=True, check=False).stdout.strip()
 
     if os.environ.get("CI") or os.name == "nt" or not (root / ".git").exists():

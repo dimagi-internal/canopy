@@ -120,9 +120,13 @@ def test_a_clean_sweep_of_enough_scripts_is_what_records_them(cache, tmp_path, m
     assert [p.name for p in (tmp_path / "swept").iterdir()] == [sweep_rails.fingerprint()]
 
 
-@pytest.mark.skipif(not sweep_rails.CACHE.is_dir(), reason="no plugins are installed here")
-def test_the_rails_let_installed_plugins_scripts_run(guard, tmp_path):
-    _, found = sweep_rails.sweep(guard, sweep_rails.CACHE, tmp_path)
+INSTALLED = Path(os.environ["TESTS_REAL_HOME"]) / ".claude" / "plugins" / "cache"
+
+
+@pytest.mark.skipif(not INSTALLED.is_dir(), reason="no plugins are installed here")
+def test_the_rails_let_installed_plugins_scripts_run(guard, tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", os.environ["TESTS_REAL_HOME"])       # the one test here that is about this machine
+    _, found = sweep_rails.sweep(guard, INSTALLED, tmp_path)
     assert not found, "\n".join(found)
 
 
