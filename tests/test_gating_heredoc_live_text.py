@@ -43,6 +43,13 @@ LAYOUTS = {
     "only the first of two": "cat <<'A' <<B >/dev/null\n$({})\nA\nx\nB",
     "input to a command": HEAD + "<({})" + TAIL,
     "plain": HEAD + "{}" + TAIL,
+    "the shell's number first": HEAD + "a $$({}) b" + TAIL,
+    "the number, then a substitution": HEAD + "a $$$({}) b" + TAIL,
+    "a backtick never closed": HEAD + "don`t\n{}" + TAIL,
+    "a heredoc in backticks": "a=`cat <<EOF\n\\$({})\nEOF\n`",
+    "the same, in double quotes": "a=\"`cat <<EOF\n\\$({})\nEOF\n`\"",
+    "backticks in a heredoc in backticks": "a=`cat <<EOF\n\\`{}\\`\nEOF\n`",
+    "a heredoc that never ends": HEAD + "a $({}) b",
 }
 
 
@@ -86,8 +93,30 @@ def test_a_folder_it_changes_to_ends_with_it():
     assert "cat environ" in gating_guard._command_lines(call)
 
 
+@pytest.mark.parametrize("call, folder", [
+    ("cd /a; cat <<EOF; cd /b\n$(tool-z)\nEOF", "/a"), ("(cd /a; cat <<EOF)\n$(tool-z)\nEOF", "/a"),
+    ("cd /a\ncat <<EOF\n$(cd /b; tool-z)\nEOF", "/b"), ("cd /a; cat <<EOF | cat; cd /b\n`tool-z`\nEOF", "/a")])
+def test_it_runs_in_the_folder_of_its_command(call, folder):
+    folders, cwd = gating_guard._Folders(), "/"
+    for words in gating_guard._scan_commands(call):
+        cwd = folders.at(words, cwd)
+        if words[0] == "cd":
+            cwd = words[1]
+        elif words[0] == "tool-z":
+            assert cwd == folder
+            return
+    pytest.fail("not read")
+
+
+@pytest.mark.parametrize("call, refused", [
+    ("cat <<EOF\n$(cat /var/www/app/.env)\nEOF", True), ("tee /tmp/x <<EOF\n`cat /var/www/app/.env`\nEOF", True),
+    ("cat <<'EOF'\n$(cat /var/www/app/.env)\nEOF", False), ("cat <<EOF\n$(ls -l /var/www/app/.env)\nEOF", False)])
+def test_a_servers_settings_printed_by_way_of_it(call, refused):
+    assert bool(gating_guard.settings_lines_refusal(call, "/tmp")) is refused
+
+
 PIECES = ["$(echo RAN >&3)", "`echo RAN >&3`", "\\", "$", "(", "'", '"', "`", "#", "${x:-", "}", "$((", "))", " ", "\n", "a",
-          "1", "\\\n", "echo RAN >&3", "$(true)", "<<X", "EOF "]
+          "1", "\\\n", "echo RAN >&3", "$(true)", "<<X", "EOF ", "$$"]
 
 
 def test_random_text_is_read_as_bash_reads_it():

@@ -227,25 +227,27 @@ def _heredoc_end(text, i, head, inside=False):
     return None
 
 
-_LIVE_TEXT = re.compile(r"\\.|\$\(\(|\$\(|`", re.S)
+_LIVE_TEXT = re.compile(r"\\.|\$\$|\$\(\(|\$\(|`", re.S)
 
 
 def _runs_in_text(body):
     """The commands bash runs in the text of a heredoc whose end word was not quoted: what each `$(…)` and each pair of
-    backticks holds. A quote or a `#` means nothing there, and a backslash keeps the next `$` or backtick as text. One
-    that is never closed holds all that follows."""
+    backticks holds. A quote or a `#` means nothing there, a backslash keeps the next `$` or backtick as text, and `$$` is
+    a number. bash gives up on one that is never closed; a `$(` then still holds all that follows, as where it closes can
+    be misread."""
     if "$" not in body and "`" not in body:
         return []
     body = re.sub(r"(\\\\)|\\\n", lambda m: m[1] or "", body)       # a line that goes on is joined before it is read
     found, i, n = [], 0, len(body)
     while m := _LIVE_TEXT.search(body, i):
         i = m.end()
-        if m[0][0] == "\\":
+        if m[0][0] == "\\" or m[0] == "$$":
             continue
         if m[0] == "`":
             j = _quoted_end(body, m.start())
-            closed = j - 1 >= i and body[j - 1] == "`"
-            found.append(re.sub(r"\\([$`\\])", r"\1", body[i:j - 1 if closed else n]))
+            if j - 1 < i or body[j - 1] != "`":
+                break
+            found.append(_in_backticks(body[i:j - 1]))
             i = j
             continue
         start = m.start() + 2
@@ -257,6 +259,11 @@ def _runs_in_text(body):
         if j >= n:
             break
     return found
+
+
+def _in_backticks(text):
+    """The command between two backticks: a backslash before `$`, a backtick or a backslash is gone when bash reads it."""
+    return re.sub(r"\\([$`\\])", r"\1", text)
 
 
 def _is_sum(inside):
@@ -307,7 +314,7 @@ def _statements(subject, bodies=None):
 def _split_statements(subject):
     out, cur, pending, bodies, live = [], [], [], [], []
     piped_from = {}                                    # statement index -> the index whose output it reads
-    i, n = 0, len(subject)
+    i, n, endless = 0, len(subject), False
 
     def flush():
         s = "".join(cur).strip()
@@ -350,6 +357,9 @@ def _split_statements(subject):
             for head, index in pending:
                 ended = _heredoc_end(subject, i, head)
                 if ended is None:
+                    if not head.quoted and not endless:
+                        live.extend(s for run in _runs_in_text(subject[i:]) for s in _statements(run))
+                    endless = True
                     continue
                 start, (end, i) = i, ended
                 bodies.append((index, start, end, head.quoted))
@@ -3409,6 +3419,7 @@ class _Words(list):
     bodies = literal = ()  # its heredocs, and whether the delimiter of each is quoted
     fed = outputs = ()     # the text inside its `<(…)`, and inside each `$(…)` that is a word of its own
     ran = ()               # the text inside every `$(…)` the shell runs for it: not one in single quotes
+    told = ()              # those of them that are in the text of its heredocs
     expands = frozenset()  # the names of the variables the shell fills in: not `'$X'`, nor `\\$X`
 
 
@@ -3510,7 +3521,7 @@ def _scan_commands(text, depth=0, group=()):
                 elif d == "`" or text.startswith("$(", j):   # raw text: it may hold quotes and parens
                     end = _quoted_end(text, j) - 1 if d == "`" else _substitution_end(text, j + 2)
                     if end < n and not (d == "$" and text.startswith("$((", j)):
-                        body = substitution(text[j + (1 if d == "`" else 2):end])
+                        body = substitution(_in_backticks(text[j + 1:end]) if d == "`" else text[j + 2:end])
                         buf.append(body if body == "$PWD" else text[j:end + 1]); j = end + 1
                     else:
                         buf.append(d); j += 1
@@ -3533,9 +3544,14 @@ def _scan_commands(text, depth=0, group=()):
                 start, (stop, i) = i, ended or (n, i)
                 owner.bodies, owner.literal = (*owner.bodies, text[start:stop]), (*owner.literal, m.quoted)
                 runs = [] if m.quoted else _runs_in_text(text[start:stop])
-                owner.ran = (*owner.ran, *runs)
-                for body in runs if depth < _SCAN_DEPTH else ():
-                    cmds.extend(_scan_commands(body, depth + 1, (*group, next(_GROUPS))))
+                owner.ran, owner.told = (*owner.ran, *runs), (*owner.told, *runs)
+                at = next((k for k in range(len(cmds) - 1, -1, -1) if cmds[k] is owner), None) if runs else None
+                where = group if at is None else owner.group
+                theirs = [w for body in runs if depth < _SCAN_DEPTH
+                          for w in _scan_commands(body, depth + 1, (*where, next(_GROUPS)))]
+                # Beside its command: a `cd` after that on the same line is not where these run.
+                at = len(cmds) if at is None else at + 1
+                cmds[at:at] = theirs
             pending_heredocs.clear()
             continue
         if c in " \t":
@@ -3582,7 +3598,7 @@ def _scan_commands(text, depth=0, group=()):
             j = _quoted_end(text, i) - 1 if c == "`" else _substitution_end(text, start)
             if text.startswith("$((", i):      # arithmetic: `<<` and `#` are no heredoc or comment
                 cur.append("$()"); in_word = True; i = j + 1; continue
-            mark = substitution(text[start:j])
+            mark = substitution(_in_backticks(text[start:j]) if c == "`" else text[start:j])
             i = j + 1
             if mark == "$()" and words and not in_word and (i >= n or text[i] in " \t\n;|&()<>`"):
                 words.append(_OPAQUE_ARGS)     # its output is more of this command's arguments
@@ -4833,6 +4849,8 @@ def _prints_settings(subject, cwd, remote="", depth=0):
                 return True
             if prog != "cat" and any(prints(body) for body in words.ran):
                 return True
+        if prog in ("cat", "tee") and words.told and _goes_to(w, words)[1] and any(prints(body) for body in words.told):
+            return True
         if prog == "find" and any(x in ("-exec", "-execdir") and os.path.basename(one) in _PRINTERS and not _names_only(w[k + 1:])
                                   for k, (x, one) in enumerate(zip(w, w[1:]))) and _goes_to(w, words)[1]:
             roots = list(itertools.takewhile(lambda a: a[:1] not in ("-", "!", "("), w[1:]))[:_LOOP_ITEMS]
