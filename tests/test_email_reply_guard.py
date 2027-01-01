@@ -107,7 +107,14 @@ EXPANDED = user("Do a turn of work as Ada.", isMeta=True)
 DISPATCH = bash("canopy agent dispatch --slug bailey --managed --title Export --prompt-file b.md", "Turn: 7b29 queued")
 WORK = [r for _ in range(15) for r in bash("git status", "clean")]
 
+SELF_CHECK = "The export is filed.\n\nDid I create or improve a skill this turn? No, nothing repeatable.\nAnything needed from you? No."
+
 HELD = [
+    case("'on it', then a child's report", MAIL, ANSWER, DISPATCH, user(MARKED), last=DONE),
+    *[case(f"asks without a question mark, {how!r}", MAIL, bash(WAIT_PR, WAITS, error=True), last=how) for how in
+      ("Let me know which date format you want.", "Tell me which of the two to use.", "Waiting on your decision about the format.")],
+    case("nothing to watch", MAIL, tool("mcp__plugin_canopy_canopy-web__watch_pull_request", {"number": 7}, '{"watching": false, "outcome": "merged"}'), last=DONE),
+    case("a send that failed out of sight", MAIL, bash(SEND + ' > out.json 2>&1; echo "exit $?"', "exit 1"), last=DONE),
     case("the mail's turn starts as a slash command", SLASH, EXPANDED, last=DONE),
     case("said 'on it', then worked and asked here", SLASH, ANSWER, WORK),
     case("a question without 'you' beside a wait", MAIL, bash(WAIT_PR, WAITS, error=True), last="Which date format should it use?"),
@@ -212,6 +219,16 @@ HELD = [
 ]
 
 THROUGH = [
+    *[case(f"answers its own questions in the close, {n}", MAIL, call, last=SELF_CHECK) for n, call in
+      (("wait", bash(WAIT_PR, WAITS, error=True)), ("child", DISPATCH), ("archived", bash(f'canopy email archive {T} --no-reply "advert"', f"{T} -> archived (no reply: advert)")))],
+    case("a recorded reason stands beside the sender's own question", MAIL,
+         bash(f'canopy email archive {T} --no-reply "advert"', f"{T} -> archived (no reply: advert)"), last="The mail asks: can you fix the export?"),
+    case("waits for a deploy", MAIL, bash("canopy deploy 7 --repo o/r --wake", WAITS), last=DONE),
+    case("another session has the thread", MAIL, bash(f"bash $C/live-turns.sh --ref {T} --require-solo", "COUNT=2 OTHERS=1"), last="Another session has this one."),
+    case("a child started by tool", MAIL, tool("mcp__plugin_canopy_canopy-web__create_session", {"ownership": "managed"}, "{}"), last=DONE),
+    case("a child with a long brief", MAIL, bash("canopy agent dispatch --slug bailey --prompt \"$(cat <<'EOF'\nDo it.\nEOF\n)\" --managed", "Turn: 7b29"), last=DONE),
+    case("names the thread", MAIL, last='No reply due on the email thread "Export": Sam only said thanks.'),
+    case("the word here in the reason", MAIL, last="No reply due on the email thread: nothing new here for Sam."),
     case("a long close that retells what the mail asked", MAIL, WORK, WORK, ANSWER, WORK, last="Sent. I asked Sam: which date format should it use?"),
     case("slash command, answered", SLASH, EXPANDED, ANSWER),
     done("handed to a child that reports back", MAIL, DISPATCH),
