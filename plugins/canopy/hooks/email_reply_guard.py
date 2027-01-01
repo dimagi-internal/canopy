@@ -37,7 +37,7 @@ _SEND = re.compile(_AT + r"(?:\S*/)?(?:canopy\s+email\s+send|[\w-]+-email)\b(?P<
 #: The wrapper's other verbs (`bin/x-email read …`), and its flags that send nothing.
 _NO_SEND = re.compile(r"^\s*(?!send\b)[a-z]|(?:^|\s)(?:--help|-h)(?:\s|$)")
 #: What a send answers when nothing went out, in a command that hides its failure (`| tail`, `|| true`).
-_NOTHING_WENT = re.compile(r"NOT SENT|^(?:Error|Usage|BLOCKED|Traceback)\b|\brefused\b|['\"]dry_run['\"]:\s*true", re.M | re.I)
+_NOTHING_WENT = re.compile(r"NOT SENT|command not found|No such file|^(?:Error|Usage|BLOCKED|Traceback)\b|\brefused\b|['\"]dry_run['\"]:\s*true", re.M | re.I)
 _DRY = re.compile(r"(?:^|\s)--dry-run\b")
 _RECEIPT = re.compile(_AT + r"(?:\S*/)?(?:canopy\s+email|[\w-]+-email)\s+review-receipt\b")
 _DISPOSE = re.compile(_AT + r"(?:\S*/)?(?:(?:canopy\s+email|[\w-]+-email)\s+|[\w]+-)(?:mark-read|archive)\b(?P<args>[^\n;|&]*)")
@@ -52,13 +52,20 @@ _ABORT = re.compile(_AT + r"(?:\S*/)?canopy\s+turn\s+abort\b")
 _TOOL = re.compile(r"(?:^|__)(reply_mail_thread|send_mail|file_approval|save_mail_draft|wake_me_later|watch_pull_request|watch_workflow_run)$")
 #: The send's own options; `--attach-from-thread` names the thread a file comes from.
 _TO_THREAD = re.compile(r"(?<![\w-])--thread-id[=\s]+['\"]?([^\s'\"]+)")
-_NONE_DUE = re.compile(r"(?:^[ \t>*_`-]*|(?<![\"“'‘`\w]))No (?:email )?reply (?:is )?due on the (?:e-?mail )?thread\**:\**\s*(?!<)\w", re.I | re.M)
+_NONE_DUE = re.compile(r"(?:^[ \t>*_`-]*|(?<![\"“'‘`\w]))No (?:email )?reply (?:is )?due on the (?:e-?mail )?thread[*`]*\s*[:.,(–—-]+[*`]*\s*(?!<)(?P<why>\w[^\n]*)", re.I | re.M)
 #: The closing message asks its reader for something.
-_ASKS = re.compile(r"[^.!?\n]*\b(?:you|your|(?:shall|should|may|can) I|want me|ok(?:ay)? to)\b[^.!?\n]*\?|Session paused[^\n]*waiting on you[^\n]*", re.I)
+_ASKS = re.compile(r"\w[^\n?]*\?(?=[\s*_)]|$)|Session paused[^\n]*waiting on you|\bneeds? your (?:\w+ )?(?:approval|ok(?:ay)?|yes|decision|answer|go-ahead)\b"
+                   r"|\bplease (?:confirm|approve|choose|decide)\b", re.I | re.M)
+_ASKED_HERE = re.compile(r"\b(?:here|this session|this chat)\b", re.I)
+#: A child's report starts the conversation again.
+_CHILD = re.compile(_AT + r"(?:\S*/)?canopy\s+agent\s+dispatch\b[^\n;|&]*\s--managed\b")
+#: More calls than this after the mail went out, and more than came before it, is the work itself: that mail was an
+#: "on it", and a question at the end came later. Fewer is the close, which may retell what the mail asked.
+CLOSE_CALLS = 12
 _REMINDED = "canopy email_reply_guard: this work was asked"
 _MOVED = "<!-- canopy:moved -->"
 _CANOPYS = "Automatic message from canopy:"
-_NOT_A_PROMPT = ("<task-notification", "<system-reminder", "<local-command", "<command-", "This session is being continued from")
+_NOT_A_PROMPT = ("<task-notification", "<system-reminder", "<local-command", "This session is being continued from")
 
 REASON = (
     "canopy email_reply_guard: this work was asked for by email (thread {thread}), and nothing has gone out on that thread "
@@ -110,6 +117,11 @@ def _prompt(rec: dict) -> str:
     return "" if text.startswith(_NOT_A_PROMPT) or "(automatic: no person wrote it" in text[:400] else text
 
 
+def _says_none(text: str) -> bool:
+    """Does it say why no reply is due? That it was asked or said here is no reason."""
+    return any(not _ASKED_HERE.search(m["why"]) for m in _NONE_DUE.finditer(text))
+
+
 def _names(thread: str, text: str) -> bool:
     return bool(re.search(r"(?<![\w-])" + re.escape(thread) + r"(?![\w-])", text))
 
@@ -132,6 +144,10 @@ def _settles(name: str, given: dict, said: str, failed: bool, thread: str, manua
     command = str(given.get("command") or "") if name == "Bash" else ""
     if not re.search(r"email|canopy|mark-read|archive", command):
         return ""
+    if given.get("run_in_background"):
+        return ""
+    if "PARKED REPLY" in command and _names(thread, command) and not failed:      # on the card, for approval (turn-inbox.md)
+        return TOLD
     run, went = _run(command), bool(_WENT.search(said)) and _names(thread, said)
     nothing_went = not went and (failed or bool(_NOTHING_WENT.search(said)))      # a failure after it went out is none
     for m in _SEND.finditer(run):
@@ -141,12 +157,16 @@ def _settles(name: str, given: dict, said: str, failed: bool, thread: str, manua
             if not (manual and not failed and _names(thread, m["args"] + said)):
                 continue
         to = _TO_THREAD.search(m["args"])
+        if to and "$" in to.group(1) and not re.search(r"thread_?id", said, re.I):       # a variable, and the output cut short
+            return TOLD
         if to and _names(thread, to.group(1)) or _names(thread, said) and not (to and re.fullmatch(r"[\w-]{12,}", to.group(1))):
             return TOLD
     if _WAIT.search(run) and _WAITS.search(said):       # it exits 3 when it has set one, which reads as a failure
         return LATER
     if failed and not went:
         return ""
+    if _CHILD.search(run):
+        return LATER
     if _ABORT.search(run) or manual and _RECEIPT.search(run):
         return TOLD
     for m in _DISPOSE.finditer(run):
@@ -158,6 +178,7 @@ def _settles(name: str, given: dict, said: str, failed: bool, thread: str, manua
 def owed(lines, thread: str, manual: bool, asks: bool = False) -> bool:
     """Is an answer on `thread` due, by this transcript? `asks`: the closing message has a question in it."""
     due, by_mail, calls, waits = False, True, {}, set()
+    did, before, since = "", 0, 0               # how the answer was settled, and the calls made before and since
     for line in lines:
         try:
             rec = json.loads(line)
@@ -165,24 +186,32 @@ def owed(lines, thread: str, manual: bool, asks: bool = False) -> bool:
             continue
         if not isinstance(rec, dict) or rec.get("isSidechain"):
             continue
+        if did == LATER and "(automatic: no person wrote it" in line and rec.get("type") != "assistant" \
+                and not any(b.get("type") == "tool_result" for b in _blocks(rec)):
+            due, did = True, ""                 # a child's news, in the turn that waited for it
         if text := _prompt(rec):
             if not text.startswith(_MOVED):
-                due, by_mail = True, not text.startswith(_CANOPYS)
+                due, did, before, since, by_mail = True, "", 0, 0, not text.startswith(_CANOPYS)
                 waits.difference_update(_OVER.findall(text))
             continue
         if due and _REMINDED in line and rec.get("isMeta"):       # once for one request, also over a move to another machine
             due = False
         for b in _blocks(rec):
-            if b.get("type") == "text" and rec.get("type") == "assistant" and not asks and _NONE_DUE.search(str(b.get("text") or "")):
-                due = False
+            if b.get("type") == "text" and rec.get("type") == "assistant" and _says_none(str(b.get("text") or "")):
+                due, did = False, ""
             if b.get("type") == "tool_use" and isinstance(b.get("input"), dict):
+                since += 1
                 calls[b.get("id")] = (str(b.get("name") or ""), b["input"])
             elif due and b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                 (name, given), said = calls[b["tool_use_id"]], _text(b.get("content"))
                 did = _settles(name, given, said, bool(b.get("is_error")), thread, manual, by_mail)
                 due = not did or asks and did == LATER
+                if did:
+                    before, since = before + since, 0
                 if did == LATER and name == "Bash":
                     waits.update(_WAITS_FOR.findall(said))
+    if asks and did == TOLD and since > max(CLOSE_CALLS, before):
+        return True
     return due and (asks or not waits)      # one of several waits is over: canopy starts the conversation again for the others
 
 
@@ -198,7 +227,7 @@ def decide(data: dict, env=os.environ, root=None):
             return None
         closing = last_assistant_text(data)
         asks = bool(_ASKS.search(own_words(closing)))
-        if _NONE_DUE.search(closing) and not asks:
+        if _says_none(closing):
             return None
         manual = (envelope.get("turn_mode") or {}).get("mode") == "manual"
         with open(data["transcript_path"], encoding="utf-8", errors="replace") as fh:

@@ -102,7 +102,19 @@ def done(name, *records):
     return case(name, *records, last=DONE)
 
 
+SLASH = user(f"<command-message>ada:turn</command-message>\n<command-name>/ada:turn</command-name>\n<command-args>--thread {T}</command-args>")
+EXPANDED = user("Do a turn of work as Ada.", isMeta=True)
+DISPATCH = bash("canopy agent dispatch --slug bailey --managed --title Export --prompt-file b.md", "Turn: 7b29 queued")
+WORK = [r for _ in range(15) for r in bash("git status", "clean")]
+
 HELD = [
+    case("the mail's turn starts as a slash command", SLASH, EXPANDED, last=DONE),
+    case("said 'on it', then worked and asked here", SLASH, ANSWER, WORK),
+    case("a question without 'you' beside a wait", MAIL, bash(WAIT_PR, WAITS, error=True), last="Which date format should it use?"),
+    case("needs an approval, beside a wait", MAIL, bash(WAIT_PR, WAITS, error=True), last="I need your approval to publish."),
+    case("no such command, hidden", MAIL, bash(SEND + " | tail", "bash: canopy: command not found"), last=DONE),
+    case("a send in the background", MAIL, tool("Bash", {"command": SEND, "run_in_background": True}, "started"), last=DONE),
+    case("the child reported in the same turn", MAIL, DISPATCH, queued(MARKED), last=DONE),
     # found by an agent that tried to break it
     case("refused, its failure hidden by a pipe", MAIL, bash(SEND + " 2>&1 | tail -3", TAIL), last=DONE),
     case("refused, its failure hidden by || true", MAIL, bash(SEND + " || true", TAIL), last=DONE),
@@ -200,6 +212,14 @@ HELD = [
 ]
 
 THROUGH = [
+    case("a long close that retells what the mail asked", MAIL, WORK, WORK, ANSWER, WORK, last="Sent. I asked Sam: which date format should it use?"),
+    case("slash command, answered", SLASH, EXPANDED, ANSWER),
+    done("handed to a child that reports back", MAIL, DISPATCH),
+    *[case(f"none due, {how!r}", MAIL, last=f"Done.\n\nNo reply due on the email thread{how}") for how in
+      (" — cc'd only", ". Sam only said thanks.", ", cc'd only", " (cc'd only)", ": already asked there.\n\n⏸ Session paused — waiting on you for: `Sam`")],
+    case("parked on the card", MAIL, bash(f'canopy agent set --task-id T1 --append-notes "PARKED REPLY (thread {T}): Hi"', "ok")),
+    case("thread in a variable, output cut to the message id", MAIL,
+         bash('canopy email send --reply-all --thread-id "$TH" --body-file b | jq -r .message_id', "m-1")),
     *[case(f"sent through {how}", MAIL, bash(f"{how} --reply-all --thread-id {T} --body-file b > out.json"))
       for how in ("nohup canopy email send", "env -u GOG_TOKEN canopy email send", "uv run --project /w/canopy canopy email send",
                   "python3 bin/ada-email", "timeout 60 bin/ada-email")],
