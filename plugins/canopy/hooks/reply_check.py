@@ -14,9 +14,9 @@ Each check is a fact that can be read off the reply (or GitHub), not a judgment 
                the few that changed the plan were about something new, so the agent sorts that out, not this check
   wrong_host   a canopy link on a host that is not canopy's
   unasked      the last message of a run nobody watches asks a person for a decision, with no card or approval beside it
-  hands_commands  a block of shell commands the person is told to run, where the reply says neither what was tried nor why only
-               they can. Over 2,013 last replies of December 2026 ten did, and five of the six answers were an objection.
-               Only a fenced block: commands inside a sentence, a list or a table are let through
+  hands_commands  a block of shell commands handed to the person, where the reply says neither what was tried nor why only they can.
+               Read off the words around the block: they speak to the person, and make it no record, example, fallback or draft.
+               Over 6,205 last replies of December 2026, 17 go back. Commands in a sentence, a list or a table are let through
   not_live     a canopy-web change of this session that is waiting to merge, or merged with no deploy carrying it,
                and the reply says neither that it isn't live nor who deploys it (read off GitHub, whatever the words)
 
@@ -189,29 +189,58 @@ _PROGRAM = re.compile(r"(?:\w{1,40}=\S* +)*(?:(?:canopy|aws|gh|git|gog|gcloud|ss
                       r"which|kill|pkill|launchctl|systemctl|defaults|security|xattr|psql|createdb)(?=\s|$)|(?:~|\.{1,2})?/?[\w.-]{1,60}/[\w./-]+(?=\s|$))")
 _PROSE_END = re.compile(r"[a-z]\.$")               # "git is a tool for versions." is a sentence
 _TIP = re.compile(r"canopy agent use\b")
+_SIGN_IN = re.compile(r"(?:aws sso|gh auth|gcloud auth|az|gog|canopy|claude|npm) (?:application-default )?login\b[^;&|]*$")     # a browser asks for the person
 _DO = r"(?:run|paste|execute|type)\b(?=\W*$|:| (?:this|that|these|those|it|them|the|both|all|two|three|one|once|in|on|from|as)\b)"
-# told to run it: in so many words, or only by the place ("On your laptop:")
-_TOLD = re.compile(r"(?:^\W*(?:\d+\.\W*)?(?:(?:now|then|next|finally),? )?|[:;]\W+|\b(?:please|so) |\b(?:you|someone|somebody|Jonathan|admin(?:istrator)?|owner)\b[^.:;]{0,60}?"
-                   r"\b(?:can|need to|needs to|have to|has to|should|must|could) (?!now |also )(?:\w+ )?|\byou )" + _DO
-                   + r"|^\W*(?:on|in|from) (?:your|an up-to-date)\b[^:]{0,120}:\W*$", re.I)
+# told to run it, in one of the two lines before the block
+_TOLD = re.compile(r"(?:^\W*(?:\d+\.\W*)?(?:(?:now|then|next|finally|just),? )?|[:;]\W+|\b(?:please|so|or|just) |\b(?:you|someone|somebody|Jonathan|admin(?:istrator)?|owner)\b[^.:;]{0,60}?"
+                   r"\b(?:can|need to|needs to|have to|has to|should|must|could) (?!now |also )(?:\w+ )?|\byou )" + _DO, re.I)
 _THEN_RUN = re.compile(r"(?:,\W+|\b(?:and|then) )" + _DO, re.I)
-_NOT_YOU = re.compile(r"\b(?:I|we|(?:it|they)(?= will\b|['’]ll\b)|CI|job|script|hook|workflow|runner|agents?|says?|said)\b(?!['’]t)", re.I)
-# for another day, as they like, or an example
-_SOME_DAY = re.compile(r"\b(?:if|in case|whenever|next time|ever|should (?:it|this|that|they)|to (?:undo|roll|revert|switch back|go back|turn)|for example|e\.g\."
-                       r"|example|says?|said|tells?|prints?|shows?)\b", re.I)
+_NOT_YOU = re.compile(r"\b(?:I|we|(?:it|they)(?= will\b|['’]ll\b)|CI|job|script|hook|workflow|runner|agents?|users?|people|everyone|says?|said)\b(?!['’]t)", re.I)
+# the sentence that leads into the block speaks to them: what they can or must do, their machine, or that this is what is left
+_TO_YOU = re.compile(r"\byou(?:['’]ll)? (?:can|could|need|have to|must|should|want to)\b(?! (?:now|also|always|still)\b)|\b(?:for|needs?|waiting on|up to|over to|left to|down to) you\b"
+                     r"|\b(?:on|in|from|at|with) your (?:own )?(?:\w+ )?(?:laptop|mac(?:book)?|machine|computer|desktop|terminal|shell|side|end|(?:\w+ )?(?:checkout|clone|login|profile))\b"
+                     r"|\b(?:on|from|in) (?:an up-to-date|a clean|a fresh)\b|\byour (?:turn|steps?|part|move|job)\b"
+                     r"|\bwhat(?:['’]s| is) left\b|\b(?:last|next|final|only|remaining) (?:steps?|commands?|things?)(?: (?:is|are))?(?: now)?\W*$|\b(?:steps?|commands?|things?) (?:(?:is|are) )?(?:left|remain\w*|to (?:do|run))\b", re.I)
+_VERBS = (r"(?:re-?)?(?:run|paste|execute|type|enter|use|apply|do|deploy|bake|install|start|launch|kick off|finish|complete|set|sign in|log in|copy|try|update|upgrade|"
+          r"create|build|release|publish|push|merge|delete|remove|send|seed|open|approve|switch|restore|put)")
+_ORDER = re.compile(r"(?:^\W*(?:\d+\.\W*)?|[,:;]\W+|\b(?:then|please|and|so) )(?:(?:now|then|next|first|finally|just|please|so),? ){0,3}" + _VERBS
+                    + r" (?:this|that|these|those|it|them|the|both|all|your|a|an|one|two|three|with|in|on|from|again|back)\b", re.I)
+_TITLE = re.compile(r"\W*(?:(?:needs?|waiting on|for|over to|up to) you\b|your (?:turn|steps?|part|move)\b|(?:\w+ ){1,4}(?:for|needs?|on|to) you\b|what you (?:need|have) to do\b).{0,30}$", re.I)
+# a record of what ran, or how a thing works
+_RAN = re.compile(r"\b(?:I|we|it|they|this|that|which|CI|job|script|hook|workflow|runner|agents?|users?|people|everyone|team|deploy|\w+s)(?:['’]\w+)? "
+                  r"(?:(?:now|then|also|just|will|would|already|first|have|has|had|only|always) ){0,2}(?:ran|runs?|uses?|used|did|does|tried|executed|checked|started|calls?|called|added|wrote|changed|made|"
+                  r"prints?|printed|shows?|showed|says?|said|returned|sent|fail(?:s|ed)|stopped|broke)\b|\b(?:uses|used|runs|ran) (?:this|these|the)\b|\bwas (?:run|started|installed|built)\b|\b(?:command|block|line)s? (?:it|I|we|they|that)\b", re.I)
+_NEVER = re.compile(r"(?:n['’]t|\b(?:not|never|no need|nothing))\b(?: \w+){0,3}$", re.I)       # up to the verb: "you don't have to run"
+_RETURNED = re.compile(r"\W*(?:that|it|this|they|both|all)(?: \w+)? (?:returned|printed|passed|gave|came|worked|succeeded|failed|took|finished|ran)\b", re.I)
+# for another day, as they like, or an example. "If you have a minute" is none of these
+_POLITE = re.compile(r"\b(?:if|when(?:ever)?) (?:you (?:have|get|find) (?:a|one|some|the|five|ten|two)\b[^,.:;]{0,30}|(?:you(?:['’]re| are)|that(?:['’]s| is)|it(?:['’]s| is)) (?:next |back |ready|ok|okay|fine|at |near )[^,.:;]{0,40})", re.I)
+_SOME_DAY = re.compile(r"\b(?:if|in case|when(?:ever)? you (?:want|need|set up)|whenever|next time|any ?time|ever|later|for reference|in (?:the )?future|from now on|going forward|"
+                       r"should (?:it|this|that|they|you)|to (?:undo|roll|revert|switch back|go back|turn)|for example|e\.g\.|example|says?|said|tells?|prints?|shows?)\b", re.I)
 _AS_LIKED = re.compile(r"\byourself\b|\bif you(?:['’]d)? (?:ever|want|like|prefer|rather)\b|\bif (?:it|this|that)\b[^.]{0,40}\bagain\b|\boptional", re.I)
-_SOME_DAY_TITLE = re.compile(r"\W*(?:if|in case|whenever|next time|to (?:undo|roll|revert)|undo|rollback|optional)\b.{0,80}$", re.I)
+_SOME_DAY_TITLE = re.compile(r"\W*(?:if|in case|whenever|next time|to (?:undo|roll|revert)|undo|rollback|optional|examples?)\b.{0,80}$", re.I)
 _PAGE = re.compile(r"\b(?:README|runbook)\b")       # a draft of a page, or what one says
-# what was tried and answered, or why it is only theirs
-_TRIED = re.compile(r"\bI(?:['’]ve| have)? (?:also )?(?:tried|checked (?:both|every|all)|asked (?:for|canopy|AWS))\b"
-                    r"|\b(?:refused|denied|blocked|rejected|stopped|turned) me\b|\bI(?: was|['’]m| am) (?:refused|denied|blocked|not allowed)\b"
+_TEXT = r"[^.?!\n]{0,60}\b(?:page|README|guide|docs?|documentation|instructions|post|e-?mail|message|announcement|runbook|article|section|note|text|draft)\b(?! (?:PR|pull))"
+_DRAFTED = re.compile(r"\b(?:here(?:['’]s| is)|below is|I(?:['’]ve| have)? (?:wrote|written|drafted)|this is) (?:the|a|an|your|my)\b" + _TEXT, re.I)
+_WANTS_TEXT = re.compile(r"\b(?:write|draft|reword|rewrite|edit|prepare|make|create)\b" + _TEXT, re.I)
+# what was tried and what it answered, or why it is only theirs. "I tried the tests and they pass" is neither
+_NO = (r"(?:refus(?:ed|es|al)|den(?:ied|ies)|blocked|blocks|rejected|forbidden|fail(?:ed|s)|unauthori[sz]ed|not (?:allowed|authori[sz]ed|permitted)|AccessDenied\w*|40[13]|"
+       r"no (?:access|permission|rights?|page|way)|can(?:['’]t|not)|could(?:n['’]t| not)|(?:did|does|would)(?:n['’]t| not)|asks? for|needs? (?:a|an|your|the)|passkey|fingerprint)")
+_TRIED = re.compile(r"\bI(?:['’]ve| have)? (?:also )?(?:tried|checked (?:both|every|all)|asked (?:for|canopy|AWS))\b[^.\n]{0,160}?(?:\. (?:It|That|They|Both|AWS|But)\b[^.\n]{0,100}?)?\b" + _NO + r"\b"
+                    r"|\b(?:refused|denied|blocks?|blocked|rejected|stop(?:s|ped)?|turned) (?:me|(?:any |all )?agents?)\b|\bI(?: was|['’]m| am) (?:refused|denied|blocked|not allowed)\b"
                     r"|\bmy (?:\w+ )?(?:request|call|try|attempt)s? (?:was|were|got) (?:refused|denied|blocked|rejected)\b"
-                    r"|\bagents (?:can['’]t|cannot|may not|are(?:n['’]t| not) allowed|are blocked)\b|\bonly (?:you|an? (?:\w+ )?(?:owner|admin\w*)) can\b|\bhas to be (?:you|an? (?:\w+ )?(?:owner|admin\w*))\b", re.I)
+                    r"|\b(?:canopy (?:aws|agent cred) request|came back|answered|replied|returned|responded)\b.{0,60}?\b(?:AccessDenied\w*|access denied|denied|refused|rejected|forbidden|40[13]|not (?:allowed|authori[sz]ed|permitted))\b"
+                    r"|\bno page (?:does|for|can|in canopy|that)\b"
+                    r"|\b(?:agents|my (?:role|login|access)) (?:can['’]t|cannot|may not|(?:is|are)(?:n['’]t| not) allowed|(?:is|are) blocked)\b"
+                    r"|\b(?:only (?:you|an? (?:\w+ )?(?:owner|admin\w*)) can|has to be (?:you|an? (?:\w+ )?(?:owner|admin\w*)))\b[^.\n]{0,60}(?:\b(?:because|since|as)|[:;,—]) ?(?:it|the|that|they|AWS|your|no|agents?)\b"
+                    r"|\bor\b[^\n]{0,80}/approvals/\d", re.I)
 _WANTS_THEM = re.compile(r"\b(?:what|which|give|send|show|paste)\b[^.?!\n]{0,40}\b(?:commands?|one-liner|snippet)\b|\bwhat (?:do|should|can|must) I (?:run|type|paste|do)\b"
-                         r"|\bhow (?:do|can|should|would) I\b|\b(?:commands?|blocks?|lines?|something) (?:for \w+ )?to (?:run|paste)\b"
-                         r"|\bI(?:['’]ll| will| can| want to) (?:run|paste) (?:it|this|that|them)\b", re.I)
-_UNWANTED = re.compile(r"\b(?:why|stop|no more|not)\b|n['’]t\b", re.I)
-_PASTED = re.compile(r"\w@[\w.-]{1,60}[ :][^\n%$#]{0,60}[%$#] |^\$ \w|\bcommand not found\b", re.M)
+                         r"|\bhow (?:do|can|should|would) (?:I|we) (?!(?:even |really |ever )?(?:know|tell|see|find out|make sure|be sure|avoid|prevent|stop|trust|decide)\b)"
+                         r"|\b(?:tell|show|teach|explain|remind|walk)\b[^.?!\n]{0,30}\bhow (?:to|I (?:can|could|should|would))\b|^\W*how to\b"
+                         r"|\b(?:write|make|create|draft|give|build|need|want)\b[^.?!\n]{0,40}\b(?:script|one-liner|alias|snippet)\b"
+                         r"|\b(?:commands?|blocks?|lines?|something) (?:for \w+ )?to (?:run|paste)\b|\bexact (?:commands|steps)\b|\b(?:reply|answer|come back) with\b[^.?!\n]{0,60}\b(?:commands|steps)\b|\b(?:give|send|show|tell) me (?:the|all the|those) steps\b"
+                         r"|\bI(?:['’]ll| will| can| want to|['’]d (?:like|prefer|rather)(?: to)?) (?:run|paste|do) (?:it|this|that|them)\b(?! (?:at|with|through|via|as|in the)\b)", re.I)
+_UNWANTED = re.compile(r"\b(?:why|stop|no more|not|never)\b|n['’]t\b", re.I)
+_PASTED = re.compile(r"\w@[\w.-]{1,60}[ :][^\n%$#]{0,60}[%$#] |^\$ \w|\bcommand not found\b|<bash-(?:input|stdout|stderr)>", re.M)
 
 
 def _fenced(reply: str):
@@ -241,7 +270,7 @@ def _fenced(reply: str):
 def _first_command(lang: str, lines: list) -> str:
     """The first command of a block of shell commands, past a `cd`. "" for anything else, and for the tip that switches agents."""
     lines = [c for c in (_PROMPT.sub("", line[:500], count=1).rstrip() for line in lines) if c and not c.startswith("#")]
-    if not lines or all(_TIP.match(c) for c in lines) or re.match(r"/[\w:-]+(?:\s|$)", lines[0]):
+    if not lines or all(_TIP.match(c) or _SIGN_IN.match(c) for c in lines) or re.match(r"/[\w:-]+(?:\s|$)", lines[0]):
         return ""
     if lang not in _SHELLS and (lang not in ("", "text", "txt", "plaintext") or not _PROGRAM.match(lines[0]) or _PROSE_END.search(lines[0])):
         return ""
@@ -249,13 +278,19 @@ def _first_command(lang: str, lines: list) -> str:
 
 
 def _told_to_run(since: list, after: str) -> bool:
-    if len(since) > 1 and _SOME_DAY_TITLE.match(since[-2]) or any(_PAGE.search(line) for line in since[-3:]):
+    """Do the words around the block hand it to the person? Not when they make it a record, an example, a fallback or a draft."""
+    if any(_SOME_DAY_TITLE.match(line) for line in since[-2:-1]) or any(_PAGE.search(line) for line in since[-3:]) or _RETURNED.match(after):
         return False
-    for said in _SENTENCE.split("\n".join(line[-600:] for line in since[-2:])):
-        m = _TOLD.search(said) or _THEN_RUN.search(said)
-        if m and not _SOME_DAY.search(said[:m.start()]) and not _AS_LIKED.search(said) \
-                and not (m.re is _THEN_RUN and _NOT_YOU.search(said[:m.start()])):
+    said = [s for s in _SENTENCE.split("\n".join(_POLITE.sub("", line[-600:]) for line in since[-2:])) if re.search(r"\w", s)]
+    for one in said:
+        m = _TOLD.search(one) or _THEN_RUN.search(one)
+        if m and not _NEVER.search(one[:m.end()]) and not _SOME_DAY.search(one[:m.start()]) and not _AS_LIKED.search(one) \
+                and not (m.re is _THEN_RUN and _NOT_YOU.search(one[:m.start()])):
             return True
+    lead = said[-1] if said else ""
+    shown = _SOME_DAY.search(lead) or _AS_LIKED.search(lead) or _RAN.search(lead) or _NEVER.search(re.split(r"\b(?:this|these|it)\b", lead)[0].strip())
+    if not shown and (any(_TITLE.match(line) for line in since[-2:]) or lead.rstrip("* ").endswith(":") and (_TO_YOU.search(lead) or _ORDER.search(lead))):
+        return True
     first = _SENTENCE.split(after[:300])[0]
     return bool(re.match(r"\W*(?:please |then |now )?(?:run|paste) (?:this|that|these|those|it|them)\b", first, re.I)) \
         and not first.rstrip("* ").endswith(":") and not _AS_LIKED.search(first)
@@ -267,11 +302,15 @@ def hands_commands(reply: str, person: str = "") -> dict:
     if _PASTED.search(person) or any((m := _WANTS_THEM.search(s)) and not _UNWANTED.search(s[:m.start()])
                                        for s in _SENTENCE.split(person)):
         return {}
+    text_wanted = _WANTS_TEXT.search(person)
     blocks, prose = _fenced(reply)
     for lang, lines, at, since, after in blocks:
-        if (what := _first_command(lang, lines)) and _told_to_run(since, after) \
-                and not _TRIED.search("\n".join(prose[max(0, at - 12):at + 4])):
-            return {"hands_commands": _short(what)}
+        if not (what := _first_command(lang, lines)) or not _told_to_run(since, after) or _TRIED.search("\n".join(prose[max(0, at - 12):at + 4])):
+            continue
+        title = next((line for line in reversed(prose[max(0, at - 12):at]) if line.startswith("#")), "")
+        if _DRAFTED.search("\n".join(prose[max(0, at - 12):at])) or text_wanted and title and not re.search(r"\b(?:you|your|next|left)\b", title, re.I):
+            continue
+        return {"hands_commands": _short(what)}
     return {}
 
 

@@ -564,7 +564,65 @@ def test_commands_shown_explained_or_not_shell_pass(reply):
     assert rc.hands_commands(reply) == {}
 
 
+@pytest.mark.parametrize("lead", [
+    "What's left for you is the bake and deploy:", "Just run this:", "Apply it with:", "What's left is one command:", "## Next steps for you",
+    "Next steps for you", "**Next steps for you:**", "Your turn:", "Use these commands to bake and deploy:", "It has to be kicked off from your laptop:",
+    "Ready for you to deploy:", "Do the following on your Mac mini:", "You can finish the upgrade with:", "Enter these in your terminal:",
+    "If you have a minute, run this on your laptop:", "When you're next at your laptop, run this:", "The last step:",
+    # an excuse that is none
+    "I tried the tests and they pass. Please run this on your laptop:", "I tried the tests and they pass. This needs your laptop. Run this:",
+    "Only you can do this:", "Only you can do this. Run this on your laptop:", "Only you can do this: run this on your laptop:",
+])
+def test_commands_led_into_with_words_to_the_person_are_caught(lead):
+    assert "hands_commands" in rc.hands_commands("The demo change is merged.\n\n" + lead + _sh("make bake\nmake deploy"))
+
+
+@pytest.mark.parametrize("lead", [
+    # a record, or how it works
+    "I deployed it with:", "The release was done with these two commands:", "The runner on your laptop uses this command:", "Nothing is left for you. What I ran:",
+    "This is the last command the script ran:", "The docs now tell people to use this:", "Your change makes the hook run this:", "It failed on your laptop at this line:",
+    "**Commands I used**", "Deploy log:", "Here is what your laptop runs at night:", "Anyone can install it with:",
+    # not now, or not at all
+    "You don't have to run this:", "Never run this on your laptop:", "No need to run this yourself:", "You can always check it with:", "You can now deploy with:",
+    "To see the log later, use this:", "When you set up a new laptop, run this:", "The rollback, should you need it:", "For reference, this is the deploy:",
+])
+def test_commands_told_of_pass(lead):
+    assert rc.hands_commands("The demo change is merged.\n\n" + lead + _sh("make bake\nmake deploy")) == {}
+
+
+@pytest.mark.parametrize("before, after", [
+    ("`canopy aws request` answered 'not allowed for agents', acting as you needs a passkey, and no page does this. Please run this on your laptop:", ""),
+    ("Please run this on your laptop:", "\nMy own try came back with AccessDenied, and there is no page for it."),
+    ("The rules block agents from this database, so this has to come from you. Run this:", ""),
+    ("- **Quickest:** run this on your laptop:", "\n- **Or have me do it:** approve https://canopy.dimagi.com/w/demo/approvals/12 and tell me here."),
+])
+def test_commands_with_what_was_tried_beside_them_pass(before, after):
+    assert rc.hands_commands(before + _sh() + after) == {}
+
+
+@pytest.mark.parametrize("reply, person", [
+    ("### Install. Run this in a terminal:" + _sh("brew install demo"), "Write a help page for new volunteers"),
+    ("### Install\n\nRun this in a terminal:" + _sh("brew install demo"), "Draft the help page for volunteers, please"),
+    ("Here's the help page:\n\n**Install.** Run this in a terminal:" + _sh("brew install demo"), ""),
+])
+def test_commands_in_a_text_for_others_pass(reply, person):
+    assert rc.hands_commands(reply, person) == {}
+
+
+def test_a_text_asked_for_does_not_excuse_their_own_next_step():
+    assert rc.hands_commands("The page is written.\n\n## Your step\n\nRun this on your laptop:" + _sh(), "Write a help page for new volunteers")
+
+
+def test_only_a_sign_in_passes():
+    assert rc.hands_commands("My AWS sign-in has expired. Please run this here:" + _sh("! aws sso login --profile demo")) == {}
+    assert rc.hands_commands("Please run this here:" + _sh("aws sso login --profile demo\naws s3 mb s3://demo"))
+
+
 @pytest.mark.parametrize("person, passes", [
+    ("Tell me how to rebase this by hand, I want to do it", True), ("Write me a shell script I can use to tidy my Downloads", True),
+    ("How do I know the upgrade worked?", False), ("How can we stop this from happening?", False), ("I'd rather do this at the team level", False),
+    ("<bash-stderr>Error: token has expired</bash-stderr>", True), ("Reply with the branch and the exact steps", True),
+    ("I don't want to do it, and never asked for a script", False),
     ("Give me the command and I'll do it", True), ("what do I run?", True), ("What two aws commands?", True),
     ("give Sam one block to paste into Terminal (not a Claude session)", True),
     ("How do I install it on my other laptop?", True), ("give Sam one block to paste into a Terminal window", True),
@@ -598,7 +656,9 @@ def test_a_long_reply_is_read_for_commands_in_time():
     import time
     for text in ("run this " * 11_000, "```\n" * 25_000, "```\ngit pull\n```\n" * 6000, "Run this:\n```\ngit pull\n```\n" * 4000, "a" * 100_000,
                  "`" * 100_000, " " * 100_000 + "```\ngit x", "Run this:\n```\n" + "A=1 " * 25_000, "Run this:\n```\n" + "x@y " * 25_000, "\n" * 100_000,
-                 "I will and then " * 6000 + ":\n```\ngit pull\n```", "If you, run this. " * 5500 + "\n```\ngit pull\n```"):
+                 "I will and then " * 6000 + ":\n```\ngit pull\n```", "If you, run this. " * 5500 + "\n```\ngit pull\n```", "I tried it. That " * 6000 + "\n```\ngit pull\n```",
+                 "if you have a " * 7000 + "\n```\ngit pull\n```", "only you can do " * 6000, "write a " * 12_000, "how do I " * 11_000, "came back or " * 8000,
+                 "here is the " * 8000 + ":\n```\ngit pull\n```", ("x " * 250 + "\n") * 200 + "Your turn:\n```\ngit pull\n```"):
         began = time.time()
         rc.hands_commands(text, text)
         assert time.time() - began < 2, text[:20]
