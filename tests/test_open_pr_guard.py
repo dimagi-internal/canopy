@@ -512,6 +512,110 @@ def test_a_wait_that_was_refused_is_over_or_is_another_prs_carries_nothing(stop,
     assert stop(CREATED + _call(cmd, said, "t2"))["decision"] == "block"
 
 
+WATCH = "mcp__plugin_canopy_canopy-web__watch_pull_request"
+ASKED_TO_WATCH = {"repo": "o/r", "number": 7, "hours": 2}
+
+
+def _answered(name, asked, answer, tid, error=False):
+    said = answer if isinstance(answer, str) else json.dumps(answer, separators=(",", ":"))
+    return [{"message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": asked}]}},
+            {"message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "is_error": error, "content": [{"type": "text", "text": said}]}]}}]
+
+
+def _watching(**other):
+    """canopy-web's answer to `watch_pull_request` (`apps/canopy_sessions/pr_watch_api.py`)."""
+    return {"watching": True, "outcome": "", "link": "https://github.com/o/r/pull/7", "until": "merged",
+            "expires_at": "2999-01-01T00:00:00.253365Z", "note": "Finish what does not depend on it", **other}
+
+
+NOTHING_TO_WAIT_FOR = _watching(watching=False, outcome="conflict", expires_at=None)
+STOP = "mcp__plugin_canopy_canopy-web__stop_watching_pull_request"
+SEEN = "mcp__plugin_canopy_canopy-web__saw_pull_request"
+WATCHED = _answered(WATCH, ASKED_TO_WATCH, _watching(), "w1")
+
+
+@pytest.mark.parametrize("name,answer", [
+    (WATCH, _watching()),
+    ("mcp__canopy__watch_pull_request", _watching()),
+    (WATCH, _watching(until="deployed")),      # ends at a conflict, a failed check or a close too, and a merge needs no holding
+])
+def test_a_wait_set_with_canopy_webs_tool_carries_the_pr(stop, name, answer):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED + _answered(name, ASKED_TO_WATCH, answer, "w1"), last_assistant_message="PR 7 is merging.") is None
+
+
+#: What `canopy wait` prints when canopy-web answers a second wait with "nothing to wait for" (`wait_cli.py`, `Held.unsettled`).
+NO_WAKE_UP = "https://github.com/o/r/pull/7: canopy sets no wake-up for this (conflict), so this call waits\n"
+
+
+@pytest.mark.parametrize("after", [
+    _answered(WATCH, ASKED_TO_WATCH, NOTHING_TO_WAIT_FOR, "w2"),        # canopy-web takes the earlier wait back then
+    _answered(STOP, {"repo": "O/R", "number": 7}, {"stopped": True}, "w2"),
+    _answered(STOP, {"repo": "o/r", "number": 7}, {"stopped": False}, "w2"),
+    _answered(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": True}, "w2"),
+    _call(WAKE, "PR 7: OPEN\nhttps://github.com/o/r/pull/7: check_failed\nA check it must pass has already failed\n", "w2"),
+    _call("canopy wait pr 7 --merged", NO_WAKE_UP, "w2"),
+    _call("canopy wait pr --seconds 200 7 --merged", NO_WAKE_UP, "w2"),       # however the number is written
+    _call('canopy wait pr "7" --merged', NO_WAKE_UP, "w2"),
+    _call("N=7; canopy wait pr $N --merged", NO_WAKE_UP, "w2"),
+    _call("for i in 1 2 3; do canopy wait pr 7 --merged; done", WAITS + "\n" + NO_WAKE_UP, "w2"),       # the last one said counts
+    _call('"$HOME/.local/bin/canopy" wait \\\n  pr 7 --merged', NO_WAKE_UP, "w2"),
+    OVER,
+    _says("Automatic message from canopy: the time you set here has come. Look first at what you were waiting for.\n\n"
+          "Another wait you set here is over too. https://github.com/o/r/pull/7 was closed without being merged. Look"),
+])
+def test_a_wait_that_ended_or_was_taken_back_carries_nothing(stop, after):
+    stop.prs["7"] = {}
+    assert stop(CREATED + WATCHED) is None
+    assert stop(CREATED + WATCHED + after)["decision"] == "block"
+    g.os.unlink(g._seen_path(SID))
+    assert stop(CREATED + _call(WAKE, WAITS, "t2") + after)["decision"] == "block"
+
+
+@pytest.mark.parametrize("after", [
+    _answered(STOP, {"repo": "o/r", "number": 8}, {"stopped": True}, "w2"),
+    _answered(STOP, {"repo": "o/r", "number": 7}, "HTTP error 409: Conflict", "w2", error=True),
+    _answered(WATCH, ASKED_TO_WATCH, "HTTP error 409: Conflict", "w2", error=True),
+    _answered(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": False}, "w2"),
+    _call("canopy wait pr 7 --repo o/other --merged", NO_WAKE_UP.replace("o/r", "o/other"), "w2"),     # the same number elsewhere
+])
+def test_what_did_not_end_the_wait_leaves_it(stop, after):
+    stop.prs["7"] = {}
+    assert stop(CREATED + WATCHED + after) is None
+
+
+@pytest.mark.parametrize("cmd,said", [
+    ("canopy wait pr 7 --merged; canopy wait pr 7 --merged", NO_WAKE_UP + WAITS),        # taken back, then set again
+    ('"canopy" wait pr 7 --merged --wake', WAITS),
+    ("canopy wait \\\n  pr 7 --merged --wake", WAITS),
+])
+def test_a_wait_set_last_or_written_another_way_carries_the_pr(stop, cmd, said):
+    stop.prs["7"] = {}
+    assert stop(CREATED + _call(cmd, said, "t2")) is None
+
+
+@pytest.mark.parametrize("name,asked,answer", [
+    (WATCH, ASKED_TO_WATCH, NOTHING_TO_WAIT_FOR),
+    (WATCH, ASKED_TO_WATCH, _watching(expires_at="2020-01-01T00:00:00Z")),
+    (WATCH, ASKED_TO_WATCH, _watching(expires_at=None)),
+    (WATCH, ASKED_TO_WATCH, _watching(watching="true")),
+    (WATCH, ASKED_TO_WATCH, _watching(until="reviewed")),
+    (WATCH, ASKED_TO_WATCH, _watching(link="https://github.com/o/r/pull/8")),
+    (WATCH, ASKED_TO_WATCH, "HTTP error 403: Forbidden - " + json.dumps({"status": 403, "detail": "canopy cannot tell who this is for"})),
+    (WATCH, ASKED_TO_WATCH, "[]"),
+    ("mcp__plugin_canopy_canopy-web__get_session_info", ASKED_TO_WATCH, _watching()),
+    # A time and a workflow run name no pull request: what ends them says nothing of this one.
+    ("mcp__plugin_canopy_canopy-web__wake_me_later", {"minutes": 60}, {"at": "2999-01-01T00:00:00Z", "note": "https://github.com/o/r/pull/7"}),
+    ("mcp__plugin_canopy_canopy-web__watch_workflow_run", {"repo": "o/r", "run_id": 7},
+     {"watching": True, "link": "https://github.com/o/r/actions/runs/7", "expires_at": "2999-01-01T00:00:00Z"}),
+])
+def test_an_answer_that_starts_nothing_for_this_pr_carries_nothing(stop, name, asked, answer):
+    stop.prs["7"] = {}
+    assert stop(CREATED + _answered(name, asked, answer, "w1"))["decision"] == "block"
+
+
 def _tool(name, answer, tid, **args):
     """One call of a canopy-web MCP tool, with its answer as text blocks, as Claude Code keeps it."""
     return [{"message": {"role": "assistant", "content": [
