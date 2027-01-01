@@ -491,3 +491,16 @@ def test_every_input_is_read_in_time():
         began = time.time()
         rc.text_problems(text), rc.unasked(text)
         assert time.time() - began < 4, text[:20]
+
+
+def test_a_sent_back_reply_is_asked_for_whole_with_the_rest_word_for_word(tmp_path, monkeypatch, capsys):
+    """The last message is all a feed card or a relay shows, so it must be whole. The chat folds the first copy only when
+    the second keeps its sentences: a free rewrite leaves the same report standing twice."""
+    import io
+    monkeypatch.setattr(rc, "wanted", lambda: True)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({"session_id": "s", "last_assistant_message":
+                        "To approve it, go to Settings → Topology → Fleets and compare the print."})))
+    rc.main()
+    asked = json.loads(capsys.readouterr().out)["reason"]
+    assert "whole reply again" in asked
+    assert "word for word" in asked
