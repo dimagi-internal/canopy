@@ -137,3 +137,15 @@ class TestUpdate:
         with mock.patch("pathlib.Path.home", return_value=tmp_path):
             out = run("update")
         assert out.exit_code == 1 and "could not be checked" in out.output
+
+
+def test_several_addresses_are_read_in_one_call():
+    with mock.patch("orchestrator.canopy_web.call", side_effect=lambda m, p, workspace=None: {"at": p}):
+        out = run("api", "/api/agents/ada/", "api/agents/hal/")
+        assert json.loads(out.output) == {p: {"at": p} for p in ("/api/agents/ada/", "/api/agents/hal/")}
+
+
+def test_one_address_that_may_not_be_read_stops_them_all_before_any_is():
+    with mock.patch("orchestrator.canopy_web.call") as call:
+        assert run("api", "/api/agents/ada/", "/api/tokens/").exit_code == 1
+        call.assert_not_called()
