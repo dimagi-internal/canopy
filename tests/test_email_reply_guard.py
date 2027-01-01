@@ -93,7 +93,27 @@ def case(name, *records, mode="auto", last=CLOSING):
     return pytest.param([r for group in records for r in group], mode, last, id=name)
 
 
+TAIL = "Exit code 0\nError: NOT SENT: no review receipt for this body."
+DONE = "The export is deployed."
+
+
+def done(name, *records):
+    """Ends on a result: a question at the end is held beside these, as it reaches nobody."""
+    return case(name, *records, last=DONE)
+
+
 HELD = [
+    # found by an agent that tried to break it
+    case("refused, its failure hidden by a pipe", MAIL, bash(SEND + " 2>&1 | tail -3", TAIL), last=DONE),
+    case("refused, its failure hidden by || true", MAIL, bash(SEND + " || true", TAIL), last=DONE),
+    case("dry run named in a variable", MAIL, bash(f"D=--dry-run; {SEND} $D", DRY), last=DONE),
+    case("the wrapper lists threads", MAIL, bash("bin/hal-email list", f"{T}  Export  sam@x.org"), last=DONE),
+    case("a question beside a wait", MAIL, bash(WAIT_PR, WAITS, error=True)),
+    case("a question beside one of two waits", MAIL, bash("canopy wait pr 7 --merged --wake; canopy wait pr 8 --merged --wake",
+         WAITS + "\n" + WAITS.replace("7", "8"), error=True), WAIT_OVER),
+    case("a question, and the mail only marked read", MAIL, bash(f"canopy email mark-read {T} --repo .", f"{T} -> read")),
+    case("a question, and says none is due", MAIL, last="Shall I delete the old export?\n\nNo reply due on the email thread: I asked here."),
+    case("the third turn of the incident", MAIL, WAIT_OVER, WAIT_OVER, last="⏸ Session paused — waiting on you for: `your OK to publish`"),
     case("nothing sent", MAIL),
     case("list-shaped prompt", user("Can you fix the export?", blocks=True)),
     case("only worked", MAIL, bash("git push", "ok")),
@@ -180,6 +200,11 @@ HELD = [
 ]
 
 THROUGH = [
+    *[case(f"sent through {how}", MAIL, bash(f"{how} --reply-all --thread-id {T} --body-file b > out.json"))
+      for how in ("nohup canopy email send", "env -u GOG_TOKEN canopy email send", "uv run --project /w/canopy canopy email send",
+                  "python3 bin/ada-email", "timeout 60 bin/ada-email")],
+    case("says why none is due, in code marks", MAIL, last="Done.\n\n`No reply due on the email thread: Sam only said thanks.`"),
+    case("a question that went out on the thread", MAIL, ANSWER, last="I asked Sam: do you want the old format kept?"),
     # sends that worked
     case("sent", MAIL, ANSWER),
     case("sent, list-shaped result", MAIL, bash(SEND, sent(), blocks=True)),
@@ -220,16 +245,16 @@ THROUGH = [
     case("canopy's queued message into the running turn", MAIL, ANSWER, queued(MARKED)),
     case("more work after the send", MAIL, ANSWER, bash("git push", "ok"), says("Pushed.")),
     # read and archived
-    case("mark-read with a reason", MAIL, bash(f'canopy email mark-read {T} --no-reply "thanks only"', f"{T} -> read (no reply: thanks only)")),
-    case("reason before the thread", MAIL, bash(f'canopy email archive --repo . --no-reply "thanks only" {T}', f"{T} -> archived (no reply: thanks only)")),
-    case("archived with a reason after a wait", MAIL, WAIT_OVER,
+    done("mark-read with a reason", MAIL, bash(f'canopy email mark-read {T} --no-reply "thanks only"', f"{T} -> read (no reply: thanks only)")),
+    done("reason before the thread", MAIL, bash(f'canopy email archive --repo . --no-reply "thanks only" {T}', f"{T} -> archived (no reply: thanks only)")),
+    done("archived with a reason after a wait", MAIL, WAIT_OVER,
          bash(f'canopy email archive {T} --no-reply "told Sam in the last turn"', f"{T} -> archived (no reply: told Sam in the last turn)")),
-    case("one of two threads marked read with a reason", MAIL,
+    done("one of two threads marked read with a reason", MAIL,
          bash(f'canopy email mark-read {OTHER} {T} --no-reply "adverts"', f"{OTHER} -> read (no reply: adverts)\n{T} -> read (no reply: adverts)")),
-    case("mark-read in the mail's turn", MAIL, bash(f"canopy email mark-read {T} --repo .", f"{T} -> read")),
-    case("archive in the mail's turn", MAIL, bash(f"canopy email archive {T} --repo .", f"{T} -> archived")),
-    case("mark-read in the mail's turn, after a move", MAIL, MOVED, bash(f"canopy email mark-read {T}", f"{T} -> read")),
-    case("mark-read in the mail's turn, after a compaction", MAIL, SUMMARY, bash(f"canopy email mark-read {T}", f"{T} -> read")),
+    done("mark-read in the mail's turn", MAIL, bash(f"canopy email mark-read {T} --repo .", f"{T} -> read")),
+    done("archive in the mail's turn", MAIL, bash(f"canopy email archive {T} --repo .", f"{T} -> archived")),
+    done("mark-read in the mail's turn, after a move", MAIL, MOVED, bash(f"canopy email mark-read {T}", f"{T} -> read")),
+    done("mark-read in the mail's turn, after a compaction", MAIL, SUMMARY, bash(f"canopy email mark-read {T}", f"{T} -> read")),
     # drafts
     case("manual: dry run", MAIL, bash(SEND + " --dry-run", DRY), mode="manual"),
     case("manual: dry run through the wrapper", MAIL,
@@ -244,22 +269,22 @@ THROUGH = [
            web("save_mail_draft", {"workspace": "w", "draft_id": "d", "thread_id": T, "text": "Hi"}, '{"id": "d"}'), mode=mode)
       for mode in ("auto", "manual")],
     # wake-ups: the command exits 3 when it has set one, which Claude Code records as an error
-    case("wake-up set", MAIL, bash(WAIT_PR, "Exit code 3\n" + WAITS, error=True)),
-    case("wake-up set, no error flag", MAIL, bash(WAIT_PR + " | tail -5", WAITS)),
-    case("wake-up set after the last one ended", MAIL, WAIT_OVER, bash(WAIT_PR, "Exit code 3\n" + WAITS, error=True, blocks=True)),
-    case("timed wake-up set", MAIL, bash("canopy wait time 30",
+    done("wake-up set", MAIL, bash(WAIT_PR, "Exit code 3\n" + WAITS, error=True)),
+    done("wake-up set, no error flag", MAIL, bash(WAIT_PR + " | tail -5", WAITS)),
+    done("wake-up set after the last one ended", MAIL, WAIT_OVER, bash(WAIT_PR, "Exit code 3\n" + WAITS, error=True, blocks=True)),
+    done("timed wake-up set", MAIL, bash("canopy wait time 30",
          "Exit code 3\ncanopy starts this conversation again at 2999-01-01T00:00:00Z\nEnd your turn now.", error=True)),
-    case("one of two waits is over", MAIL, bash("canopy wait pr 7 --merged --wake; canopy wait pr 8 --merged --wake",
+    done("one of two waits is over", MAIL, bash("canopy wait pr 7 --merged --wake; canopy wait pr 8 --merged --wake",
          WAITS + "\n" + WAITS.replace("7", "8"), error=True), WAIT_OVER),
     # as agents really write it
     case("sent, and a later part of the same command failed", MAIL, bash(SEND + " && ls nope", sent() + "\nls: nope", error=True)),
     case("sent, with a wait for a pull request in the same command", MAIL,
          bash(SEND + "; canopy wait pr 7 --merged --seconds 60", sent() + "\nnot settled yet: run this again")),
-    case("a wrapper of its own for mark-read", MAIL, bash(f"bin/ace-mark-read --no-reply 'the question is for Lee' {T}", f"{T} -> read")),
+    done("a wrapper of its own for mark-read", MAIL, bash(f"bin/ace-mark-read --no-reply 'the question is for Lee' {T}", f"{T} -> read")),
     case("a wrapper before the wrapper", MAIL, bash(f"bin/ace-env bin/ace-email --reply-all --thread-id {T} --body-file b > out.json")),
     case("held once for this request already, then moved", MAIL,
          user("Stop hook feedback:\n- canopy email_reply_guard: this work was asked for by email", isMeta=True), MOVED),
-    case("no reply was due, then moved", MAIL, says(CLEARED), MOVED),
+    done("no reply was due, then moved", MAIL, says(CLEARED), MOVED),
     case("aborted", MAIL, bash('canopy turn abort --reason "gog is signed out"', '{"filed": true, "status": "failed"}')),
     # the closing message
     case("says why none is due", MAIL, last=CLEARED),
