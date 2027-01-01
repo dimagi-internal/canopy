@@ -369,10 +369,10 @@ def repos_of(brief: Brief, own_repo, get) -> list:
     """The owner/name of each repo the brief is about, [] when it cannot be told. `own_repo()` gives the target
     agent's own, or "owner/" when only the organisation is known; it is the answer for a brief that says "your repo", and
     for one that names a file or a finding and no repo."""
-    yours = [own for own in [own_repo()] if own.partition("/")[2]] if _stands(brief.text, _YOUR_REPO) else []
+    yours = [own for own in [own_repo()] if own.partition("/")[2]] if _stands(brief.text, _YOUR_REPO) or _stands(brief.text, _YOUR_SKILL) else []
     said = list(dict.fromkeys(f"{o}/{r}" for o, r, _ in brief.refs))
     if said:
-        return list(dict.fromkeys(yours + said[:MAX_REPOS]))
+        return list({r.lower(): r for r in said[:MAX_REPOS] + yours}.values())
     own = yours[0] if yours else own_repo()
     if not own:
         return []
@@ -481,9 +481,11 @@ def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S, 
                  tuple(going.values()), unread[0] if unread else "")
 
 
-#: The target agent's own repo, where its skills are too.
-_YOUR_REPO = re.compile(r"\byour\s+(?:own\s+)?(?:repo(?:sitory)?|skills?)\b", re.I)
-_RULED_OUT = re.compile(r"\b(?:not|never|nothing|outside|except|(?:rather|other)\s+than|instead\s+of|\w+n['\u2019]t)\b(?![^.;:!?]*\bbut\b)([^.;:!?]{0,80})$", re.I)
+#: The target agent's own repo. Its skills are there too, which counts when the brief calls nothing else a repo.
+_YOUR_REPO = re.compile(r"\byour\s+(?:own\s+)?repo(?:s|sitory|sitories)?\b(?!\s+(?:alone|as\s+it\s+is)\b)", re.I)
+#: "As your shipping skill says" is how to work, not where.
+_YOUR_SKILL = re.compile(r"(?<!\bas )(?<!\bper )(?<!\bby )(?<!\bto )(?<!\bwith )(?<!\buse )(?<!\brun )(?<!\bfollow )(?<!\bfollowing )\byour\s+(?:own\s+)?(?:`?[\w-]+`?\s+)?skills?\b", re.I)
+_RULED_OUT = re.compile(r"\b(?:no|not|never|nothing|outside|except|(?:rather|other)\s+than|instead\s+of|\w+n['\u2019]t)\b(?![^.;:!?]*\bbut\b)([^.;:!?]{0,80})$", re.I)
 #: A new clause after the one that rules something out: "Don't wait, fix it in ...".
 _NEW_CLAUSE = re.compile(r",(?!\s*(?:n?or|and)\b)[^,]*\b(?:in|to|for|from|on)\s+(?:the\s+)?[`\w-]*$", re.I)
 
@@ -512,29 +514,37 @@ def _noted_repos(brief: Brief, repos: list, own_repo) -> list:
     def name(repo: str) -> str:
         return repo.rpartition("/")[2]
 
-    if _stands(brief.text, _YOUR_REPO) and (own := own_repo()) in repos:
-        return [r for r in repos if r == own or _called_a_repo(brief, name(r))
-                or written(r, r"(?![\w/#-]|\.\w|\s+(?:PRs?|pull|issues?|#)\b|\s+#)")]
+    plainly = [r for r in repos if _called_a_repo(brief, name(r))
+               or written(r, r"(?![\w/#-]|\.\w|\s+(?:PRs?|pull|issues?|#)\b|\s+#)")]
+    own = own_repo().lower()
+    if _stands(brief.text, _YOUR_REPO) or not plainly and _stands(brief.text, _YOUR_SKILL):
+        if any(r.lower() == own for r in repos):
+            return [r for r in repos if r.lower() == own or r in plainly]
     if full := [r for r in repos if written(r, r"(?![\w-]|\.\w)")]:
         return full
-    if brief.files and repos == [own_repo()]:
+    if brief.files and [r.lower() for r in repos] == [own]:
         return repos
-    return [r for r in repos if "-" in name(r) or _called_a_repo(brief, name(r)) or _one_of_it(brief, name(r))]
+    return [r for r in repos if r in plainly or _may_be_a_repo(brief, name(r))]
 
 
 def _called_a_repo(brief: Brief, name: str) -> bool:
     """Whether the brief calls `name` a repo, or says that a file is in it."""
     n = re.escape(name)
     more = r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)`?[\w-]+`?){0,4}"
-    return (_stands(brief.text, re.compile(rf"\brepo(?:sitory)?:?\s+`?{n}(?![\w-]|\.\w)"
+    return (_stands(brief.text, re.compile(rf"\brepo(?:s|sitory|sitories)?\W{{1,6}}{n}(?![\w-]|\.\w)"
                                            rf"|(?<![\w./-]){n}`?{more}\s+repo(?:s|sitory|sitories)?\b", re.I))
             or _stands(_FILE.sub("FILE", brief.text), re.compile(
                 rf"FILE\W{{0,3}}\s+(?:in|of|from)\s+`?{n}(?![\w-])|\b[Ii]n\s+`?{n}(?![\w-])[^.;!?\n]{{0,60}}FILE")))
 
 
-def _one_of_it(brief: Brief, name: str) -> bool:
-    """Whether the brief names a pull request or issue of `name`: name#12, "name PR 12"."""
-    return _stands(brief.text, re.compile(rf"(?<![\w./-]){re.escape(name)}(?:#|\s+(?:PRs?|pull\s+requests?|issues?)\s+#?)\d", re.I))
+def _may_be_a_repo(brief: Brief, name: str) -> bool:
+    """Whether `name` reads as a repo's where nothing in the brief says which it is about: a name with a hyphen, one pull
+    request of it, "in canopy", "canopy: ..." on a line of its own, or a path that starts with it."""
+    n = re.escape(name)
+    if "-" in name:
+        return _stands(brief.text, re.compile(rf"(?<![\w.-]){n}(?![\w-]|\.\w)", re.I))
+    return (_stands(brief.text, re.compile(rf"(?<![\w./-]){n}(?:#|\s+(?:PRs?|pull\s+requests?|issues?)\s+#?)\d", re.I))
+            or _stands(brief.text, re.compile(rf"\b(?:[Ii]n|[Oo]n)\s+`?{n}(?![\w-]|[./]\w)|^{n}:\s|(?<![\w./-]){n}/[\w-]+/", re.M)))
 
 
 def _look(brief: Brief, own_repo, ask) -> tuple:
@@ -578,7 +588,7 @@ def _look(brief: Brief, own_repo, ask) -> tuple:
             elif (not p.get("merged_at") and _age_h(p.get("updated_at"), now) <= NOTE_DAYS * 24):
                 row["files"] = [_line(x, 120) for x in paths if _counts(x)] or [_line(x, 120) for x in paths]
                 same = [] if named else [_line(x, 120) for x in _both_name(brief, paths)]
-                if same:
+                if same and (repo in told or not told):
                     near.append({**row, "same_files": same})
                 elif repo in told:
                     others.append(row)
@@ -588,7 +598,7 @@ def _look(brief: Brief, own_repo, ask) -> tuple:
             for c in got.result() or []:
                 n = re.search(r"\(#(\d+)\)$", str((c.get("commit") or {}).get("message") or "").split("\n")[0].strip())
                 p = merged.get((repo, int(n[1]))) if n else None
-                if p and (repo, p["number"]) not in said and not names_pr(brief, repo, p):
+                if p and (repo in told or not told) and (repo, p["number"]) not in said and not names_pr(brief, repo, p):
                     today.setdefault((repo, p["number"]), (p, []))[1].append(f)
         for (repo, n), (p, on) in sorted(today.items(), key=lambda x: x[1][0]["merged_at"], reverse=True)[:MAX_CHANGED]:
             near.append({"repo": repo, "number": n, "title": _line(p.get("title")), "url": p.get("html_url") or "",

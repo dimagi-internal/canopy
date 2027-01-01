@@ -509,7 +509,9 @@ def test_a_product_a_person_or_a_command_with_a_repos_name_is_not_that_repo(worl
 @pytest.mark.parametrize("says", ["It is yours to fix: your repo, your skill.", "Both changes are in\nyour own repo.",
                                   "Your repository has it. acme/widgets PR 9 ended the other half.",
                                   "The fault is not in acme/widgets but in your own repo.", "Ask nobody. Do it in your repo.",
-                                  "Don't wait for anyone, fix it in your own repo.", "Fix your skill. Half is live (widgets PR 9)."])
+                                  "Don't wait for anyone, fix it in your own repo.", "Fix your skill. Half is live (widgets PR 9).",
+                                  "Your door skill is wrong.",
+                                  "Learning found these in your own repos."])
 def test_your_own_repo_is_the_agents(world, monkeypatch, says):
     _elsewhere(world, monkeypatch, _pr(title="Colours", files=["x.py"], head=f"{REPO}-web"))
     world.own, world.prs = f"https://github.com/{REPO}-web", [_pr(30, title="Shapes", files=["y.py"])]
@@ -552,11 +554,29 @@ def test_the_same_work_in_your_own_repo_stops_it_though_the_brief_does_not_name_
 
 @pytest.mark.parametrize("brief", [
     "Fix src/a_door.py in widgets.", "In widgets, src/a_door.py is slow.", "Fix finding 1062 in the widgets and hal repos.",
-    "Finish widgets PR 9: finding 1062 is half fixed.", "Repo: widgets. Paint the door.", "In `widgets`, fix bin/door-book."])
+    "Finish widgets PR 9: finding 1062 is half fixed.", "Repo: widgets. Paint the door.",
+    "Fix finding 1062 in widgets. The door is slow.", "Open a PR on widgets for finding 1062.", "**Repo:** widgets\n\nFinding 1062.",
+    "widgets: src/a_door.py is slow. Fix and merge.", "Change widgets/src/a_door.py.", "Finding 1062. Repos: widgets and hal.",
+    "Finding 1062, in widgets. Merge and deploy as your shipping skill says.",
+    "Finding 1062, in acme/widgets. No change in your repo.", "Finding 1062. Fix the widgets repo. Leave your repo alone.",
+    "The fix for finding 1062 is in the widgets repo; your skill reads it right.", "In `widgets`, fix bin/door-book."])
 def test_a_repo_plainly_named_is_listed(world, brief):
     world.own, world.prs = "https://github.com/acme/hal", [_pr(title="Colours", files=["x.py"])]
     _send(brief)
-    assert "PR 12 in acme/widgets " in _sent(world)
+    assert _sent(world).count("PR 12 in acme/widgets ") == 1 and "acme/hal " not in _sent(world)
+
+
+def test_the_same_file_in_a_repo_the_brief_is_not_about_is_not_said(world, monkeypatch):
+    _elsewhere(world, monkeypatch, _pr(title="Colours", files=["config/gate.json"], head=f"{REPO}-web"))
+    world.own = f"https://github.com/{REPO}"
+    _send("The widgets-web page found this (finding 1062). Fix it in your repo, config/gate.json.")
+    assert "PR 12" not in _sent(world)
+
+
+def test_your_own_repo_in_other_letters_is_listed_once(world):
+    world.prs = [_pr(title="Colours", files=["x.py"])]
+    _send("Your repo, https://github.com/Acme/Widgets: paint the door.")
+    assert _sent(world).lower().count("pr 12 in acme/widgets") == 1
 
 
 def test_your_own_repo_pushes_no_named_one_out_of_the_search(world):
