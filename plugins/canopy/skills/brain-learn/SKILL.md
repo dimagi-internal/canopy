@@ -32,6 +32,9 @@ Call `who_is_asking` with the `turn_id` the Turn Context at the top of the conve
 - `version`: the context document's version (1). A field you do not know is additive; ignore it.
 - `run`, `learner`, `learner_name`, `purpose_class`, `purpose`, `entry`, `output_kinds`: what is learning, and the
   kinds `brain_emit` accepts for it.
+- `mode`, and for a `general` run `lanes`: the questions it asks in one reading, each `{lane, learner, purpose,
+  subject_type, subject, name, output_kinds}`. Such a run names one as `lane` in every `brain_emit`, and reads "the run's
+  subject" here as that lane's; the findings and predictions listed below each name their `lane`. Empty for any other run.
 - `subject_type`, `subject`, `scope`: what the run is about and the workspace whose subtree it reads.
 - `target`: `{id, kind (workspace | project | group | agent | person), workspace, project, agent, group, schedule_id}`.
   Write about the target only. An `agent` target names the agent (`agent`, a slug) whose sessions the run reads; a
@@ -266,6 +269,7 @@ output. Never re-cite a source the reason excludes. **Wording never costs a find
 | The run says | Lens | Kind(s) it emits |
 |---|---|---|
 | learner `system-patterns` (purpose class `aggregate`), checked FIRST | **System patterns** | `pattern` |
+| `mode: general` (`general-learning`), checked FIRST too | **General** | those of the `lane` each output names |
 | `subject_type: system` (e.g. `system-learning`, purpose `improve`) | **System** | `finding` |
 | `subject_type: agent` (a system learner aimed at one agent) | **System**, about that agent | `finding` |
 | `subject_type: person`, purpose `coach` or `review` (e.g. `coaching`) | **Individual** | `coaching_note`, `pattern`, `practice` |
@@ -483,6 +487,36 @@ project lens covers that) and never a judgment of a person.
   part they played in the work.
 - **Don't emit when:** it happened once and cost nothing, it is a product defect (a system matter, not emitted here),
   or it would rank or compare the people.
+
+### General lens: one reading, every question its people agreed to
+
+The run's `mode` is `general`: it reads each finished session once and asks it about everything it touched, instead of
+one run for canopy and another for the project. `lanes` in the run's context says what may be asked of every session it
+is served: the system questions, a project's questions, or both. Ask only those.
+
+**Two lists, made on the one pass.** As you finish each session, before you think about what makes a good finding, write:
+
+1. **What cost something** (§3, "list before you choose"): every wait, redo, failure, wrong or unusable result, false
+   alarm, unanswered question, whoever's fault it was. Then what worked and could clearly work better.
+2. **What its project needs to keep**, for each project in `lanes`: next work the session shows is needed and did not do; a risk
+   that could stop or spoil the work; something proposed and not built; a question left open, and who it waits on; a
+   decision that changes what others on the project should do, when nothing shows it was written down or passed on.
+
+**Then go through what it touched** (`touched`, on each session), and add what the lists missed:
+
+- a **product or repo**: what broke in it, what was missing, what people reached for that is not there;
+- an **agent**: where it failed, dropped a step, claimed too much or had to be checked on; what it should have known;
+- a **skill**: where its method did not fit or was left, and what was done instead;
+- a **project**: list 2, and what its people had to work around.
+
+**Each item becomes one finding, joins one that is the same, or is dropped for a reason in §3.** An item that has a quote
+and cost something, or that its project would lose, is not dropped for being small.
+
+**Say whose it is** with `lane`, one of the run's `lanes`: a project's when its own people would act on it (kinds and body of
+the project lens); the system's when canopy, an agent, a tool or a skill has to change (kind, body and `judgment` of the
+system lens). One session often has both, and one event can be both: the defect is the system's, the work or choice it
+leaves the project with is the project's. Write those as two findings, each complete by itself. Never write the same thing twice.
+Everything the system and project lenses say of what not to emit holds here.
 
 **Project link (purpose `judge`).** Each source is served as its title and opening lines, with the
 project's `outcome` and `open_tasks` beside them. Emit one `link` per source you can judge, citing
