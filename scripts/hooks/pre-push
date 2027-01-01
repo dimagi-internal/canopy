@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # canopy: scripts/hooks/pre-push
-# pre-push hook: refuse a direct push to main, and changed rails that were not tried on agents' scripts. Changes reach main through a PR and the
+# pre-push hook: refuse a direct push to main, changed rails that were not tried on agents' scripts, and a changed test
+# with a bare time limit. Changes reach main through a PR and the
 # merge queue; the version is bumped after each merge by .github/workflows/auto-version-bump.yml.
 #
 # The first test run in a clone puts it in .git/hooks (scripts/install_pre_push.py). Bypass when truly needed: `git push --no-verify`.
@@ -32,6 +33,38 @@ refused() {  # <commit>: prints why CI would refuse its rails, and succeeds, or 
   printf '%s\n' "$why"
 }
 
+# Read here and not inside `$( )`, where the bash of macOS trips over the quotes.
+read -r -d '' tight_limits <<'PY' || true
+import pathlib, sys
+from tests.test_time_limits import tight_limits
+found = []
+for path in sorted(pathlib.Path("tests").rglob("*.py")):
+    try:
+        found += [f"  {path}:{line}" for line in tight_limits(path.read_text(encoding="utf-8"))]
+    except (SyntaxError, ValueError):  # CI has the word
+        pass
+if found:
+    print("a test's time limit goes through tests/_speed.py: assert time.process_time() - start < limit(3)", *found, sep="\n")
+    sys.exit(9)
+PY
+
+# The same for a changed test that holds a busy machine to a few seconds. The rule is the one of the commit pushed,
+# tests/test_time_limits.py, put to the tests the branch changes: no pytest, and no package needed.
+tight() {  # <commit>: prints the bare time limits CI would refuse, and succeeds, or fails
+  local base tmp why code=0
+  command -v python3 >/dev/null && base="$(git merge-base origin/main "$1" 2>/dev/null)" || return 1
+  git diff --quiet "$base" "$1" -- 'tests/*.py' && return 1
+  tmp="$(mktemp -d)" || return 1
+  # Without the rule in the commit, git archive gives nothing and the push goes.
+  { printf '%s\0' tests/__init__.py tests/_speed.py tests/test_time_limits.py
+    git diff -z --name-only --no-renames --diff-filter=d "$base" "$1" -- 'tests/*.py'; } \
+    | xargs -0 git --literal-pathspecs archive "$1" -- 2>/dev/null | tar -xf - -C "$tmp" 2>/dev/null
+  why="$(cd "$tmp" && python3 -c "$tight_limits" 2>/dev/null </dev/null)" || code=$?
+  rm -rf "$tmp"
+  [[ $code -eq 9 ]] || return 1
+  printf '%s\n' "$why"
+}
+
 while read -r local_ref local_sha remote_ref remote_sha; do
   if [[ "$remote_ref" == "refs/heads/main" ]]; then
     echo "pre-push: refusing direct push to main ($remote_name $remote_url)." >&2
@@ -41,8 +74,11 @@ while read -r local_ref local_sha remote_ref remote_sha; do
     exit 1
   fi
   # Neither a branch deleted (its commit is all zeros) nor a tag is asked about by CI.
-  if [[ "$remote_ref" == refs/heads/* && "$local_sha" == *[!0]* ]] && why="$(refused "$local_sha")"; then
-    echo "pre-push: $remote_ref not pushed, CI would refuse it: $why" >&2
-    exit 1
+  if [[ "$remote_ref" == refs/heads/* && "$local_sha" == *[!0]* ]]; then
+    why="$(refused "$local_sha" || true; tight "$local_sha" || true)"
+    if [[ -n "$why" ]]; then
+      echo "pre-push: $remote_ref not pushed, CI would refuse it: $why" >&2
+      exit 1
+    fi
   fi
 done
