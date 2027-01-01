@@ -37,6 +37,21 @@ def test_a_guessed_flag_reaches_the_command(args):
     assert got and set(map(str, args[n:])) >= {v for v in got.values() if isinstance(v, str)}
 
 
+@pytest.mark.parametrize("typed, real", [
+    ("agent schedules", "agent schedule list"), ("agent definition ls", "agent definition files"),
+    ("agent definition list", "agent definition files"),
+])
+def test_what_was_still_typed_wrong_in_late_december(typed, real):
+    assert cli_guesses.find(main, typed).callback is cli_guesses.find(main, real).callback
+
+
+@pytest.mark.parametrize("args", [["--slug", "ada"], ["list", "--slug", "ada"], ["--agent", "ada"]])
+def test_agent_schedules_lists_them(args):
+    cmd = cli_guesses.find(main, "agent schedules")
+    assert cmd.make_context("schedules", args).params["slug"] == "ada"
+    assert run("agent", "schedule", "list", "list", "--slug", "ada").exit_code == 2, "the real command is unchanged"
+
+
 def test_the_flags_value_lands_under_the_real_name():
     cmd = cli_guesses.find(main, "agent set")
     params = cmd.make_context("set", ["--agent", "ada", "--ext-id", "T1", "--add-link", "a|b", "--append-link", "c"]).params

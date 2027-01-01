@@ -1198,7 +1198,7 @@ def test_read_thread_resolves_an_ses_message_id_to_its_gmail_thread():
     ref = "<0100019a@email.amazonses.com>"
     res = read_thread(_ACE, ref, runner=_msgid_runner([{"id": "thr-9"}], calls))
     assert res["thread_id"] == "thr-9"
-    assert calls[0][1:4] == ["gmail", "search", "rfc822msgid:0100019a@email.amazonses.com"]
+    assert calls[0][1:3] == ["gmail", "search"] and calls[0][-1] == "rfc822msgid:0100019a@email.amazonses.com"
 
 
 def test_read_thread_with_a_real_thread_id_does_not_search():

@@ -177,7 +177,7 @@ Skipping the inbox scan is not reading one thread in isolation: the decisive con
 different thread from the same person, sent minutes earlier. Before deciding the action, spend one
 call on the sender:
 ```bash
-gog gmail search "from:<their-address> newer_than:3d" -a <your-mailbox> --client "$(canopy email client --repo .)" -p
+canopy email search "from:<their-address> newer_than:3d" --repo .    # Gmail's search language; hosted mail: email inbox --all
 ```
 Read anything newer than the message you were handed, or on the same subject. It is the same
 counterpart, so it does not reopen the inbox scan or break the one-counterpart rule; widen it beyond

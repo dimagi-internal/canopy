@@ -2127,7 +2127,8 @@ def search_threads(
     query: str,
     *,
     limit: int = OWED_DEFAULT_LIMIT,
-    runner=subprocess.run,
+    every_page: bool = True,
+    runner=None,
 ) -> list[dict]:
     """Run a Gmail search as the agent → the thread rows gog returns, capped at `limit`.
 
@@ -2138,9 +2139,14 @@ def search_threads(
     NOTE on the row shape: gog's `from` is the thread's FIRST sender and `date` is its
     LAST message's date. Neither answers "who spoke last", which is the only question
     this sweep asks — hence the per-thread read in `owed_replies`.
+
+    `every_page=False` asks for one page of `limit`: a look, not a sweep.
     """
-    cmd = ["gog", "gmail", "search", query, "--account", identity.account,
-           "--client", identity.client, "--json", "--all", "--max", "100"]
+    runner = runner or subprocess.run
+    pages = ["--all", "--max", "100"] if every_page else ["--max", str(limit)]
+    # The query stands after `--`: one that starts with a minus (`-from:…`) is no flag.
+    cmd = ["gog", "gmail", "search", "--account", identity.account,
+           "--client", identity.client, "--json", *pages, "--", query]
     try:
         r = runner(cmd, capture_output=True, text=True, timeout=SEARCH_TIMEOUT)
     except FileNotFoundError:
@@ -3962,6 +3968,71 @@ def email_read(repo, agent, account, client, thread_id):
     except AgentEmailError as e:
         raise click.ClickException(str(e))
     click.echo(json.dumps(result, indent=2))
+
+
+class _GmailQuery(click.Command):
+    """Lets a query start with a minus (`-from:ann@example.org`), as Gmail writes "not".
+
+    Only what cannot be a mistyped flag: `-max 5` or `-json`, searched for, would answer that there is no such mail."""
+
+    MARK = "\0"
+    NOT = re.compile(r"""-(?:\w+:|["({]|[^-].*\s)""")
+
+    def parse_args(self, ctx, args):
+        return super().parse_args(ctx, [self.MARK + a if self.NOT.match(a) else a for a in args])
+
+
+def _search_line(row: dict) -> str:
+    """One thread as one line. What a sender wrote is flattened: a subject cannot start a line of its own."""
+    def flat(value):
+        return " ".join(str(value or "").split())
+    count = row.get("messageCount") or 1
+    state = [f"{count} message{'s' if count != 1 else ''}"]
+    if "UNREAD" in (row.get("labels") or []):
+        state.append("unread")
+    return (f"{flat(row.get('id'))}  {flat(row.get('date'))}  {flat(row.get('from')) or '?'}  "
+            f"{flat(row.get('subject')) or '(no subject)'}  [{', '.join(state)}]")
+
+
+@email_group.command("search", cls=_GmailQuery)
+@_with_identity_options
+@click.option("--max", "--limit", "most", type=click.IntRange(1, 100), default=20, show_default=True,
+              help="The most threads to show.")
+@click.option("--json", "-j", "as_json", is_flag=True,
+              help="Emit JSON: {account, more, threads}, each thread as `gog gmail search` gives it.")
+@click.argument("query", nargs=-1, required=True)
+def email_search(repo, agent, account, client, most, as_json, query):
+    """Search the agent's own Gmail → one line per thread: id, last message, first sender, subject.
+
+    QUERY is Gmail's own search language: `canopy email search "from:ann@example.org newer_than:4d"`.
+    Read a thread with `canopy email read <id>`. It only reads. Mail that canopy-web hosts is not in
+    Gmail: list that with `canopy email inbox --all`."""
+    asked = " ".join(query).replace(_GmailQuery.MARK, "").strip()
+    if not asked:
+        raise click.UsageError("the query is empty")
+    try:
+        ident = _identity_from_opts(repo, agent, account, client, gog=False)
+        if has_no_gmail(ident):
+            raise AgentEmailError(f"{ident.account} is a mailbox canopy-web hosts, not Gmail, and it has no search. "
+                                  "List its threads with `canopy email inbox --all`.")
+        ident = _identity_from_opts(repo, agent, account, client)
+        rows = search_threads(ident, asked, limit=most + 1, every_page=False)
+    except AgentEmailError as e:
+        raise click.ClickException(str(e))
+    more, rows = len(rows) > most, rows[:most]
+    others = [] if account else sorted(ident.addresses - {ident.account.lower()})
+    if others:
+        click.echo(f"Only {ident.account} was searched, not {', '.join(others)} "
+                   "(hosted mail: `canopy email inbox --all`).", err=True)
+    if as_json:
+        click.echo(json.dumps({"account": ident.account, "more": more, "threads": rows}, indent=2))
+        return
+    for row in rows:
+        click.echo(_search_line(row))
+    if more:
+        click.echo(f"There are more than these {most}: narrow the query, or raise --max (100 at most).")
+    if not rows:
+        click.echo(f"no thread in {ident.account} matches {asked!r}")
 
 
 @email_group.command("thread")

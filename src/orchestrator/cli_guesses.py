@@ -23,7 +23,10 @@ COMMANDS = {
     "agent list": "agent landscape",
     "agent whoami": "cred whoami",
     "agent task-add": "agent add",
+    "agent schedules": "agent schedule list",
     "agent schedule create": "agent schedule add",
+    "agent definition list": "agent definition files",
+    "agent definition ls": "agent definition files",
     "agent definition pull": "agent definition clone",
     "aws status": "aws requests",
     "aws roles": "aws requests",
@@ -101,6 +104,7 @@ def accept(root: click.Group) -> None:
                 if p.name == "slug":
                     p.envvar = "CANOPY_AGENT"
         find(root, parent).commands.setdefault(name, alias)
+    _drop_flags(find(root, "agent schedules"), ("list",))    # `agent schedules list` is the same list
     root.add_command(update_cmd)
     find(root, "sessions").add_command(session_show_cmd)
 
