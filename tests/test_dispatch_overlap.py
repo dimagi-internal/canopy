@@ -465,7 +465,7 @@ def test_other_open_pull_requests_are_a_short_note_and_reach_the_brief(world):
     said = _sent(world)
     assert said.startswith(BRIEF) and "not part of the request" in said
     assert len([ln for ln in said.splitlines() if ln.startswith("- ")]) == 6 and "- and 3 more" in said
-    # canopy-web reads a link or owner/repo#12 in a brief as what the work is about.
+    # canopy-web reads a link or owner/repo#N in a brief as what the work is about.
     assert "acme/widgets#" not in said and "github.com" not in said
 
 

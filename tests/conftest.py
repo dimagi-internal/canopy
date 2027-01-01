@@ -5,13 +5,19 @@ environment and the real home's agent .env files. Left live, every preflight-bas
 test would pass or fail by the developer's own Mac setup — so it is off by default here
 and switched on, with every input faked, only by the tests that are about it.
 """
+import atexit
 import importlib.util
 import itertools
 import os
+import shutil
 import socketserver
+import tempfile
 import webbrowser
+from pathlib import Path
 
 import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 def missing_packages(found=importlib.util.find_spec) -> str:
@@ -31,27 +37,49 @@ def pytest_configure(config):
     """A test that opens a shipped page belongs to the quick docs check; this plugin sees it do so."""
     config.pluginmanager.register(docs_reads)
     if not hasattr(config, "workerinput"):
-        install_pre_push.install()
+        install_pre_push.install(home=os.environ["TESTS_REAL_HOME"])
 
 
-#: What a turn's own environment carries: its identity, its logins, and paths to more of them.
-_TURN_ENV = ("CANOPY_", "GOG_", "GH_TOKEN", "GITHUB_TOKEN", "GITHUB_PAT", "AWS_", "ANTHROPIC_", "CLAUDE_CODE_", "SLACK_",
-             "GOOGLE_", "OPENAI_")
-#: Set on purpose by whoever runs the suite: folders some tests check against, never a secret.
-_KEPT = {"CANOPY_WEB_PATH", "CANOPY_PLUGIN_DIR"}
+#: All a test sees of the machine it runs on. A list of what stays, because a list of what goes misses the next
+#: variable a runner adds. A test that needs another sets it.
+_KEPT = {"PATH", "LANG", "LANGUAGE", "TZ", "TERM", "TMPDIR", "TEMP", "TMP", "CI", "VIRTUAL_ENV", "PLAYWRIGHT_BROWSERS_PATH",
+         "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "PROGRAMFILES", "PROGRAMDATA",
+         # Set on purpose by whoever runs the suite: folders some tests check against, never a secret.
+         "CANOPY_WEB_PATH", "CANOPY_PLUGIN_DIR", "TESTS_REAL_HOME"}
+_KEPT_PREFIXES = ("LC_", "PYTEST_", "PYTHON", "COV_", "COVERAGE_", "UV_")
 
 
-def drop_turn_env(environ) -> None:
-    """Remove every variable a turn or a set-up machine adds, so the suite starts as CI does.
+def clean_environment(environ, home: str) -> None:
+    """Leave of `environ` what the suite has in CI, and make `home` its home folder.
 
-    A test that expects a made-up token and finds a live one prints the live one in its
-    failure, into the transcript of the agent that ran it. Dropped by prefix, because a
-    list of names misses the next one. A test that needs one sets it."""
-    for name in [n for n in environ if n.startswith(_TURN_ENV) and n not in _KEPT]:
+    A turn, or a person's own computer, adds logins, an identity, git settings and hooks. A test that meets them
+    fails there and nowhere else, or prints a live token into the transcript of the agent that ran it."""
+    real = environ.get("TESTS_REAL_HOME") or environ.get("HOME") or os.path.expanduser("~")
+    caches = environ.get("XDG_CACHE_HOME") or os.path.join(real, ".cache")
+    for name in [n for n in environ if n.upper() not in _KEPT and not n.upper().startswith(_KEPT_PREFIXES)]:
         del environ[name]
+    # Downloads, not settings: looked for in the real home, where they are.
+    environ.setdefault("UV_CACHE_DIR", os.path.join(caches, "uv"))
+    if os.path.isdir(browsers := os.path.join(caches, "ms-playwright")):
+        environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", browsers)
+    environ["TESTS_REAL_HOME"] = real       # for the test that is about what this machine has; workers inherit it
+    environ["HOME"] = environ["USERPROFILE"] = home
+    environ["GIT_CONFIG_NOSYSTEM"] = "1"
+    if hasattr(os, "getuid") and os.stat(ROOT).st_uid != os.getuid():
+        # git reads nothing in a checkout that belongs to another account unless told it may.
+        environ.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="safe.directory", GIT_CONFIG_VALUE_0=str(ROOT))
 
 
-drop_turn_env(os.environ)
+def empty(folder: str) -> None:
+    with os.scandir(folder) as left:
+        for entry in list(left):
+            shutil.rmtree(entry.path, ignore_errors=True) if entry.is_dir(follow_symlinks=False) else os.unlink(entry.path)
+
+
+#: One for the whole process, not one a test: a module that keeps a path under `~` read it when it was imported.
+HOME = tempfile.mkdtemp(prefix="canopy-test-home.")
+atexit.register(shutil.rmtree, HOME, ignore_errors=True)
+clean_environment(os.environ, HOME)
 # In trial mode, offline: neither a test nor a process it starts, whatever `env` that is given, reaches
 # canopy-web or GitHub (tests/test_trial_mode.py). A test about real sending sets CANOPY_TRIAL=0.
 os.environ["CANOPY_TRIAL"] = "offline"
@@ -62,12 +90,29 @@ import orchestrator  # noqa: E402,F401 — importing it installs the hold
 socketserver.BaseServer.serve_forever.__defaults__ = (0.01,)
 
 
+def pytest_terminal_summary(terminalreporter):
+    """CI only warns about a failed advisory check, so say it here too: nobody has to prove it is not theirs."""
+    failed = [r for r in terminalreporter.stats.get("failed", []) if "advisory" in r.keywords]
+    if failed:
+        rest = len(terminalreporter.stats.get("failed", [])) + len(terminalreporter.stats.get("error", [])) - len(failed)
+        terminalreporter.write_line(
+            f"{len(failed)} of these are advisory and block no merge ({'nothing else failed' if not rest else f'{rest} others do'}). "
+            "Which of them fail on main: gh issue list --label advisory-checks --state open", yellow=True)
+
+
 @pytest.fixture(scope="session")
 def _empty_folders(tmp_path_factory):
     """Paths under one folder, not a `mktemp` each: that lists the whole folder every time, for all
     11,000 tests. Nothing is there until a test writes it."""
     root = tmp_path_factory.mktemp("empty")
     return (root / str(n) for n in itertools.count())
+
+
+@pytest.fixture(autouse=True)
+def _home_is_empty_again():
+    """What a test leaves in its home folder is gone before the next one."""
+    yield
+    empty(HOME)
 
 
 @pytest.fixture(autouse=True)

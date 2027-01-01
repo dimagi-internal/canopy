@@ -108,8 +108,8 @@ def test_rejections_causes_and_the_log_list_are_covered(shell, tmp_path):
 
 @needs_node
 def test_playwrights_own_log_is_clean_however_a_script_prints_it(shell, tmp_path):
-    """Both shapes Playwright has used to log a header. A caught error, printed as JSON, no longer
-    has the value in it at all."""
+    """Both shapes Playwright has used to log a header. A caught error, printed as JSON, does not
+    have the value in it at all."""
     pkg = tmp_path / "node_modules/playwright-core"
     pkg.mkdir(parents=True)
     pkg.joinpath("index.js").write_text("""

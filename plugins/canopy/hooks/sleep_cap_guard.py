@@ -1122,7 +1122,7 @@ def row_sleep(tool_input: dict, env, helper: bool = False) -> float:
 
 
 def _slept_before(path: str, since: datetime, own_id: str, env, helper: bool = False) -> float:
-    """The seconds this session's calls just waited from `since` up to its call `own_id`: no longer than each really took, so
+    """The seconds this session's calls just waited from `since` up to its call `own_id`: at most what each really took, so
     a refused one is none."""
     with open(path, "rb") as fh:
         fh.seek(0, os.SEEK_END)

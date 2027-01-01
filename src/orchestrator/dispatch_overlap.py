@@ -110,8 +110,8 @@ _NOT_OWNERS = {"apps", "enterprises", "features", "login", "marketplace", "notif
 
 class Brief(NamedTuple):
     refs: tuple          # ((owner, repo, number or 0), ...) said in full
-    short: tuple         # ((repo, number), ...) for canopy-web#12
-    numbers: frozenset   # every #12 and "PR 12" that names no repo
+    short: tuple         # ((repo, number), ...) for canopy-web#N
+    numbers: frozenset   # every #N and "PR N" that names no repo
     findings: frozenset
     files: tuple
     symbols: frozenset
@@ -640,7 +640,7 @@ def same_work_refusal(found: Found) -> str:
 
 
 def near_lines(found: Found) -> list:
-    """Who else is on a file the brief names, a line each. PR 12 is written as in `others_lines`."""
+    """Who else is on a file the brief names, a line each. A PR is written as in `others_lines`."""
     what = "build on it or agree the order"
     out = [f"PR {r['number']} in {r['repo']}, merged {_ago(r['when'])}, changed {_few(r['same_files'])} ({r['title']}): look first "
            "whether it did this" if r.get("state") == "merged" else
@@ -651,8 +651,8 @@ def near_lines(found: Found) -> list:
 
 
 def others_lines(found: Found) -> list:
-    """The other open pull requests and their files, a line each. Written "PR 12 in owner/repo" and with no link:
-    canopy-web reads a link or owner/repo#12 in a brief as what the brief is about."""
+    """The other open pull requests and their files, a line each. Written "PR N in owner/repo" and with no link:
+    canopy-web reads a link or owner/repo#N in a brief as what the brief is about."""
     rows = [{**r, "files": []} for r in found.strong] + found.others
     out = [f"- PR {r['number']} in {r['repo']} ({r.get('state') or 'open'}): {r['title']}"
            + (f" [{_few(r['files'])}]" if r["files"] else "") for r in rows[:MAX_LINES]]

@@ -24,6 +24,7 @@ SID = "3cfc42e2-93a1-4c5e-8a64-0a3e0a0e1c11"
 def call(monkeypatch, tmp_path):
     monkeypatch.setenv("CANOPY_PLUGIN_DIR", str(PLUGIN))
     monkeypatch.setenv("CANOPY_REQUESTED_BY", "")
+    monkeypatch.setenv("HOME", "/home/ada")     # where a runner's agents live; the suite's own is a temporary folder
     loader = importlib.machinery.SourceFileLoader("gating_guard_sweep", str(PLUGIN / "agent-core" / "gating_guard.py"))
     guard = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
     loader.exec_module(guard)

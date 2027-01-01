@@ -11,11 +11,12 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import shutil
 import time
 from pathlib import Path
 
 import pytest
+
+from tests._copies import writable_copy
 
 ROOT = Path(__file__).resolve().parents[1]
 PLUGIN = ROOT / "plugins" / "canopy"
@@ -141,9 +142,7 @@ def test_retired_versions_are_dropped_after_a_day(plugins):
 # ── canopy's guard preflight, against the real plugin ────────────────────────────────
 
 def _staged_canopy(tmp_path) -> Path:
-    staged = tmp_path / "staged"
-    shutil.copytree(PLUGIN, staged, ignore=shutil.ignore_patterns("node_modules", "__pycache__"))
-    return staged
+    return writable_copy(PLUGIN, tmp_path / "staged", "node_modules", "__pycache__")
 
 
 def test_preflight_passes_the_real_guards(plugins, tmp_path):

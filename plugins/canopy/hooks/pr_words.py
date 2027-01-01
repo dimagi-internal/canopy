@@ -193,7 +193,7 @@ class _Message:
                     return True
                 if not self.names[j] or None in self.names[j] or _ONE_OF_THEM.search(self.said[i]):
                     return False
-                continue  # "PR 7: colours", "PR 8: roles", then "Shall I go ahead?" asks about both
+                continue  # "PR A: colours", "PR B: roles", then "Shall I go ahead?" asks about both
             if not (_PRONOUN.match(self.said[j]) or _ITS_CHECKS.search(self.said[j])):
                 return False
         # Nothing before it: the PR may come right after ("Shall I go ahead? The change is in ...").

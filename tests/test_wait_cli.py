@@ -1892,7 +1892,7 @@ def test_what_cannot_be_kept_or_read_waits_as_before(turn, tmp_path):
 
 
 def _a_deploy_wait_then_its_run(turn, deploys, monkeypatch, run, listed):
-    """Two waits on PR 7's deploy, the second of which sets the wake-up; then a wait on a workflow run. Returns what `told` does."""
+    """Two waits on one PR's deploy, the second of which sets the wake-up; then a wait on a workflow run. Returns what `told` does."""
     turn["now_is"]("2026-12-24T22:52:00+00:00")
     deploys["runs"] = [[deploy_run(9, "in_progress", sha=NEWER)]]
     turn["web"]["answer"] = YES

@@ -57,7 +57,7 @@ class Replay:
         self.rid = new_run("replay", ddd_dir=self.ddd)
         self.run = run_dir_for(self.rid, ddd_dir=self.ddd)
         for p in (FIXTURES / name).iterdir():
-            shutil.copy(p, self.run / p.name)
+            shutil.copyfile(p, self.run / p.name)     # not its mode: the checkout may be read-only
 
     def assemble(self) -> dict:
         from scripts.ddd import assemble

@@ -380,7 +380,7 @@ def test_a_base_amended_after_the_follow_up_branched(amended):
 
 
 def test_a_base_whose_only_commit_was_amended(w):
-    """GitHub ties none of the follow-up's commits to the merged PR any more."""
+    """GitHub ties none of the follow-up's commits to the merged PR."""
     w.git("switch", "-q", "-c", "first")
     w.commit("a1", b="old\n", secret="taken out later\n")
     w.pr(1, "first")

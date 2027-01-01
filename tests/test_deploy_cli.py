@@ -34,7 +34,7 @@ def no_live_canopy_web(monkeypatch):
 
 @pytest.fixture
 def github(monkeypatch):
-    """A repo whose PR 7 is merged as MINE. A run is (id, status, conclusion, headSha)."""
+    """A repo whose only PR is merged as MINE. A run is (id, status, conclusion, headSha)."""
     state = {"pr": "MERGED", "runs": [], "holds": [], "workflow": TIP, "ships": {}, "started": [], "refuses": "", "now": 0.0,
              "unread": "", "after": None, "cancelled": []}
 
