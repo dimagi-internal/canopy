@@ -149,7 +149,7 @@ SAY = {
 
 
 #: Whole, because a feed card or a relay shows only the last message. Word for word, because the chat folds the first copy only
-#: when the second keeps its sentences: of 14 reports written again (30 Dec 2026 to 1 Jan 2027), 5 reworded what nobody had asked about.
+#: when the second keeps its sentences: of 16 reports written again (30 Dec 2026 to 1 Jan 2027), 5 reworded what nobody had asked about.
 AGAIN = ("Then send the whole reply again. Change only the sentences this is about, and copy every other one word for word, in the same "
          "order: reworded, the person gets the same report twice. Do not mention this check.")
 
