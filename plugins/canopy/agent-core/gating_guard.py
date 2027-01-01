@@ -79,7 +79,8 @@ A rule is `{"tool": ..., "tool_pattern": ..., "pattern": ..., "per_statement": .
                  blanked out too (`_without_search_patterns`); the files it searches stay live. Bash only.
   envelope_reader  for the caller-envelope rail only: it does not apply to a call that names the caller
                  folder solely as the `--caller` of an agent's own `bin/<agent>-<name>`, and writes only
-                 data files named in full (`_only_names_the_envelope`). Bash only.
+                 data files named in full (`_only_names_the_envelope`), nor does a statement that only
+                 reads the folder count against an unrelated write beside it (`_without_plain_reads`). Bash only.
   text_call      stronger: the rail does not apply at all to such a call. Only for a rail about what
                  a command SETS or RUNS, which text written or searched for cannot do. Bash only.
   agent_only     skip this `always` rail in a session that belongs to no agent. For rails that
@@ -1003,8 +1004,8 @@ _PY_MOVES = frozenset({"rename", "unlink", "touch", "symlink_to", "hardlink_to",
                        "lchmod", "copy", "copy_into", "move", "move_into"})
 
 
-def _python_writes_only_data(source):
-    """Is every file this python program writes named in it by a whole `_DATA_FILE` path?"""
+def _python_writes_only_data(source, is_data=_DATA_FILE.fullmatch):
+    """Is every file this python program writes named in it by a whole path that ``is_data`` takes?"""
     import ast
     if not _python_only_edits_text(source):
         return False
@@ -1021,7 +1022,7 @@ def _python_writes_only_data(source):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "Path" \
                 and len(node.args) == 1 and "Path" not in stored:
             node = node.args[0]
-        return isinstance(node, ast.Constant) and isinstance(node.value, str) and bool(_DATA_FILE.fullmatch(node.value))
+        return isinstance(node, ast.Constant) and isinstance(node.value, str) and bool(is_data(node.value))
 
     checked = set()
     for n in nodes:
@@ -1092,6 +1093,118 @@ def _only_names_the_envelope(subject):
         if not all(path == "/dev/null" or _DATA_FILE.fullmatch(path) for path in written):
             return False
     return named > 0 and named == len(_ENVELOPE_FOLDER.findall(subject))
+
+
+#: The writes the rail finds anywhere in a call that names the folder: a part of its pattern in gating-baseline.json.
+_ENVELOPE_RAIL_WRITES = r"""(?:write_text|write_bytes|\.write\(|\bopen\s*\([^)]*["'][wax]|sed\s+-i|json\.dump\()"""
+#: One plain reader and its plain arguments: nothing the shell fills in but a glob, no redirect but of its errors.
+_PLAIN_READER = re.compile(
+    r"(?:cat|cut|grep|head|jq|ls|stat|tail|tr|wc)(?:[ \t]+(?:[\w./~=:,@%+*?-]+|'[^']*'|\"[^\"$`\\]*\"))*"
+    r"(?:[ \t]+2>(?:&1|[ \t]*/dev/null))?")
+#: The folder, or a way to it, named beside the plain readers: by its parent, by a glob on a hidden folder, or in pieces
+#: (`_IN_PIECES` taken out first). `$_` is the last argument of the command before.
+_A_WAY_TO_IT = re.compile(r"(?<![\w-])\.canopy(?![\w-])|\.canopy/*(?:caller|local)\b|(?:^|[\s/=])\.\w*[*?\[{]|CANOPY_CALLER|\$\{?_\b"
+                          r"|BASH_(?:COMMAND|EXECUTION_STRING)|/proc/|\b(?:ln|xargs)\b")
+_IN_PIECES = re.compile(r"[\s'\"+,()\\]+")
+#: What can change what a plain reader is, where its output goes or what a later command gets from it, all in the shell.
+_SHELL_STATE = frozenset({
+    ".", "alias", "bind", "builtin", "case", "command", "coproc", "declare", "do", "done", "elif", "else", "enable", "esac", "eval",
+    "exec", "export", "fi", "for", "function", "hash", "if", "let", "local", "mapfile", "popd", "pushd", "read", "readarray", "readonly",
+    "select", "set", "shopt", "source", "then", "time", "trap", "typeset", "unalias", "unset", "until", "while"})
+_PLAIN_COMMAND = re.compile(r"(?:\[|[\w./~+-]+)(?=\s|$)")
+_PLAIN_ASSIGNMENT = re.compile(r"(?!(?:PATH|IFS|ENV|HOME|CDPATH|SHELL\w*|BASH\w*|LD_\w*|PYTHON\w*)=)[A-Za-z_]\w*=(?:[^\s'\"\\]|\x01)*")
+
+
+def _without_plain_reads(subject):
+    """``subject`` with each statement that only READS the caller folder blanked out, or None when the folder might matter to
+    the rest: then the rail reads the whole call. A closed list, in doubt None. The folder may be named only as an argument of
+    `_PLAIN_READER`s, alone or piped into each other, at the top level of the call; no other word leads to it
+    (`_A_WAY_TO_IT`); and each write the rail looks for is a python program's that names its files in full, elsewhere
+    (`_python_writes_only_data`)."""
+    bodies, spans, at = [], [], 0
+    statements = _statements(subject, bodies)
+    for statement in statements:
+        start = subject.find(statement, at)
+        if start < 0:
+            return None                                # the lines of a heredoc that a shell reads
+        at = start + len(statement)
+        spans.append((start, at))
+        if any(start < end and begin < at for _, begin, end, _ in bodies):
+            return None
+    # What stands between two statements, without the heredocs that end there.
+    between, edges = [], [0, *(n for span in spans for n in span), len(subject)]
+    for a, b in zip(edges[::2], edges[1::2]):
+        text = subject[a:b]
+        for _, begin, end, _ in reversed(bodies):
+            if a <= begin and end <= b:
+                text = text[:begin - a] + "\n" + text[end - a:]
+        between.append(text)
+    pipes, k = [], 0
+    while k < len(statements):                         # first and last statement of each pipe
+        first = k
+        while k + 1 < len(statements) and between[k + 1].strip() == "|":
+            k += 1
+        pipes.append((first, k))
+        k += 1
+    rest, reads = list(subject), set()
+    for first, last in pipes:
+        if not any(_ENVELOPE_FOLDER.search(s) for s in statements[first:last + 1]):
+            continue
+        if not all(_PLAIN_READER.fullmatch(s) for s in statements[first:last + 1]) or any(b[0] in range(first, last + 1) for b in bodies):
+            return None
+        before, after = between[first], between[last + 1]
+        if (first and not re.search(r"[;\n]|&&|\|\|", before)) or not re.match(r"[ \t\r]*(?:;(?!;)|\n|&&|\|\||$)", after):
+            return None
+        reads |= set(range(first, last + 1))
+        start, end = spans[first][0], spans[last][1]
+        rest[start:end] = " " * (end - start)
+    if not reads:
+        return None
+    rest = "".join(rest)
+    if _A_WAY_TO_IT.search(rest) or _A_WAY_TO_IT.search(_IN_PIECES.sub("", rest)):
+        return None
+    folders = [os.getcwd()]
+    for k, statement in enumerate(statements):
+        plain = _ESCAPED_OR_QUOTED.sub("\x01", statement)
+        if statement.startswith("#") and not re.search(r"['\"`\\$<]", statement):
+            continue
+        plain = re.sub(r"\$\([^()]*\)|\$\{\w+\}", "\x01", plain)
+        if re.search(r"[(){}`'\"]|(?:^|\s)[#!](?:\s|\w|$)", plain):
+            return None
+        if k in reads or _PLAIN_ASSIGNMENT.fullmatch(plain):
+            continue
+        name = _PLAIN_COMMAND.match(plain)
+        if not name or name[0] in _SHELL_STATE:
+            return None
+        if name[0] == "cd":
+            to = re.fullmatch(r"cd[ \t]+([\w./~][\w./~-]*)", statement)
+            if len(folders) > 64:
+                return None
+            folders += [os.path.join(f or "/", os.path.expanduser(to[1])) for f in folders] if to else [None]
+        mine = [b for b in bodies if b[0] == k]
+        if name[0] not in ("python", "python3") or len(mine) != 1 or not mine[0][3]:
+            continue
+        begin, end = mine[0][1:3]
+        if re.search(_ENVELOPE_RAIL_WRITES, rest[begin:end]):
+            words, _, inputs = _text_words(statement) or ([], [], [])
+            if words[1:] not in ([], ["-"]) or inputs != ["<<"] or not _python_writes_only_data(
+                    subject[begin:end], lambda path: _is_elsewhere(path, folders)):
+                return None
+            rest = rest[:begin] + re.sub(r"[^\n]", " ", rest[begin:end]) + rest[end:]
+    return None if re.search(_ENVELOPE_RAIL_WRITES, rest) else rest
+
+
+def _is_elsewhere(path, folders):
+    """Is the file a program names by ``path`` outside canopy's own folder, whichever of ``folders`` (None: not known) it runs in?
+    Links are followed as they stand now."""
+    if ".." in path.split("/") or not path or (None in folders and not os.path.isabs(path)):
+        return False
+    own = [os.path.realpath(os.path.expanduser("~/.canopy" + sub)) for sub in ("", "/caller", "/local")]
+    for folder in folders:
+        real = os.path.realpath(os.path.join(folder or "/", path))
+        if ".canopy" in real.split("/") or any(real == o or real.startswith(o + "/") for o in own):
+            return False
+    return True
 
 
 def bash_tool_is_zsh(env=None):
@@ -1201,7 +1314,14 @@ def matches(rule, tool_name, subject):
                 subject = _blank_inert(subject)
             except RecursionError:
                 pass    # nested past reading: match the raw text, the stricter of the two
-        return _search(pat)(_unquoted(subject) if unquote else subject) is not None
+        fires = _search(pat)(_unquoted(subject) if unquote else subject) is not None
+        if fires and rule.get("envelope_reader") and tool_name == "Bash":
+            try:
+                rest = _without_plain_reads(subject)
+            except Exception:  # noqa: BLE001 — a call this cannot read is judged as it is written
+                rest = None
+            fires = rest is None or _search(pat)(rest) is not None
+        return fires
     except re.error:
         return False
 
