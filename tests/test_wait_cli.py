@@ -1325,7 +1325,7 @@ def test_an_unsettled_wait_says_once_to_give_an_answer_that_is_ready(gh, web, mo
     if refused:
         web["answer"] = RuntimeError("not a public repository")
     monkeypatch.setattr(wait_cli, "Deploys", lambda *a: type("D", (), {
-        "unlisted": False, "reading": lambda self, w: (None, "run 3: in_progress, carries it"), "left": lambda self: 0})())
+        "state": "MERGED", "unlisted": False, "reading": lambda self, w: (None, "run 3: in_progress, carries it"), "left": lambda self: 0})())
     gh["answers"] = [RUN if args[0] == "run" else head_checks(check("b", "IN_PROGRESS")) if args == ("pr", "7") else pull(isInMergeQueue=True)]
     code, out = wait(*args, "--repo", "o/r")
     assert code == 3 and out.count(ANSWER) == 1 and out.startswith(ANSWER), out
@@ -1496,11 +1496,11 @@ def turn(gh, web, tmp_path, monkeypatch):
 
 
 def again(turn, *args, after=30):
-    """(exit code, what it printed, seconds waited, what canopy-web was asked) of one more call, ``after`` seconds later."""
+    """(exit code, what it printed, seconds waited, the waits canopy-web was asked for) of one more call, ``after`` seconds later."""
     turn["gh"]["now"], turn["web"]["asked"][:] = 0.0, []
     turn["at"]["now"] += timedelta(seconds=after)
     code, out = wait(*(args or ("pr", "5", "--merged", "--repo", "o/r")))
-    return code, out, turn["gh"]["now"], [body for _, _, body in turn["web"]["asked"]]
+    return code, out, turn["gh"]["now"], [body for _, path, body in turn["web"]["asked"] if not path.endswith("/seen")]
 
 
 YES = {"watching": True, "outcome": "", "expires_at": "2026-01-02T03:04:05Z", "link": "https://github.com/o/r/pull/5",
@@ -1760,31 +1760,102 @@ def test_a_look_that_finds_it_settled_ends_the_first_wait_too(turn):
     assert again(turn)[2] > 200
 
 
-STOP = ("POST", "/api/canopy-sessions/pull-request-watches/stop", {"repo": "o/r", "number": 5})
+WATCHES = "/api/canopy-sessions/pull-request-watches"
+SEEN = ("POST", f"{WATCHES}/seen", {"repo": "o/r", "number": 5, "until": "merged"})
+STOP = ("POST", f"{WATCHES}/stop", {"repo": "o/r", "number": 5})
+TAKEN = "does not start this conversation again for it"
 
 
 def told(turn, *args):
     """(exit code, what it printed, the requests to take a wake-up back) of one more call."""
     turn["web"]["asked"][:] = []
     code, out = wait(*args, "--repo", "o/r")
-    return code, out, [asked for asked in turn["web"]["asked"] if asked[1].endswith("/stop")]
+    return code, out, [asked for asked in turn["web"]["asked"] if asked[1].endswith(("/stop", "/seen"))]
 
 
 @pytest.mark.parametrize("args", [("--seconds", "0"), (), ("--wake",)])
-def test_a_merge_seen_here_takes_the_wake_up_for_it_back(turn, args):
-    again(turn)
-    assert again(turn)[3] == [MERGED_5]         # the second wait set it
+@pytest.mark.parametrize("moved", [False, True])
+def test_a_merge_seen_here_takes_the_wake_up_for_it_back(turn, args, moved):
+    """`moved`: to a machine that keeps nothing of the wake-up, so it came although the merge had been read there."""
+    if not moved:
+        again(turn)
+        assert again(turn)[3] == [MERGED_5]         # the second wait set it
     turn["gh"]["answers"] = [pull(state="MERGED")]
     turn["web"]["answer"] = {"stopped": True}
-    code, out, stopped = told(turn, "pr", "5", "--merged", *args)
-    assert code == 0 and stopped == [STOP] and "does not start this conversation again for it" in out
-    assert told(turn, "pr", "5", "--merged", *args)[2] == []        # once
+    code, out, asked = told(turn, "pr", "5", "--merged", *args)
+    assert code == 0 and asked == [SEEN] and TAKEN in out
+    turn["web"]["answer"] = {"stopped": False}
+    code, out, asked = told(turn, "pr", "5", "--merged", *args)
+    assert code == 0 and TAKEN not in out
 
 
-def test_a_merge_with_no_wake_up_set_asks_nothing(turn):
-    again(turn)
+@pytest.mark.parametrize("runs,code,until,says", [
+    ([("completed", "success")], 0, {"until": "deployed", "workflow": "deploy-labs.yml"}, TAKEN),
+    ([("in_progress", "")], 3, {"until": "merged"}, "Nothing waits for the deploy now"),
+    ([("completed", "failure")], 1, {"until": "merged"}, "Nothing waits for the deploy now"),
+])
+@pytest.mark.parametrize("args", [("--seconds", "0"), ("--wake",)])
+def test_a_wait_for_the_deploy_says_what_it_saw(turn, deploys, args, runs, code, until, says):
+    """"merged as ..." was read there, and the wait for the merge still started the conversation again."""
+    turn["now_is"]("2026-12-25T09:00:00+00:00")       # past when a newer run may still be listed late
+    deploys["runs"] = [[deploy_run(9, *runs[0], sha=NEWER)]]
+    turn["web"]["answer"] = {"stopped": True}
+    if code == 3 and args == ("--wake",):
+        turn["web"]["answer"] = YES
+        assert told(turn, "deploy", "7", *args)[::2] == (3, [])     # the wait it sets takes the place of the one for the merge
+        return
+    got, out, asked = told(turn, "deploy", "7", *args)
+    assert got == code and says in out
+    assert asked == [("POST", f"{WATCHES}/seen", {"repo": "o/r", "number": 7, **until})]
+
+
+def test_an_open_pull_request_or_an_unread_one_takes_nothing_back(turn, monkeypatch):
+    monkeypatch.setattr(wait_cli, "_view", lambda *a: {"state": "OPEN", "mergeCommit": None, "baseRefName": "main"})
+    assert told(turn, "deploy", "5", "--seconds", "0")[::2] == (3, [])
+    assert told(turn, "pr", "5", "--merged", "--seconds", "0")[::2] == (3, [])
+
+
+@pytest.mark.parametrize("args", [(), ("--wake",)])
+@pytest.mark.parametrize("conclusion,code,asks", [("success", 0, 1), ("failure", 1, 0)])
+def test_a_run_seen_here_takes_its_wake_up_back(turn, args, conclusion, code, asks):
+    turn["gh"]["answers"] = [{**RUN, "status": "completed", "conclusion": conclusion}]
+    turn["web"]["answer"] = {"stopped": True}
+    got, out, asked = told(turn, "run", "7", *args)
+    assert got == code and (TAKEN in out) is bool(asks)
+    assert asked == [("POST", "/api/canopy-sessions/workflow-run-watches/stop", {"repo": "o/r", "run_id": 7})] * asks
+
+
+@pytest.mark.parametrize("who", ["person", "helper", "in the background"])
+@pytest.mark.parametrize("args", [("pr", "5", "--merged"), ("run", "7")])
+def test_what_the_main_conversation_did_not_read_itself_keeps_its_wake_up(turn, monkeypatch, who, args):
+    if who == "person":
+        monkeypatch.delenv("CANOPY_TURN_ID")
+    else:
+        turn["calls"](turn["main"], command="ls" if who == "helper" else "canopy wait pr 5", answered=True)
+    if who == "helper":
+        turn["calls"](turn["helper"])
+    turn["gh"]["answers"] = [pull(state="MERGED") if args[0] == "pr" else {**RUN, "status": "completed", "conclusion": "success"}]
+    assert told(turn, *args)[::2] == (0, [])
+
+
+@pytest.mark.parametrize("set_here", [True, False])
+def test_an_older_canopy_web_is_asked_to_stop_only_what_was_set_here(turn, monkeypatch, set_here):
+    """Its `stop` ends whichever wait there is, one for the deploy too."""
+    from orchestrator import canopy_web
+    if set_here:
+        again(turn), again(turn)
+    asked = []
+
+    def call(method, path, body=None, **kw):
+        asked.append((method, path, body))
+        if path.endswith("/seen"):
+            raise canopy_web.CanopyError(f"POST {path} -> 404: Not Found")
+        return {"stopped": True}
+    monkeypatch.setattr(canopy_web, "call", call)
     turn["gh"]["answers"] = [pull(state="MERGED")]
-    assert told(turn, "pr", "5", "--merged")[::2] == (0, [])
+    code, out = wait("pr", "5", "--merged", "--repo", "o/r")
+    assert code == 0 and asked == [SEEN, STOP][:1 + set_here] and (TAKEN in out) is set_here
+    assert "may still" not in out
 
 
 def test_a_failed_wait_keeps_its_wake_up(turn):
@@ -1799,7 +1870,7 @@ def test_a_merge_keeps_the_wake_up_for_the_deploy(turn, monkeypatch):
     monkeypatch.setattr(wait_cli, "read_deploy", lambda *a: (None, "PR #5: OPEN"))
     again(turn, "deploy", "5", "--wake", "--workflow", "ship.yml", "--repo", "o/r")
     turn["gh"]["answers"] = [pull(state="MERGED")]
-    assert told(turn, "pr", "5", "--merged", "--seconds", "0")[::2] == (0, [])
+    assert told(turn, "pr", "5", "--merged", "--seconds", "0")[::2] == (0, [SEEN])      # which leaves that one alone
 
 
 def test_a_wake_up_that_cannot_be_taken_back_changes_no_answer(turn):
@@ -1807,7 +1878,7 @@ def test_a_wake_up_that_cannot_be_taken_back_changes_no_answer(turn):
     turn["gh"]["answers"] = [pull(state="MERGED")]
     turn["web"]["answer"] = RuntimeError("not reached")
     code, out, stopped = told(turn, "pr", "5", "--merged")
-    assert code == 0 and stopped == [STOP] and "settled: good" in out and "may still start this conversation again" in out
+    assert code == 0 and stopped == [SEEN] and "settled: good" in out and "may still start this conversation again" in out
 
 
 def test_what_cannot_be_kept_or_read_waits_as_before(turn, tmp_path):

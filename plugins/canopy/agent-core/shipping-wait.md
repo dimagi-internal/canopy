@@ -119,6 +119,8 @@ closed, conflict, a failed check, out of the queue, deployed, deploy failed, the
 canopy waits, finish the rest, say in your reply what is left, and end the turn. When it is refused (a private repo, a
 turn that may not set up a schedule) it says so: wait as above. It is the conversation that is started, so a helper
 agent leaves this to the main session. The MCP tool is `watch_pull_request`; `stop_watching_pull_request` takes it back.
+A `canopy wait` that reads the merge, the finished deploy or the passed run takes back a wake-up set for just that, and says
+so. A `canopy wait deploy` that finds only the merge done takes back the one for the merge: to be woken for the deploy, add `--wake`.
 
 **Is a canopy merge live on this machine?** The `canopy` command updates first, the plugin (rules, hooks, skills) later:
 

@@ -944,9 +944,11 @@ def _since(start: str, end) -> float:
     return (at(end) - at(start)).total_seconds()
 
 
-def read_deploy(number: int, repo: str, workflow: str) -> Reading:
-    """Has a deploy carrying this merged PR finished?"""
-    return Deploys(number, repo, workflow).reading(workflow)
+def read_deploy(number: int, repo: str, workflow: str, merged: list) -> Reading:
+    """Has a deploy carrying this merged PR finished? ``merged`` is given whether the PR is merged."""
+    deploys = Deploys(number, repo, workflow)
+    merged[:] = [deploys.state == "MERGED"]
+    return deploys.reading(workflow)
 
 
 #: The commit `auto-version-bump.yml` pushes to main after a merge: the first version with that merge in it.
@@ -1251,21 +1253,40 @@ class Held:
         except (OSError, Unreadable, KeyError):
             return False
 
-    def over(self, code: int) -> None:
-        """The wait ended with ``code``. A good end was seen here, so the wake-up for it is taken back: it would start this
-        conversation again only to tell it the same. After a bad one it stays, since open_pr_guard counts on it."""
+    def over(self, code: int, *, merged: bool = False) -> None:
+        """The wait ended with ``code``; ``merged``: a wait for the deploy read that the pull request is merged. What was seen
+        here needs no wake-up: it would start this conversation again only to tell it the same. canopy-web is asked also when
+        nothing is kept here, as on a machine the conversation moved to, and it leaves a wait for the deploy alone when only
+        the merge was seen. After a bad end the wake-up stays, since open_pr_guard counts on it."""
         ask = self._wake_up() if code == 0 else {}
         self.keep(code)
-        if not ask or any(ask.get(key) != self.asked.get(key) for key in ("until", "workflow")):
+        if not (code == 0 or merged) or not self._file():
             return
         from orchestrator import canopy_web
 
         try:
-            with _answers_within(ASK_TIMEOUT):
-                if canopy_web.call("POST", f"{_WAKE_PATH}/stop", {"repo": self.repo, "number": self.asked["number"]})["stopped"]:
-                    click.echo("The wake-up set for this is taken back: canopy does not start this conversation again for it.")
-        except (RuntimeError, OSError, ValueError, KeyError, TypeError) as exc:
-            click.echo(f"canopy may still start this conversation again for this; nothing is left to do then: {exc}")
+            self._name()        # the repo, when it is the folder's
+        except (Unreadable, KeyError):
+            return
+        pull = {"repo": self.repo, "number": self.asked["number"]}
+        what = {key: self.asked[key] for key in ("until", "workflow") if key in self.asked} if code == 0 else {"until": "merged"}
+        mine = bool(ask) and all(ask.get(key) == self.asked.get(key) for key in ("until", "workflow"))
+        try:
+            try:
+                back = _take_back(lambda: canopy_web.call("POST", f"{_WAKE_PATH}/seen", {**pull, **what}))
+            except RuntimeError as exc:
+                # A canopy-web without that route ends whichever wait there is: asked only for the one this set itself.
+                if not mine or " -> 404" not in str(exc):
+                    raise
+                back = _take_back(lambda: canopy_web.call("POST", f"{_WAKE_PATH}/stop", pull))
+        except _NO_ANSWER as exc:
+            if mine:
+                click.echo(f"canopy may still start this conversation again for this; nothing is left to do then: {exc}")
+            return
+        if back:
+            click.echo(_TAKEN_BACK if code == 0 else
+                       "The wake-up set for the merge is taken back, since it is merged. Nothing waits for the deploy now: "
+                       "to be started again for that, run this with --wake.")
 
     def _wake_up(self) -> dict:
         """What canopy was last asked to wait for on this pull request (it keeps one), or {}."""
@@ -1316,6 +1337,31 @@ class Held:
         raise SystemExit(NOT_YET)       # never 0: `canopy wait ... && <next>` must not go on
 
 
+_TAKEN_BACK = "The wake-up set for this is taken back: canopy does not start this conversation again for it."
+#: canopy-web refused, was not reached, or said nothing that can be read.
+_NO_ANSWER = (RuntimeError, OSError, ValueError, KeyError, TypeError)
+
+
+def _take_back(ask: Callable[[], dict]) -> bool:
+    """Did canopy-web have a wait of this conversation to take back? Raises one of `_NO_ANSWER`."""
+    with _answers_within(ASK_TIMEOUT):
+        return bool(ask()["stopped"])
+
+
+def _run_over(code: int, run_id: int, repo: str) -> None:
+    """As `Held.over`, for a workflow run."""
+    if code != 0 or not _main_conversation():
+        return
+    from orchestrator import canopy_web
+
+    try:
+        what = {"repo": repo or _rest("", "")["full_name"], "run_id": run_id}
+        if _take_back(lambda: canopy_web.call("POST", f"{_RUN_PATH}/stop", what)):
+            click.echo(_TAKEN_BACK)
+    except (Unreadable, *_NO_ANSWER):
+        pass        # most runs have none set
+
+
 @contextmanager
 def _answers_within(seconds: int):
     """Every request to canopy-web in here, the sign-in too, gives up after ``seconds`` without an answer."""
@@ -1343,14 +1389,16 @@ def _ask_to_wake(repo: str, path: str, asked: dict) -> dict:
     raise RuntimeError("canopy-web's answer cannot be read")
 
 
-def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, **asked) -> None:
+def _wake(read: Callable[[], Reading], *, repo: str, path: str = _WAKE_PATH, merged: Optional[list] = None, **asked) -> None:
     """Ask canopy to start this conversation again when the PR is settled. Read here first: what is settled
-    already, or will never settle (nothing will merge it), is answered now, as without --wake."""
+    already, or will never settle (nothing will merge it), is answered now, as without --wake. ``merged``: as in `read_deploy`."""
     code, text = wait_until(_first_say(read), INTERVAL, confirm=True)
     held = Held(repo, **{k: v for k, v in asked.items() if k != "hours"}) if path == _WAKE_PATH else None
     if code != NOT_YET:
         if held:
-            held.over(code)
+            held.over(code, merged=any(merged or ()))
+        elif path == _RUN_PATH:
+            _run_over(code, asked["run_id"], repo)
         _finish(code, text)
     _answer_now()
     click.echo(text)
@@ -1473,7 +1521,9 @@ def wait_run(run_id: int, wake: bool, hours: int, repo: str, seconds: int):
     """Wait until workflow run RUN_ID has finished."""
     if wake:
         _wake(lambda: read_run(run_id, repo), repo=repo, path=_RUN_PATH, run_id=run_id, hours=hours)
-    _finish(*wait_until(_first_say(lambda: read_run(run_id, repo)), seconds), _wake_hint(f"run {run_id}", repo))
+    code, text = wait_until(_first_say(lambda: read_run(run_id, repo)), seconds)
+    _run_over(code, run_id, repo)
+    _finish(code, text, _wake_hint(f"run {run_id}", repo))
 
 
 @wait_group.command("deploy")
@@ -1492,8 +1542,9 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     wait on it there sets the wake-up instead, as --wake does.
     To start one: canopy deploy NUMBER.
     """
+    merged: list = []
     if wake:
-        _wake(lambda: read_deploy(number, repo, workflow), number=number, repo=repo, until="deployed",
+        _wake(lambda: read_deploy(number, repo, workflow, merged), merged=merged, number=number, repo=repo, until="deployed",
               workflow=workflow, hours=hours)
     hint = _wake_hint(f"deploy {number}" + ("" if workflow == DEPLOY else f" --workflow {workflow}"), repo)
     may_leave = bool(hint) and ctx.get_parameter_source("seconds") is click.core.ParameterSource.DEFAULT
@@ -1503,6 +1554,7 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
 
     def read():         # asked at every read: a deploy just started is not listed at the first
         deploys = Deploys(number, repo, workflow)
+        merged[:] = [deploys.state == "MERGED"]
         verdict, text = deploys.reading(workflow)
         if verdict is None and held.before() and deploys.unlisted and deploys.failed:
             deploys.unlisted = False        # a whole wait ago no newer run was listed either: it failed
@@ -1524,7 +1576,7 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     # Confirmed, because a deploy just requested takes a moment to be listed.
     code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL, pause=held.pause(seconds))
     code = NOT_YET if left else code
-    held.over(code)
+    held.over(code, merged=any(merged))
     _finish(code, text, hint)
 
 
