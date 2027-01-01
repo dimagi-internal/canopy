@@ -628,6 +628,25 @@ def test_a_merged_pr_is_not_asked_for_checks_its_base_requires_now(gh, minutes_a
     assert wait("pr", "5", "--seconds", "0")[0] == 0
 
 
+@pytest.mark.parametrize("state, conclusion, required, want", [
+    ("MERGED", "CANCELLED", False, 0),      # a review app's check: merging ends it
+    ("MERGED", "CANCELLED", True, 1),
+    ("MERGED", "FAILURE", False, 1),
+    ("OPEN", "CANCELLED", False, 1),
+])
+def test_an_optional_check_cancelled_by_the_merge_does_not_make_it_bad(gh, state, conclusion, required, want):
+    """A merged PR was "settled: not good" because a review app's check was cancelled when it merged."""
+    review = {**check("Review app", conclusion), "isRequired": required}
+    gh["answers"] = [commit(check("tests", "SUCCESS"), review, state=state)]
+    code, out = wait("pr", "5", "--seconds", "0")
+    assert code == want and f"{conclusion}: 1  (Review app)" in out
+    assert ("merged without it" in out) == (want == 0)
+    if want == 0:       # another workflow's check of the same name still counts
+        other = {**check("Review app", "FAILURE"), "checkSuite": {"workflowRun": {"event": "push", "workflow": {"name": "CI"}}}}
+        gh["answers"] = [commit(review, other, state=state)]
+        assert wait("pr", "5", "--seconds", "0")[0] == 1
+
+
 def test_same_named_checks_of_two_workflows_both_count(gh):
     def lint(conclusion, workflow, at):
         return {"name": "lint", "conclusion": conclusion, "startedAt": at,
