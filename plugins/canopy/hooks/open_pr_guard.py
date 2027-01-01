@@ -47,7 +47,8 @@ _WAITS = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): ca
 _TOOL = re.compile(r"(?:^|__)(stop_)?watch(?:ing)?_pull_request$")
 _PR_LINK = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 #: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`).
-_WAIT_OVER = re.compile(r"Automatic message from canopy: the wait you set here is over\. "
+#: One message may end several: the others follow in it, each on its own.
+_WAIT_OVER = re.compile(r"(?:Automatic message from canopy: the|Another) wait you set here is over(?: too)?\. "
                         r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 _QUERY = ("query($o:String!,$n:String!,$p:Int!){repository(owner:$o,name:$n)"
           "{pullRequest(number:$p){state isDraft isInMergeQueue headRefOid}}}")
@@ -122,6 +123,8 @@ def _tool_waits(ti, content, waits) -> None:
     m = _PR_LINK.fullmatch(str(said.get("link") or ""))
     if m and said.get("watching") is True:
         waits[_same(*m.groups())] = str(said.get("expires_at") or "")
+    elif m and said.get("watching") is False:
+        waits.pop(_same(*m.groups()), None)     # settled or failed: canopy ended the wait there was
 
 
 def waited_for(lines) -> set:
