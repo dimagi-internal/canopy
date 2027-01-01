@@ -21,8 +21,10 @@ def session(tmp_path, monkeypatch):
     """A session's folder with two clones in it, its scratch folder, and the hook as Claude Code starts it."""
     home, scratch = tmp_path / "home/work/sessions/s1", tmp_path / f"tmp/claude-{os.getuid()}/-s1/{SID}/scratchpad"
     for folder in (home / ".canopy-clones/cw/apps", home / ".canopy-clones/canopy", home / "my dir", scratch / "deck",
-                   scratch / "helper-a1/site", home.parent / "s2/secret", home / ".canopy-scratch/w"):
+                   home / ".canopy-clones/a clone", home.parent / "s2/secret", home / ".canopy-scratch/w"):
         folder.mkdir(parents=True)
+    for clone in (home, *(home / ".canopy-clones").iterdir(), scratch / "deck"):
+        (clone / ".git").touch()  # a file, as in a worktree
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(home))
     monkeypatch.setenv("CLAUDE_CODE_TMPDIR", str(tmp_path / "tmp"))
     monkeypatch.setenv("HOME", str(tmp_path / "home"))
@@ -64,19 +66,18 @@ def test_a_cd_into_the_folder_the_shell_is_in_already_is_told_so(session):
     ("cd .canopy-clones/cw/", ".canopy-clones/cw/", ".canopy-clones/cw/apps", ".canopy-clones/cw"),
     ("cd ../../.canopy-scratch/w", "../../.canopy-scratch/w", "my dir", ".canopy-scratch/w"),
     ("cd ./.canopy-scratch/w", "./.canopy-scratch/w", "my dir", ".canopy-scratch/w"),
-    ("cd 'my dir'", "my dir", ".canopy-clones/cw", "my dir"),
+    ("cd 'a clone'", "a clone", ".canopy-clones/cw", ".canopy-clones/a clone"),
     ("D=.canopy-scratch/w; cd $D", ".canopy-scratch/w", "my dir", ".canopy-scratch/w"),
     ("cd cw", "cw", "my dir", ".canopy-clones/cw"),
     ('cd .canopy-clones/"cw"; ls', ".canopy-clones/cw", "my dir", ".canopy-clones/cw"),
-    ("cd my\\ dir; ls", "my dir", ".canopy-clones/cw", "my dir"),
+    ("cd a\\ clone; ls", "a clone", ".canopy-clones/cw", ".canopy-clones/a clone"),
     ("cd cw; python3 - <<'E'\nprint(\"it's\")\nE", "cw", "my dir", ".canopy-clones/cw"),
     ("canopy agent list >/dev/null; cd canopy", "canopy", "my dir", ".canopy-clones/canopy"),
     ("(cd cw && ls)", "cw", "my dir", ".canopy-clones/cw"),
 ])
 def test_the_folder_is_named_whole(session, command, folder, cwd, found):
     said = session(command, bash(folder), session.home / cwd)
-    path = str(session.home / found)
-    assert (f"cd '{path}'" if " " in path else f"cd {path}") in said
+    assert f": {session.home / found}. " in said and "already" not in said
 
 
 def test_a_path_made_with_pwd_is_understood(session):
@@ -104,12 +105,12 @@ def test_a_folder_above_the_shell_does_not_hide_another_that_fits(session):
     (session.home / ".canopy-clones/cw/canopy").mkdir()
     said = session("cd canopy", bash("canopy"), session.home / ".canopy-clones/cw/apps")
     assert f"{session.home}/.canopy-clones/cw/canopy" in said and f"{session.home}/.canopy-clones/canopy" in said
-    assert "Use `cd" not in said
+    assert "`cd /" not in said
 
 
 def test_the_one_the_shell_is_in_is_marked_among_several(session):
-    (session.scratch / "cw").mkdir()
-    assert f"{session.home}/.canopy-clones/cw (the shell is in it now)" in session("cd cw", bash("cw"), session.home / ".canopy-clones/cw")
+    (session.scratch / "cw/.git").mkdir(parents=True)
+    assert f"{session.home}/.canopy-clones/cw (the shell was in it)" in session("cd cw", bash("cw"), session.home / ".canopy-clones/cw")
 
 
 @pytest.mark.parametrize("command", [
@@ -131,9 +132,49 @@ def test_the_reset_claude_code_reports_does_not_hide_the_error(session):
         assert str(session.home / ".canopy-clones/cw") in session("cd cw && ls", error, failed=True)
 
 
-def test_a_folder_in_the_scratch_folder_or_a_helpers_is_found(session):
-    assert f"cd {session.scratch}/deck" in session("cd deck", bash("deck"))
-    assert f"cd {session.scratch}/helper-a1/site" in session("cd site", bash("site"))
+def test_a_clone_in_the_scratch_folder_is_found(session):
+    assert f"{session.scratch}/deck" in session("cd deck", bash("deck"))
+
+
+@pytest.mark.parametrize("command, output", [
+    ("ssh host 'cd .canopy-clones/cw && git pull'", bash(".canopy-clones/cw")),
+    ("ssh host <<'EOF'\ncd .canopy-clones/cw\nEOF", bash(".canopy-clones/cw")),
+    ("cd .canopy-clones/cw; ssh host 'cd .canopy-clones/cw; ls'", bash(".canopy-clones/cw")),
+    ("timeout 60 /usr/bin/ssh -T host <<EOF\ncd .canopy-clones/cw\nEOF", bash(".canopy-clones/cw")),
+    ("H=host; $SSH $H cd .canopy-clones/cw \\; ls\ncd .canopy-clones/cw", bash(".canopy-clones/cw")),
+    ("docker exec -i box sh <<EOF\ncd .canopy-clones/cw\nEOF", "sh: 1: cd: can't cd to .canopy-clones/cw"),
+    ("docker compose exec web sh -c 'x'; cd .canopy-clones/cw", "sh: 1: cd: can't cd to .canopy-clones/cw"),
+    ("kubectl exec -i pod -- sh <<EOF\ncd .canopy-clones/cw\nEOF", "sh: 1: cd: can't cd to .canopy-clones/cw"),
+    ("gcloud compute ssh box <<EOF\ncd .canopy-clones/cw\nEOF", bash(".canopy-clones/cw")),
+    ("bin/on-the-box <<EOF\ncd .canopy-clones/cw\nEOF", bash(".canopy-clones/cw")),
+])
+def test_a_cd_on_another_machine_gets_no_word_about_a_folder_here(session, command, output):
+    assert session(command, output, session.home / "my dir") == ""
+
+
+@pytest.mark.parametrize("command, cwd", [
+    ("cd out", "."), ("cd tests", "."), ("cd tests", ".canopy-clones/cw/apps"), ("cd ../tests", ".canopy-clones/cw/apps"),
+    ("cd docs", ".canopy-clones/cw"), ("cd 'my dir'", ".canopy-clones/cw"), ("cd src", "my dir"),
+])
+def test_a_common_name_elsewhere_is_not_recommended(session, command, cwd):
+    """`cd out` was sent to other/out, and `cd tests` to vendor/tests."""
+    for folder in ("other/out", "vendor/.git", "vendor/tests", "docs", ".canopy-clones/canopy/tests", ".canopy-clones/src", ".canopy-scratch/src"):
+        (session.home / folder).mkdir(parents=True, exist_ok=True)
+    folder = command[3:].strip("'")
+    assert session(command, bash(folder), session.home / cwd) == ""
+
+
+def test_a_folder_of_the_shells_own_clone_is_named_not_recommended(session):
+    (session.home / ".canopy-clones/cw/tests").mkdir()
+    said = session("cd tests", bash("tests"), session.home / ".canopy-clones/cw/apps")
+    assert f"There is a folder of that name: {session.home}/.canopy-clones/cw/tests." in said and "`cd /" not in said
+
+
+def test_nothing_is_claimed_about_the_next_command(session):
+    """A helper's shell goes back to its first folder after each command, the session's own does not."""
+    for cwd in ("my dir", ".canopy-clones/cw"):
+        said = session("cd .canopy-clones/cw", bash(".canopy-clones/cw"), session.home / cwd)
+        assert said and "keeps its folder" not in said and " is in it" not in said
 
 
 @pytest.mark.parametrize("command, error", [
@@ -148,9 +189,9 @@ def test_other_shells_and_commands_say_it_their_way(session, command, error):
 
 
 def test_several_folders_of_that_name_are_all_named_and_none_is_picked(session):
-    (session.scratch / "cw").mkdir()
+    (session.scratch / "cw/.git").mkdir(parents=True)
     said = session("cd cw", bash("cw"))
-    assert str(session.home / ".canopy-clones/cw") in said and str(session.scratch / "cw") in said and "Use `cd" not in said
+    assert str(session.home / ".canopy-clones/cw") in said and str(session.scratch / "cw") in said and "`cd /" not in said
 
 
 def test_a_link_and_the_folder_it_leads_to_are_one(session):
@@ -181,7 +222,7 @@ def test_nothing_is_looked_for_beside_or_above_the_sessions_own_folder(session, 
 
 def test_a_clone_outside_the_sessions_folder_is_known_while_the_shell_is_in_it(session, tmp_path):
     (tmp_path / "tmp.X/gg/src").mkdir(parents=True)
-    (tmp_path / "tmp.X/cw").mkdir()
+    (tmp_path / "tmp.X/cw/.git").mkdir(parents=True)
     assert f"{tmp_path}/tmp.X/cw" in session("cd cw", bash("cw"), tmp_path / "tmp.X/gg/src")
 
 

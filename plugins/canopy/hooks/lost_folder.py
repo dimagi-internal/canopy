@@ -1,14 +1,15 @@
 """After a relative `cd` that failed: where that folder is, as an absolute path.
 
-A session's shell keeps its folder from one command to the next. An agent that starts a command with the same `cd <clone>`
-as the one before is then already inside it, the `cd` fails, and what follows runs elsewhere or not at all.
+An agent that starts a command with the same relative `cd <clone>` as the one before may be inside it already: the `cd`
+fails, and what follows runs elsewhere or not at all.
 
 Used by credential_guard.py, which runs after every Bash call; this file is only loaded when the output holds such an
 error. It speaks only when the command itself holds that `cd`, `pushd` or `git -C` and the error is the first line printed,
-and not when the command named the folder before that (a clone that was to make it, and failed). It looks for the folder at
-a fixed set of places, never down a tree: the folders above the shell's own, and the session's folder, its clones and its
-scratch folder, each with the folders right inside it. Never beside or above the session's own folder, and not through a
-whole home folder. Stdlib only, Python 3.9.
+and not when the command named the folder before that (a clone that was to make it, and failed), holds a heredoc before it
+or hands work to another machine or container. It looks at a fixed set of places, never down a tree: the folders above the
+shell's own, and the session's folder, its scratch folder and their clones. A bare name (`tests`) counts only for a clone or
+inside the shell's own clone. Never beside or above the session's own folder, and not through a whole home folder. Stdlib
+only, Python 3.9.
 """
 import os
 import re
@@ -27,8 +28,8 @@ _ADDED = re.compile(r"Exit code \d+|Shell cwd was reset to .*|\s*")
 #: A command that looks for such an error, or prints one, may well have found it in a file.
 _QUOTES_ONE = re.compile(r"\b(?:cd|pushd): |no such file|cannot change to", re.I)
 _SET = re.compile(r"([A-Za-z_]\w*)=(.*)", re.S)
-#: Folders looked at inside one place.
-INSIDE = 400
+#: The error may come from there, and no folder of this machine answers it.
+_ELSEWHERE = re.compile(r"(?<![\w.-])(?:ssh|mosh|aws\s+ssm|docker|podman|nerdctl|kubectl|oc|lxc|nsenter|chroot|devcontainer)[\"'}]?\s", re.I)
 #: Folders named when there are several.
 NAMED = 3
 
@@ -40,6 +41,8 @@ def _commands(command):
     out, words, known = [], [], {}
     try:
         for word in lex:
+            if word.startswith("<<"):  # a heredoc's text is for another program, perhaps on another machine
+                return [*out, (words, "\n")]
             if set(word) <= set(";|&()\n"):
                 out.append((words, word))
                 words = []
@@ -50,7 +53,7 @@ def _commands(command):
                 known[given[1]] = given[2]
             elif words or word not in ("{", "if", "then", "do", "else", "!"):
                 words.append(word)
-    except ValueError:  # a quote left open, as in the text of a heredoc: what came before it counts
+    except ValueError:  # a quote left open: what came before it counts
         return [*out, (words, "\n")]
     return [*out, (words, "")]
 
@@ -67,7 +70,7 @@ def failed_folder(command, text):
     lines = [line for line in text.splitlines() if not _ADDED.fullmatch(line)]
     # Only as the first line printed: further down it is more often a log's, or follows a clone that failed.
     error = lines and _ERROR.fullmatch(lines[0])
-    if not error or _QUOTES_ONE.search(command):
+    if not error or _QUOTES_ONE.search(command) or _ELSEWHERE.search(command):
         return ""
     missing, named = next(g for g in error.groups() if g), set()
     commands = _commands(command)
@@ -100,14 +103,6 @@ def _contains(outer, inner):
     return inner == outer or inner.startswith(outer.rstrip(os.sep) + os.sep)
 
 
-def _inside(folder):
-    try:
-        with os.scandir(folder) as entries:
-            return sorted(e.path for _, e in zip(range(INSIDE), entries) if e.is_dir())
-    except OSError:
-        return []
-
-
 def find(folder, cwd, project, scratch):
     """The folders `folder` can stand for, those above or around the shell's own first."""
     parts = [p for p in folder.split("/") if p not in ("", ".")]
@@ -120,19 +115,23 @@ def find(folder, cwd, project, scratch):
     # Not a home folder or one above it: that is the whole machine, not the session's place.
     places = [p for p in (project, scratch) if p and os.path.isabs(p) and not _contains(os.path.realpath(p), home)]
     real, found = [os.path.realpath(p) for p in places], {}
-    for up in _above(os.path.normpath(cwd)) if os.path.isabs(cwd) else ():
+    above = list(_above(os.path.normpath(cwd))) if os.path.isabs(cwd) else []
+    clone = next((up for up in above if os.path.exists(os.path.join(up, ".git"))), None)
+
+    def look(base, near=False):
+        path = os.path.join(base, tail)
+        # A bare name, as `tests` or `out`, is in many projects: elsewhere only a clone or worktree of that name is meant.
+        if os.path.isdir(path) and (near or len(parts) > 1 or os.path.exists(os.path.join(path, ".git"))):
+            found.setdefault(os.path.realpath(path), path)
+
+    for up in above:
         at = os.path.realpath(up)
         if at == os.sep or _contains(at, home) or any(at != p and _contains(at, p) for p in real):
             break
-        path = os.path.join(up, tail)
-        if os.path.isdir(path):
-            found.setdefault(os.path.realpath(path), path)
+        look(up, near=os.path.join(up, tail) == above[0] or bool(clone) and _contains(clone, up))
     for place in places:
-        clones, notes = os.path.join(place, ".canopy-clones"), os.path.join(place, ".canopy-scratch")
-        for base in (place, clones, notes, *_inside(place)):
-            path = os.path.join(base, tail)
-            if os.path.isdir(path):
-                found.setdefault(os.path.realpath(path), path)
+        for base in (place, os.path.join(place, ".canopy-clones"), os.path.join(place, ".canopy-scratch")):
+            look(base)
     return list(found.values())
 
 
@@ -144,12 +143,12 @@ def note(command, text, cwd, session_id, project):
     found = find(folder, cwd, project, scratch_folder(session_id) if re.fullmatch(r"[A-Za-z0-9_-]{1,128}", session_id) else None)
     if not found:
         return ""
-    here = [cwd and os.path.realpath(cwd) == os.path.realpath(path) for path in found]
-    said = f"canopy: `{folder}` was not found from the folder the shell was in. The shell keeps its folder from one command to the next"
-    if len(found) > 1:
-        names = [path + " (the shell is in it now)" * bool(at) for path, at in zip(found, here)]
-        said += ". Folders of that name: " + ", ".join(names[:NAMED]) + (f" and {len(names) - NAMED} more" if len(names) > NAMED else "")
-        return said + ". Change folder by absolute path, in every command."
-    if here[0]:
-        said += ", and it is already in that one"
-    return said + f". Use `cd {shlex.quote(found[0])}`: an absolute path, in every command, works from anywhere."
+    here = [bool(cwd) and os.path.realpath(cwd) == os.path.realpath(path) for path in found]
+    if here == [True]:
+        return (f"canopy: `{folder}` was not found because the shell was already in a folder of that name, {found[0]}. "
+                f"An absolute path works from anywhere: `cd {shlex.quote(found[0])}`.")
+    names = [path + " (the shell was in it)" * at for path, at in zip(found, here)]
+    more = f" and {len(names) - NAMED} more" if len(names) > NAMED else ""
+    return (f"canopy: `{folder}` was not found from the folder the shell was in. "
+            + ("There is a folder of that name: " if len(names) == 1 else "Folders of that name: ") + ", ".join(names[:NAMED]) + more
+            + ". An absolute path works from anywhere.")
