@@ -207,26 +207,31 @@ def _git(*args: str) -> str:
     return r.stdout.strip() if r.returncode == 0 else ""
 
 
+def _remote_of(pr: dict) -> str:
+    """The remote of this folder that the PR's branch is pushed to, or ""."""
+    source = pr.get("headRepository") or {}
+    source = source.get("nameWithOwner") or f"{(pr.get('headRepositoryOwner') or {}).get('login')}/{source.get('name')}"
+    remote = re.search(rf"^(\S+)\t\S*[/:]{re.escape(source)}(?:\.git)?/? \(push\)$", _git("remote", "-v"), re.M | re.I)
+    return remote[1] if remote else ""
+
+
 def _folder(pr: dict) -> Optional[tuple[str, str, str]]:
     """(its commit, the remote the PR's branch is on, what to call it) when this folder holds the PR's work: it is on that
     branch, on one that tracks it, or on no branch with commits on top of the PR's that are no other branch's. Else None:
     a branch of another name on top of it is the next change."""
     head, branch = pr.get("headRefOid") or "", pr.get("headRefName") or ""
-    source = pr.get("headRepository") or {}
-    source = source.get("nameWithOwner") or f"{(pr.get('headRepositoryOwner') or {}).get('login')}/{source.get('name')}"
     if not branch or not (mine := _git("rev-parse", "HEAD")):
         return None
-    remote = re.search(rf"^(\S+)\t\S*[/:]{re.escape(source)}(?:\.git)?/? \(push\)$", _git("remote", "-v"), re.M | re.I)
-    if not remote:
+    if not (remote := _remote_of(pr)):
         return None
     on = _git("branch", "--show-current")
     if on:
         tracks = _git("config", f"branch.{on}.merge")
-        return (mine, remote[1], on) if branch == on or tracks == f"refs/heads/{branch}" else None
+        return (mine, remote, on) if branch == on or tracks == f"refs/heads/{branch}" else None
     if mine == head or _git("merge-base", head, mine) != head:
         return None
-    others = [line.split("\t")[1] for line in _git("ls-remote", "--heads", remote[1]).splitlines() if line.startswith(mine)]
-    return None if others and f"refs/heads/{branch}" not in others else (mine, remote[1], "HEAD")
+    others = [line.split("\t")[1] for line in _git("ls-remote", "--heads", remote).splitlines() if line.startswith(mine)]
+    return None if others and f"refs/heads/{branch}" not in others else (mine, remote, "HEAD")
 
 
 def _compared(head: str, sha: str, repo: str) -> str:
@@ -289,24 +294,35 @@ def _bucket(state: str) -> str:
             "fail" if state in _FAILED else "pending")
 
 
-def _built_on(number: int, pr: dict, repo: str) -> str:
-    """For a PR that conflicts because it was built on another, merged since as one squashed commit: how to leave that
-    one's commits out. "" when it was not, or that cannot be read."""
-    try:
-        commits = ((_pull_request(_BUILT_ON_QUERY, number, repo).get("commits")) or {}).get("nodes") or []
-    except Unreadable:
-        return ""
+def merged_below(number: int, repo: str) -> Optional[tuple[int, str, bool]]:
+    """(the merged PR this one was built on, the last of this PR's commits that is that one's, is it the last of all), or None."""
+    commits = ((_pull_request(_BUILT_ON_QUERY, number, repo).get("commits")) or {}).get("nodes") or []
     last = None
     for c in (n["commit"] for n in commits):
         for other in (c.get("associatedPullRequests") or {}).get("nodes") or []:
             if other["number"] != number and other["state"] == "MERGED":
                 last = other["number"], c["oid"]
-    if not last or last[1] == commits[-1]["commit"]["oid"]:
+    return (*last, last[1] == commits[-1]["commit"]["oid"]) if last else None
+
+
+def rebase_by_hand(base: str, last: str) -> str:
+    """The raw form of `canopy queue restack`."""
+    return f"git fetch origin {base} && git rebase --onto origin/{base} {last} && git push --force-with-lease"
+
+
+def _built_on(number: int, pr: dict, repo: str) -> str:
+    """For a PR that conflicts because it was built on another, merged since as one squashed commit: how to leave that
+    one's commits out. "" when it was not, or that cannot be read."""
+    try:
+        below = merged_below(number, repo)
+    except Unreadable:
+        return ""
+    if not below or below[2]:
         return ""
     base = pr.get("baseRefName") or "main"
-    return (f"\n  It was built on #{last[0]}, which is merged as one new commit, and still carries that PR's old ones. Don't merge "
-            f"{base} in; move only its own commits over:\n  git fetch origin {base} && git rebase --onto origin/{base} {last[1]} "
-            "&& git push --force-with-lease")
+    return (f"\n  It was built on #{below[0]}, which is merged as one new commit, and still carries that PR's old ones. Don't merge "
+            f"{base} in; move only its own commits over and push them, in a checkout of the repo:\n  canopy queue restack {number}"
+            f"{f' --repo {repo}' if repo else ''}\n  By hand, if that refuses: {rebase_by_hand(base, below[1])}")
 
 
 def _conflict(number: int, pr: dict, repo: str) -> str:

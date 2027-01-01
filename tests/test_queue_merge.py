@@ -311,17 +311,18 @@ OWN = "dimagi-internal/trellis"
 
 @pytest.mark.parametrize("command", [
     f"canopy queue merge 3 4 -R {OWN}", f"cd /tmp && canopy queue merge 3 --repo={OWN}", "canopy queue merge 3",
-    f"uv run canopy queue merge 3 -R {OWN}", f"bash -c 'canopy queue merge 3 -R {OWN}'"])
+    f"uv run canopy queue merge 3 -R {OWN}", f"bash -c 'canopy queue merge 3 -R {OWN}'", f"canopy queue restack 3 -R {OWN}",
+    "canopy queue restack 3"])
 def test_someone_who_may_not_change_the_agent_cannot_merge_into_its_repo(world, command):  # noqa: F811
     envelope(world, READ_WRITE)
     code, said = hook(world, command)
-    assert code == 2 and "canopy queue merge" in said
+    assert code == 2 and f"`canopy queue {'restack' if 'restack' in command else 'merge'}`" in said
     envelope(world, EDITOR)
     assert hook(world, command) == (0, "")
 
 
 @pytest.mark.parametrize("command", [
-    "canopy queue merge 3 -R other/repo", "grep -rn 'canopy queue merge 3' docs", "canopy queue tidy", "canopy wait pr 3"])
+    "canopy queue merge 3 -R other/repo", "canopy queue restack 3 -R other/repo", "grep -rn 'canopy queue merge 3' docs", "canopy queue tidy", "canopy wait pr 3"])
 def test_other_commands_stay_free(world, command):  # noqa: F811
     envelope(world, READ_WRITE)
     assert hook(world, command) == (0, "")

@@ -137,6 +137,8 @@ and reachable only from the branch — open another PR.
 **`not mergeable` right after main moved is usually transient**: read `gh pr view <n> --json mergeable,mergeStateStatus`
 before you "fix" anything (`shipping-live.md`).
 
+**A PR built on one that has just merged: `canopy queue restack <n>`**, not a rebase by hand (`shipping-cases.md`).
+
 **After a squash-merge, merge `origin/main` back before the next commit** — a long-lived turn
 branch plus squash merges otherwise conflicts with your own squashed history on every subsequent
 PR. When resolving, `grep -c '<<<<<<<' <file>` (expect 0) BEFORE committing.

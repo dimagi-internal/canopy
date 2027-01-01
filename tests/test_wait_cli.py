@@ -1302,6 +1302,7 @@ def test_a_conflict_from_the_pr_it_was_built_on_names_the_commands_that_move_it(
                                                        commit_of("b1", (5, "OPEN"), (6, "OPEN"))]})]
     code, out = wait("pr", "5", "--seconds", "0", *args)
     assert code == 1 and "built on #4" in out and "git rebase --onto origin/main a2 " in out and "Merge the base" not in out
+    assert "canopy queue restack 5\n" in out
     for commits in ([commit_of("b1", (5, "OPEN"))], [commit_of("a2", (4, "MERGED"))], "HTTP 502"):
         gh["answers"] = [conflict, commits if isinstance(commits, str) else pull(commits={"nodes": commits})]
         code, out = wait("pr", "5", "--seconds", "0", *args)
