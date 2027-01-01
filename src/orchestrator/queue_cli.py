@@ -1,4 +1,5 @@
-"""`canopy queue merge|jump|tidy`: several pull requests merged one after another, and the merge queue's front.
+"""`canopy queue merge|restack|jump|tidy`: several pull requests merged one after another, one moved off another that merged,
+and the merge queue's front.
 
 GitHub's own jump (`enqueuePullRequest` with `jump: true`) rebuilds everything behind it, so the builds
 already running for other pull requests are thrown away and start over. The fleet baseline refuses that raw
@@ -20,6 +21,9 @@ call in an agent's session (`agent-core/gating-baseline.json`) and names this in
         branch, wait for its checks, squash-merge it, go on. Exit 3: not finished; run it again, it reads from
         GitHub what is left. With a merge queue it queues them instead.
 
+    canopy queue restack 12 [-R o/r]
+        #12 was built on a PR that is merged now, squashed: move only #12's own commits onto main and push them (`restack.py`).
+
 There is no option to jump over a running build. Only a PR already in the queue can jump: putting one
 there is a merge (`gh pr merge <n>`), with its own rules about who may.
 """
@@ -29,7 +33,7 @@ import subprocess
 
 import click
 
-from orchestrator import wait_cli
+from orchestrator import restack, wait_cli
 from orchestrator.wait_cli import _MERGE_QUERY, BAD, NOT_YET, UNREADABLE, Unreadable, gh_json
 
 #: Queue states in which a build is running, or has finished and is about to merge.
@@ -137,7 +141,7 @@ _repo = click.option("--repo", "-R", default="", metavar="OWNER/REPO", help="Def
 
 @click.group("queue")
 def queue_group():
-    """Merge several PRs one after another; move one to the front of a merge queue; tidy the queue's runs."""
+    """Merge several PRs one after another; move one off a merged PR it was built on; move one to the front of a merge queue; tidy the queue's runs."""
 
 
 @queue_group.command("jump")
@@ -203,6 +207,35 @@ def tidy_cmd(repo: str, apply: bool):
         click.echo(f"GitHub could not be read: {exc}")
         raise SystemExit(UNREADABLE) from exc
     click.echo("\n".join(lines) or "no queue run is left over")
+
+
+@queue_group.command("restack")
+@click.argument("number", type=int)
+@_repo
+@click.option("--after", default="", metavar="COMMIT", help="The last commit that is NOT this PR's own, when canopy cannot tell.")
+def restack_cmd(number: int, repo: str, after: str):
+    """Move PR NUMBER off a merged PR it was built on: only its own commits, onto the base branch, and push them.
+
+    Run it in a checkout of that repo, with nothing uncommitted. The move is made in a folder of its own and compared
+    with what was there; only then is it pushed, and never over a commit it did not see. On a conflict, or any doubt,
+    nothing has changed. It does not merge the PR.
+
+    Exit 0 moved and pushed, 1 refused or not all done (it says which), 3 GitHub has not taken in the last push, 4 GitHub could not be read.
+    """
+    try:
+        click.echo(restack.restack(number, repo, after))
+    except restack.Refused as exc:
+        click.echo(f"PR #{number} is not moved: {exc}")
+        raise SystemExit(BAD) from exc
+    except restack.Unfinished as exc:
+        click.echo(str(exc))
+        raise SystemExit(BAD) from exc
+    except restack.NotYet as exc:
+        click.echo(f"PR #{number} is not moved yet: {exc}. Run this again")
+        raise SystemExit(NOT_YET) from exc
+    except Unreadable as exc:
+        click.echo(f"GitHub could not be read: {exc}")
+        raise SystemExit(UNREADABLE) from exc
 
 
 MERGED, QUEUED, STOPPED, WAITING = "merged", "queued", "stopped", "waiting"

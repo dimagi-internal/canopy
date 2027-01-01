@@ -5340,13 +5340,16 @@ def _remote_url_set(words, start):
 
 
 def _stands_for(words):
-    """The gh command a canopy one makes, as words, or []: `canopy queue merge <n>...` is a `gh pr merge` of its PRs, and
-    `canopy deploy <n>` a `gh workflow run`."""
+    """The gh command a canopy one makes, as words, or []: `canopy queue merge <n>...` is a `gh pr merge` of its PRs,
+    `canopy queue restack <n>`, which pushes to the PR's branch and may set its base, a `gh pr edit`, and `canopy deploy <n>` a
+    `gh workflow run`."""
     for k, word in enumerate(words):
         if os.path.basename(word) != "canopy" or "--help" in words:
             continue
         if words[k + 1:k + 3] == ["queue", "merge"]:
             return ["gh", "pr", "merge", *words[k + 3:]]
+        if words[k + 1:k + 3] == ["queue", "restack"]:
+            return ["gh", "pr", "edit", *words[k + 3:]]
         if words[k + 1:k + 2] == ["deploy"]:
             rest = words[k + 2:]
             named = next((rest[i + 1] if a == "--workflow" else a.partition("=")[2] for i, a in enumerate(rest)
@@ -5913,7 +5916,8 @@ def _violation(cmds, cwd, own, depth):
                         owner = target.split("/")[0]
                         if ":" in head and head.split(":", 1)[0].lower() != owner:
                             continue                 # a PR from a fork: a suggestion
-                    return f"`{'canopy queue merge' if stands_for else f'gh {group} {action}'}` on {target}"
+                    typed = f"canopy queue {'merge' if action == 'merge' else 'restack'}" if stands_for else f"gh {group} {action}"
+                    return f"`{typed}` on {target}"
     return ""
 
 

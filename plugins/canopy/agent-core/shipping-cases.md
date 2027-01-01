@@ -354,15 +354,15 @@ refused. `canopy queue tidy --apply` cancels queue runs whose build is gone, whi
 
 The queue squashes what it merges, so main gets the first PR's work as one new commit. The second PR still
 carries the old commits, conflicts with it, and loses its finished checks. Queue the second only after the
-first has merged and you have moved its own commits onto main:
+first has merged and its own commits are moved onto main. In a checkout of the repo, with nothing uncommitted:
 
 ```bash
-old=$(git merge-base HEAD <first-branch>)            # before the first merges: where your own commits start
-git fetch origin main && git rebase --onto origin/main "$old"    # after it has merged
-git push --force-with-lease && canopy queue merge <n> --repo <owner>/<repo>
+canopy queue restack <n> --repo <owner>/<repo> && canopy queue merge <n> --repo <owner>/<repo>
 ```
 
-Forgot, and it conflicts now? `canopy wait pr <n>` names the first PR and prints this rebase with the commit filled in.
+It moves and pushes only that PR's own commits, or refuses, says why and changes nothing. When it cannot tell which
+are its own, name the last one that is not with `--after <commit>`; everything in the commits up to there is left out. On a conflict it prints the rebase to do by hand.
+Three deep: one at a time, from the bottom, each after the one below it has merged.
 
 When the second does not need the first's code, branch it from main instead.
 
