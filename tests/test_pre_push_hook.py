@@ -195,6 +195,12 @@ def test_a_test_this_python_cannot_read_hides_no_other(ruled):
     assert "quick.py:6" in git("push", "origin", "change").stderr
 
 
+def test_a_python_that_leaves_the_folder_off_its_path_is_no_way_round(ruled):
+    _, git, commit = ruled
+    commit("tests/test_quick.py", BARE)
+    assert "tests/test_quick.py:6" in git("push", "origin", "change", PYTHONSAFEPATH="1").stderr
+
+
 def test_what_the_branch_did_not_change_does_not_stop_it(ruled):
     _, git, commit = ruled
     git("checkout", "-q", "main")
@@ -229,6 +235,25 @@ def test_rails_nobody_tried_and_a_bare_limit_are_said_at_once(ruled):
     commit("tests/test_quick.py", BARE)
     said = git("push", "origin", "change").stderr
     assert "python3 scripts/sweep_rails.py" in said and "tests/test_quick.py:6" in said
+
+
+def test_an_older_checkout_does_not_undo_the_check_for_the_whole_clone(ruled, tmp_path):
+    """All worktrees share one hook, and a test run in an older one put its own version there."""
+    work, git, commit = ruled
+    hook, older = work / ".git/hooks/pre-push", tmp_path / "older"
+    # An older checkout's install writes over any hook that has this line, and leaves every other one alone.
+    assert install_pre_push.MARKER not in hook.read_text()
+    git("worktree", "add", "-q", "-b", "older", str(older))
+    (older / install_pre_push.HOOK).write_text(f"#!/bin/sh\n{install_pre_push.MARKER}\n")
+    commit("tests/test_quick.py", BARE)
+    assert "tests/test_quick.py:6" in git("push", "origin", "change").stderr
+    assert git("push", "origin", "older", cwd=older).returncode == 0, "each folder has its own version"
+    # What an older checkout put there before is replaced, from whichever worktree.
+    hook.write_text((older / install_pre_push.HOOK).read_text())
+    assert install_pre_push.install(older) and not install_pre_push.install(work)
+    assert "tests/test_quick.py:6" in git("push", "origin", "change").stderr
+    (older / install_pre_push.HOOK).unlink()
+    assert git("push", "origin", "older:b", cwd=older).returncode == 0, "a branch without one"
 
 
 def test_a_hook_somebody_chose_is_left_alone(clone, monkeypatch):

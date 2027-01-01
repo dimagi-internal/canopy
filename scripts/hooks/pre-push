@@ -4,7 +4,7 @@
 # with a bare time limit. Changes reach main through a PR and the
 # merge queue; the version is bumped after each merge by .github/workflows/auto-version-bump.yml.
 #
-# The first test run in a clone puts it in .git/hooks (scripts/install_pre_push.py). Bypass when truly needed: `git push --no-verify`.
+# The first test run in a clone has git run it (scripts/install_pre_push.py). Bypass when truly needed: `git push --no-verify`.
 set -euo pipefail
 
 remote_name="${1:-}"
@@ -36,6 +36,7 @@ refused() {  # <commit>: prints why CI would refuse its rails, and succeeds, or 
 # Read here and not inside `$( )`, where the bash of macOS trips over the quotes.
 read -r -d '' tight_limits <<'PY' || true
 import pathlib, sys
+sys.path.insert(0, "")  # PYTHONSAFEPATH leaves the folder out
 from tests.test_time_limits import tight_limits
 found = []
 for path in sorted(pathlib.Path("tests").rglob("*.py")):
