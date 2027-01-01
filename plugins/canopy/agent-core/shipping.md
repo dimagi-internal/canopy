@@ -4,10 +4,9 @@
 > to your repos and carries your local notes. Fleet-process changes → PR canopy; agent quirks →
 > your stub.
 
-Branch → commit → PR → wait → merge → **verify it landed** → say so. The expensive part is the
-**wait**.
+Branch → commit → PR → wait → merge → **verify it landed** → say so.
 
-Applies to every repo an agent ships into: its own, canopy, canopy-web, and any product repo.
+Applies to every repo an agent ships into.
 
 ## Whose name is on it — the GitHub identity, and `Requested-by:`
 
@@ -83,12 +82,14 @@ A `merge_queue` rule means `gh pr merge <n> --auto`, no strategy flag. Repos wit
 
 - **A failure on main, or one every agent is hitting: look for the fix first.** `gh pr list --state open
   --search "<the failing file or error>"` before writing it, and again just before `gh pr create`. If
-  one exists, help that one; two PRs for one outage cost the second and delay the first.
+  one exists, help that one.
 - **Run the repo's guard command before every push** (its CLAUDE.md names it; canopy-web: `uv run pytest
   -m guard`). The rules about wording and structure fail only there, and each failure costs a CI round.
 - **New or wider access is the owner's yes, once, before the merge**: an IAM role or policy, a credential,
   a grant, a wider route. Say who gains what, and that merging puts it live. A dispatch brief is not that
   approval.
+- **Consent, access, privacy counts or a whole new part: a fresh agent reviews the diff before the merge. A
+  changed count, filter, date or migration is run over real records first** (`shipping-cases.md`, last section).
 
 **Open it with the branch named**, or gh may refuse a branch you did push:
 `gh pr create --head "$(git branch --show-current)" --title "…" --body-file <file>`.
@@ -171,8 +172,7 @@ edge the fix was about. Look at the effect, not only the answer: a request that 
 change nothing. This holds for every change somebody can notice, page or not, in every repo.
 
 If you cannot try it (it needs somebody else's account, or it would send something), the FIRST line of the
-report says "not yet tried live" and names what is untested. That is a fine report; "safe to close" with
-the gap further down is not.
+report says "not yet tried live" and names what is untested.
 
 ## Step 3 — the ship checkpoint (unconditional)
 

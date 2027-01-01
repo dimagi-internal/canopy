@@ -36,6 +36,8 @@ def test_turn_and_shipping_fit_one_read_together():
     ("shipping.md", "finish the rest, say in your reply what is left"),
     ("shipping.md", "a helper agent leaves this to the main session"),
     ("shipping.md", 'gh pr create --head "$(git branch --show-current)"'),   # without it gh refuses a pushed branch
+    ("shipping.md", "a fresh agent reviews the diff before the merge"),      # after the deploy the faults are live
+    ("shipping.md", "migration is run over real records first"),
     ("shipping.md", "a PR is built on another open one"),    # the restack is in shipping-cases.md
 ])
 def test_what_applies_before_a_side_file_is_read_stays_in_the_core(name, words):
