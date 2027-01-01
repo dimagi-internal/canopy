@@ -792,11 +792,10 @@ def main(argv) -> int:
             hidden = hide_printed_logins(data)
             if hidden:  # so that an abort does not quote it either
                 data["tool_response"] = hidden["hookSpecificOutput"]["updatedToolOutput"]
-            out = after_tool(data)
+            out = add_folder_note(data, after_tool(data))
             if hidden:
                 out = {**(out or {}), "hookSpecificOutput": {**(out or {}).get("hookSpecificOutput", {}),
                                                              **hidden["hookSpecificOutput"]}}
-            out = add_folder_note(data, out)
         if out:
             print(json.dumps(out))
     except Exception:  # noqa: BLE001 — never wedge a session on a broken guard

@@ -54,8 +54,8 @@ def bash(folder):
 def test_a_cd_into_the_folder_the_shell_is_in_already_is_told_so(session):
     """One session tried the same relative folder eight times from inside it."""
     clone = session.home / ".canopy-clones/cw"
-    for failed in (True, False):  # with `&&` the command fails; with a new line after the cd it goes on and ends well
-        said = session("cd .canopy-clones/cw && ls", bash(".canopy-clones/cw"), clone, failed)
+    for command, failed in (("cd .canopy-clones/cw && ls", True), ("cd .canopy-clones/cw\nls", False)):  # the second goes on
+        said = session(command, bash(".canopy-clones/cw"), clone, failed)
         assert f"cd {clone}" in said and "already" in said and "absolute" in said
 
 
@@ -67,11 +67,68 @@ def test_a_cd_into_the_folder_the_shell_is_in_already_is_told_so(session):
     ("cd 'my dir'", "my dir", ".canopy-clones/cw", "my dir"),
     ("D=.canopy-scratch/w; cd $D", ".canopy-scratch/w", "my dir", ".canopy-scratch/w"),
     ("cd cw", "cw", "my dir", ".canopy-clones/cw"),
+    ('cd .canopy-clones/"cw"; ls', ".canopy-clones/cw", "my dir", ".canopy-clones/cw"),
+    ("cd my\\ dir; ls", "my dir", ".canopy-clones/cw", "my dir"),
+    ("cd cw; python3 - <<'E'\nprint(\"it's\")\nE", "cw", "my dir", ".canopy-clones/cw"),
+    ("canopy agent list >/dev/null; cd canopy", "canopy", "my dir", ".canopy-clones/canopy"),
+    ("(cd cw && ls)", "cw", "my dir", ".canopy-clones/cw"),
 ])
 def test_the_folder_is_named_whole(session, command, folder, cwd, found):
     said = session(command, bash(folder), session.home / cwd)
     path = str(session.home / found)
     assert (f"cd '{path}'" if " " in path else f"cd {path}") in said
+
+
+def test_a_path_made_with_pwd_is_understood(session):
+    at = session.home / ".canopy-clones/cw"
+    for written in ('"$PWD/.canopy-clones/cw"', "${PWD}/.canopy-clones/cw"):
+        assert f"cd {at}`" in session(f"cd {written}; ls", bash(f"{at}/.canopy-clones/cw"), at)
+
+
+@pytest.mark.parametrize("command, output, failed, cwd", [
+    ("cd {home}/.canopy-clones/cw && cat log", bash("cw"), False, ".canopy-clones/cw"),
+    ('cd .canopy-clones/cw && grep -n "cd: cw" log', "12:" + bash(".canopy-clones/cw"), False, ".canopy-clones/cw"),
+    ('cd cw; grep -h "cd: cw" log', bash("cw"), False, ".canopy-clones/cw"),
+    ("cd cw && cat log", bash("cw"), False, ".canopy-clones/cw"),               # had it failed, the whole would have
+    ("cd cw && cat log x", bash("cw") + "\ncat: x: No such file or directory", True, ".canopy-clones/cw"),
+    ("cd cw; cat log", "starting\n" + bash("cw"), False, ".canopy-clones/cw"),  # its error would have come first
+    ("git -C cw log | cat - log", bash("cw"), False, ".canopy-clones"),         # the folder is there
+    ("cd cw; ./build.sh", "./build.sh: line 3: cd: cw: No such file or directory", False, ".canopy-clones/cw"),
+    ("echo cd cw; cat log", bash("cw"), False, "my dir"),
+])
+def test_an_error_the_output_only_quotes_is_no_failed_cd(session, command, output, failed, cwd):
+    assert session(command.format(home=session.home), output, session.home / cwd, failed) == ""
+
+
+def test_a_folder_above_the_shell_does_not_hide_another_that_fits(session):
+    (session.home / ".canopy-clones/cw/canopy").mkdir()
+    said = session("cd canopy", bash("canopy"), session.home / ".canopy-clones/cw/apps")
+    assert f"{session.home}/.canopy-clones/cw/canopy" in said and f"{session.home}/.canopy-clones/canopy" in said
+    assert "Use `cd" not in said
+
+
+def test_the_one_the_shell_is_in_is_marked_among_several(session):
+    (session.scratch / "cw").mkdir()
+    assert f"{session.home}/.canopy-clones/cw (the shell is in it now)" in session("cd cw", bash("cw"), session.home / ".canopy-clones/cw")
+
+
+@pytest.mark.parametrize("command", [
+    "git clone -q https://host/o/deck 2>/dev/null; cd deck", "git clone git@host:o/deck.git 2>/dev/null\ncd deck/src",
+    "gh repo clone o/x deck 2>/dev/null; cd deck", "git worktree add -q ../deck main 2>/dev/null; cd ../deck",
+    "D=deck; git clone -q u $D 2>/dev/null; cd $D",
+])
+def test_a_folder_this_command_failed_to_make_is_not_looked_for(session, command):
+    (session.scratch / "deck/src").mkdir()
+    assert session(command, bash(command.split("cd ")[-1].replace("$D", "deck"))) == ""
+
+
+def test_a_failed_clone_that_said_so_is_not_answered_with_an_old_folder(session):
+    assert session("git clone https://host/o/deck; cd deck", "fatal: repository not found\n" + bash("deck")) == ""
+
+
+def test_the_reset_claude_code_reports_does_not_hide_the_error(session):
+    for error in (f"Shell cwd was reset to /x\n{bash('cw')}", f"{bash('cw')}\nShell cwd was reset to /x"):
+        assert str(session.home / ".canopy-clones/cw") in session("cd cw && ls", error, failed=True)
 
 
 def test_a_folder_in_the_scratch_folder_or_a_helpers_is_found(session):
@@ -125,7 +182,7 @@ def test_nothing_is_looked_for_beside_or_above_the_sessions_own_folder(session, 
 def test_a_clone_outside_the_sessions_folder_is_known_while_the_shell_is_in_it(session, tmp_path):
     (tmp_path / "tmp.X/gg/src").mkdir(parents=True)
     (tmp_path / "tmp.X/cw").mkdir()
-    assert f"cd {tmp_path}/tmp.X/cw" in session("cd cw", bash("cw"), tmp_path / "tmp.X/gg/src")
+    assert f"{tmp_path}/tmp.X/cw" in session("cd cw", bash("cw"), tmp_path / "tmp.X/gg/src")
 
 
 def test_a_folder_that_was_deleted_under_the_shell_or_no_folder_given_breaks_nothing(session):
