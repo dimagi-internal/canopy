@@ -372,6 +372,8 @@ def credential_failure(data: dict) -> str:
 
 # ── A login printed in a Playwright call log ─────────────────────────────────
 
+#: A shell or git could not change folder: what lost_folder.py is loaded for.
+_NO_FOLDER = re.compile(r"(?:cd|pushd): .{1,300}: No such file|can't cd to |:(?:cd|pushd):|cannot change to '|cd: no such file")
 HIDDEN = "[hidden]"
 _CALL_LOG = "Call log:"
 _ANSI = r"\x1b\[[\d;]*m"
@@ -776,6 +778,30 @@ def before_tool(data: dict) -> dict | None:
         "permissionDecisionReason": PRE_REASON.format(reason=lock.get("reason") or "", filed=filed)}}
 
 
+def add_folder_note(data: dict, out: dict | None) -> dict | None:
+    """`out` with where a folder is that a relative `cd` of this call did not find (lost_folder.py, loaded only then)."""
+    if data.get("tool_name") != "Bash" or (out and ("continue" in out or "decision" in out)):
+        return out
+    try:
+        text = _text(data.get("error") if "error" in data else data.get("tool_response"))
+        if not _NO_FOLDER.search(text):
+            return out
+        here = os.path.dirname(os.path.abspath(__file__))
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import lost_folder
+        note = lost_folder.note(str((data.get("tool_input") or {}).get("command") or ""), text, str(data.get("cwd") or ""),
+                                str(data.get("session_id") or ""), os.environ.get("CLAUDE_PROJECT_DIR") or "")
+    except Exception:  # noqa: BLE001 — a help, never a reason to lose what the guard has to say
+        return out
+    if not note:
+        return out
+    said = (out or {}).get("hookSpecificOutput", {})
+    return {**(out or {}), "hookSpecificOutput": {
+        "hookEventName": data.get("hook_event_name") or "PostToolUse", **said,
+        "additionalContext": f"{said['additionalContext']} {note}" if said.get("additionalContext") else note}}
+
+
 def main(argv) -> int:
     try:
         data = json.load(sys.stdin)
@@ -785,7 +811,7 @@ def main(argv) -> int:
             hidden = hide_printed_logins(data)
             if hidden:  # so that an abort does not quote it either
                 data["tool_response"] = hidden["hookSpecificOutput"]["updatedToolOutput"]
-            out = after_tool(data)
+            out = add_folder_note(data, after_tool(data))
             if hidden:
                 out = {**(out or {}), "hookSpecificOutput": {**(out or {}).get("hookSpecificOutput", {}),
                                                              **hidden["hookSpecificOutput"]}}
