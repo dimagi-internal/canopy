@@ -469,6 +469,33 @@ def test_other_open_pull_requests_are_a_short_note_and_reach_the_brief(world):
     assert "acme/widgets#" not in said and "github.com" not in said
 
 
+def _elsewhere(w, monkeypatch, pr):
+    """The one open pull request is in widgets-web; widgets has none."""
+    from orchestrator import dispatch_overlap
+    gh = dispatch_overlap.gh_get
+    web = f"repos/{REPO}-web/"
+    monkeypatch.setattr(dispatch_overlap, "gh_get", lambda path, timeout: (
+        gh(path, timeout) if not path.startswith(web) else
+        [{"filename": f} for f in pr["_files"]] if "/files" in path else [pr] if "state=open" in path else []))
+
+
+def test_the_note_names_the_repo_and_leaves_out_one_the_brief_only_mentions(world, monkeypatch):
+    """A brief for one repo listed five pull requests of another as "in the same repo": it named that one as a product."""
+    _elsewhere(world, monkeypatch, _pr(title="Colours", files=["x.py"], head=f"{REPO}-web"))
+    _send("In acme/widgets, the door is slow. The alarm was cleared in widgets-web.")
+    assert "added by canopy" not in _sent(world)
+    world.posts.clear()
+    _send("The alarm page in widgets-web is slow.")
+    said = _sent(world)
+    assert "other pull requests in acme/widgets-web when" in said and "PR 12 in acme/widgets-web" in said
+    assert "same repo" not in said
+
+
+def test_the_same_work_in_a_repo_the_brief_only_mentions_still_stops_it(world, monkeypatch):
+    _elsewhere(world, monkeypatch, _pr(body="Closes acme/widgets#7", head=f"{REPO}-web"))
+    assert _stopped(world, _send("Fix issue #7 in acme/widgets, seen first in widgets-web"))
+
+
 def test_the_note_leaves_the_retry_key_and_the_card_alone(world):
     first = (_send(), world.posts[-1][1]["idempotency_key"])[1]
     world.prs = [_pr(title="Colours", files=["x.py"])]
