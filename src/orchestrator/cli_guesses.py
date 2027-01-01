@@ -22,6 +22,7 @@ COMMANDS = {
     "session": "sessions",
     "agent list": "agent landscape",
     "agent whoami": "cred whoami",
+    "agent task-add": "agent add",
     "agent schedule create": "agent schedule add",
     "agent definition pull": "agent definition clone",
     "aws status": "aws requests",
@@ -157,17 +158,23 @@ _ACT_AS_REQUEST = re.compile(r"/act-as-requests/+[^/]", re.I)
 
 
 @click.command("api")
-@click.argument("path")
+@click.argument("paths", nargs=-1, required=True, metavar="PATH...")
 @click.option("--workspace", default=None, help="Read within ONE workspace.")
-def api_cmd(path, workspace):
-    """Read one canopy-web API address and print its JSON: `canopy api /api/agents/ada/`.
+def api_cmd(paths, workspace):
+    """Read canopy-web API addresses and print their JSON: `canopy api /api/agents/ada/`. Several are one object, each
+    address with its answer.
 
     It signs in as this session does, and it only reads (GET). The routes are in /api/openapi.json. An address that
     answers with a credential is refused: its value would land in the transcript."""
     import json
 
-    from orchestrator import canopy_web
+    asked = [_readable(path) for path in paths]
+    got = {path: _read(path, workspace) for path in asked}
+    click.echo(json.dumps(got if len(paths) > 1 else got[asked[0]], indent=2, ensure_ascii=False))
 
+
+def _readable(path: str) -> str:
+    """The address as it is asked for; refuses one this command does not read."""
     if path.upper() in ("GET", "POST", "PUT", "PATCH", "DELETE"):
         raise click.ClickException("pass only the address: this command always reads (GET)")
     path = "/" + path.lstrip("/")
@@ -179,8 +186,13 @@ def api_cmd(path, workspace):
     if _HOLDS_A_KEY.search(path.split("?", 1)[0]):
         raise click.ClickException("this address can answer with a credential, so it is not printed here; "
                                    "`canopy vault` and `canopy agent cred` show what is stored without its value")
+    return path
+
+
+def _read(path: str, workspace):
+    from orchestrator import canopy_web
+
     try:
-        got = canopy_web.call("GET", path, workspace=workspace)
+        return canopy_web.call("GET", path, workspace=workspace)
     except (canopy_web.CanopyError, RuntimeError, OSError, ValueError) as err:
-        raise click.ClickException(str(err)) from err
-    click.echo(json.dumps(got, indent=2, ensure_ascii=False))
+        raise click.ClickException(f"{path}: {err}") from err
