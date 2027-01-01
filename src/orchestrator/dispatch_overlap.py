@@ -36,6 +36,7 @@ MERGED_HOURS = 24
 #: An open pull request older than this needs two shared words beside a shared file, not one. Nine in ten are merged within 4 hours;
 #: one that has been open for days would stop every dispatch near its files.
 FRESH_HOURS = 48
+#: Beside the agent's own.
 MAX_REPOS = 3
 #: An open pull request nobody touched for this long is not what others are changing now.
 NOTE_DAYS = 7
@@ -368,10 +369,10 @@ def repos_of(brief: Brief, own_repo, get) -> list:
     """The owner/name of each repo the brief is about, [] when it cannot be told. `own_repo()` gives the target
     agent's own, or "owner/" when only the organisation is known; it is the answer for a brief that says "your repo", and
     for one that names a file or a finding and no repo."""
-    yours = [own for own in [own_repo()] if own.partition("/")[2]] if _stands(brief, _YOUR_REPO) else []
+    yours = [own for own in [own_repo()] if own.partition("/")[2]] if _stands(brief.text, _YOUR_REPO) else []
     said = list(dict.fromkeys(f"{o}/{r}" for o, r, _ in brief.refs))
     if said:
-        return list(dict.fromkeys(yours + said))[:MAX_REPOS]
+        return list(dict.fromkeys(yours + said[:MAX_REPOS]))
     own = yours[0] if yours else own_repo()
     if not own:
         return []
@@ -380,7 +381,7 @@ def repos_of(brief: Brief, own_repo, get) -> list:
     named = _named_repos(brief, [r["name"] for r in rows if isinstance(r, dict) and r.get("name")])
     if not named and name and (brief.files or brief.findings):
         return [own]
-    return list(dict.fromkeys(yours + [f"{owner}/{n}" for n in named]))[:MAX_REPOS]
+    return list(dict.fromkeys(yours + [f"{owner}/{n}" for n in named[:MAX_REPOS]]))
 
 
 def _line(text, limit: int = 100) -> str:
@@ -480,13 +481,20 @@ def look(text: str, own_repo=lambda: "", *, get=None, budget: float = BUDGET_S, 
                  tuple(going.values()), unread[0] if unread else "")
 
 
-_YOUR_REPO = re.compile(r"\byour\s+(?:own\s+)?repo(?:sitory)?\b", re.I)
-_RULED_OUT = re.compile(r"\b(?:not|never|nothing|outside|except|(?:rather|other)\s+than|instead\s+of|\w+n['\u2019]t)\b(?![^.;:!?]*\bbut\b)[^.;:!?]{0,80}$", re.I)
+#: The target agent's own repo, where its skills are too.
+_YOUR_REPO = re.compile(r"\byour\s+(?:own\s+)?(?:repo(?:sitory)?|skills?)\b", re.I)
+_RULED_OUT = re.compile(r"\b(?:not|never|nothing|outside|except|(?:rather|other)\s+than|instead\s+of|\w+n['\u2019]t)\b(?![^.;:!?]*\bbut\b)([^.;:!?]{0,80})$", re.I)
+#: A new clause after the one that rules something out: "Don't wait, fix it in ...".
+_NEW_CLAUSE = re.compile(r",(?!\s*(?:n?or|and)\b)[^,]*\b(?:in|to|for|from|on)\s+(?:the\s+)?[`\w-]*$", re.I)
 
 
-def _stands(brief: Brief, name: "re.Pattern") -> bool:
-    """Whether `name` is said in the brief, and not only to rule it out ("do not touch ...")."""
-    return any(not _RULED_OUT.search(brief.text[max(0, m.start() - 120):m.start()]) for m in name.finditer(brief.text))
+def _stands(text: str, name: "re.Pattern") -> bool:
+    """Whether `name` is said in `text`, and not only to rule it out ("do not touch ...")."""
+    for m in name.finditer(text):
+        out = _RULED_OUT.search(text[max(0, m.start() - 120):m.start()])
+        if not out or _NEW_CLAUSE.search(out[1]):
+            return True
+    return False
 
 
 def _noted_repos(brief: Brief, repos: list, own_repo) -> list:
@@ -494,27 +502,39 @@ def _noted_repos(brief: Brief, repos: list, own_repo) -> list:
     names none. Looking for the same work in a repo too many costs nothing; listing one sends the agent to read changes
     that cannot touch its own.
 
-    The agent's own when the brief says "your repo", with any it writes as owner/name and not as one pull request of it.
-    Else those written as owner/name: beside one, another name ("cleared it in widgets-web") is as likely a
-    product's. Else the agent's own for a file in no named repo. Else the names that can only be a repo's: "Canopy Brain",
-    "From Ada" and `canopy agent` are not."""
+    The agent's own when the brief says "your repo", with any other it calls a repo or writes as owner/name, one pull
+    request of it aside. Else those written as owner/name: beside one, another name ("cleared it in widgets-web") is as
+    likely a product's. Else the agent's own for a file in no named repo. Else the names that can only be a repo's:
+    "Canopy Brain", "From Ada" and `canopy agent` are not."""
     def written(repo: str, after: str) -> bool:
-        return _stands(brief, re.compile(rf"(?<![\w-]){re.escape(repo)}(?:\.git)?{after}", re.I))
+        return _stands(brief.text, re.compile(rf"(?<![\w-]){re.escape(repo)}(?:\.git)?{after}", re.I))
 
-    if _stands(brief, _YOUR_REPO) and (own := own_repo()) in repos:
-        return [r for r in repos if r == own or written(r, r"(?![\w/#-]|\.\w|\s+(?:PRs?|pull|issues?|#)\b|\s+#)")]
+    def name(repo: str) -> str:
+        return repo.rpartition("/")[2]
+
+    if _stands(brief.text, _YOUR_REPO) and (own := own_repo()) in repos:
+        return [r for r in repos if r == own or _called_a_repo(brief, name(r))
+                or written(r, r"(?![\w/#-]|\.\w|\s+(?:PRs?|pull|issues?|#)\b|\s+#)")]
     if full := [r for r in repos if written(r, r"(?![\w-]|\.\w)")]:
         return full
     if brief.files and repos == [own_repo()]:
         return repos
-    return [r for r in repos if _only_a_repo(brief, r.rpartition("/")[2])]
+    return [r for r in repos if "-" in name(r) or _called_a_repo(brief, name(r)) or _one_of_it(brief, name(r))]
 
 
-def _only_a_repo(brief: Brief, name: str) -> bool:
-    """Whether `name` stands in the brief as a repo's: with a hyphen, beside "repo", alone between backticks, or as name#12."""
+def _called_a_repo(brief: Brief, name: str) -> bool:
+    """Whether the brief calls `name` a repo, or says that a file is in it."""
     n = re.escape(name)
-    return bool("-" in name or re.search(rf"\brepo(?:sitory)?:?\s+`?{n}(?![\w-]|\.\w)|(?<![\w./-]){n}(?:`?\s+repo(?:sitory)?\b|#\d)|`{n}`",
-                                         brief.text, re.I))
+    more = r"(?:(?:\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+)`?[\w-]+`?){0,4}"
+    return (_stands(brief.text, re.compile(rf"\brepo(?:sitory)?:?\s+`?{n}(?![\w-]|\.\w)"
+                                           rf"|(?<![\w./-]){n}`?{more}\s+repo(?:s|sitory|sitories)?\b", re.I))
+            or _stands(_FILE.sub("FILE", brief.text), re.compile(
+                rf"FILE\W{{0,3}}\s+(?:in|of|from)\s+`?{n}(?![\w-])|\b[Ii]n\s+`?{n}(?![\w-])[^.;!?\n]{{0,60}}FILE")))
+
+
+def _one_of_it(brief: Brief, name: str) -> bool:
+    """Whether the brief names a pull request or issue of `name`: name#12, "name PR 12"."""
+    return _stands(brief.text, re.compile(rf"(?<![\w./-]){re.escape(name)}(?:#|\s+(?:PRs?|pull\s+requests?|issues?)\s+#?)\d", re.I))
 
 
 def _look(brief: Brief, own_repo, ask) -> tuple:
