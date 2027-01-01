@@ -350,6 +350,58 @@ def test_a_canopy_wait_is_told_the_seconds_left_and_other_verbs_are_untouched(sh
     assert second in ("wait pr 2 --seconds 20", "wait pr 2 --seconds 19")
 
 
+ONE_SHOT = {"CANOPY_ONE_SHOT_TURN": "1"}
+MERGE = "canopy queue merge 3842 --repo o/r 2>&1 | tail -2"
+
+
+@pytest.mark.parametrize("cmd", [
+    # Refused on 28 December, when `canopy wait` was counted for the time it was asked; it never waits over 270 s.
+    "timeout 590 canopy wait run 52327047892 --repo o/r --seconds 570 2>&1 | tail -12",
+    "gh workflow run x.yml && canopy wait deploy 4077 --repo o/r --seconds 560",
+])
+@pytest.mark.parametrize("env", [{}, ONE_SHOT])
+def test_one_canopy_wait_is_never_too_long_whatever_it_is_asked(cmd, env):
+    assert g.decide("Bash", _bash(cmd, 600_000), env=env) is None
+
+
+@pytest.mark.parametrize("cmd", [
+    f"{MERGE}\ntimeout 230 canopy wait pr 3842 --repo o/r --merged 2>&1 | head -3; date -u",       # refused on 31 December
+    "gh pr merge 3; timeout 200 canopy wait pr 3 --merged --seconds 180 | tail -2\nfor i in 1 2 3 4; do sleep 25; date; done",
+    "timeout 590 canopy wait run 5 --seconds 570; canopy wait run 6 --seconds 560",
+    "sleep 30; canopy wait deploy 3 --seconds 560", "canopy wait pr 1 --seconds 265 | head -2; gh pr merge 2",
+    "(timeout 4m canopy wait pr 1 | tail -1) & wait; GH_TOKEN=x canopy wait pr 2",
+    "for n in 1 2; do timeout 200 canopy wait pr $n; done",
+])
+def test_a_canopy_wait_under_timeout_or_beside_another_is_shortened_not_refused(cmd):
+    assert g.decide("Bash", _bash(cmd, 60_000), env=ONE_SHOT)
+    assert _bounded(cmd, 60_000, env=ONE_SHOT)["timeout"] == 290_000
+
+
+@pytest.mark.parametrize("cmd", [
+    "timeout 590 sleep 200; canopy wait pr 1", "timeout -k 5 200 canopy wait pr 1; canopy wait pr 2",
+    "timeout $T canopy wait pr 1; canopy wait pr 2", "while ! timeout 200 canopy wait pr 1; do :; done",
+    "timeout 200 env canopy wait pr 1; canopy wait pr 2", "sleep 260; canopy wait pr 1; gh pr merge 1",
+])
+def test_a_wait_out_of_reach_of_the_limit_is_refused_as_before(cmd):
+    assert g.decide("Bash", _bash(cmd, 600_000), env=ONE_SHOT) and _bounded(cmd, 600_000, env=ONE_SHOT) is None
+
+
+@pytest.mark.parametrize("shell", [s for s in ("bash", "zsh") if shutil.which(s)])
+@pytest.mark.skipif(not shutil.which("timeout"), reason="no `timeout` here")
+def test_under_timeout_too_it_is_told_the_seconds_left(shell, tmp_path):
+    (tmp_path / "canopy").write_text('#!/bin/sh\necho "$@"\n[ "$5" != hang ] || exec sleep 9\nexit 3\n')
+    (tmp_path / "canopy").chmod(0o755)
+    call = _bounded("timeout 590 canopy wait run 1 --seconds 570; SECONDS=250; timeout 200 canopy wait pr 2 | cat; SECONDS=900; "
+                    "X=1 timeout 60 canopy wait pr 3; echo $?; timeout 9 canopy email read x; timeout 9 echo 'a  b'; "
+                    "timeout 1 canopy wait pr 4 --repo hang --seconds 0; echo $?", env=ONE_SHOT)
+    r = subprocess.run([shell, "-c", 'eval "$0"', call["command"]], capture_output=True, text=True,
+                       env={"PATH": f"{tmp_path}:{os.environ['PATH']}"})
+    first, second, *rest = r.stdout.splitlines()
+    assert first in ("wait run 1 --seconds 570 --seconds 270", "wait run 1 --seconds 570 --seconds 269"), r.stderr
+    assert second in ("wait pr 2 --seconds 20", "wait pr 2 --seconds 19")
+    assert rest == ["wait pr 3 --seconds 0", "3", "email read x", "a  b", "wait pr 4 --repo hang --seconds 0", "124"]
+
+
 def test_a_short_canopy_wait_fits_a_short_bash_timeout():
     one_shot = {"CANOPY_REQUESTED_BY": ""}
     assert g.decide("Bash", _bash("canopy wait pr 3834 --repo o/r --timeout 60", timeout=75_000), env=one_shot) is None

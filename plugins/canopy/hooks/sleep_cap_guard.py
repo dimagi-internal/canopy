@@ -39,8 +39,8 @@ command, so only the waiting is cut short: a command that is running is never ki
     permission rules, but elsewhere its new first line could miss an allow rule and prompt somebody;
   * for sleeps this shell runs itself. `bash -c`, `timeout`, perl or python, a pipeline, `(...)` and a
     `&` job run theirs out of reach of the functions, or would end without ending the call. A
-    `canopy wait` may run in any of the last three: it is told the seconds left, down to one reading,
-    and says itself when it is not settled (but an endless loop round one would never pause);
+    `canopy wait` may run in any of the last three, and after `timeout 200`: it is told the seconds left,
+    down to one reading, and says itself when it is not settled (but an endless loop round one would never pause);
   * when each single sleep fits, or only looking follows the one that does not (`sleep 600; gh pr view
     3`): that one is shortened and the look happens early. Before anything that acts, it is refused.
 
@@ -340,13 +340,16 @@ class _Walk:
             words.append(self.take())
         secs = _simple(words)
         if secs > 0:
-            self.longest = max(self.longest, secs)
-            if words[0] == "sleep":
-                self._sleeps += secs
-            elif words[0] == "canopy":
+            if _canopy_in_reach(words):
                 self._waits = True
+                secs_alone = min(secs, _ONE_WAIT_S)     # it is told the seconds left, so it always fits
             else:
-                self.out_of_reach = True
+                secs_alone = secs
+                if words[0] == "sleep":
+                    self._sleeps += secs
+                else:
+                    self.out_of_reach = True
+            self.longest = max(self.longest, secs_alone)
         if secs != INF:
             self.jobs = max(0.0, self.jobs - secs)
         return secs
@@ -391,8 +394,19 @@ class _Walk:
         return INF if (cond or body) else 0.0
 
 
-#: `canopy wait` never waits longer than this in one call, whatever it is asked (MAX_WAIT in wait_cli.py).
+#: `canopy wait` never waits longer than this in one call, whatever it is asked (MAX_WAIT in wait_cli.py). True of every
+#: version: one from before 29 December 2026 refuses a longer time at once. So no version has to be asked for here.
 _CANOPY_WAIT_MAX_S = 270.0
+_TIMEOUT_S = re.compile(r"\d+(?:\.\d+)?[smhd]?")
+
+
+def _canopy_in_reach(words) -> bool:
+    """Does the function `canopy` that `bounded` defines get this command: `canopy …`, also after `VAR=value` and `timeout 200`?"""
+    while words and re.fullmatch(r"[A-Za-z_]\w*=.*", words[0]):
+        words = words[1:]
+    if words[:1] == ["timeout"] and len(words) > 2 and _TIMEOUT_S.fullmatch(words[1]):
+        words = words[2:]
+    return words[:1] == ["canopy"]
 
 
 def _canopy_wait_seconds(args) -> float:
@@ -606,13 +620,16 @@ _SLEEP = ('sleep() { local w="${1%%[!0-9]*}"; case "$1" in *m) w=$((w*60));; *h)
           'local l=$((__canopy_end-SECONDS)); [ "${w:-0}" -le "$l" ] || { [ "$w" -gt __ONE__ ] || __canopy_stop; '
           'echo "canopy: slept $((l>0?l:0)) s, not $1: a call waits at most __CAP__ s." >&2; '
           '[ "$l" -le 0 ] || command sleep "$l"; return; }; command sleep "$@"; }')
-_CANOPY = ('canopy() { [ "$1" = wait ] || [ "$1 $2" = "queue jump" ] || [ "$1 $2" = "queue merge" ] || { command canopy "$@"; return; }; '
+#: `timeout 200 canopy wait …` is out of reach of a function named `canopy`, so there this one hands it over, with its 200.
+_TIMEOUT = ('timeout() { [ "$2" = canopy ] || { command timeout "$@"; return; }; local __canopy_by="$1"; shift 2; canopy "$@"; }')
+_CANOPY = ('__canopy_run() { if [ -n "${__canopy_by:-}" ]; then command timeout "$__canopy_by" canopy "$@"; else command canopy "$@"; fi; }; '
+           'canopy() { [ "$1" = wait ] || [ "$1 $2" = "queue jump" ] || [ "$1 $2" = "queue merge" ] || { __canopy_run "$@"; return; }; '
            'local l=$((__canopy_end-SECONDS)); [ "$l" -ge 0 ] || l=0; '
            'local s=__ONE__ a= p=; case "$1 $2" in "wait plugin"|"wait time") s=0;; esac; for a in "$@"; do '
            'case "$p" in --seconds|--timeout) s=$a;; esac; '
            'case "$a" in --seconds=*|--timeout=*) s=${a#*=};; -h|--help|--wake) s=0; break;; esac; p=$a; done; '
            'case "$s" in ""|*[!0-9]*) s=__ONE__;; esac; '
-           'if [ "$l" -ge "$s" ]; then command canopy "$@"; else command canopy "$@" --seconds "$l"; fi; }')
+           'if [ "$l" -ge "$s" ]; then __canopy_run "$@"; else __canopy_run "$@" --seconds "$l"; fi; }')
 
 
 _LOOK = re.compile(r"(?:gh (?:pr (?:view|checks|list|status)|run (?:view|list))|git (?:log|status|show|diff|fetch)"
@@ -648,7 +665,8 @@ def bounded(tool: str, tool_input: dict, permission_mode: str, env=None):
              f"{ready} (exit 3: not yet, run it again)." if ready else _AGAIN)
     prelude = "; ".join((f"__canopy_end=$((SECONDS+{int(cap)}))",
                          _STOP.replace("__CAP__", str(int(cap))).replace("__NEXT__", after),
-                         _SLEEP.replace("__ONE__", str(_ONE_WAIT_S)).replace("__CAP__", str(int(cap))), _CANOPY.replace("__ONE__", str(_ONE_WAIT_S))))
+                         _SLEEP.replace("__ONE__", str(_ONE_WAIT_S)).replace("__CAP__", str(int(cap))), _CANOPY.replace("__ONE__", str(_ONE_WAIT_S)),
+                         *([_TIMEOUT] if "timeout" in cmd else [])))
     timeout_ms = max(_tool_timeout_s(tool_input, env), cap + _GRACE_S) * 1000
     # Only one change to a call is taken: agent-core/gating_guard.py `with_empty_input` leaves this call to this one.
     empty = "exec </dev/null; " if "<" in cmd else ""
