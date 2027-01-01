@@ -39,7 +39,7 @@ class World:
 
     def write(self, **files):
         for name, text in files.items():
-            (self.clone / name).write_text(text)
+            (self.clone / name).write_text(text, encoding="utf-8")
             self.git("add", name)
 
     def commit(self, title, *args, **files):
@@ -55,7 +55,7 @@ class World:
         return self.sha(f"refs/heads/{branch}", cwd=self.origin)
 
     def line(self, number, text, name="shared"):
-        lines = (self.clone / name).read_text().splitlines()
+        lines = (self.clone / name).read_text(encoding="utf-8").splitlines()
         lines[number - 1] = text
         return "\n".join(lines) + "\n"
 
@@ -211,7 +211,7 @@ def test_a_second_run_has_nothing_to_move(stack):
 # --- refusals -------------------------------------------------------------------------------------------------
 
 def test_refused_with_uncommitted_changes(stack):
-    (stack.clone / "c").write_text("half done\n")
+    (stack.clone / "c").write_text("half done\n", encoding="utf-8")
     refuses(stack, "uncommitted changes: c")
 
 
@@ -221,16 +221,17 @@ def test_an_untracked_file_in_the_way_is_not_written_over(stack):
     stack.commit("new file (#98)", notes="theirs\n")
     stack.git("push", "-q", "origin", "main")
     stack.git("switch", "-q", "second")
-    (stack.clone / "other").write_text("harmless\n")
-    (stack.clone / "notes").write_text("mine, not added\n")
+    (stack.clone / "other").write_text("harmless\n", encoding="utf-8")
+    (stack.clone / "notes").write_text("mine, not added\n", encoding="utf-8")
     refuses(stack, "notes")
-    assert (stack.clone / "notes").read_text() == "mine, not added\n"
+    assert (stack.clone / "notes").read_text(encoding="utf-8") == "mine, not added\n"
     (stack.clone / "notes").unlink()
     assert do()[0] == 0 and (stack.clone / "other").exists()
 
 
 def test_refused_in_the_middle_of_a_merge(stack):
-    stack.git("update-ref", "MERGE_HEAD", "first")
+    stack.git("fetch", "-q", "origin")
+    stack.git("merge", "-q", "--no-commit", "-s", "ours", "origin/main")
     refuses(stack, "under way", "MERGE_HEAD")
 
 

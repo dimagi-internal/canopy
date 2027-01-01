@@ -225,7 +225,7 @@ class _Move:
             if key == "detached":       # a worktree in the middle of a rebase is on no branch until that ends
                 for state in _UNDER_WAY[:2]:
                     note = Path(where) / _Git(where)("rev-parse", "--git-path", f"{state}/head-name")
-                    busy = busy or note.is_file() and note.read_text().strip() == f"refs/heads/{self.branch}"
+                    busy = busy or note.is_file() and note.read_text(encoding="utf-8").strip() == f"refs/heads/{self.branch}"
             if busy:
                 raise Refused(f"`{self.branch}` is checked out in another worktree, which may have work going on. Run this there: {where}")
 
