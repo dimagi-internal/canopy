@@ -2,12 +2,13 @@
 
 > **Fleet-canonical process (canopy agent-core).** Your `skills/turn/SKILL.md` stub carries your
 > Identity block (name, `<slug>`, mailbox) and your agent-local notes — apply this doc bound to
-> that identity. To change THIS process for the whole fleet, PR canopy (`plugins/canopy/agent-core/`);
-> agent-specific quirks go in your stub's local-notes section instead.
+> that identity. Quirks of your own go in those notes; to change THIS process, PR canopy
+> (`plugins/canopy/agent-core/`).
 
-**Re-read this doc at the start of every turn and follow it in order.** Running a turn from
-memory is how steps get dropped under load. It holds every step; the detail of a step is in the file it
-names, beside this one, **read at that step, whole, one file per command** (each fits one read, two may not):
+**Re-read this doc at the start of every turn and follow it in order.** Working from
+memory is how steps get dropped. It holds every step; the detail of a step is in the file it
+names, beside this one, **read at that step, whole, one file per command** (each fits one read, two may not).
+Any command prints 25 KB at most, or it is cut. Several files: `wc -c` first.
 
 | When | Read |
 |---|---|
@@ -45,7 +46,7 @@ turn on canopy-web:
 canopy agent mode --slug <slug> --caller <path>   # --caller only when your turn was given one
 ```
 
-State the mode and its basis in your opening, run exactly the mode it prints, and never set it yourself. If the
+State the mode and its basis in your opening, run exactly that mode, and never set it yourself. If the
 read fails, run **manual** and say so.
 - **`manual`**: draft every send, reply, public write and share, show it, and get an explicit yes first, from
   the asker when they hold `write`, otherwise from the owner. Shipping code (push, PR, merge, and the deploy that ships your merge) and writing on your own

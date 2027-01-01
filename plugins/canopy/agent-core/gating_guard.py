@@ -1345,6 +1345,43 @@ def _is_own_file(folder, name):
         return False
 
 
+def _spellings(folder):
+    """How a command names `folder` in full."""
+    home = os.path.expanduser("~")
+    under = folder.startswith(home + "/")
+    return [folder] + ([h + folder[len(home):] for h in ("~", "$HOME", "${HOME}")] if under else [])
+
+
+_SHELLS_OWN = {"HOME", "PWD", "OLDPWD", "CDPATH", "REPLY", "BASH_ENV", "ENV", "PATH", "_"}
+
+
+def _written_out(tool_name, subject, folders, rounds=5):
+    """`subject` with each variable that this command sets once to the plain path of one of its own `folders`, or of
+    something directly in it, written out where it is used. One that is set twice, trimmed, looked up by name or touched
+    in any way but `$NAME` stays as it is, and so the call stays refused."""
+    if tool_name != "Bash" or not folders or re.search(r"\b(?:IFS|eval|source|set\s+--)(?![\w-])|(?:^|[;\n&|({])\s*\.\s|\$\{!", subject):
+        return subject
+    places = "|".join(re.escape(x) for f in folders for x in _spellings(f))
+    # A command of its own, so that it holds for what follows it.
+    setting = re.compile(r"(?:(?<=[;\n&])|^)(?P<before>[ \t]*)(?P<name>[A-Za-z_]\w*)=(?P<q>['\"]?)(?P<path>(?:" + places
+                         + r")(?:/\w[\w.-]*)?)/?(?P=q)(?=[ \t]*(?:$|[;\n]|&&))")
+    before = subject
+    for name, q, path in {(m["name"], m["q"], m["path"]) for m in setting.finditer(subject)}:
+        if q and path[0] == "~" or q == "'" and path[0] == "$":
+            continue                                # the shell would not expand it
+        if name in _SHELLS_OWN:
+            continue                                # `~`, `cd`, `cd -` and `~+` read these without naming them
+        text = setting.sub(lambda m: m["before"] + "\0=" + _OWN_FILES if m["name"] == name else m[0], subject, count=0)
+        if text.count("\0=") != 1 or re.search(r"\$\{?%s(?!\w)" % name, text.partition("\0=")[0]):
+            continue
+        for use in (r'"\$(?:%s|\{%s\})"', r"\$(?:%s(?!\w)|\{%s\})"):
+            text = re.sub(use % (name, name), "\1", text)
+        if not re.search(r"(?<![\w-])%s(?!\w)|-v%s(?!\w)" % (name, name), text):
+            subject = text.replace("\0", name).replace("\1", path)
+    # `D=<folder>; F=$D/x.txt`: F is set to a plain path once D is written out.
+    return subject if subject == before or not rounds else _written_out(tool_name, subject, folders, rounds - 1)
+
+
 def _without_own_files(tool_name, subject, folder, missing=None):
     """`subject` with each plain mention of its own `folder` replaced by a neutral word,
     or None when it has none, or anything in it could reach past the folder. Given a list as `missing`, a
@@ -1367,10 +1404,7 @@ def _without_own_files(tool_name, subject, folder, missing=None):
         return _OWN_FILES if plain(name) else None
     if tool_name != "Bash":
         return None
-    spellings = [folder]
-    home = os.path.expanduser("~")
-    if folder.startswith(home + "/"):
-        spellings += [h + folder[len(home):] for h in ("~", "$HOME", "${HOME}")]
+    spellings = _spellings(folder)
     # One whole word (quoted or not): no glob, brace or second quoted piece may follow it.
     mention = re.compile(
         r"(?<![^\s(<])(?P<q>['\"]?)(?:" + "|".join(map(re.escape, spellings))
@@ -1382,10 +1416,11 @@ def _without_own_files(tool_name, subject, folder, missing=None):
     return None if _LEAVES_THE_FOLDER.search(rest) else rest
 
 
-def own_files_only(rule, tool_name, subject, payload):
+def own_files_only(rule, tool_name, subject, payload, baseline=()):
     """(passes, hint) for an agent's own `rule` that fired on `subject`: it passes when the rule is
     about session files and fired only on this session's own saved results and notes. `hint` says
-    what works when the call names one of those folders in a way that does not pass."""
+    what works when the call names one of those folders in a way that does not pass. A path kept in a variable is judged
+    written out, by canopy's own `baseline` rules too: those read the call as it was typed."""
     pattern = rule.get("pattern") or ""
     if "projects" not in pattern:
         return False, ""    # not about session files
@@ -1393,11 +1428,12 @@ def own_files_only(rule, tool_name, subject, payload):
     folders = [f for f in own_folders(payload) if os.path.basename(f) not in pattern]
     if may_be_learning_run(payload):
         return False, ""
-    rest = subject
+    written = rest = _written_out(tool_name, subject, folders)
     for folder in folders:
         without = _without_own_files(tool_name, rest, folder)
         rest = rest if without is None else without
-    if rest != subject and not matches(rule, tool_name, rest):
+    if rest != subject and not matches(rule, tool_name, rest) and (written == subject or not any(
+            matches(r, tool_name, written) and not matches(r, tool_name, subject) for r in baseline)):
         return True, ""
     # A folder not made yet is named too: its files are missing, not forbidden.
     named = [f for f in folders + [p for h, p in _own_places(payload) if not os.path.lexists(p) and _by_no_link(h, p)]
@@ -1406,7 +1442,8 @@ def own_files_only(rule, tool_name, subject, payload):
         return False, ""
     return False, (f"\nThis session's own files in {named[0]}/ are free to read: name an existing file "
                    "directly in it (not a link, nor in a folder inside it) by its full path as a plain word (Read, Grep, or `cat <path>`), with no glob, "
-                   "`..`, `cd` or variable, and no other session file in the same call.")
+                   "`..` or `cd`, and no other session file in the same call. A variable works when this call sets it once to that "
+                   "path and uses it only as `$NAME`.")
 
 
 def own_file_not_there(rule, tool_name, subject, payload):
@@ -1416,7 +1453,8 @@ def own_file_not_there(rule, tool_name, subject, payload):
     pattern = rule.get("pattern") or ""
     if "projects" not in pattern or may_be_learning_run(payload):
         return ""
-    missing, rest = [], subject
+    missing = []
+    rest = _written_out(tool_name, subject, [f for h, f in _own_places(payload) if _by_no_link(h, f)])
     for home, folder in _own_places(payload):
         if os.path.basename(folder) in pattern or not _by_no_link(home, folder):
             continue    # the rule decided about it, or a link leads elsewhere
@@ -2786,7 +2824,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if matches(rule, tool_name, subject) or (stand_ins and matches(rule, tool_name, stand_ins)):
             hint = ""
             if i >= len(baseline):
-                passes, hint = own_files_only(rule, tool_name, subject, payload)
+                passes, hint = own_files_only(rule, tool_name, subject, payload, [
+                    r for r in baseline if shared or not r.get("shared_runner_only")])
                 if not passes and not hint:
                     passes, hint = own_scratch_worktree(rule, tool_name, subject, payload)
                 if passes:
@@ -2811,7 +2850,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if refusal:
             return 2, "", refusal + "\n"
 
-    answer = shared and tool_name in SHELL_TOOLS and answer_read(subject, cwd)
+    answer = shared and tool_name in SHELL_TOOLS and (answer_read(subject, cwd) or answer_read(
+        _written_out(tool_name, subject, own_folders(payload)), cwd))
     if answer:
         code, _, err = _evaluate(cfg, repo_dir, {**payload, "tool_name": "Read", "tool_input": {"file_path": answer}}, slug, name, agent)
         if code == 2:

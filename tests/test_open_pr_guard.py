@@ -516,7 +516,7 @@ WATCH = "mcp__plugin_canopy_canopy-web__watch_pull_request"
 ASKED_TO_WATCH = {"repo": "o/r", "number": 7, "hours": 2}
 
 
-def _tool(name, asked, answer, tid, error=False):
+def _answered(name, asked, answer, tid, error=False):
     said = answer if isinstance(answer, str) else json.dumps(answer, separators=(",", ":"))
     return [{"message": {"role": "assistant", "content": [{"type": "tool_use", "id": tid, "name": name, "input": asked}]}},
             {"message": {"role": "user", "content": [
@@ -532,7 +532,7 @@ def _watching(**other):
 NOTHING_TO_WAIT_FOR = _watching(watching=False, outcome="conflict", expires_at=None)
 STOP = "mcp__plugin_canopy_canopy-web__stop_watching_pull_request"
 SEEN = "mcp__plugin_canopy_canopy-web__saw_pull_request"
-WATCHED = _tool(WATCH, ASKED_TO_WATCH, _watching(), "w1")
+WATCHED = _answered(WATCH, ASKED_TO_WATCH, _watching(), "w1")
 
 
 @pytest.mark.parametrize("name,answer", [
@@ -543,14 +543,14 @@ WATCHED = _tool(WATCH, ASKED_TO_WATCH, _watching(), "w1")
 def test_a_wait_set_with_canopy_webs_tool_carries_the_pr(stop, name, answer):
     stop.prs["7"] = {}
     _present(stop)
-    assert stop(CREATED + _tool(name, ASKED_TO_WATCH, answer, "w1"), last_assistant_message="PR 7 is merging.") is None
+    assert stop(CREATED + _answered(name, ASKED_TO_WATCH, answer, "w1"), last_assistant_message="PR 7 is merging.") is None
 
 
 @pytest.mark.parametrize("after", [
-    _tool(WATCH, ASKED_TO_WATCH, NOTHING_TO_WAIT_FOR, "w2"),        # canopy-web takes the earlier wait back then
-    _tool(STOP, {"repo": "O/R", "number": 7}, {"stopped": True}, "w2"),
-    _tool(STOP, {"repo": "o/r", "number": 7}, {"stopped": False}, "w2"),
-    _tool(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": True}, "w2"),
+    _answered(WATCH, ASKED_TO_WATCH, NOTHING_TO_WAIT_FOR, "w2"),        # canopy-web takes the earlier wait back then
+    _answered(STOP, {"repo": "O/R", "number": 7}, {"stopped": True}, "w2"),
+    _answered(STOP, {"repo": "o/r", "number": 7}, {"stopped": False}, "w2"),
+    _answered(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": True}, "w2"),
     _call(WAKE, "PR 7: OPEN\nhttps://github.com/o/r/pull/7: check_failed\nA check it must pass has already failed\n", "w2"),
     _call("canopy wait pr 7 --merged", "canopy sets no wake-up for this (conflict), so this call waits\n", "w2"),
     OVER,
@@ -566,10 +566,10 @@ def test_a_wait_that_ended_or_was_taken_back_carries_nothing(stop, after):
 
 
 @pytest.mark.parametrize("after", [
-    _tool(STOP, {"repo": "o/r", "number": 8}, {"stopped": True}, "w2"),
-    _tool(STOP, {"repo": "o/r", "number": 7}, "HTTP error 409: Conflict", "w2", error=True),
-    _tool(WATCH, ASKED_TO_WATCH, "HTTP error 409: Conflict", "w2", error=True),
-    _tool(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": False}, "w2"),
+    _answered(STOP, {"repo": "o/r", "number": 8}, {"stopped": True}, "w2"),
+    _answered(STOP, {"repo": "o/r", "number": 7}, "HTTP error 409: Conflict", "w2", error=True),
+    _answered(WATCH, ASKED_TO_WATCH, "HTTP error 409: Conflict", "w2", error=True),
+    _answered(SEEN, {"repo": "o/r", "number": 7, "until": "merged"}, {"stopped": False}, "w2"),
 ])
 def test_what_did_not_end_the_wait_leaves_it(stop, after):
     stop.prs["7"] = {}
@@ -593,4 +593,50 @@ def test_what_did_not_end_the_wait_leaves_it(stop, after):
 ])
 def test_an_answer_that_starts_nothing_for_this_pr_carries_nothing(stop, name, asked, answer):
     stop.prs["7"] = {}
-    assert stop(CREATED + _tool(name, asked, answer, "w1"))["decision"] == "block"
+    assert stop(CREATED + _answered(name, asked, answer, "w1"))["decision"] == "block"
+
+
+def _tool(name, answer, tid, **args):
+    """One call of a canopy-web MCP tool, with its answer as text blocks, as Claude Code keeps it."""
+    return [{"message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": tid, "name": f"mcp__plugin_canopy_canopy-web__{name}",
+                 "input": {"repo": "o/r", "number": 7, **args}}]}},
+            {"message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": answer}]}]}}]
+
+
+def _watch(tid="t2", **said):
+    return _tool("watch_pull_request", json.dumps({
+        "watching": True, "outcome": "", "link": "https://github.com/o/r/pull/7", "until": "merged",
+        "expires_at": "2999-01-01T00:00:00Z", "note": "", **said}), tid)
+
+
+def test_a_pr_watched_with_the_mcp_tool_is_carried_and_gets_no_second_message(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED + _watch(), last_assistant_message="PR 7 is merging.") is None
+    assert stop(CREATED + _watch() + OVER + _watch("t3")) is None
+    assert "o/r#7" in stop(CREATED + _watch() + OVER)["reason"]
+
+
+BOTH_OVER = [{"type": "user", "message": {"role": "user", "content": (
+    "Automatic message from canopy: the time you set here has come. Look first at what you were waiting for.\n\n"
+    "Another wait you set here is over too. https://github.com/o/r/pull/7 has a failed check")}}]
+
+
+@pytest.mark.parametrize("calls", [
+    _watch(watching=False, outcome="check_failed", expires_at=None),
+    _watch(expires_at="2020-01-01T00:00:00Z"),
+    _watch(link="https://github.com/o/r/pull/8"),
+    _tool("watch_pull_request", "HTTP 422: public repositories only", "t2"),
+    _tool("watch_pull_request", "[1]", "t2"),
+    _tool("watch_workflow_run", json.dumps({"watching": True, "link": "https://github.com/o/r/actions/runs/7"}), "t2"),
+    _watch() + _watch("t3", watching=False, outcome="check_failed", expires_at=None),
+    _watch() + BOTH_OVER,
+    _call(WAKE, WAITS, "t2") + BOTH_OVER,
+    _watch() + _tool("stop_watching_pull_request", '{"stopped": true}', "t3", repo=" O/R "),
+], ids=["check failed", "run out", "another PR", "refused", "no object", "a run", "set again after a failure", "the second of two that ended", "the same, set by command",
+        "taken back"])
+def test_a_tool_watch_that_does_not_hold_this_pr_carries_nothing(stop, calls):
+    stop.prs["7"] = {}
+    assert stop(CREATED + calls)["decision"] == "block"
