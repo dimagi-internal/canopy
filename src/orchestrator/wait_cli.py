@@ -342,7 +342,11 @@ class Head:
         # More checks than one page: GitHub's own sum of them all still says whether any is unfinished or failed.
         if (contexts.get("totalCount") or 0) > len(contexts.get("nodes") or []) and rollup.get("state") != "SUCCESS":
             self.checks.append({"name": "one of the checks beyond the first 100", "state": rollup.get("state") or "PENDING"})
-        self.failed = [c for c in self.checks if c["state"] in _FAILED]
+        # Merging ends an app's check that is still going: one the base does not require says nothing of a merged PR.
+        cut_off = [c for c in self.checks
+                   if pr.get("state") == "MERGED" and c["state"] == "CANCELLED" and not c.get("isRequired")]
+        self.cut_off = sorted(c["name"] for c in cut_off)
+        self.failed = [c for c in self.checks if c["state"] in _FAILED and c not in cut_off]
         suites = (commit.get("checkSuites") or {}).get("nodes") or []
         pending = [c for c in self.checks if _bucket(c["state"]) == "pending"]
         # A suite with no workflow run belongs to an app that may never report, so only runs count.
@@ -412,6 +416,8 @@ def read_checks(number: int, repo: str) -> Reading:
         elif pr.get("mergeable") == "UNKNOWN" and pr.get("state") == "OPEN":
             verdict = None      # main just moved: asking makes GitHub work it out, so the next read knows
             extra.append("  GitHub is still working out whether it conflicts with its base branch")
+        if head.cut_off:
+            extra.append(f"  not required, and the PR merged without it: {', '.join(head.cut_off)}")
         extra += filter(None, [head.missing_line()])
     except Unreadable as exc:
         if _TOKEN_REFUSED not in str(exc):
