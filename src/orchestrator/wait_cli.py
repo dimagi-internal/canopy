@@ -1384,6 +1384,27 @@ def _run_over(code: int, run_id: int, repo: str) -> None:
             click.echo(_TAKEN_BACK)
     except (Unreadable, *_NO_ANSWER):
         pass        # most runs have none set
+    _deploys_over(repo)
+
+
+def _deploys_over(repo: str) -> None:
+    """A run or a deploy just passed here. When that put live a pull request whose deploy this conversation is to be woken for, its
+    wake-up goes too. Read anew for each: the run may be of something else, or a deploy without the change."""
+    held = Held(repo)
+    try:
+        held._name(number=0, until="")       # the repo, when it is the folder's
+    except (Unreadable, KeyError):
+        return
+    asks = [row["wake"] for name, row in held._kept().items()
+            if name.startswith(f"{held.repo.lower()}#") and (row.get("wake") or {}).get("until") == "deployed"]
+    for ask in {ask["number"]: ask for ask in asks}.values():
+        try:
+            code, text = read_deploy(ask["number"], held.repo, ask["workflow"], [])
+        except Unreadable:
+            continue        # not known: the wake-up stays
+        if code == 0:
+            click.echo(text)
+            Held(held.repo, number=ask["number"], until="deployed", workflow=ask["workflow"]).over(0)
 
 
 @contextmanager
@@ -1601,6 +1622,8 @@ def wait_deploy(ctx: click.Context, number: int, workflow: str, wake: bool, hour
     code, text = wait_until(_first_say(read), seconds, confirm=seconds >= INTERVAL, pause=held.pause(seconds))
     code = NOT_YET if left else code
     held.over(code, merged=any(merged))
+    if code == 0:
+        _deploys_over(repo)     # one deploy often carries several pull requests
     _finish(code, text, hint)
 
 

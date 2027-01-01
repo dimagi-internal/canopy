@@ -1889,3 +1889,53 @@ def test_what_cannot_be_kept_or_read_waits_as_before(turn, tmp_path):
     again(turn)
     next((tmp_path / ".canopy" / "waits").iterdir()).write_text("not json")
     assert again(turn)[2] > 200
+
+
+def _a_deploy_wait_then_its_run(turn, deploys, monkeypatch, run, listed):
+    """Two waits on PR 7's deploy, the second of which sets the wake-up; then a wait on a workflow run. Returns what `told` does."""
+    turn["now_is"]("2026-12-24T22:52:00+00:00")
+    deploys["runs"] = [[deploy_run(9, "in_progress", sha=NEWER)]]
+    turn["web"]["answer"] = YES
+    again(turn, "deploy", "7", "--repo", "o/r")
+    assert again(turn, "deploy", "7", "--repo", "o/r")[3] == [{"repo": "o/r", "number": 7, "until": "deployed", "workflow": "deploy-labs.yml", "hours": 6}]
+    deploys["runs"] = [listed]
+    monkeypatch.setattr(wait_cli, "read_run", lambda *a: run)
+    turn["web"]["answer"] = {"stopped": True}
+    return told(turn, "run", "9", "--seconds", "0")
+
+
+DEPLOYED_7 = ("POST", f"{WATCHES}/seen", {"repo": "o/r", "number": 7, "until": "deployed", "workflow": "deploy-labs.yml"})
+
+
+def test_a_deploy_seen_through_its_run_takes_the_wake_up_back(turn, deploys, monkeypatch):
+    """The sleep guard names `canopy wait run <id>` for a deploy. It passed, the work was reported, and the wake-up that the
+    second `canopy wait deploy` had set by itself still started the conversation again."""
+    code, out, asked = _a_deploy_wait_then_its_run(turn, deploys, monkeypatch, (0, "run 9 (Deploy): success"),
+                                                   [deploy_run(9, "completed", "success", sha=NEWER)])
+    assert code == 0 and DEPLOYED_7 in asked and TAKEN in out and "run 9 (Deploy): success" in out
+
+
+@pytest.mark.parametrize("ended, taken", [(("completed", "success"), True), (("completed", "failure"), False), (("in_progress", ""), False)])
+def test_one_deploy_of_two_pull_requests_takes_both_wake_ups_back(turn, deploys, monkeypatch, ended, taken):
+    """The agent merged two, is to be woken for one's deploy, and watches the other's: the same run put both live."""
+    _a_deploy_wait_then_its_run(turn, deploys, monkeypatch, (None, "run 9 (Deploy): in_progress"), [deploy_run(9, "in_progress", sha=NEWER)])
+    deploys["runs"] = [[deploy_run(9, *ended, sha=NEWER)]]
+    assert (DEPLOYED_7 in told(turn, "deploy", "8", "--repo", "o/r", "--seconds", "0")[2]) is taken
+
+
+@pytest.mark.parametrize("run, listed", [
+    ((0, "run 4 (Nightly): success"), ("in_progress", "")),             # another run passed: the deploy still goes on
+    ((0, "run 4 (Nightly): success"), ("completed", "failure")),
+    ((1, "run 9 (Deploy): failure"), ("completed", "failure")),
+    ((None, "run 9 (Deploy): in_progress"), ("in_progress", ""))])
+def test_any_other_run_leaves_the_wake_up_for_the_deploy(turn, deploys, monkeypatch, run, listed):
+    asked = _a_deploy_wait_then_its_run(turn, deploys, monkeypatch, run, [deploy_run(9, *listed, sha=NEWER)])[2]
+    assert DEPLOYED_7 not in asked
+
+
+def test_a_deploy_github_cannot_tell_of_then_costs_the_runs_answer_nothing(turn, deploys, monkeypatch):
+    def unreadable(*a):
+        raise wait_cli.Unreadable("HTTP 502")
+    monkeypatch.setattr(wait_cli, "read_deploy", unreadable)
+    code, out, asked = _a_deploy_wait_then_its_run(turn, deploys, monkeypatch, (0, "run 9 (Deploy): success"), [])
+    assert code == 0 and DEPLOYED_7 not in asked and "run 9 (Deploy): success" in out
