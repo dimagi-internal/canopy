@@ -2815,7 +2815,7 @@ def _others_around(slug: str, said: str, seen: bool, key: str, card: str):
     """The pull requests and the turns still going near what the brief asks (`dispatch_overlap.look`). Refuses, unless
     `seen`, when one looks like the same work; the others are a note on stderr. What cannot be read stops nothing."""
     from orchestrator import agent_web, canopy_web
-    from orchestrator.dispatch_overlap import look, near_lines, others_lines, same_work_refusal
+    from orchestrator.dispatch_overlap import look, near_lines, others_lines, others_repos, same_work_refusal
     from orchestrator.provenance import resolve_parent
 
     def own_repo() -> str:
@@ -2837,7 +2837,7 @@ def _others_around(slug: str, said: str, seen: bool, key: str, card: str):
     for line in near_lines(found):
         click.echo(line, err=True)
     if lines := others_lines(found):
-        click.echo("Other pull requests in the same repo (also added to the brief):\n" + "\n".join(lines), err=True)
+        click.echo(f"Other open pull requests in {others_repos(found)} (also added to the brief):\n" + "\n".join(lines), err=True)
     for whose, problem in (("GitHub was", found.problem), ("The list of turns was", found.unread)):
         if problem:
             click.echo(f"note: {whose} not fully read ({problem}), so work already going may be missed.", err=True)
