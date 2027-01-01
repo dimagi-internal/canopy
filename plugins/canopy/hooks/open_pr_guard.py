@@ -6,7 +6,7 @@ conflicts. `agent-core/turn.md` says a turn that opened a PR does not close with
 state read. This Stop hook reads the session's transcript for the PRs `gh pr create` made, asks
 GitHub about each, and blocks the stop once when one is open, not a draft and not in the merge
 queue. Auto-merge alone is not enough: it waits for checks that may fail after the turn is gone.
-With `canopy wait pr <n> --merged --wake` set it is: canopy starts the conversation again when the PR merges, fails or
+With `canopy wait pr <n> --merged --wake` or the MCP tool `watch_pull_request` set it is: canopy starts the conversation again when the PR merges, fails or
 gets stuck, so a PR it still waits for is not held (`waited_for`), and the person is not told the same thing twice.
 
 A turn that ends by asking a person who is in the conversation whether to merge or publish it, or by
@@ -43,6 +43,9 @@ _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s
 _WAKE = re.compile(r"\bcanopy\s+wait\s+(?:pr|deploy)\b")
 #: What `canopy wait` prints once canopy waits for the PR (`src/orchestrator/wait_cli.py`).
 _WAITS = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): canopy waits for it until (\S+)\s*$", re.M)
+#: The same wait, set and taken back with canopy-web's MCP tools, under whatever name the server has here.
+_TOOL = re.compile(r"(?:^|__)(stop_)?watch(?:ing)?_pull_request$")
+_PR_LINK = re.compile(r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
 #: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`).
 _WAIT_OVER = re.compile(r"Automatic message from canopy: the wait you set here is over\. "
                         r"https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)")
@@ -104,11 +107,28 @@ def _is_ahead(when: str) -> bool:
         return False
 
 
+def _tool_waits(ti, content, waits) -> None:
+    """Put into `waits` what one answer of `watch_pull_request` (or, with `ti`, of the tool that takes it back) says."""
+    try:
+        said = json.loads(_text(content))
+    except ValueError:
+        return          # refused, or an answer of another shape: nothing waits that we know of
+    if not isinstance(said, dict):
+        return
+    if ti is not None:
+        if said.get("stopped") is True:
+            waits.pop(_same(*str(ti.get("repo")).strip().partition("/")[::2], str(ti.get("number"))), None)
+        return
+    m = _PR_LINK.fullmatch(str(said.get("link") or ""))
+    if m and said.get("watching") is True:
+        waits[_same(*m.groups())] = str(said.get("expires_at") or "")
+
+
 def waited_for(lines) -> set:
     """The PRs canopy will start this conversation again for: a wait was set here, and has neither ended nor run out."""
-    calls, waits = set(), {}
+    calls, tools, waits = set(), {}, {}
     for line in lines:
-        if "canopy" not in line and "tool_result" not in line:
+        if "canopy" not in line and "_pull_request" not in line and "tool_result" not in line:
             continue
         try:
             rec = json.loads(line)
@@ -118,8 +138,13 @@ def waited_for(lines) -> set:
         for b in blocks:
             if b.get("type") == "tool_use":
                 ti = b.get("input")
-                if isinstance(ti, dict) and _WAKE.search(str(ti.get("command") or "")):
+                tool = _TOOL.search(str(b.get("name") or ""))
+                if tool:
+                    tools[b.get("id")] = ti if tool.group(1) and isinstance(ti, dict) else None
+                elif isinstance(ti, dict) and _WAKE.search(str(ti.get("command") or "")):
                     calls.add(b.get("id"))
+            elif b.get("type") == "tool_result" and b.get("tool_use_id") in tools:
+                _tool_waits(tools[b["tool_use_id"]], b.get("content"), waits)
             elif b.get("type") == "tool_result" and b.get("tool_use_id") in calls:
                 waits.update((_same(*m[:3]), m[3]) for m in _WAITS.findall(_text(b.get("content"))))
         if waits and not any(b.get("type") == "tool_result" for b in blocks):
