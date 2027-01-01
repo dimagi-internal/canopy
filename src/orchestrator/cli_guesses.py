@@ -23,12 +23,16 @@ COMMANDS = {
     "agent list": "agent landscape",
     "agent whoami": "cred whoami",
     "agent task-add": "agent add",
+    "agent schedules": "agent schedule",
     "agent schedule create": "agent schedule add",
+    "agent definition list": "agent definition files",
+    "agent definition ls": "agent definition files",
     "agent definition pull": "agent definition clone",
     "aws status": "aws requests",
     "aws roles": "aws requests",
     "email list": "email inbox",
     "sessions export": "runner export",
+    "wait checks": "wait pr",
 }
 #: Aliases typed with no agent named: in an agent's session they are about that agent.
 OWN_AGENT = {"agent list"}
