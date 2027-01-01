@@ -2972,8 +2972,11 @@ def _dispatching_person(canopy_web) -> str:
 @click.option("--prompt", default="", help="The follow-up to send into the session.")
 @click.option("--prompt-file", type=click.Path(exists=True, dir_okay=False), default=None,
               help="Read the follow-up from a file.")
+@click.option("--before-turn-ends", is_flag=True,
+              help="The working agent needs this before its running turn ends (a warning about what it is about to do): "
+                   "it reads it at its next step. Agents only, for work of the same person; the answer says if it waits.")
 @click.option("--json-output", "as_json", is_flag=True, help="Output as JSON")
-def agent_reply(session, prompt, prompt_file, as_json):
+def agent_reply(session, prompt, prompt_file, before_turn_ends, as_json):
     """Send a follow-up into an EXISTING canopy session instead of starting a new one.
 
     SESSION is the turn id `canopy agent dispatch` printed, the canopy session's id, or
@@ -2993,23 +2996,26 @@ def agent_reply(session, prompt, prompt_file, as_json):
         raise click.UsageError("nothing to send: pass --prompt or --prompt-file")
     try:
         path = reply_send_path(session, canopy_web.call)
-        out = canopy_web.call("POST", path, {"text": prompt}) or {}
+        body = {"text": prompt, **({"before_turn_ends": True} if before_turn_ends else {})}
+        out = canopy_web.call("POST", path, body) or {}
     except DispatchError as e:
         raise click.ClickException(str(e))
     except (CanopyError, RuntimeError) as e:
         raise click.ClickException(str(e))
     out = out if isinstance(out, dict) else {}
     session_id = path.split("/")[3]
-    turn_id = out.get("turn_id")
+    turn_id, note = out.get("turn_id"), str(out.get("note") or "")
     if as_json:
         _emit({"session": session_id, "turn_id": turn_id,
-               "message_id": (out.get("message") or {}).get("id")})
+               "message_id": (out.get("message") or {}).get("id"), **({"note": note} if note else {})})
         return
     click.echo(f"Session: {session_id}")
     if turn_id:
         click.echo(f"Turn:    {turn_id}  (queued into that session — it keeps its earlier context)")
     else:
         click.echo("Turn:    (no new turn reported — the message may ride one already running there)")
+    if note:
+        click.echo(f"Note:    {note}")
     click.echo("This is a SEND, not a reply — read the answer on the session's canopy-web page.")
 
 

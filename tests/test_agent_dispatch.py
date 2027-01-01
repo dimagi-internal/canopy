@@ -1050,6 +1050,15 @@ def test_cli_reply_sends_into_the_existing_session(monkeypatch):
     assert not [c for c in calls if "/harness/turns/" in c[1] or "/tasks" in c[1]]
 
 
+def test_cli_reply_marks_a_message_the_running_turn_needs(monkeypatch):
+    calls = _reply_world(monkeypatch, {"id": TID, "status": "running", "agent_slug": "ace", "canopy_session_id": SID},
+                         note="Queued: it waits for the running turn.")
+    r = CliRunner().invoke(main, ["agent", "reply", TID, "--prompt", "hold the merge", "--before-turn-ends"])
+    assert r.exit_code == 0, r.output
+    assert calls[-1][2] == {"text": "hold the merge", "before_turn_ends": True}
+    assert "Queued: it waits for the running turn." in r.output, "the sender hears when it waits all the same"
+
+
 def test_cli_reply_needs_a_prompt_and_a_real_session(monkeypatch):
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
     r = CliRunner().invoke(main, ["agent", "reply", SID])
@@ -1063,7 +1072,7 @@ def test_cli_reply_needs_a_prompt_and_a_real_session(monkeypatch):
 TID = "7f3523ba-0000-4000-8000-000000000001"
 
 
-def _reply_world(monkeypatch, turn=None, turn_status=200):
+def _reply_world(monkeypatch, turn=None, turn_status=200, note=""):
     calls = []
 
     def transport(method, url, headers, data):
@@ -1072,7 +1081,7 @@ def _reply_world(monkeypatch, turn=None, turn_status=200):
             if turn_status != 200:
                 return turn_status, json.dumps({"detail": "turn not found"})
             return 200, json.dumps(turn)
-        return 200, json.dumps({"turn_id": "turn-9", "message": {"id": "m1"}})
+        return 200, json.dumps({"turn_id": "turn-9", "message": {"id": "m1"}, "note": note})
     monkeypatch.setattr("orchestrator.canopy_web.resolve_base_url", lambda b=None: "https://x")
     monkeypatch.setattr("orchestrator.canopy_web.resolve_token", lambda t=None: "tok")
     monkeypatch.setattr("orchestrator.canopy_web.urllib_transport", transport)
