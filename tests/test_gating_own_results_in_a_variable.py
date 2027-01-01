@@ -291,3 +291,18 @@ def test_a_copy_on_the_line_after_the_path_is_one_too(w, say, program):  # noqa:
     for path in ("{theirs}", "{transcript}", "{project}/{other}.jsonl", "{file}"):
         assert w.bash(say(f"F={path}\n{program} $F /tmp/x"))[0] == 2, path
         assert w.bash(say(f"T=/tmp/x\n{program} {path} $T"))[0] == 2, path
+
+
+def test_a_search_through_the_variable_does_not_open_a_saved_brain_page(w, say):  # noqa: F811
+    """Written out, each of these is refused: the folder holds a saved brain_read page."""
+    say("")
+    (w.folder / "link.txt").unlink()        # a folder with a link in it is refused for that alone
+    w.turn(brain_run=None)
+    for rest in ("find $D -type f -exec cat {} +", "find $D -name '*.txt' | xargs cat", "find $D -type f | xargs grep x"):
+        command = say("D={folder}; ") + rest
+        assert w.bash(command.replace("$D", str(w.folder)))[0] == 2, rest
+        assert w.bash(command)[0] == 2, rest
+
+
+def test_a_variable_handed_to_the_shells_own_arguments_stays_refused(w, say):  # noqa: F811
+    assert refused(w.bash(say("D={folder}; set -- $D; cd $1; cat x")))

@@ -1356,7 +1356,7 @@ def _written_out(tool_name, subject, folders, rounds=5):
     """`subject` with each variable that this command sets once to the plain path of one of its own `folders`, or of
     something directly in it, written out where it is used. One that is set twice, trimmed, looked up by name or touched
     in any way but `$NAME` stays as it is, and so the call stays refused."""
-    if tool_name != "Bash" or not folders or re.search(r"\b(?:IFS|eval|source)\b|(?:^|[;\n&|({])\s*\.\s", subject):
+    if tool_name != "Bash" or not folders or re.search(r"\b(?:IFS|eval|source|set\s+--)(?![\w-])|(?:^|[;\n&|({])\s*\.\s", subject):
         return subject
     places = "|".join(re.escape(x) for f in folders for x in _spellings(f))
     # A command of its own, so that it holds for what follows it.
@@ -2845,7 +2845,8 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         if refusal:
             return 2, "", refusal + "\n"
 
-    answer = shared and tool_name in SHELL_TOOLS and answer_read(subject, cwd)
+    answer = shared and tool_name in SHELL_TOOLS and (answer_read(subject, cwd) or answer_read(
+        _written_out(tool_name, subject, own_folders(payload)), cwd))
     if answer:
         code, _, err = _evaluate(cfg, repo_dir, {**payload, "tool_name": "Read", "tool_input": {"file_path": answer}}, slug, name, agent)
         if code == 2:
