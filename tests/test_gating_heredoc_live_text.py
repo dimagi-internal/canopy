@@ -11,6 +11,7 @@ import pytest
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "plugins/canopy/agent-core"))
 import gating_guard  # noqa: E402
 
+from tests._speed import limit  # noqa: E402
 from tests.test_gating_baseline_own_repo import EDITOR, _built_world, envelope, hook, world  # noqa: E402,F401
 
 HEAD, TAIL = "cat <<EOF >/dev/null\n", "\nEOF"
@@ -146,9 +147,9 @@ def nested(rounds, call="echo hi"):
 def test_nested_text_takes_no_time(world, call):  # noqa: F811
     """The whole hook, as it runs before every call: one that takes too long stops nothing."""
     envelope(world, EDITOR, relationship="owner")
-    began = time.monotonic()
+    began = time.process_time()
     assert hook(world, call + "\nCANOPY_TURN_ID=x canopy caller tier")[0] == 2
-    assert time.monotonic() - began < 8
+    assert time.process_time() - began < limit(4)
 
 
 @pytest.mark.parametrize("text", ["$(" * 20000, "`" * 20001, "$((" * 15000, "$(x) " * 5000, "`x` " * 5000, "\\" * 50000])
@@ -156,4 +157,4 @@ def test_long_text_takes_no_time(text):
     began = time.process_time()
     for read in (gating_guard._statements, gating_guard._scan_commands):
         read(HEAD + text + TAIL)
-    assert time.process_time() - began < 10
+    assert time.process_time() - began < limit(4)
