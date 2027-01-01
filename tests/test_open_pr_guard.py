@@ -510,3 +510,49 @@ def test_a_second_foreground_wait_that_set_the_wake_up_itself_carries_it_too(sto
 def test_a_wait_that_was_refused_is_over_or_is_another_prs_carries_nothing(stop, cmd, said):
     stop.prs["7"] = {}
     assert stop(CREATED + _call(cmd, said, "t2"))["decision"] == "block"
+
+
+def _tool(name, answer, tid, **args):
+    """One call of a canopy-web MCP tool, with its answer as text blocks, as Claude Code keeps it."""
+    return [{"message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": tid, "name": f"mcp__plugin_canopy_canopy-web__{name}",
+                 "input": {"repo": "o/r", "number": 7, **args}}]}},
+            {"message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": tid, "content": [{"type": "text", "text": answer}]}]}}]
+
+
+def _watch(tid="t2", **said):
+    return _tool("watch_pull_request", json.dumps({
+        "watching": True, "outcome": "", "link": "https://github.com/o/r/pull/7", "until": "merged",
+        "expires_at": "2999-01-01T00:00:00Z", "note": "", **said}), tid)
+
+
+def test_a_pr_watched_with_the_mcp_tool_is_carried_and_gets_no_second_message(stop):
+    stop.prs["7"] = {}
+    _present(stop)
+    assert stop(CREATED + _watch(), last_assistant_message="PR 7 is merging.") is None
+    assert stop(CREATED + _watch() + OVER + _watch("t3")) is None
+    assert "o/r#7" in stop(CREATED + _watch() + OVER)["reason"]
+
+
+BOTH_OVER = [{"type": "user", "message": {"role": "user", "content": (
+    "Automatic message from canopy: the time you set here has come. Look first at what you were waiting for.\n\n"
+    "Another wait you set here is over too. https://github.com/o/r/pull/7 has a failed check")}}]
+
+
+@pytest.mark.parametrize("calls", [
+    _watch(watching=False, outcome="check_failed", expires_at=None),
+    _watch(expires_at="2020-01-01T00:00:00Z"),
+    _watch(link="https://github.com/o/r/pull/8"),
+    _tool("watch_pull_request", "HTTP 422: public repositories only", "t2"),
+    _tool("watch_pull_request", "[1]", "t2"),
+    _tool("watch_workflow_run", json.dumps({"watching": True, "link": "https://github.com/o/r/actions/runs/7"}), "t2"),
+    _watch() + _watch("t3", watching=False, outcome="check_failed", expires_at=None),
+    _watch() + BOTH_OVER,
+    _call(WAKE, WAITS, "t2") + BOTH_OVER,
+    _watch() + _tool("stop_watching_pull_request", '{"stopped": true}', "t3", repo=" O/R "),
+], ids=["check failed", "run out", "another PR", "refused", "no object", "a run", "set again after a failure", "the second of two that ended", "the same, set by command",
+        "taken back"])
+def test_a_tool_watch_that_does_not_hold_this_pr_carries_nothing(stop, calls):
+    stop.prs["7"] = {}
+    assert stop(CREATED + calls)["decision"] == "block"
