@@ -121,12 +121,88 @@ def test_one_that_says_the_same_about_the_same_file(world, title, body):
     assert world.look()["named"] == [f"{REPO}#12"]
 
 
+def test_two_words_alike_need_a_line_alike_too(world):
+    world.prs = [_pr(title="An alarm for every angle", files={DOOR: "@@\n+    return 1\n"})]
+    assert not world.look()["named"]
+    world.prs = [_pr(title="An alarm for every angle", files={DOOR: _adds("    return bool(door.latch)")})]
+    assert "its title is about the same (alarm, angle)" in world.look()["note"]
+
+
 def test_what_the_pull_request_says_counts_too(world):
     _git(world.clone, "commit", "--amend", "-q", "-m", "wip")
     world.prs = [_pr(title="Hinge sensor drift", files={DOOR: "+x"})]
     assert not world.look()["named"]
     world.prs += [_pr(13, "Hinges: the sensor drifts", branch="fix-door")]
     assert world.look()["named"] == [f"{REPO}#12"]
+
+
+GUARD = '    if door.angle_now is None and not door.latch: return "shut"'
+MORE = [f"    step_{i} = measure_the_hinge(door, offset={i})" for i in range(60)]
+
+
+def _rebranch(world, files, message="wip"):
+    """The clone on a new branch from main, with one commit that leaves `files` as given."""
+    _git(world.clone, "switch", "-q", "main")
+    _git(world.clone, "switch", "-q", "-c", "again")
+    for path, text in files.items():
+        world.write(path, text)
+    world.commit(message)
+
+
+def _adds(*lines):
+    return "@@ -1,2 +1,9 @@\n def closed(door):\n" + "".join(f"+{ln}\n" for ln in lines)
+
+
+def test_one_that_adds_the_same_line_and_takes_out_nothing(world):
+    _rebranch(world, {DOOR: BEFORE.replace(":\n", f":\n{GUARD}\n", 1)})
+    world.prs = [_pr(title="Windows", files={DOOR: _adds(GUARD)})]
+    assert f"both of you add the same lines to {DOOR}" in world.look()["note"]
+
+
+@pytest.mark.parametrize("line", ["import collections.abc", "from door_parts.hinge import measure_angle", "", "    })", "    })  # ----------------",
+                                  "    measure_the_hinge,", "    measure_the_hinge, door_frame_width", "    return None",
+                                  "    log.warning('the door would not say')"])
+def test_the_same_line_added_that_says_nothing(world, line):
+    """An import, a bracket, or what stands in the repo already."""
+    _git(world.clone, "switch", "-q", "main")
+    world.write("src/window.py", "def shut(w):\n  log.warning('the door would not say')\n")
+    world.commit("windows")
+    _git(world.clone, "update-ref", "refs/remotes/origin/main", "main")
+    _rebranch(world, {DOOR: f"{line}\n{BEFORE}"})
+    world.prs = [_pr(title="Windows", files={DOOR: _adds(line)})]
+    assert world.look() == {"note": "", "named": []}
+
+
+@pytest.mark.parametrize("was, now", [
+    ("from door_parts.hinge import measure_angle", "from door_parts.hinge import measure_angle, width"),
+    ("import { measureTheAngle } from './door-parts'", "import { measureTheAngle, w } from './door-parts'"),
+    ("    measure_the_angle_of,", "    measure_the_angle_of, w,")])
+def test_both_change_the_same_import_and_nothing_else_alike(world, was, now):
+    _git(world.clone, "switch", "-q", "main")
+    world.write(DOOR, f"{was}\n{BEFORE}")
+    world.commit("parts")
+    _git(world.clone, "update-ref", "refs/remotes/origin/main", "main")
+    _rebranch(world, {DOOR: f"{now}\n{BEFORE}"})
+    world.prs = [_pr(title="Windows", files={DOOR: f"@@\n-{was}\n+{now}\n"})]
+    assert world.look() == {"note": "", "named": []}
+
+
+def test_one_line_alike_in_two_long_changes_says_nothing(world):
+    _rebranch(world, {DOOR: "\n".join([BEFORE, GUARD, *MORE])})
+    other = [ln.replace("hinge", "frame") for ln in MORE]
+    world.prs = [_pr(title="Windows", files={DOOR: _adds(GUARD, *other)})]
+    assert not world.look()["named"]
+    world.prs = [_pr(title="Windows", files={DOOR: _adds(GUARD)})]
+    assert world.look()["named"], "the other one is all in mine"
+
+
+@pytest.mark.parametrize("mine, theirs, named", [
+    ("Part of #77", "Closes #77", False), ("See #77 and finding 1234", "For finding 1234", False), ("Calls `hinge_angle_of`", "hinge_angle_of", False),
+    ("Fixes #77", "Closes #77", True), ("Closes other/repo#77", "Closes #77", False)])
+def test_with_no_file_in_common_only_two_that_close_one_issue_are_the_same(world, mine, theirs, named):
+    _git(world.clone, "commit", "--amend", "-q", "-m", mine)
+    world.prs = [_pr(title=f"Windows {theirs}", body=theirs, files={"src/window.py": "+x"})]
+    assert bool(world.look()["named"]) is named
 
 
 # ── what is not ──
@@ -205,7 +281,7 @@ def test_an_odd_answer_is_silence(world, odd):
 
 def test_a_github_that_hangs_holds_nothing_up(world):
     began = time.monotonic()
-    assert same_change.look(str(world.clone), get=lambda *_: time.sleep(3), budget=0.5) == {"note": "", "named": []}
+    assert same_change.look(str(world.clone), get=lambda *_: time.sleep(3), budget=0.5) == {"note": "", "named": [], "slow": True}
     assert time.monotonic() - began < limit(2)
 
 
@@ -230,7 +306,7 @@ def after(world, tmp_path, request):
     programs, start = tmp_path / "programs", request.param
     programs.mkdir()
     (programs / "canopy").write_text(start.replace("PYTHON", sys.executable))
-    (tmp_path / "gh.py").write_text(f"import json, sys\nopen({str(tmp_path / 'asked')!r}, 'a').write(sys.argv[2] + '\\n')\n"
+    (tmp_path / "gh.py").write_text(f"import json, sys, time, pathlib\ntime.sleep(9 * pathlib.Path({str(tmp_path / 'hangs')!r}).exists())\nopen({str(tmp_path / 'asked')!r}, 'a').write(sys.argv[2] + '\\n')\n"
                                  f"said = json.load(open({str(tmp_path / 'github.json')!r}))\n"
                                  "sys.exit(1) if said is None else print(json.dumps(said.get(sys.argv[2].split('/', 3)[3].split('&')[0], [])))\n")
     (programs / "gh").write_text(f'#!/bin/sh\nexec "{sys.executable}" "{tmp_path}/gh.py" "$@"\n')
@@ -261,6 +337,8 @@ CREATED = f"https://github.com/{REPO}/pull/13\n"
 
 @pytest.mark.parametrize("command", [
     "git commit -qam x", "git push -u origin HEAD 2>&1 | tail -3", "gh pr create --title t --body b", "gh pr new --fill",
+    "gh pr \\\n  create --title t \\\n  --body b", "gh \\\n pr create --fill", "git \\\n  commit -qm x", "git cherry-pick abc123", "git -C . cherry-pick --continue",
+    "git am < fix.patch", "git am --continue", "git revert --no-edit abc123", "git add -A && GIT_EDITOR=true git rebase --continue",
     "if true; then timeout 60 gh pr create --fill; fi", "N=$(gh pr create --fill)", "cat > b.md <<'E'\ntext\nE\ngh pr create --body-file b.md"])
 def test_the_agent_hears_it_after_a_commit_a_push_or_a_create(world, after, command):
     world.prs = [_pr()]
@@ -286,7 +364,8 @@ def test_without_it_nothing_is_said(world, after):
     assert after("git commit -qm x") == ""
 
 
-@pytest.mark.parametrize("command", ["git status", "git log --grep push", "echo 'git commit'", "gh pr list", "gh pr view 3", "git commit --dry-run",
+@pytest.mark.parametrize("command", ["git status", "git log --grep push", "echo 'git commit'", "gh pr list", "gh pr view 3", "git commit --dry-run", "git cherry-pick --abort",
+                                     "git cherry-pick -n abc", "git am --abort", "git rebase --abort", "git rebase origin/main", "git log --grep 'I am'",
                                      "git push --dry-run", "gh pr create --help", "cd $UNKNOWN && git commit -qm x"])
 def test_no_other_call_asks_github(world, after, command):
     world.prs = [_pr()]
@@ -338,3 +417,32 @@ def test_a_github_that_cannot_be_read_is_silence_and_a_failed_call_is_left_alone
     assert after("gh pr create --fill", CREATED, github=False) == ""
     assert after("git commit -qm x", "nothing to commit", event="PostToolUseFailure") == "" and world.asked == []
     assert "/pull/12" in after("gh pr create --fill && false", "Exit code 1\n" + CREATED, event="PostToolUseFailure")
+
+
+def test_after_one_wait_in_vain_github_is_left_alone_for_a_while(world, after, tmp_path):
+    """A GitHub that hangs costs its four seconds once, not at every commit, push and create."""
+    world.prs = [_pr()]
+    (tmp_path / "hangs").write_text("")
+    assert after("git commit -qm x") == ""
+    (tmp_path / "hangs").unlink()
+    for command in ("git push", "gh pr create --fill", "git commit -qm y"):
+        assert after(command, CREATED) == "" and world.asked == []
+    kept = next((tmp_path / "state").glob("canopy-same-work-*-s1.json"))
+    said = json.loads(kept.read_text())
+    assert f"{REPO}#13" in said["skip"], "its own pull request is still noted"
+    kept.write_text(json.dumps({**said, "quiet": time.time() - 1}))
+    assert "/pull/12" in after("git push"), "the branch was not looked at yet"
+
+
+def test_lines_added_alike_in_a_pull_request_read_from_github(world, after, tmp_path):
+    """Without a clone it cannot be told whether the repo has a line already: one alike is not enough."""
+    two = _adds(GUARD, "    door.latch = door.latch or LATCH_BY_DEFAULT")
+    for patch, named in ((_adds(GUARD), False), (two, True)):
+        mine = {"number": 13, "base": {"ref": "main"}, "head": {"ref": "fix-door", "sha": "c"}}
+        world.prs = [_pr(title="Windows", files={DOOR: patch})]
+
+        def get(path, timeout, patch=patch):
+            if path.endswith("pulls/13"):
+                return mine
+            return {**world.answer(path), "files": [{"filename": DOOR, "patch": patch}]} if "/compare/" in path else world.answer(path)
+        assert bool(same_change.look("", pull=f"{REPO}#13", get=get)["named"]) is named

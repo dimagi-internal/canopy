@@ -380,7 +380,8 @@ def credential_failure(data: dict) -> str:
 #: A shell or git could not change folder: what lost_folder.py is loaded for.
 _NO_FOLDER = re.compile(r"(?:cd|pushd): .{1,300}: No such file|can't cd to |:(?:cd|pushd):|cannot change to '|cd: no such file")
 #: The command sends a change on its way: what same_work.py is loaded for.
-_SENDS_CHANGE = re.compile(r"\bgit\b[^;&|\n]*\b(?:commit|push)\b|\bgh\b[^;&|\n]*\bpr\b[^;&|\n]*\b(?:create|new)\b")
+_SENDS_CHANGE = re.compile(r"\bgit\b(?:[^;&|\n]|\\\n)*\b(?:commit|push|cherry-pick|am|revert|rebase)\b"
+                           r"|\bgh\b(?:[^;&|\n]|\\\n)*\bpr\b(?:[^;&|\n]|\\\n)*\b(?:create|new)\b")
 HIDDEN = "[hidden]"
 _CALL_LOG = "Call log:"
 _ANSI = r"\x1b\[[\d;]*m"
