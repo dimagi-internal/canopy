@@ -107,6 +107,8 @@ _LATER = re.compile(
     r"|\bI won['’]t (?:see|know)[^.\n]{0,30}\bunless you"
     r"|\bI (?:haven['’]t|have not) (?:yet )?seen (?:it|this|that) (?:work|happen|run)\b(?! since)"
     r"|\b(?:hasn['’]t|has not) been (?:tested|tried|seen)\b[^.\n]{0,60}\byet\b"
+    r"|\bonly (?:the|my|our|its)(?: own)? tests? (?:shows?|proves?|covers?|says?) (?:it|this|that|so)\b"
+    r"|\bI (?:could not|couldn['’]t|cannot|can['’]t) (?:try|test|watch|see (?:it|this|that)) ?[^.;\n]{0,60}\b(?:live|for real|in real use)\b(?! at first)"
     r"|\bthe (?:real|first real) (?:test|proof) (?:is|comes|will)\b|\bthe proof (?:comes|will come)\b"
     r"|\bwe['’]ll (?:only )?know (?:tomorrow|tonight|next|when|once|after)\b"
     r"|\bworth checking\b[^.\n]{0,40}\bin (?:a|two|\d+) (?:day|week|month)", re.I)
