@@ -62,8 +62,8 @@ ONE_SHOT_POLL = (
     "them, whatever Claude Code's hints say)"
 )
 
-FIX = ("run the work in the FOREGROUND — split long runs into chunks under 10 minutes (the Bash "
-       "timeout cap is 600000 ms) and loop; never end the turn with work outstanding. To WAIT "
+FIX = ("run the work in the FOREGROUND — a test suite or anything else of minutes with `canopy long -- <command>` "
+       "(no time limit cuts it; exit 3: run the same again); never end the turn with work outstanding. To WAIT "
        "for something (CI, a merge, a deploy, another turn), use " + ONE_SHOT_POLL)
 
 #: What to do instead of a background or forked sub-agent: the split itself is fine.

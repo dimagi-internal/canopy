@@ -83,8 +83,8 @@ A `merge_queue` rule means `gh pr merge <n> --auto`, no strategy flag. Repos wit
 - **A failure on main, or one every agent is hitting: look for the fix first.** `gh pr list --state open
   --search "<the failing file or error>"` before writing it, and again just before `gh pr create`. If
   one exists, help that one.
-- **Run the repo's guard command before every push** (its CLAUDE.md names it; canopy-web: `uv run pytest
-  -m guard`). The rules about wording and structure fail only there, and each failure costs a CI round.
+- **Run the repo's guard command before every push** (its CLAUDE.md names it), and any suite of minutes as
+  `canopy long -- <command>`, which no time limit cuts (`testing.md`).
 - **New or wider access is the owner's yes, once, before the merge**: an IAM role or policy, a credential,
   a grant, a wider route. Say who gains what, and that merging puts it live. A dispatch brief is not that
   approval.

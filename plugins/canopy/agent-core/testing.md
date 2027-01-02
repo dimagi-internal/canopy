@@ -34,6 +34,21 @@ change and may fail without blocking goes red on main unseen (one of ours stayed
 make it block, or move it to a nightly run that files an issue. Look before adding a slow check, and when a queue feels stuck. Before deleting a test of
 real code, plant a bug in that code: if nothing else fails, keep the test.
 
+## A suite longer than one call
+
+A Bash call ends at its time limit and takes the tests in it along, with no result. Start a whole suite, a build, anything
+that may take minutes, with:
+
+```bash
+canopy long -- uv run pytest -q        # in the repo's folder; the words of the command, no quotes around it all
+```
+
+It runs apart from the call and waits what fits in one. Exit 0: passed. 1: failed, with the end of the output and the
+file that holds all of it. **3: still running, run the same command again** (or `--ask <id>`): it asks, it does not start a second.
+4: no result (stopped, killed, over its 60 minutes (`--limit`), the machine restarted), which is never a pass. Join what
+needs a pass with `&&`; several commands are `canopy long -- bash -c '…'`. `--stop <id>` ends it. Ask until it is over
+before you end your turn.
+
 ## How it runs
 
 - **On the engine production uses.** PostgreSQL code is tested on PostgreSQL.

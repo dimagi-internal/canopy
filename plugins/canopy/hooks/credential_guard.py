@@ -204,7 +204,12 @@ def runs_credentialed(command: str) -> bool:
     return any(_credentialed_segment(seg) for seg in _segments(command))
 
 
+#: What `canopy long` runs is judged, not that canopy runs it: a failing test often prints such an error.
+_LONG = re.compile(r"(?:\S*/)?canopy\s+long(?:\s+--(?:limit|seconds)[= ]\d+|\s+--)*(?:\s+|$)")
+
+
 def _credentialed_segment(seg: str) -> bool:
+    seg = _LONG.sub("", seg, count=1) if _LONG.match(seg) else seg
     if not CREDENTIALED_COMMAND.match(seg):
         return False
     exe = seg.split(None, 1)[0]
@@ -778,20 +783,27 @@ def before_tool(data: dict) -> dict | None:
         "permissionDecisionReason": PRE_REASON.format(reason=lock.get("reason") or "", filed=filed)}}
 
 
-def add_folder_note(data: dict, out: dict | None) -> dict | None:
-    """`out` with where a folder is that a relative `cd` of this call did not find (lost_folder.py, loaded only then)."""
+def _helper(name: str):
+    here = os.path.dirname(os.path.abspath(__file__))
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    return __import__(name)
+
+
+def add_notes(data: dict, out: dict | None) -> dict | None:
+    """`out` with what helps after this failure: where a folder is that a relative `cd` of this call did not find
+    (lost_folder.py), and how to run tests that the call's time limit cut (cut_tests.py). Each is loaded only then."""
     if data.get("tool_name") != "Bash" or (out and ("continue" in out or "decision" in out)):
         return out
     try:
         text = _text(data.get("error") if "error" in data else data.get("tool_response"))
-        if not _NO_FOLDER.search(text):
-            return out
-        here = os.path.dirname(os.path.abspath(__file__))
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import lost_folder
-        note = lost_folder.note(str((data.get("tool_input") or {}).get("command") or ""), text, str(data.get("cwd") or ""),
-                                str(data.get("session_id") or ""), os.environ.get("CLAUDE_PROJECT_DIR") or "")
+        command, cwd, note = str((data.get("tool_input") or {}).get("command") or ""), str(data.get("cwd") or ""), ""
+        if _NO_FOLDER.search(text):
+            note = _helper("lost_folder").note(command, text, cwd, str(data.get("session_id") or ""),
+                                               os.environ.get("CLAUDE_PROJECT_DIR") or "")
+        if not note and "Command timed out after" in text[:80]:
+            cut = _helper("cut_tests")
+            note = cut.note(command, cwd) if cut.CUT.match(text) else ""
     except Exception:  # noqa: BLE001 — a help, never a reason to lose what the guard has to say
         return out
     if not note:
@@ -811,7 +823,7 @@ def main(argv) -> int:
             hidden = hide_printed_logins(data)
             if hidden:  # so that an abort does not quote it either
                 data["tool_response"] = hidden["hookSpecificOutput"]["updatedToolOutput"]
-            out = add_folder_note(data, after_tool(data))
+            out = add_notes(data, after_tool(data))
             if hidden:
                 out = {**(out or {}), "hookSpecificOutput": {**(out or {}).get("hookSpecificOutput", {}),
                                                              **hidden["hookSpecificOutput"]}}

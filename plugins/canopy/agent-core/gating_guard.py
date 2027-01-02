@@ -2788,6 +2788,10 @@ def _with_input(tool_input):
     return 0, json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "updatedInput": tool_input}}), ""
 
 
+#: `canopy long -- <command>` runs the command apart from the call (src/orchestrator/long_cli.py).
+_LONG = re.compile(r"(?<![^\s;&|(){}])(?:\S*/)?canopy\s+long(?:\s+--(?:limit|seconds)[= ]\s*\d+|\s+--(?=\s))*(?=\s)")
+
+
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     if not payload.get(_IN_SCRIPT):
         _PythonTime.until = None
@@ -2800,6 +2804,14 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
         return 0, "", ""
     subject = subject_for(tool_name, payload.get("tool_input"))
     cwd = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR", "")
+
+    alone = _LONG.sub("", subject) if tool_name in SHELL_TOOLS else subject
+    if alone != subject:
+        # What it runs, as if it stood there by itself. No corrections (another mode has none): they would be lost.
+        code, out, err = _evaluate(cfg, repo_dir, {
+            **payload, "permission_mode": "default", "tool_input": {**payload["tool_input"], "command": alone}}, slug, name, agent)
+        if code or "permissionDecision" in out:
+            return code, out, err
 
     rails = baseline_rails(cfg, slug, agent=agent)
     if rails is None and tool_name not in FAIL_OPEN_TOOLS:
@@ -6160,6 +6172,8 @@ _TESTS_NOTED = r'''_canopy_kind() {
       a=; while [ $# -gt 1 ]; do case "$1" in -m) a=1; shift; break;; @PY@) shift 2;; -c) break;; -*) shift;; *) break;; esac; done
       [ -n "$a" ] || return 0;;
     npx) while [ $# -gt 1 ]; do case "$1" in -p|--package) shift 2;; -*) shift;; *) break;; esac; done;;
+    canopy) [ "${1-}" = long ] || return 0; shift
+      while [ $# -gt 1 ]; do case "$1" in --limit|--seconds) shift 2;; -*) shift;; *) break;; esac; done;;
     pytest|pytest@*|py.test|unittest) k=py; break;;
     vitest|vitest@*|jest|jest@*) k=js; break;;
     npm) while [ $# -gt 0 ]; do a="$1"; shift; case "$a" in --prefix|-C|-w|--workspace) [ $# -eq 0 ] || shift;;
@@ -6239,6 +6253,9 @@ def _test_kind(w):
         del args[:args[:1] in (["-m"], ["--module"])]
     elif prog == "npx":
         drop_options(("-p", "--package"))
+    elif prog == "canopy" and args[:1] == ["long"]:
+        del args[0]
+        drop_options(("--limit", "--seconds"))
     elif prog == "coverage" or _PYTHON.fullmatch(prog):
         drop_options(_PY_VALUES, ("-m", "-c"))
         if args[:1] != ["-m"]:
