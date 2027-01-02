@@ -5,25 +5,31 @@ again in parts. This starts the command on its own, keeps what it prints in a fi
 over first, the same command (or `--ask <id>`) asks again.
 
     canopy long -- uv run pytest -q           start it, or ask about the one that runs in this folder
-    canopy long -- bash -c 'make && make check'   more than one command; a failure inside a pipe counts
+    canopy long -- bash -c 'make && make check'   more than one command
     canopy long --ask 3f9a2b71c0              ask from any folder; prints a finished one again
     canopy long --stop 3f9a2b71c0             end it
 
 Exit: 0 it passed · 1 it failed · 3 still running, ask again · 4 no result: stopped, killed, over its limit, or lost
 with the machine. 4 is never a pass and never a failure of the tests.
 
-One command in one folder runs once at a time, whoever asks. Once its result was shown, the same command runs it anew.
+A failure inside a pipe counts with `bash -c`, also behind `X=1`, `env`, `timeout`, `nice`, `nohup`. Anywhere else (`sh -c`, a
+script) the shell says only how the last command of a pipe ended.
+
+One command in one folder with the same environment runs once at a time, whoever asks. Once its result was shown, the same command runs it anew.
 Each run is a folder in ~/.canopy/long: `run.json`, `output.log`, `result.json`, and `alive`, a file the run keeps locked. The
 lock goes with its processes, however they end, so "no lock and no result" is a lost run.
 
-The rails judge the command after `--` as if it stood alone (`agent-core/gating_guard.py` `_LONG`).
+The rails judge the command after `--` as if it stood alone: on the Bash call (`agent-core/gating_guard.py`, `_apart`), and
+again here on the exact words before anything starts (`_refusal`). Refused: exit 2, with the rail's words.
 """
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -33,13 +39,15 @@ from pathlib import Path
 
 import click
 
+from orchestrator import rails_cli
+
 try:
     import fcntl
 except ImportError:  # Windows: the command says so, nothing else breaks
     fcntl = None
 
 ROOT = Path.home() / ".canopy" / "long"
-PASSED, FAILED, RUNNING, NO_RESULT = 0, 1, 3, 4
+PASSED, FAILED, REFUSED, RUNNING, NO_RESULT = 0, 1, 2, 3, 4
 MAX_WAIT = 270
 LIMIT_MINUTES, MAX_LIMIT_MINUTES = 60, 240
 #: A result nobody was shown is given to the next who asks only this long: later it is about other code.
@@ -102,9 +110,15 @@ def _files_now(cwd: str) -> str:
     """A mark that changes when the code in this folder does; "" outside a git checkout."""
     try:
         said = [subprocess.run(["git", "--no-optional-locks", *args], cwd=cwd, capture_output=True, timeout=20, check=True).stdout
-                for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"])]
+                for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"],
+                             ["ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"], ["rev-parse", "--show-toplevel"])]
     except (OSError, subprocess.SubprocessError):
         return ""
+    *said, new, top = said
+    for name in filter(None, new.split(b"\0")):       # git does not say when a file it does not follow changes
+        with contextlib.suppress(OSError):
+            about = os.stat(os.path.join(top.rstrip(b"\n"), name))
+            said.append(b"%s %d %d" % (name, about.st_size, about.st_mtime_ns))
     return hashlib.sha256(b"\0".join(said)).hexdigest()
 
 
@@ -254,13 +268,78 @@ def _forget_old() -> None:
                 shutil.rmtree(run, ignore_errors=True)
 
 
+#: What starts another command and leaves its words as they are.
+_BEFORE_BASH = {"env", "timeout", "nice", "nohup", "stdbuf", "setsid"}
+
+
 def _argv(words: list[str]) -> list[str]:
     """`words` as they are started: `X=1 cmd` as the shell reads it, and `bash -c` with a failure inside a pipe counted."""
     if "=" in words[0] and words[0].partition("=")[0].isidentifier():
-        return ["env", *words]
-    if os.path.basename(words[0]) == "bash" and words[1:2] in (["-c"], ["-lc"]):
-        return [words[0], "-o", "pipefail", *words[1:]]
+        words = ["env", *words]
+    at = next((i for i, w in enumerate(words) if os.path.basename(w) == "bash"), None)
+    if at is not None and (at == 0 or os.path.basename(words[0]) in _BEFORE_BASH):
+        options = itertools.takewhile(lambda w: w.startswith("-"), words[at + 1:])
+        if any(re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", w) for w in options):
+            return [*words[:at + 1], "-o", "pipefail", *words[at + 1:]]
     return words
+
+
+#: Names that differ between two calls that mean the same: the shell's own, Claude Code's, and which turn this is.
+_PASSING = re.compile(r"_|PWD|OLDPWD|SHLVL|COLUMNS|LINES|TERM(?:_\w+)?|AI_AGENT|CLAUDE\w*|CANOPY_(?:CALLER|REQUESTED_BY|ON_USE_FILE|TURN_\w+)")
+
+
+def _id(cwd: str, words: list[str]) -> str:
+    """One name for the same words in the same folder with the same settings. A hash: no value is kept."""
+    settings = [f"{k}={v}" for k, v in sorted(os.environ.items()) if not _PASSING.fullmatch(k)]
+    return hashlib.sha256("\0".join([cwd, *words, "", *settings]).encode("utf-8", "surrogateescape")).hexdigest()[:10]
+
+
+#: The rails that judge what a command may do. The others judge how a call waits, and this one's wait is its own.
+RAILS = ("gating_guard.py", "profile_guard.py")
+
+
+def _forms(words: list[str]) -> list[str]:
+    """`words` as a shell call: whole, without `env X=1`, `timeout 9` before them, and the text a shell in them is given. A
+    rail that looks for a command where a command begins sees it in one of these."""
+    bare = list(words)
+    while len(bare) > 1 and (os.path.basename(bare[0]) in _BEFORE_BASH or re.match(r"-|\w+=|[\d.]+[smhd]?$", bare[0])):
+        bare.pop(0)
+    text = []
+    if os.path.basename(bare[0]) in ("bash", "sh", "zsh", "dash", "ksh"):
+        given = next((i for i, w in enumerate(bare) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", w)), len(bare))
+        text = bare[given + 1:given + 2]
+    return list(dict.fromkeys([shlex.join(words), shlex.join(bare), *text]))
+
+
+def _refusal(words: list[str], cwd: str) -> str:
+    """Why canopy's rails refuse these words, or "". Asked here, where the words are exact: the rails on the Bash call read
+    them out of its text, and a text can always be spelled in one more way."""
+    session = os.environ.get(rails_cli.SESSION_ENV, "").strip()
+    in_turn = any(os.environ.get(k) for k in ("CANOPY_TURN_ID", "CANOPY_AGENT", "CANOPY_AGENT_SLUG", "CANOPY_ONE_SHOT_TURN")) \
+        or "CANOPY_REQUESTED_BY" in os.environ
+    if not session and not in_turn:
+        return ""           # a person's own terminal, which has no rails
+    unasked = "canopy's rails could not be asked about this command, and in an agent's turn nothing runs without them" if in_turn else ""
+    plugin = rails_cli._installed_plugin_dir(Path.home())
+    try:
+        hooks = [h for h in rails_cli.hooks_for(plugin, "Bash") if rails_cli._name(h) in RAILS] if plugin else []
+    except (OSError, ValueError, KeyError):
+        hooks = []
+    if {rails_cli._name(h) for h in hooks} != set(RAILS):
+        return unasked and f"{unasked} (no canopy plugin with them is installed here)"
+    log = rails_cli.transcript_of(session)
+    # Another mode than a runner's: there a rail may correct a call instead of refusing it, and these words stay as they are.
+    payload = {"session_id": session, "transcript_path": log, "cwd": cwd, "permission_mode": "default", "hook_event_name": "PreToolUse",
+               "tool_name": "Bash", "tool_use_id": "toolu_canopy_long"}
+    for command, hook in itertools.product(_forms(words), hooks):
+        kind, said = rails_cli.ask(hook, plugin, {**payload, "tool_input": {"command": command}}, rails_cli.start_folder(log) or cwd)
+        if kind == "refused":
+            return said or f"{rails_cli._name(hook)} refuses it"
+        if kind == "asks":
+            return f"it needs a person's yes first, which a run of its own cannot wait for: {said}"
+        if kind == "broke" and unasked:
+            return f"{unasked} ({rails_cli._name(hook)}: {said})"
+    return ""
 
 
 @click.command("long", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
@@ -277,7 +356,7 @@ def long_cmd(ask, stop, limit, seconds, command):
     \b
     canopy long -- uv run pytest -q    start it, or ask about the one running here
     canopy long --ask ID               ask again, from any folder
-    Exit: 0 passed, 1 failed, 3 still running (ask again), 4 no result (stopped, killed, lost).
+    Exit: 0 passed, 1 failed, 2 refused by a rail, 3 still running (ask again), 4 no result (stopped, killed, lost).
     """
     if fcntl is None:
         raise click.UsageError("not available on Windows")
@@ -300,13 +379,20 @@ def long_cmd(ask, stop, limit, seconds, command):
             _wait(run, seconds)
         raise SystemExit(_tell(run))
     words, cwd = _argv(list(command)), os.path.realpath(os.getcwd())
-    run = ROOT / hashlib.sha256("\0".join([cwd, *words]).encode()).hexdigest()[:10]
+    if said := _refusal(words, cwd):
+        click.echo(f"canopy long: NOT STARTED: {said}", err=True)
+        raise SystemExit(REFUSED)
+    run = ROOT / _id(cwd, words)
     with _only_one(run):
         state, result = _state(run)
         unseen = state in ("done", "lost") and not (run / "told").exists() \
             and time.time() - (result.get("ended") or _read(run / "run.json")["started"]) < FRESH
         if state != "running" and not unseen:
             _forget_old()
+            for other in ROOT.glob("*/run.json"):
+                about = _read(other)
+                if about.get("command") == words and about.get("cwd") == cwd and other.parent != run and _state(other.parent)[0] == "running":
+                    click.echo(f"canopy long: the same command runs here with another environment (id {other.parent.name}); this is a run of its own", err=True)
             _start(run, words, cwd, limit)
             click.echo(f"canopy long: started, for {limit} minutes at most (id {run.name})", err=True)
     _wait(run, seconds)

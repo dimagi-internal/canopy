@@ -42,24 +42,35 @@ def told(guard, monkeypatch, capsys):
     ("python3 - <<'E'\nprint('it')\nE\nuv run python scripts/guards.py --part 1/2", "cd /r && canopy long -- uv run python scripts/guards.py --part 1/2"),
     ("# don't\ntime make test", "cd /r && canopy long -- make test"),
     ("./scripts/test-docs.sh", "cd /r && canopy long -- ./scripts/test-docs.sh"),
+    ("python manage.py test shop 2>&1 | tail", "cd /r && canopy long -- python manage.py test shop"),
+    ("poetry run pytest -q", "cd /r && canopy long -- poetry run pytest -q"),
+    ("bash -c 'cd web && npm test'", "cd /r && canopy long -- bash -c 'cd web && npm test'"),
+    ("make -C web -j 4 test", "cd /r && canopy long -- make -C web -j 4 test"),
+    ("npm run -w web test", "cd /r && canopy long -- npm run -w web test"),
+    ("python -m unittest", "cd /r && canopy long -- python -m unittest"),
+    ("uv run --extra dev --with a --with b --group c pytest -q", "cd /r && canopy long -- uv run --extra dev --with a --with b --group c pytest -q"),
+    ("env -u HOME CI=1 pytest", "cd /r && canopy long -- env -u HOME CI=1 pytest"),
     ("pytest tests/test_a*.py", "cd /r && canopy long -- pytest tests/test_a*.py"),
 ])
 def test_the_exact_command_is_named(told, command, then):
     assert f"`{then}`" in told(command)
 
 
-@pytest.mark.parametrize("command", ["for p in 1 2; do pytest $p; done", "T(){ pytest \"$@\"; }; T a", "cd $(mktemp -d); pytest"])
+@pytest.mark.parametrize("command", ["for p in 1 2; do pytest $p; done", "T(){ pytest \"$@\"; }; T a", "cd $(mktemp -d); pytest",
+                                     "export DB=1; python -m pytest -q", "source .venv/bin/activate && pytest", "pushd web; npm test"])
 def test_where_the_command_cannot_be_read_it_says_how(told, command):
     assert "`canopy long -- <the test command>`" in told(command)
 
 
 def test_a_cut_wait_on_a_long_run_is_no_loss(told):
-    assert "only the wait was cut" in told("cd x && canopy long -- pytest -q")
+    for command in ("cd x && canopy long -- pytest -q", "canopy long --ask 0123456789"):
+        assert "only the wait was cut" in told(command)
 
 
 @pytest.mark.parametrize("command", [
     "git push", "sleep 300", "grep -rn pytest .", "git commit -m 'pytest; npm test'", "cat > t.sh <<'E'\npytest\nE",
-    "uv run ruff check tests/test_a.py", "npm ls vitest", "npm ci", "pytest --collect-only -q", "canopy wait pr 3",
+    "uv run ruff check tests/test_a.py", "npm ls vitest", "npm ci", "make -C test build", "uv run --with pytest python x.py",
+    "python manage.py migrate", "bash -c 'git commit -m pytest'", "poetry install", "pytest --collect-only -q", "canopy wait pr 3",
 ])
 def test_a_cut_call_without_a_test_run_hears_nothing(told, command):
     assert told(command) == ""

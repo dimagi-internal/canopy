@@ -218,7 +218,7 @@ def render_text(candidates, top):
         lines.append(f"- transcript: `{c['transcript']}`")
         if c.get("git_available"):
             if c.get("commits"):
-                lines.append(f"- recent commits:")
+                lines.append("- recent commits:")
                 for ln in c["commits"]:
                     lines.append(f"    {ln}")
             if c.get("dirty"):

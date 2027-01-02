@@ -14,6 +14,7 @@ from click.testing import CliRunner
 from orchestrator import long_cli
 
 pytestmark = pytest.mark.skipif(long_cli.fcntl is None, reason="no Windows")
+PLUGIN = Path(__file__).resolve().parents[1] / "plugins" / "canopy"
 RUN = [sys.executable, "-c", "from orchestrator.long_cli import long_cmd; long_cmd()"]
 
 
@@ -22,6 +23,8 @@ def long(tmp_path, monkeypatch):
     monkeypatch.setattr(long_cli, "ROOT", tmp_path / "long")
     (tmp_path / "work").mkdir()
     monkeypatch.chdir(tmp_path / "work")
+    for name in [n for n in os.environ if n.startswith(("CANOPY", "CLAUDE"))]:
+        monkeypatch.delenv(name)
 
     def call(*args):
         r = CliRunner().invoke(long_cli.long_cmd, [str(a) for a in args])
@@ -54,7 +57,7 @@ def test_passed_and_failed_say_so_last_with_the_end_of_the_output(long):
 
 def test_a_run_outlives_the_call_that_started_it(tmp_path):
     """The call and all below it are killed, as at a time limit. A plain run dies with it."""
-    env = {**os.environ, "HOME": str(tmp_path)}
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("CANOPY", "CLAUDE"))}, "HOME": str(tmp_path)}
     args = ["--seconds", "60", "--", "sh", "-c", "sleep 1.5; echo all of it; touch done"]
     call = subprocess.Popen([*RUN, *args], cwd=tmp_path, env=env, start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     _until(lambda: any("group" in p.read_text() for p in tmp_path.glob(".canopy/long/*/run.json")))
@@ -78,7 +81,7 @@ def test_still_running_is_its_own_answer_and_the_same_command_does_not_run_twice
 
 
 def test_two_calls_at_the_same_moment_start_it_once(tmp_path):
-    env = {**os.environ, "HOME": str(tmp_path)}
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("CANOPY", "CLAUDE"))}, "HOME": str(tmp_path)}
     both = [subprocess.Popen([*RUN, "--", "sh", "-c", "echo x >> starts; sleep 2"], cwd=tmp_path, env=env, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL) for _ in range(2)]
     assert [p.wait(30) for p in both] == [0, 0]
@@ -163,8 +166,80 @@ def test_a_run_ends_at_its_limit_even_when_it_ignores_being_asked(long, tmp_path
     assert code == 4 and "limit of 1 minutes" in out
 
 
-def test_a_failure_inside_a_pipe_counts(long):
-    assert long("--", "bash", "-c", "false | tail -1")[0] == 1
+@pytest.mark.parametrize("before", [["bash", "-c"], ["bash", "-ec"], ["bash", "-l", "-c"], ["A=1", "bash", "-c"], ["timeout", "9", "bash", "-c"],
+                                    ["env", "B=2", "bash", "-c"], ["/bin/bash", "-c"]])
+def test_a_failure_inside_a_pipe_counts(long, before):
+    assert long("--", *before, "false | tail -1")[0] == 1
+
+
+def test_words_that_only_name_bash_are_left_alone():
+    for words in (["echo", "bash", "-c", "x"], ["bash", "a.sh", "-c"], ["sh", "-c", "x"]):
+        assert long_cli._argv(words) == words
+
+
+def test_another_environment_is_another_run(long, tmp_path, monkeypatch):
+    """The good run's PASSED must not answer for the bad one, while it runs or after."""
+    cmd = ["--", "sh", "-c", "sleep 1; test $M = good"]
+    monkeypatch.setenv("M", "good")
+    assert long("--seconds", 0, *cmd)[0] == 3
+    monkeypatch.setenv("M", "bad")
+    code, out = long(*cmd)
+    assert code == 1 and "another environment" in out
+    monkeypatch.setenv("M", "good")
+    assert long(*cmd)[0] == 0
+    monkeypatch.setenv("M", "secret-value-1")
+    long(*cmd)
+    assert not any("secret-value-1" in p.read_text() for p in (tmp_path / "long").rglob("*") if p.is_file())
+
+
+def test_what_changes_from_call_to_call_does_not_start_a_second_run(long, tmp_path, monkeypatch):
+    cmd = ["--", "sh", "-c", "echo x >> starts; sleep 1"]
+    for n in range(3):
+        for name in ("CLAUDE_CODE_SESSION_X", "SHLVL", "OLDPWD", "COLUMNS", "AI_AGENT"):
+            monkeypatch.setenv(name, str(n))
+        long("--seconds", 0, *cmd)
+    assert (tmp_path / "work/starts").read_text() == "x\n"
+
+
+@pytest.fixture
+def rails(long, tmp_path, monkeypatch):
+    """An agent's turn with canopy's own rails, and a rule of that agent against `frobnicate`, which does no harm."""
+    repo = tmp_path / "work"
+    (repo / "config").mkdir()
+    (repo / "config/agent.json").write_text(json.dumps({"slug": "someagent"}))
+    (repo / "config/gating.json").write_text(json.dumps({"slug": "someagent", "channels": [], "approve": [], "deny": [
+        {"tool": "Bash", "pattern": r"(?:^|[\n;&|(])\s*frobnicate\b", "message": "someagent never frobnicates"}]}))
+    monkeypatch.setenv("CANOPY_AGENT", "someagent")
+    monkeypatch.setenv("CANOPY_AGENT_REPO", str(repo))
+    monkeypatch.setattr(long_cli.rails_cli, "_installed_plugin_dir", lambda home: PLUGIN)
+    return long
+
+
+@pytest.mark.parametrize("words", [["frobnicate", "now"], ["bash", "-c", "true; frobnicate now"], ["bash", "-lc", "frobnicate"], ["env", "A=b c", "frobnicate"],
+                                   ["A=b c", "frobnicate"], ["rm", "-rf", "/etc/"]])
+def test_the_rails_are_asked_about_the_exact_words_before_anything_starts(rails, tmp_path, words, monkeypatch):
+    monkeypatch.setattr(long_cli, "_start", lambda *a: pytest.fail("it was started"))
+    code, out = rails("--", *words)
+    assert code == 2 and "NOT STARTED" in out and ("never frobnicates" in out or "would delete" in out)
+
+
+def test_what_the_rails_let_through_runs(rails):
+    assert rails("--", "echo", "frobnicate")[0] == 0
+    assert rails("--", "bash", "-c", "for i in 1 2; do echo $i; done | tail -1")[0] == 0
+
+
+@pytest.mark.parametrize("plugin", [None, "empty", "broken"])
+def test_in_a_turn_nothing_starts_when_the_rails_cannot_be_asked(rails, tmp_path, monkeypatch, plugin):
+    folder = tmp_path / "plugin"
+    (folder / "hooks").mkdir(parents=True)
+    if plugin == "broken":
+        (folder / "hooks/hooks.json").write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "*", "hooks": [
+            {"type": "command", "command": f"true {name}; exit 1"} for name in long_cli.RAILS]}]}}))
+    monkeypatch.setattr(long_cli.rails_cli, "_installed_plugin_dir", lambda home: plugin and folder)
+    code, out = rails("--", "true")
+    assert code == 2 and "could not be asked" in out
+    monkeypatch.delenv("CANOPY_AGENT")
+    assert rails("--", "true")[0] == 0          # a person's terminal
 
 
 @pytest.mark.parametrize("args", [[], ["--"], ["--foo", "pytest"], ["pytest -q"], ["--ask", "x", "--", "true"], ["--seconds", "271", "--", "true"]])
@@ -188,6 +263,10 @@ def test_it_says_when_the_files_changed_after_the_start(long, tmp_path):
     assert "changed" not in long("--", "sh", "-c", "exit 0")[1]
     (tmp_path / "work/new.py").write_text("x")
     assert "files in that folder changed" in long("--ask", _run(tmp_path).name)[1]
+    code, out = long("--", "sh", "-c", "sleep 0.1; echo more >> new.py")        # one git does not follow
+    assert code == 0 and "files in that folder changed" in out
+    (tmp_path / "work/.git/info/exclude").write_text("out.log")
+    assert "changed" not in long("--", "sh", "-c", "echo a > out.log")[1]
 
 
 @pytest.mark.parametrize("env, seconds", [("270000", 240), ("120000", 100), (None, 100), ("x", 100), ("5000", 10)])

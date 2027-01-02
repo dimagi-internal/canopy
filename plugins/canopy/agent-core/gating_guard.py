@@ -2792,6 +2792,31 @@ def _with_input(tool_input):
 _LONG = re.compile(r"(?<![^\s;&|(){}])(?:\S*/)?canopy\s+long(?:\s+--(?:limit|seconds)[= ]\s*\d+|\s+--(?=\s))*(?=\s)")
 
 
+
+def _apart(subject, cwd):
+    """(command, its folder) of what each `canopy long` in `subject` runs. However it is spelled: the command itself asks
+    these rails again, about the words it was given (`_refusal` there)."""
+    if "long" not in subject:
+        return []
+    plain = _LONG.sub("", subject)          # in its place, so that what the rest of the call sets is known
+    found = [(plain, cwd)] if plain != subject else []
+    line = _Line(cwd)
+    for w, _ in _commands_run(subject, line):
+        k = 2 if [os.path.basename(w[0]), *w[1:2]] == ["uv", "run"] else 0
+        k = next((i for i in range(k, len(w) if k else 1) if os.path.basename(w[i]) == "canopy"), None)
+        if k is None or w[k + 1:k + 2] != ["long"]:
+            continue
+        rest = _redirects(w[k + 2:])[0]
+        while rest and rest[0].startswith("-"):
+            option = rest.pop(0)
+            if option == "--":
+                break
+            del rest[:option in ("--limit", "--seconds", "--ask", "--stop")]
+        if rest:
+            found.append((shlex.join(rest), line.cwd if line.cwd and os.path.isdir(line.cwd) else cwd))
+    return found
+
+
 def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     if not payload.get(_IN_SCRIPT):
         _PythonTime.until = None
@@ -2805,11 +2830,10 @@ def _evaluate(cfg, repo_dir, payload, slug, name, agent=True):
     subject = subject_for(tool_name, payload.get("tool_input"))
     cwd = payload.get("cwd") or os.environ.get("CLAUDE_PROJECT_DIR", "")
 
-    alone = _LONG.sub("", subject) if tool_name in SHELL_TOOLS else subject
-    if alone != subject:
+    for alone, folder in _apart(subject, cwd) if tool_name in SHELL_TOOLS else ():
         # What it runs, as if it stood there by itself. No corrections (another mode has none): they would be lost.
-        code, out, err = _evaluate(cfg, repo_dir, {
-            **payload, "permission_mode": "default", "tool_input": {**payload["tool_input"], "command": alone}}, slug, name, agent)
+        code, out, err = _evaluate(cfg, repo_dir, {**payload, "permission_mode": "default", "cwd": folder,
+                                                   "tool_input": {**payload["tool_input"], "command": alone}}, slug, name, agent)
         if code or "permissionDecision" in out:
             return code, out, err
 
@@ -6173,6 +6197,7 @@ _TESTS_NOTED = r'''_canopy_kind() {
       [ -n "$a" ] || return 0;;
     npx) while [ $# -gt 1 ]; do case "$1" in -p|--package) shift 2;; -*) shift;; *) break;; esac; done;;
     canopy) [ "${1-}" = long ] || return 0; shift
+      for a in "$@"; do case "$a" in --stop|--stop=*|--help|-h) return 0;; --) break;; esac; done; k=long
       while [ $# -gt 1 ]; do case "$1" in --limit|--seconds) shift 2;; -*) shift;; *) break;; esac; done;;
     pytest|pytest@*|py.test|unittest) k=py; break;;
     vitest|vitest@*|jest|jest@*) k=js; break;;
@@ -6193,7 +6218,7 @@ _canopy_may() {
   case "$k" in push|pr) ;; *) return 0;; esac
   [ -z "${CANOPY_PUSH_ANYWAY-}$anyway" ] || return 0
   local f failed
-  for f in @NOTE@.py @NOTE@.js; do
+  for f in @NOTE@.py @NOTE@.js @NOTE@.long; do
     [ -s "$f" ] || continue
     IFS= read -r failed < "$f" || :
     case "$k" in pr) f="gh pr create";; *) f="git push";; esac
@@ -6209,18 +6234,18 @@ _canopy_unrun() {
   local k= anyway=
   ! { typeset -f "$1" || alias "$1"; } >/dev/null 2>&1 || return 0
   _canopy_kind "$@"
-  case "$k" in py|js) _canopy_note "$*" ", which did not run";; esac
+  case "$k" in py|js|long) _canopy_note "$*" ", which did not run";; esac
 }
 _canopy_run() {
   local k= anyway= rc=0
   _canopy_may "$@" || return 1
-  case "$k" in py|js) ;; *) command "$@"; return;; esac
+  case "$k" in py|js|long) ;; *) command "$@"; return;; esac
   command "$@" || rc=$?
   if [ $rc -ne 0 ]; then _canopy_note "$*" ", exit $rc"
   elif [ -e @NOTE@."$k" ]; then command rm -f @NOTE@."$k" 2>/dev/null || :; fi
   return $rc
 }'''.replace("@UV@", "|".join(sorted(_UVX_VALUES))).replace("@PY@", "|".join(sorted(_PY_VALUES))).replace("@GIT@", "|".join(sorted(_GIT_VALUE_OPTS)))
-_TEST_OR_SEND = re.compile(r"\b(?:pytest|py\.test|vitest|jest|npm|unittest)\b[\s\S]*\b(?:push|pr)\b")
+_TEST_OR_SEND = re.compile(r"\b(?:pytest|py\.test|vitest|jest|npm|unittest|long)\b[\s\S]*\b(?:push|pr)\b")
 #: A test run at the end of a plain `cd x && source y && …`, where it is skipped only because one of those failed.
 _AFTER_SETUP = re.compile(r"(?:^|[;\n])\s*(?:[({]\s*)?(?:(?:cd|source|\.|export)[ \t](?:[^;&|()\n]|(?<=>)&|(?<!>)&(?=>))*&&\s*)+"
                           r"(?P<run>(?:[^;&|()\n]|(?<=>)&|(?<!>)&(?=>))+)")
@@ -6253,9 +6278,8 @@ def _test_kind(w):
         del args[:args[:1] in (["-m"], ["--module"])]
     elif prog == "npx":
         drop_options(("-p", "--package"))
-    elif prog == "canopy" and args[:1] == ["long"]:
-        del args[0]
-        drop_options(("--limit", "--seconds"))
+    elif prog == "canopy":                              # nearly always a check, and `--ask` names no command
+        return args[:1] == ["long"] and not any(re.match(r"--stop\b|--help$|-h$", x) for x in args[:args.index("--") if "--" in args else None])
     elif prog == "coverage" or _PYTHON.fullmatch(prog):
         drop_options(_PY_VALUES, ("-m", "-c"))
         if args[:1] != ["-m"]:
