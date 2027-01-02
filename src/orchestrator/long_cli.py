@@ -77,14 +77,14 @@ def _write(path: Path, doc: dict) -> None:
 @contextlib.contextmanager
 def _only_one(run: Path):
     """Two calls that start the same thing at once take turns."""
-    with open(run.with_suffix(".lock"), "w") as fh:
+    with open(run.with_suffix(".lock"), "w", encoding="utf-8") as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
         yield
 
 
 def _alive(run: Path) -> bool:
     try:
-        with open(run / "alive") as fh:
+        with open(run / "alive", encoding="utf-8") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         return True
