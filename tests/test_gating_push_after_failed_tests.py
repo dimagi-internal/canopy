@@ -21,7 +21,7 @@ all="$*"; case "$all" in *exit*) n="${all##*exit}"; exit "${n%%[!0-9]*}";; esac
 """
 #: Notes what it was asked, one line a call. `config` and `branch` answer as a `--depth` clone on branch b does.
 SENDS = """#!/bin/bash
-case "$1" in config) echo +refs/heads/main:refs/remotes/origin/main; exit;; branch) echo b; exit;; esac
+case "$1" in config) echo +refs/heads/main:refs/remotes/origin/main; exit;; branch) echo b; exit;; for-each-ref) exit;; esac
 echo "$(basename "$0") $*" >> "$SENT"; [ "$1" != fail ]
 """
 TIMEOUT = '#!/bin/bash\nwhile [ "${1#-}" != "$1" ]; do shift; done; shift; exec "$@"\n'
@@ -259,6 +259,7 @@ def test_other_git_and_gh_calls_run_after_a_failed_run(shell, call):
     "timeout; env >/dev/null; pytest; timeout 5 pytest; env A=1 pytest; git; git push",
     "if ! pytest exit1; then echo red; exit 4; fi; git push",
     "cat <<'EOF'\npytest exit1; git push\nEOF\npytest; git push",
+    "readonly k=1 p=2 a=3 f=4 rc=5 line=6 failed=7 anyway=8; pytest exit3.py; pytest; git push; echo $k$p$a$f$rc",
 ])
 def test_exit_codes_output_and_flow_are_as_written(shell, command):
     changed = shell.judged(command)
@@ -332,6 +333,10 @@ def test_it_composes_with_the_filled_in_head(shell):
     where = 'cd "$PWD" && gh pr create --fill'                # the folder is not known: `with_head` looks as it runs
     assert shell.run(f"pytest exit1; {where}")[1] == []
     assert shell.run(f"pytest; {where}")[1] == ["gh pr create --fill --head b"]
+    for send in ("if true; then gh pr create --fill; fi", "timeout 60 gh pr create --fill", "U=$(gh pr create --fill)"):
+        assert shell.run(f'pytest exit1; cd "$PWD"; {send}')[1] == []
+        assert shell.run(f'pytest; cd "$PWD"; {send}')[1] == ["gh pr create --fill --head b"]
+        assert shell.run(f'timeout 9 pytest exit1 | tail -1; cd "$PWD"; {send}')[1] == []
     assert shell.run("pytest exit1; cd \"$PWD\"; CANOPY_PUSH_ANYWAY=1 gh pr create --fill")[1] == ["gh pr create --fill --head b"]
 
 
@@ -367,7 +372,7 @@ def test_git_costs_nothing_noticeable(shell):
                                    "python -m unittest discover", "uv run coverage run -m unittest"])
 def test_the_hook_and_the_shell_agree_on_what_a_test_run_is(shell, words):
     w = guard._strip_wrappers(words.split())
-    r, _ = shell.bash(f'set -eu\n{guard._TESTS_NOTED}\nk=; _canopy_kind {words}; echo "$k"')
+    r, _ = shell.bash(f'set -eu\n{guard._TESTS_NOTED}\n_canopy_k=; _canopy_kind {words}; echo "$_canopy_k"')
     assert r.returncode == 0 and bool(r.stdout.strip()) is bool(w and guard._test_kind(w))
 
 
