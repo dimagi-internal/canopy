@@ -38,6 +38,8 @@ OWN_AGENT = {"agent list"}
 #: Flags that mean the same thing, on every command that takes one of them and not the other.
 SAME_FLAG = (("--slug", "--agent"), ("--task-id", "--ext-id"), ("--append-link", "--append-links", "--add-link"),
              ("--append-quote", "--quote"))
+#: On/off switches that mean the same thing. Kept apart: `--json` also names a file or a body on a few commands.
+SAME_SWITCH = (("--json", "--json-output"),)
 #: Flags put before the one thing a command takes without a flag.
 FLAG_OF_ARGUMENT = {"email read": ("--thread", "--thread-id"), "email thread": ("--thread", "--thread-id")}
 
@@ -54,8 +56,8 @@ def _more_flags(cmd: click.Command) -> None:
     options = [p for p in cmd.params if isinstance(p, click.Option)]
     taken = {o for p in options for o in p.opts + p.secondary_opts}
     extra = []
-    for names in SAME_FLAG:
-        have = [p for p in options if set(p.opts) & set(names)]
+    for names in SAME_FLAG + SAME_SWITCH:
+        have = [p for p in options if set(p.opts) & set(names) and (p.is_flag or names not in SAME_SWITCH)]
         new = [n for n in names if n not in taken]
         if len(have) == 1 and new:
             shadow = copy.copy(have[0])
