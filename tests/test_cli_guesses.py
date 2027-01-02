@@ -59,6 +59,42 @@ def test_the_flags_value_lands_under_the_real_name():
     assert set(params["append_link"]) == {"a|b", "c"}
 
 
+def _commands(group, path=""):
+    for name, cmd in group.commands.items():
+        yield f"{path} {name}".strip(), cmd
+        if isinstance(cmd, click.Group):
+            yield from _commands(cmd, f"{path} {name}".strip())
+
+
+def test_json_output_is_asked_for_by_either_name_on_every_command_that_has_it():
+    """Agents type either name, so neither may be refused where the other works."""
+    names = ("--json", "--json-output")
+    checked, refused = set(), []
+    root = click.Context(main, **main.context_settings)
+    for path, cmd in _commands(main):
+        if not any(isinstance(p, click.Option) and p.is_flag and set(p.opts) & set(names) for p in cmd.params):
+            continue
+        checked.add(path)
+        parser = cmd.make_parser(click.Context(cmd, parent=root))
+        refused += [f"{path} {n}" for n in names if n not in parser._long_opt]
+    assert {"agent turns", "agent tasks", "doctor"} <= checked and not refused
+
+
+def test_the_other_name_sets_the_same_switch():
+    turns = cli_guesses.find(main, "agent turns")
+    assert turns.make_context("turns", ["--slug", "ada", "--json"]).params["as_json"] is True
+    assert turns.make_context("turns", ["--slug", "ada"]).params["as_json"] is False
+
+
+def test_a_json_flag_that_takes_a_value_gets_no_second_name():
+    @click.command()
+    @click.option("--json", "body")
+    def send(body):
+        click.echo(body)
+    cli_guesses._more_flags(send)
+    assert CliRunner().invoke(send, ["--json-output", "x"]).exit_code == 2
+
+
 def test_a_command_that_has_both_flags_keeps_their_meanings():
     @click.command()
     @click.option("--slug")
