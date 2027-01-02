@@ -109,42 +109,118 @@ def _end(group: int, how: int = signal.SIGTERM) -> None:
         os.killpg(group, how)
 
 
-def _git(run: Path, cwd: str, *args: str) -> bytes:
+#: Options whose value is the folder a program works in.
+_FOLDER_OPTION = re.compile(r"(--(?:directory|project|prefix|rootdir|root|cwd|chdir|dir)|-C)(?:=|$)|-C(?=[^=])")
+
+
+def _named(words: list[str], cwd: str) -> tuple[list[str], set[str], bool]:
+    """The folders and files that `words` name and that are there, also inside the text of a `bash -c`; those of them the
+    command goes to; and whether it goes to one that cannot be told."""
+    folders, found, gone_to, unseen = [cwd], [cwd], {cwd}, False
+
+    def look(word: str, goes: bool, in_text: bool) -> None:
+        nonlocal unseen
+        there = [p for f in folders if (p := os.path.normpath(os.path.join(f, os.path.expanduser(word)))) and os.path.exists(p)] if word else []
+        found.extend(there)
+        gone_to.update(there if goes else ())
+        folders.extend(p for p in there if os.path.isdir(p) and p not in folders and len(folders) < 20)
+        unseen |= goes and not any(map(os.path.isdir, there)) or in_text and bool(re.search(r"[$`].*/", word))
+
+    def read(words: list[str], in_text: bool) -> None:
+        after = ""          # `cd` or an option, when this word is the folder it goes to
+        for word in words:
+            if after == "cd" and re.fullmatch(r"--|-[LPe@]+", word):
+                continue
+            if after and set(word) <= set(";|&()<>\n"):
+                look("~", True, in_text)         # `cd` alone
+                after = ""
+                continue
+            option = _FOLDER_OPTION.match(word)
+            value = word[option.end():] if option else ""
+            look(value or word, bool(after or value), in_text)
+            for part in re.split("[=:]", word)[1:]:          # `PYTHONPATH=/a:/b`
+                look(part, False, in_text)
+            after = "cd" if in_text and word in ("cd", "pushd") else "option" if option and not value else ""
+            if re.search(r"[\s;|&()<>]", word):
+                lex = shlex.shlex(word.replace("\\\n", " "), posix=True, punctuation_chars=";|&()<>\n")
+                lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
+                try:
+                    inner = list(lex)
+                except ValueError:
+                    inner = word.split()
+                if inner != [word]:
+                    read(inner, True)
+        if after == "cd":
+            look("~", True, in_text)
+
+    read(words, False)
+    return list(dict.fromkeys(found)), gone_to, unseen
+
+
+def _git(store: Path, cwd: str, *args: str, may: int = 0) -> bytes:
     """git on an index and a store of this run's own, so that the repo's stay as they are."""
     env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
     if args[0] != "rev-parse":
-        objects = os.fsdecode(_git(run, cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects").rstrip(b"\n"))
-        env |= {"GIT_INDEX_FILE": str(run / "index"), "GIT_OBJECT_DIRECTORY": str(run / "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
-    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, timeout=30, check=True).stdout
+        objects = os.fsdecode(_git(store, cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects").rstrip(b"\n"))
+        env |= {"GIT_INDEX_FILE": str(store / "index"), "GIT_OBJECT_DIRECTORY": str(store / "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+    done = subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, timeout=30)
+    if done.returncode not in (0, may):
+        done.check_returncode()
+    return done.stdout
 
 
-def _files_now(run: Path, cwd: str) -> str:
-    """git's name for the files of this checkout as they are, followed or not, ignored ones left out: a commit of the same
-    files changes nothing. "" where that cannot be told: outside a checkout, or in a folder it ignores."""
+def _store(run: Path, top: str) -> Path:
+    return run / f"git-{hashlib.sha256(top.encode('utf-8', 'surrogateescape')).hexdigest()[:10]}"
+
+
+def _files_now(run: Path, top: str) -> str:
+    """git's name for the files of the checkout at `top` as they are, followed or not, ignored ones left out: a commit of
+    the same files changes nothing. "" where that cannot be told."""
+    store = _store(run, top)
     try:
-        if subprocess.run(["git", "check-ignore", "-q", "."], cwd=cwd, capture_output=True, timeout=30).returncode != 1:
-            return ""
-        (run / "objects").mkdir(exist_ok=True)
+        (store / "objects").mkdir(parents=True, exist_ok=True)
         with contextlib.suppress(FileNotFoundError):        # saves reading every file; its own date tells git which entries to doubt
-            shutil.copy2(os.fsdecode(_git(run, cwd, "rev-parse", "--path-format=absolute", "--git-path", "index").rstrip(b"\n")), run / "index")
-        _git(run, cwd, "add", "-A", ":/")
-        return _git(run, cwd, "write-tree", "--missing-ok").decode().strip()
+            shutil.copy2(os.fsdecode(_git(store, top, "rev-parse", "--path-format=absolute", "--git-path", "index").rstrip(b"\n")), store / "index")
+        # 1: it left out what it cannot add, such as a nested repository without a commit.
+        _git(store, top, "add", "-A", "--ignore-errors", ":/", may=1)
+        return _git(store, top, "write-tree", "--missing-ok").decode().strip()
     except (OSError, subprocess.SubprocessError):
         return ""
 
 
-def _changed(run: Path, about: dict) -> str | None:
-    """The files that are not as they were when the run started, as words, or ""; None where that cannot be seen."""
-    now = about["files"] and _files_now(run, about["cwd"])
-    if not now:
-        return None
-    if now == about["files"]:
-        return ""
-    try:
-        names = _git(run, about["cwd"], "diff-tree", "-r", "-z", "--name-only", about["files"], now).decode("utf-8", "replace").split("\0")[:-1]
-    except (OSError, subprocess.SubprocessError):
-        names = []
-    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "") or "some files"
+def _checkouts(run: Path, words: list[str], cwd: str) -> tuple[dict[str, str], bool]:
+    """The files of the checkouts the command may read, {top: what `_files_now` says}, and whether it reads others that
+    cannot be seen: the current folder or one it goes to is in no checkout, is ignored there, or cannot be told."""
+    named, gone_to, unseen = _named(words, cwd)
+    tops: dict[str, str] = {}
+    for path in dict.fromkeys(f for p in named for f in (p, os.path.realpath(p))):
+        folder = path if os.path.isdir(path) else os.path.dirname(path)
+        try:
+            top = os.fsdecode(_git(run, folder, "rev-parse", "--show-toplevel").rstrip(b"\n"))
+            ignored = path in gone_to and os.path.isdir(path) and subprocess.run(["git", "check-ignore", "-q", "."], cwd=path, capture_output=True, timeout=30).returncode != 1
+        except (OSError, subprocess.SubprocessError):
+            top, ignored = "", path in gone_to
+        unseen |= ignored
+        if top and top not in tops:
+            tops[top] = _files_now(run, top)
+            unseen |= not tops[top]
+    return tops, unseen
+
+
+def _changed(run: Path, about: dict) -> tuple[str, bool]:
+    """The files that are not as they were when the run started, as words, and whether there are some that cannot be seen."""
+    names, unseen = [], about["unseen"]
+    for top, before in about["files"].items():
+        now = before and _files_now(run, top)
+        unseen |= not now
+        if not now or now == before:
+            continue
+        try:
+            changed = _git(_store(run, top), top, "diff-tree", "-r", "-z", "--name-only", before, now).decode("utf-8", "replace").split("\0")[:-1]
+        except (OSError, subprocess.SubprocessError):
+            changed = []
+        names += [os.path.relpath(os.path.join(top, name), about["cwd"]) for name in changed] or [f"some files in {top}"]
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else ""), unseen
 
 
 def _state(run: Path) -> tuple[str, dict]:
@@ -167,7 +243,8 @@ def _start(run: Path, words: list[str], cwd: str, limit: int) -> None:
     shutil.rmtree(run, ignore_errors=True)
     run.mkdir(mode=0o700)
     (run / "output.log").touch(mode=0o600)
-    about = {"command": words, "cwd": cwd, "started": time.time(), "limit": limit, "files": _files_now(run, cwd),
+    files, unseen = _checkouts(run, words, cwd)
+    about = {"command": words, "cwd": cwd, "started": time.time(), "limit": limit, "files": files, "unseen": unseen,
              "session": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}
     lock = os.open(run / "alive", os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -217,6 +294,9 @@ def _watch(run: Path, about: dict, lock: int) -> None:
     _end(command.pid)       # what it left behind in its own group
     if (run / "stopped").exists():
         over = "it was stopped with --stop"
+    elif code in (-signal.SIGPIPE, 128 + 13):
+        over = ("a reader in a pipe, such as `head`, closed it before all was written (exit 141). That is no failed test: use a reader that "
+                "reads to the end, `| sed -n 1,3p` for `| head -3`")
     elif not over and (by := -code if code < 0 else code - 128 if code in (128 + 9, 128 + 15) else 0):
         over = f"it was killed (signal {by}" + (", often for want of memory)" if by == 9 else ")")
     _write(run / "result.json", {"code": code, "ended": time.time(), "over": over})
@@ -246,9 +326,9 @@ def _tell(run: Path) -> int:
     if text := _tail(run, 5 if state == "running" else TAIL_LINES):
         click.echo(text)
     click.echo(f"canopy long: all it printed: {log}")
-    changed = _changed(run, about)
-    if changed is None:
-        click.echo("canopy long: whether files changed since it started cannot be seen here (no git checkout that can be read, or a folder it ignores).")
+    changed, unseen = _changed(run, about)
+    if unseen:
+        click.echo("canopy long: whether files changed since it started cannot be seen here for all it reads (a folder in no git checkout, one git ignores, or one named by a variable).")
     if state == "running":
         if changed:
             click.echo(f"canopy long: files changed since it started ({changed}), so its result will not count for them.")

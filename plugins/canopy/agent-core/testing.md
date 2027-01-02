@@ -45,10 +45,10 @@ canopy long -- uv run pytest -q        # in the repo's folder; the words of the 
 
 It runs apart from the call and waits what fits in one. Exit 0: passed. 1: failed, with the end of the output and the
 file that holds all of it. **3: still running, run the same command again** (or `--ask <id>`): it asks, it does not start a second.
-4: no result (stopped, killed, over its 60 minutes (`--limit`), the machine restarted, or files of the checkout changed since it
-started, so leave them alone meanwhile; outside a checkout it says that it cannot see changes), which is never a pass. 2: refused by a rail, or given input by a pipe or heredoc, which
+4: no result (stopped, killed, over its 60 minutes (`--limit`), the machine restarted, or files changed since it started in
+the checkout it runs in or one its words name, so leave them alone meanwhile; it says so when it cannot see changes), which is never a pass. 2: refused by a rail, or given input by a pipe or heredoc, which
 it does not pass on (put it in a file). Another `HOME` goes after the `--`: `env HOME=… cmd`. Join what needs a pass with `&&`; several commands are `canopy long -- bash -c '…'`, where a failure inside
-a pipe counts, whatever options stand before the `-c` (not with `sh -c`, nor in a script without `set -o pipefail`). `--stop <id>` ends it. Ask until it is over before you end
+a pipe counts (so write `| sed -n 1,3p`, not `| head -3`, which ends the writer), whatever options stand before the `-c` (not with `sh -c`, nor in a script without `set -o pipefail`). `--stop <id>` ends it. Ask until it is over before you end
 your turn.
 
 ## How it runs

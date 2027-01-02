@@ -329,6 +329,61 @@ def test_where_changes_cannot_be_seen_it_says_so(long, checkout, tmp_path, monke
         assert code == 0 and "cannot be seen here" in out
 
 
+@pytest.fixture
+def other(checkout, tmp_path, monkeypatch):
+    """A second checkout, which the command reads from the first."""
+    (tmp_path / "other/sub").mkdir(parents=True)
+    (tmp_path / "other/sub/t.py").write_text("good")
+    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+        checkout("-C", str(tmp_path / "other"), *args)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    return tmp_path / "other"
+
+
+@pytest.mark.parametrize("words", [["--directory", "{o}"], ["--directory={o}"], ["--prefix", "../other", "test"], ["-C", "{o}"], ["-C{o}"], ["{o}/sub/t.py"],
+                                   ["bash -c 'cd {o} && uv run pytest -q'"], ["cd {o};pytest"], ["cd ~/other && pytest"], ["cd ../other\nmake -C sub"],
+                                   ["PYTHONPATH=/x:{o} pytest"], ["cd link && pytest"]])
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_change_in_another_checkout_it_names_counts(long, other, tmp_path, words, code):
+    (tmp_path / "link").symlink_to(other)
+    (tmp_path / "work/link").symlink_to(other)
+    cmd = ["--", "sh", "-c", f"exit {code}", *[w.format(o=other) for w in words]]
+    got, out = long(*cmd)
+    assert got == code and "cannot be seen" not in out
+    (other / "sub/t.py").write_text("bad!")
+    (_run(tmp_path) / "told").unlink()                          # finished with nobody waiting for it
+    got, out = long(*cmd)
+    assert got == 4 and "other/sub/t.py changed" in out
+    assert long(*cmd)[0] == code
+
+
+@pytest.mark.parametrize("words", [["cd $D && pytest"], ["cd $(mktemp -d); pytest"], ['cd "$(pwd)/x y" && pytest'], ["make -C $D test"], ["pytest --rootdir=$D"],
+                                   ["cd - && pytest"], ["cd; pytest"], ["cd no-such-folder; pytest"], ["pytest $D/tests"], ["--directory", "/"]])
+def test_a_folder_that_cannot_be_told_is_said(long, other, words):
+    code, out = long("--", "sh", "-c", "exit 0", *words)
+    assert code == 0 and "cannot be seen here" in out
+
+
+def test_words_that_go_nowhere_else_say_nothing(long, other):
+    for words in (["tests", "-k", "a and b"], ["for i in 1 2; do echo $i; done > /dev/null"], ["--cov-report=term"]):
+        code, out = long("--", "sh", "-c", "exit 0", *words)
+        assert code == 0 and "cannot be seen" not in out
+
+
+def test_an_empty_nested_repository_is_left_out_alone(long, checkout, tmp_path):
+    checkout("init", "-q", "nested")
+    code, out = long("--", "true")
+    assert code == 0 and "cannot be seen" not in out
+    (tmp_path / "work/code.py").write_text("best")
+    assert long("--ask", _run(tmp_path).name)[0] == 4
+
+
+def test_a_reader_that_closed_the_pipe_is_no_failed_test(long):
+    code, out = long("--", "bash", "-c", "yes | head -1 && echo never")
+    assert code == 4 and "such as `head`, closed it" in out and "sed -n" in out
+    assert long("--", "bash", "-c", "seq 9999 | sed -n 1p && echo on")[0] == 0
+
+
 @pytest.mark.parametrize("line", ["{} -- bash <<'E'\nexit 1\nE", "echo 'exit 1' | {} -- sh", "echo 'exit 1' > f; {} -- sh < f", "echo a | {} -- xargs false"])
 def test_what_is_given_to_read_is_refused_not_dropped(tmp_path, line):
     env = {**{k: v for k, v in os.environ.items() if not k.startswith(("CANOPY", "CLAUDE"))}, "HOME": str(tmp_path)}
