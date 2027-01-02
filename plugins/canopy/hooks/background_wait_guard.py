@@ -15,6 +15,8 @@ when the tests finish" and ends its turn. In a one-shot turn the session closes 
 the session sits idle under a promise. The next turn, if there is one, opens with "Background
 shell command didn't finish before the previous session ended".
 
+A `canopy long` run this session started and that still goes counts too: its result would reach nobody.
+
 Two hooks, one file:
 
   PostToolUse (Bash|Agent|Task)  the moment a call comes back backgrounded, tell the model,
@@ -57,8 +59,8 @@ WAIT = (
     "with single Bash calls of at most 270 s that loop short sleeps inside, the call's `timeout` "
     "covering the loop: `for i in $(seq 1 8); do grep -q '<a line it prints when done>' <output file> && break; sleep 30; done; tail -n 20 <output file>` with "
     "timeout: 270000 (not a leading `sleep N; ...`, which Claude Code refuses, and not Monitor), "
-    "repeated until its completion notice arrives; or stop it (TaskStop) and re-run the work in "
-    "the foreground with `timeout: 600000`, split into chunks under 10 minutes."
+    "repeated until its completion notice arrives; or stop it (TaskStop) and run the work again with "
+    "`canopy long -- <command>`, which no time limit cuts."
 )
 
 
@@ -133,6 +135,26 @@ def outstanding(lines) -> list:
     return [t for t in started if t not in done]
 
 
+def long_runs(session_id: str) -> list:
+    """The `canopy long` runs (src/orchestrator/long_cli.py) this session started that still go: each keeps `alive` locked."""
+    import fcntl
+    import glob
+    going = []
+    for path in glob.glob(os.path.join(os.path.expanduser("~"), ".canopy", "long", "*", "run.json")):
+        run = os.path.dirname(path)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                if not session_id or json.load(fh).get("session") != session_id or os.path.exists(os.path.join(run, "result.json")):
+                    continue
+            with open(os.path.join(run, "alive"), encoding="utf-8") as fh:
+                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            going.append(os.path.basename(run))
+        except (OSError, ValueError):
+            continue
+    return going
+
+
 def _count_path(session_id: str) -> str:
     safe = re.sub(r"[^A-Za-z0-9_-]", "_", session_id)[:80] or "unknown"
     return os.path.join(tempfile.gettempdir(), "canopy-background-wait", safe)
@@ -167,18 +189,25 @@ def on_post_tool_use(data: dict):
 
 
 def on_stop(data: dict):
-    path = data.get("transcript_path")
-    if not isinstance(path, str) or not path:
+    session, path, left = str(data.get("session_id") or ""), data.get("transcript_path"), []
+    if isinstance(path, str) and path:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            left = outstanding(fh)
+    try:
+        long = long_runs(session)
+    except Exception:  # noqa: BLE001 — no fcntl on Windows; the tasks above still count
+        long = []
+    if not left and not long or _bump(session) > MAX_BLOCKS:
         return None
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        left = outstanding(fh)
-    if not left:
-        return None
-    if _bump(str(data.get("session_id") or "")) > MAX_BLOCKS:
-        return None
-    ids = ", ".join(left[:10]) + (" …" if len(left) > 10 else "")
-    return {"decision": "block",
-            "reason": f"canopy background_wait_guard: background work is still running ({ids}). {WAIT}"}
+    said = []
+    if left:
+        ids = ", ".join(left[:10]) + (" …" if len(left) > 10 else "")
+        said.append(f"background work is still running ({ids}). {WAIT}")
+    if long:
+        said.append("what `canopy long` started is still running, and when this turn ends nobody hears its result. Ask for it ("
+                    + "; ".join(f"`canopy long --ask {run}`" for run in long[:10])
+                    + "; exit 3: ask again), or end it with `--stop` and the same id.")
+    return {"decision": "block", "reason": "canopy background_wait_guard: " + " Also, ".join(said)}
 
 
 def main() -> int:

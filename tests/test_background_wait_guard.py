@@ -12,6 +12,7 @@ import io
 import json
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -218,3 +219,24 @@ def test_a_text_only_backgrounded_result_still_holds_the_turn(one_shot, tmp_path
         rec = json.dumps({"type": "user", "message": {"role": "user", "content": [
             {"tool_use_id": "toolu_t", "type": "tool_result", "content": line}]}})
         assert BASH_ID in _stop(tmp_path, [rec], session=f"t{i}")["reason"]
+
+
+def test_a_canopy_long_run_of_this_session_holds_the_stop(one_shot, tmp_path, monkeypatch):
+    """`canopy long` leaves no background task in the transcript, and its result would be lost with the turn all the same."""
+    from orchestrator import long_cli
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setattr(long_cli, "ROOT", home / ".canopy/long")
+    (home / ".canopy/long").mkdir(parents=True)
+    for session, name in (("s1", "mine"), ("s2", "other")):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+        long_cli._start(home / ".canopy/long" / name, ["sleep", "60"], str(tmp_path), 1)
+    reason = _stop(tmp_path, [_plain()])["reason"]
+    assert "canopy long --ask mine" in reason and "other" not in reason
+    for name in ("mine", "other"):
+        deadline = time.monotonic() + 10
+        while "group" not in long_cli._read(home / ".canopy/long" / name / "run.json"):
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        long_cli._stop(home / ".canopy/long" / name)
+    assert _stop(tmp_path, [_plain()]) is None

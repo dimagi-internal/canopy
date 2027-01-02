@@ -58,7 +58,7 @@ def test_background_work_is_denied_in_a_runner_turn(monkeypatch, capsys, runner_
                                                     tool, tool_input):
     code, err = _run(monkeypatch, capsys, tool, tool_input)
     assert code == 2
-    assert "FOREGROUND" in err and "under 10 minutes" in err
+    assert "FOREGROUND" in err and "canopy long -- <command>" in err
     assert "never end the turn with work outstanding" in err
 
 

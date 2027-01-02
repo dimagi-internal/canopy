@@ -26,8 +26,8 @@ deny rails only (it blocks wrong paths, it does not ask for you), so drafting-th
 
 ### A cloud-runner turn is one-shot — finish in the foreground
 On a cloud runner the session ends with the turn, so nothing started in the background can report back:
-background Bash, background agents, Monitor and wakeups are refused there. Run in the foreground, in chunks
-under 10 minutes, and never end with work outstanding. To wait: `canopy wait pr <n>` (`--merged`) or
+background Bash, background agents, Monitor and wakeups are refused there. Run in the foreground,
+suites with `canopy long -- <command>`, and never end with work outstanding. To wait: `canopy wait pr <n>` (`--merged`) or
 `canopy wait run <id>` with `timeout: 270000` (exit 3: run it again); for a long merge queue or deploy add
 `--wake` (`canopy wait pr <n> --merged --wake`) and end the turn, and canopy starts this conversation again.
 Anything else over five minutes (a learning run, a timed job): `canopy wait time <minutes>`, end the turn.

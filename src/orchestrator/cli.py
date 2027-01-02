@@ -42,6 +42,7 @@ from orchestrator.slack_ingest_cli import slack_group
 from orchestrator.aws_cli import aws_group
 from orchestrator.cred_cli import cred_group
 from orchestrator.local_cli import local_group, private_runner_group
+from orchestrator.long_cli import long_cmd
 from orchestrator.vault_cli import vault_group
 from orchestrator.vault_mint_cli import rotate_own_login_cmd, test_person_group
 from orchestrator.google_account import google_account_group
@@ -203,6 +204,7 @@ main.add_command(thread_group)
 main.add_command(turn_group)
 main.add_command(queue_group)
 main.add_command(wait_group)
+main.add_command(long_cmd)
 main.add_command(deploy_cmd)
 main.add_command(pr_view)
 main.add_command(pr_list)
