@@ -135,7 +135,7 @@ it, and there is no `--wake` for this: say in your reply what is left to check, 
 **Did a merged rail do its job?** That needs no installed version: `canopy rails try '<command>'` runs one call through the
 rails on `main` (`--at <pr>` for a pull request, `--at installed` for the ones here now), as your session would send it, and
 says who refused or changed it. Nothing is executed. Repeat the reported case that way, on the old rails and the new ones. A
-case the installed rails would refuse goes in a file (`--file`); `--after 200 'sleep 200'` gives it calls made before.
+case the installed rails would refuse goes in a file (`--file`); `--agent echo` judges it by that agent's rules; `--after 200 'sleep 200'` gives it calls made before.
 
 **Neither a pull request, a deploy nor a workflow run** (a learning run you started, a job on a clock): `canopy wait time <minutes>`, 5
 minutes to a day, then end your turn. canopy starts this conversation again then, once.
