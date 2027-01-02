@@ -167,7 +167,9 @@ def test_a_run_ends_at_its_limit_even_when_it_ignores_being_asked(long, tmp_path
 
 
 @pytest.mark.parametrize("before", [["bash", "-c"], ["bash", "-ec"], ["bash", "-l", "-c"], ["A=1", "bash", "-c"], ["timeout", "9", "bash", "-c"],
-                                    ["env", "B=2", "bash", "-c"], ["/bin/bash", "-c"]])
+                                    ["env", "B=2", "bash", "-c"], ["/bin/bash", "-c"], ["bash", "-o", "errexit", "-c"],
+                                    ["bash", "-O", "extglob", "-c"], ["bash", "+x", "-c"], ["bash", "--rcfile", "F", "-c"], ["bash", "--norc", "-euo", "nounset", "-c"],
+                                    ["bash", "-c", "--"], ["time", "bash", "-c"]])
 def test_a_failure_inside_a_pipe_counts(long, before):
     assert long("--", *before, "false | tail -1")[0] == 1
 
@@ -195,10 +197,20 @@ def test_another_environment_is_another_run(long, tmp_path, monkeypatch):
 def test_what_changes_from_call_to_call_does_not_start_a_second_run(long, tmp_path, monkeypatch):
     cmd = ["--", "sh", "-c", "echo x >> starts; sleep 1"]
     for n in range(3):
-        for name in ("CLAUDE_CODE_SESSION_X", "SHLVL", "OLDPWD", "COLUMNS", "AI_AGENT"):
+        for name in ("CLAUDE_PID", "SHLVL", "OLDPWD", "COLUMNS", "CANOPY_CALLER"):
             monkeypatch.setenv(name, str(n))
-        long("--seconds", 0, *cmd)
+        assert long("--seconds", 0, *cmd)[0] == 3
+    assert long(*cmd)[0] == 0
     assert (tmp_path / "work/starts").read_text() == "x\n"
+
+
+@pytest.mark.parametrize("name", ["TERM", "CLAUDE_MODEL", "AI_AGENT", "CLAUDE_CODE_NEW", "CANOPY_TURN_NEW", "BASH_ENV"])
+def test_any_other_setting_counts(long, monkeypatch, name):
+    cmd = ["--", "sh", "-c", f'test "${name}" = good']
+    for value, code in (("good", 0), ("bad", 1)):
+        monkeypatch.setenv(name, value)
+        assert long("--seconds", 20, *cmd)[0] == code
+    assert long_cli._id("/r", ["x"]) != (monkeypatch.setenv(name, "good"), long_cli._id("/r", ["x"]))[1]
 
 
 @pytest.fixture
@@ -215,17 +227,25 @@ def rails(long, tmp_path, monkeypatch):
     return long
 
 
-@pytest.mark.parametrize("words", [["frobnicate", "now"], ["bash", "-c", "true; frobnicate now"], ["bash", "-lc", "frobnicate"], ["env", "A=b c", "frobnicate"],
-                                   ["A=b c", "frobnicate"], ["rm", "-rf", "/etc/"]])
+@pytest.mark.parametrize("words", [["frobnicate", "now"], ["bash", "-c", "true; frobnicate now"], ["bash", "-lc", "frobnicate"], ["bash", "-o", "errexit", "-c", "frobnicate"], ["bash", "+x", "-c", "frobnicate"], ["env", "A=b c", "frobnicate"],
+                                   ["A=b c", "frobnicate"], ["time", "bash", "--rcfile", "F", "-c", "frobnicate"]])
 def test_the_rails_are_asked_about_the_exact_words_before_anything_starts(rails, tmp_path, words, monkeypatch):
     monkeypatch.setattr(long_cli, "_start", lambda *a: pytest.fail("it was started"))
     code, out = rails("--", *words)
-    assert code == 2 and "NOT STARTED" in out and ("never frobnicates" in out or "would delete" in out)
+    assert code == 2 and "NOT STARTED" in out and "never frobnicates" in out
 
 
 def test_what_the_rails_let_through_runs(rails):
     assert rails("--", "echo", "frobnicate")[0] == 0
     assert rails("--", "bash", "-c", "for i in 1 2; do echo $i; done | tail -1")[0] == 0
+
+
+def test_a_turn_with_another_home_is_told_how_to_give_it_to_the_command_alone(rails, tmp_path, monkeypatch):
+    monkeypatch.setattr(long_cli.rails_cli, "_installed_plugin_dir", lambda home: None if home == tmp_path / "other" else PLUGIN)
+    assert rails("--", "env", f"HOME={tmp_path / 'other'}", "sh", "-c", f"test $HOME = {tmp_path / 'other'}")[0] == 0
+    monkeypatch.setenv("HOME", str(tmp_path / "other"))
+    code, out = rails("--", "true")
+    assert code == 2 and str(tmp_path / "other") in out and "canopy long -- env HOME=" in out
 
 
 @pytest.mark.parametrize("plugin", [None, "empty", "broken"])
@@ -257,16 +277,76 @@ def test_words_and_settings_reach_the_command_as_typed(long):
     assert "a b|c  d|2" in out
 
 
-def test_it_says_when_the_files_changed_after_the_start(long, tmp_path):
-    for args in (["init", "-q"], ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-q", "--allow-empty", "-m", "x"]):
-        subprocess.run(["git", *args], check=True)
-    assert "changed" not in long("--", "sh", "-c", "exit 0")[1]
-    (tmp_path / "work/new.py").write_text("x")
-    assert "files in that folder changed" in long("--ask", _run(tmp_path).name)[1]
-    code, out = long("--", "sh", "-c", "sleep 0.1; echo more >> new.py")        # one git does not follow
-    assert code == 0 and "files in that folder changed" in out
+@pytest.fixture
+def checkout(long, tmp_path):
+    git = lambda *args: subprocess.run(["git", "-c", "user.name=a", "-c", "user.email=a@b", *args], check=True, capture_output=True)  # noqa: E731
+    (tmp_path / "work/code.py").write_text("good")
+    for args in (["init", "-q"], ["add", "."], ["commit", "-q", "-m", "x"]):
+        git(*args)
+    return git
+
+
+@pytest.mark.parametrize("change", ["echo bad > code.py", "echo x > new.py", "rm code.py"])
+@pytest.mark.parametrize("code", [0, 1])
+def test_a_result_for_other_files_is_no_result(long, checkout, tmp_path, change, code):
+    cmd = ["--", "sh", "-c", f"echo x >> ../starts; exit {code}"]
+    assert long(*cmd)[0] == code
+    subprocess.run(change, shell=True, check=True)
+    got, out = long("--ask", _run(tmp_path).name)
+    assert got == 4 and "NO RESULT for the files as they are" in out and ("new.py" in out or "code.py" in out)
+    assert long(*cmd)[0] == code                                # it starts anew
+    assert (tmp_path / "starts").read_text() == "x\nx\n"
+
+
+def test_a_change_under_way_is_said_at_once_and_counts_at_the_end(long, checkout, tmp_path):
+    cmd = ["--", "sh", "-c", "sleep 1"]
+    assert long("--seconds", 0, *cmd)[0] == 3
+    (tmp_path / "work/code.py").write_text("best")              # as long as before
+    code, out = long("--seconds", 0, *cmd)
+    assert code == 3 and "changed since it started (code.py)" in out
+    assert long(*cmd)[0] == 4
+    assert long(*cmd)[0] == 0
+
+
+def test_a_commit_or_an_ignored_file_changes_nothing(long, checkout, tmp_path):
     (tmp_path / "work/.git/info/exclude").write_text("out.log")
-    assert "changed" not in long("--", "sh", "-c", "echo a > out.log")[1]
+    (tmp_path / "work/new.py").write_text("x")
+    before = subprocess.run(["git", "status", "--porcelain"], capture_output=True).stdout
+    assert long("--", "sh", "-c", "echo a > out.log")[0] == 0
+    assert subprocess.run(["git", "status", "--porcelain"], capture_output=True).stdout == before      # its own index, not the repo's
+    checkout("add", ".")
+    checkout("commit", "-q", "-m", "y")
+    code, out = long("--ask", _run(tmp_path).name)
+    assert code == 0 and "changed" not in out
+
+
+def test_where_changes_cannot_be_seen_it_says_so(long, checkout, tmp_path, monkeypatch):
+    (tmp_path / "work/.git/info/exclude").write_text("build/")
+    for folder in (tmp_path / "plain", tmp_path / "work/build"):
+        folder.mkdir()
+        monkeypatch.chdir(folder)
+        code, out = long("--", "true")
+        assert code == 0 and "cannot be seen here" in out
+
+
+@pytest.mark.parametrize("line", ["{} -- bash <<'E'\nexit 1\nE", "echo 'exit 1' | {} -- sh", "echo 'exit 1' > f; {} -- sh < f", "echo a | {} -- xargs false"])
+def test_what_is_given_to_read_is_refused_not_dropped(tmp_path, line):
+    env = {**{k: v for k, v in os.environ.items() if not k.startswith(("CANOPY", "CLAUDE"))}, "HOME": str(tmp_path)}
+    r = subprocess.run(["bash", "-c", line.format(shlex.join(RUN))], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "was given input" in r.stderr and not list(tmp_path.glob(".canopy/long/*/run.json"))
+
+
+@pytest.mark.parametrize("name", ["home", "runs", "run"])
+def test_a_folder_that_cannot_be_written_is_no_failure_of_the_tests(long, tmp_path, monkeypatch, name):
+    (tmp_path / "file").write_text("")                          # not a folder, so that root cannot write there either
+    if name == "home":
+        monkeypatch.setattr(long_cli, "ROOT", tmp_path / "file/long")
+    elif name == "runs":
+        monkeypatch.setattr(long_cli, "ROOT", tmp_path / "file")
+    else:
+        monkeypatch.setattr(long_cli, "_write", lambda *a: (_ for _ in ()).throw(OSError("No space left on device")))
+    code, out = long("--", "true")
+    assert code == 4 and "could not be kept" in out and "did not pass" in out
 
 
 @pytest.mark.parametrize("env, seconds", [("270000", 240), ("120000", 100), (None, 100), ("x", 100), ("5000", 10)])

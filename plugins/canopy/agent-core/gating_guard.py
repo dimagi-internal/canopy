@@ -6197,7 +6197,7 @@ _TESTS_NOTED = r'''_canopy_kind() {
       [ -n "$a" ] || return 0;;
     npx) while [ $# -gt 1 ]; do case "$1" in -p|--package) shift 2;; -*) shift;; *) break;; esac; done;;
     canopy) [ "${1-}" = long ] || return 0; shift
-      for a in "$@"; do case "$a" in --stop|--stop=*|--help|-h) return 0;; --) break;; esac; done; k=long
+      case "${1-}" in --help|-h) return 0;; esac; k=long
       while [ $# -gt 1 ]; do case "$1" in --limit|--seconds) shift 2;; -*) shift;; *) break;; esac; done;;
     pytest|pytest@*|py.test|unittest) k=py; break;;
     vitest|vitest@*|jest|jest@*) k=js; break;;
@@ -6279,7 +6279,7 @@ def _test_kind(w):
     elif prog == "npx":
         drop_options(("-p", "--package"))
     elif prog == "canopy":                              # nearly always a check, and `--ask` names no command
-        return args[:1] == ["long"] and not any(re.match(r"--stop\b|--help$|-h$", x) for x in args[:args.index("--") if "--" in args else None])
+        return args[:1] == ["long"] and args[1:2] not in (["--help"], ["-h"])
     elif prog == "coverage" or _PYTHON.fullmatch(prog):
         drop_options(_PY_VALUES, ("-m", "-c"))
         if args[:1] != ["-m"]:

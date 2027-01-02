@@ -121,10 +121,11 @@ def _unwrapped(words):
 
 def runs(command, cwd):
     """(its folder, None when that or what it needs is not known, its words) of each test run in `command`."""
-    text = _REDIRECT.sub("", _COMMENT.sub("", _HEREDOC.sub(r"\3", command).replace("\\\n", " ")))
+    text = _REDIRECT.sub("", _COMMENT.sub("", _HEREDOC.sub(r"< here \3", command).replace("\\\n", " ")))
     lex = shlex.shlex(text, posix=True, punctuation_chars=";|&()<>\n")
     lex.whitespace, lex.whitespace_split, lex.commenters = " \t\r", True, ""
     found, words, known, folder, outer, set_up = [], [], {}, cwd, [], False
+    fed = False     # it reads what another command prints, or `$(…)` stands in it
 
     def ended():
         nonlocal words, folder, set_up
@@ -138,16 +139,19 @@ def runs(command, cwd):
         elif rest[0] in _SETS_UP:
             set_up = True
         elif _is_test(rest) or [os.path.basename(rest[0]), *rest[1:2]] == ["canopy", "long"]:
-            found.append((None if set_up else folder, given + rest))
+            found.append((None if set_up or fed else folder, given + rest))
     try:
         for word in lex:
             if set(word) <= set(";|&()\n"):
+                within = bool(words) and words[-1].endswith("$") and word.startswith("(")
                 ended()
-                for c in word:
-                    if c == "(":
-                        outer.append(folder)
-                    elif c == ")" and outer:
-                        folder = outer.pop()
+                for mark in re.findall(r"\|\||\|&?|.", word, re.S):
+                    if mark == "(":
+                        outer.append((folder, fed or within))
+                    elif mark == ")":
+                        folder, fed = outer.pop() if outer else (folder, False)
+                    else:
+                        fed = mark in ("|", "|&")
             else:
                 words.append(re.sub(r"\$(?:(\w+)|\{(\w+)\})", lambda m: known.get(m[1] or m[2], m[0]), word))
         ended()
@@ -160,17 +164,20 @@ def note(command, cwd):
     """What to tell the agent of its `command` that was cut, or ""."""
     found = runs(command, cwd)
     found += [run for _, words in found for run in runs(_shell_text(_unwrapped(list(words))[1]), cwd) if "long" in run[1][1:2]]
-    if any("long" in words[1:2] for _, words in found):
-        return ("canopy: only the wait was cut. What `canopy long` started goes on: run the same `canopy long` command "
-                "again for its result (exit 3: still running).")
+    goes_on = ("What `canopy long` started goes on: run the same `canopy long` command again for its result (exit 3: still running)."
+               if any("long" in words[1:2] for _, words in found) else "")
+    found = [(folder, words) for folder, words in found if "long" not in words[1:2] and not any(
+        "long" in inner[1:2] for _, inner in runs(_shell_text(_unwrapped(list(words))[1]), cwd))]
+    if goes_on and not found:
+        return f"canopy: only the wait was cut. {goes_on}"
     if not found:
         return ""
     exact = []
     for folder, words in found:
-        if folder and not any(re.search(r"[$`<>]", w) for w in [folder, *words]):
+        if folder and not any(re.search(r"[$`<>{}]", w) for w in [folder, *words]):
             line = " ".join(w if _PLAIN.fullmatch(w) else shlex.quote(w) for w in words)
             exact.append(f"`cd {shlex.quote(folder)} && canopy long -- {line}`")
     exact = list(dict.fromkeys(exact))
     how = " ; ".join(exact[:NAMED]) if exact and len(exact) <= NAMED else "`canopy long -- <the test command>`, in its folder and with what this call set up for it,"
     return (f"canopy: this call was cut at its time limit, and a test run it held was cut with it. Don't run that again in a plain "
-            f"call: {how} runs it apart from the call, so none can cut it. Exit 3 means still running: run the same again.")
+            f"call: {how} runs it apart from the call, so none can cut it. Exit 3 means still running: run the same again." + f" {goes_on}" * bool(goes_on))

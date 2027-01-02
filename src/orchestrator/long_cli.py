@@ -9,10 +9,12 @@ over first, the same command (or `--ask <id>`) asks again.
     canopy long --ask 3f9a2b71c0              ask from any folder; prints a finished one again
     canopy long --stop 3f9a2b71c0             end it
 
-Exit: 0 it passed · 1 it failed · 3 still running, ask again · 4 no result: stopped, killed, over its limit, or lost
-with the machine. 4 is never a pass and never a failure of the tests.
+Exit: 0 it passed · 1 it failed · 2 not started · 3 still running, ask again · 4 no result: stopped, killed, over its limit, lost
+with the machine, or about files that have changed since. 4 is never a pass and never a failure of the tests.
 
-A failure inside a pipe counts with `bash -c`, also behind `X=1`, `env`, `timeout`, `nice`, `nohup`. Anywhere else (`sh -c`, a
+The command gets no input: one given by a pipe, a heredoc or `<` is refused, not dropped.
+
+A failure inside a pipe counts with `bash -c`, also behind `X=1`, `env`, `timeout`, `nice`, `nohup`, `time`. Anywhere else (`sh -c`, a
 script) the shell says only how the last command of a pipe ended.
 
 One command in one folder with the same environment runs once at a time, whoever asks. Once its result was shown, the same command runs it anew.
@@ -33,6 +35,7 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
 import time
 from pathlib import Path
@@ -106,20 +109,42 @@ def _end(group: int, how: int = signal.SIGTERM) -> None:
         os.killpg(group, how)
 
 
-def _files_now(cwd: str) -> str:
-    """A mark that changes when the code in this folder does; "" outside a git checkout."""
+def _git(run: Path, cwd: str, *args: str) -> bytes:
+    """git on an index and a store of this run's own, so that the repo's stay as they are."""
+    env = {**os.environ, "GIT_OPTIONAL_LOCKS": "0"}
+    if args[0] != "rev-parse":
+        objects = os.fsdecode(_git(run, cwd, "rev-parse", "--path-format=absolute", "--git-path", "objects").rstrip(b"\n"))
+        env |= {"GIT_INDEX_FILE": str(run / "index"), "GIT_OBJECT_DIRECTORY": str(run / "objects"), "GIT_ALTERNATE_OBJECT_DIRECTORIES": objects}
+    return subprocess.run(["git", *args], cwd=cwd, env=env, capture_output=True, timeout=30, check=True).stdout
+
+
+def _files_now(run: Path, cwd: str) -> str:
+    """git's name for the files of this checkout as they are, followed or not, ignored ones left out: a commit of the same
+    files changes nothing. "" where that cannot be told: outside a checkout, or in a folder it ignores."""
     try:
-        said = [subprocess.run(["git", "--no-optional-locks", *args], cwd=cwd, capture_output=True, timeout=20, check=True).stdout
-                for args in (["rev-parse", "HEAD"], ["status", "--porcelain"], ["diff", "HEAD"],
-                             ["ls-files", "--others", "--exclude-standard", "-z", "--full-name", ":/"], ["rev-parse", "--show-toplevel"])]
+        if subprocess.run(["git", "check-ignore", "-q", "."], cwd=cwd, capture_output=True, timeout=30).returncode != 1:
+            return ""
+        (run / "objects").mkdir(exist_ok=True)
+        with contextlib.suppress(FileNotFoundError):        # saves reading every file; its own date tells git which entries to doubt
+            shutil.copy2(os.fsdecode(_git(run, cwd, "rev-parse", "--path-format=absolute", "--git-path", "index").rstrip(b"\n")), run / "index")
+        _git(run, cwd, "add", "-A", ":/")
+        return _git(run, cwd, "write-tree", "--missing-ok").decode().strip()
     except (OSError, subprocess.SubprocessError):
         return ""
-    *said, new, top = said
-    for name in filter(None, new.split(b"\0")):       # git does not say when a file it does not follow changes
-        with contextlib.suppress(OSError):
-            about = os.stat(os.path.join(top.rstrip(b"\n"), name))
-            said.append(b"%s %d %d" % (name, about.st_size, about.st_mtime_ns))
-    return hashlib.sha256(b"\0".join(said)).hexdigest()
+
+
+def _changed(run: Path, about: dict) -> str | None:
+    """The files that are not as they were when the run started, as words, or ""; None where that cannot be seen."""
+    now = about["files"] and _files_now(run, about["cwd"])
+    if not now:
+        return None
+    if now == about["files"]:
+        return ""
+    try:
+        names = _git(run, about["cwd"], "diff-tree", "-r", "-z", "--name-only", about["files"], now).decode("utf-8", "replace").split("\0")[:-1]
+    except (OSError, subprocess.SubprocessError):
+        names = []
+    return ", ".join(names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "") or "some files"
 
 
 def _state(run: Path) -> tuple[str, dict]:
@@ -142,7 +167,7 @@ def _start(run: Path, words: list[str], cwd: str, limit: int) -> None:
     shutil.rmtree(run, ignore_errors=True)
     run.mkdir(mode=0o700)
     (run / "output.log").touch(mode=0o600)
-    about = {"command": words, "cwd": cwd, "started": time.time(), "limit": limit, "files": _files_now(cwd),
+    about = {"command": words, "cwd": cwd, "started": time.time(), "limit": limit, "files": _files_now(run, cwd),
              "session": os.environ.get("CLAUDE_CODE_SESSION_ID", "")}
     lock = os.open(run / "alive", os.O_RDWR | os.O_CREAT, 0o600)
     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -221,9 +246,12 @@ def _tell(run: Path) -> int:
     if text := _tail(run, 5 if state == "running" else TAIL_LINES):
         click.echo(text)
     click.echo(f"canopy long: all it printed: {log}")
-    if about["files"] and _files_now(about["cwd"]) != about["files"]:
-        click.echo("canopy long: the files in that folder changed after it started, so this may not be about them as they are now.")
+    changed = _changed(run, about)
+    if changed is None:
+        click.echo("canopy long: whether files changed since it started cannot be seen here (no git checkout that can be read, or a folder it ignores).")
     if state == "running":
+        if changed:
+            click.echo(f"canopy long: files changed since it started ({changed}), so its result will not count for them.")
         quiet = time.time() - log.stat().st_mtime
         click.echo(f"canopy long: STILL RUNNING after {_minutes(time.time() - about['started'])}, its last output {_minutes(quiet)} ago: "
                    f"{name}. Ask again: canopy long --ask {run.name} (to end it: --stop {run.name})")
@@ -236,6 +264,11 @@ def _tell(run: Path) -> int:
     took = _minutes(result["ended"] - about["started"])
     if result.get("over"):
         click.echo(f"canopy long: NO RESULT: {result['over']}, after {took}: {name}. It did not pass; {again}")
+        return NO_RESULT
+    if changed:
+        ended = "passed" if result["code"] == 0 else f"failed (exit {result['code']})"
+        click.echo(f"canopy long: NO RESULT for the files as they are: {changed} changed since it started, and it {ended} on what was there "
+                   f"before: {name}. {again[0].upper()}{again[1:]} If the command writes those files itself, have git ignore them.")
         return NO_RESULT
     verdict = "PASSED" if result["code"] == 0 else f"FAILED (exit {result['code']})"
     ago = time.time() - result["ended"]
@@ -269,7 +302,23 @@ def _forget_old() -> None:
 
 
 #: What starts another command and leaves its words as they are.
-_BEFORE_BASH = {"env", "timeout", "nice", "nohup", "stdbuf", "setsid"}
+_BEFORE_BASH = {"env", "timeout", "nice", "nohup", "stdbuf", "setsid", "time"}
+
+
+def _shell_text_at(words: list[str], shell: int) -> int | None:
+    """Where the text of `-c` stands that the shell at `shell` is given, or None."""
+    i, text = shell + 1, False
+    while i < len(words) and words[i][:1] in ("-", "+") and len(words[i]) > 1:
+        option = words[i]
+        i += 1
+        if option == "--":
+            break
+        if option.startswith("--"):
+            i += option in ("--rcfile", "--init-file")
+            continue
+        text = text or option[0] == "-" and "c" in option
+        i += len(re.findall("[oO]", option))        # `-euo pipefail`
+    return i if text and i < len(words) else None
 
 
 def _argv(words: list[str]) -> list[str]:
@@ -277,20 +326,24 @@ def _argv(words: list[str]) -> list[str]:
     if "=" in words[0] and words[0].partition("=")[0].isidentifier():
         words = ["env", *words]
     at = next((i for i, w in enumerate(words) if os.path.basename(w) == "bash"), None)
-    if at is not None and (at == 0 or os.path.basename(words[0]) in _BEFORE_BASH):
-        options = itertools.takewhile(lambda w: w.startswith("-"), words[at + 1:])
-        if any(re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", w) for w in options):
-            return [*words[:at + 1], "-o", "pipefail", *words[at + 1:]]
+    if at is not None and (at == 0 or os.path.basename(words[0]) in _BEFORE_BASH) and _shell_text_at(words, at) is not None:
+        # bash takes its long options only before the short ones.
+        first = at + 1
+        while words[first].startswith("--"):
+            first += 1 + (words[first] in ("--rcfile", "--init-file"))
+        return [*words[:first], "-o", "pipefail", *words[first:]]
     return words
 
 
-#: Names that differ between two calls that mean the same: the shell's own, Claude Code's, and which turn this is.
-_PASSING = re.compile(r"_|PWD|OLDPWD|SHLVL|COLUMNS|LINES|TERM(?:_\w+)?|AI_AGENT|CLAUDE\w*|CANOPY_(?:CALLER|REQUESTED_BY|ON_USE_FILE|TURN_\w+)")
+#: The names that differ between two calls that mean the same: where the shell stands, and which session and turn this is.
+_PASSING = {"_", "PWD", "OLDPWD", "SHLVL", "COLUMNS", "LINES", "CLAUDE_PID", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_CHILD_SESSION",
+            "CLAUDE_CODE_CHILD_NOTES_DIR", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CODE_MESSAGING_TOKEN", "CANOPY_TURN_ID",
+            "CANOPY_CALLER", "CANOPY_REQUESTED_BY", "CANOPY_ON_USE_FILE", "CANOPY_TURN_ENV_ROOT"}
 
 
 def _id(cwd: str, words: list[str]) -> str:
     """One name for the same words in the same folder with the same settings. A hash: no value is kept."""
-    settings = [f"{k}={v}" for k, v in sorted(os.environ.items()) if not _PASSING.fullmatch(k)]
+    settings = [f"{k}={v}" for k, v in sorted(os.environ.items()) if k not in _PASSING]
     return hashlib.sha256("\0".join([cwd, *words, "", *settings]).encode("utf-8", "surrogateescape")).hexdigest()[:10]
 
 
@@ -306,9 +359,18 @@ def _forms(words: list[str]) -> list[str]:
         bare.pop(0)
     text = []
     if os.path.basename(bare[0]) in ("bash", "sh", "zsh", "dash", "ksh"):
-        given = next((i for i, w in enumerate(bare) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", w)), len(bare))
-        text = bare[given + 1:given + 2]
+        at = _shell_text_at(bare, 0)
+        text = [] if at is None else [bare[at]]
     return list(dict.fromkeys([shlex.join(words), shlex.join(bare), *text]))
+
+
+def _has_input() -> bool:
+    """Was the command given something to read? An open terminal or socket is only what the caller itself stands on."""
+    try:
+        about = os.fstat(0)
+        return stat.S_ISFIFO(about.st_mode) or stat.S_ISREG(about.st_mode) and about.st_size > os.lseek(0, 0, os.SEEK_CUR)
+    except OSError:
+        return False
 
 
 def _refusal(words: list[str], cwd: str) -> str:
@@ -326,7 +388,8 @@ def _refusal(words: list[str], cwd: str) -> str:
     except (OSError, ValueError, KeyError):
         hooks = []
     if {rails_cli._name(h) for h in hooks} != set(RAILS):
-        return unasked and f"{unasked} (no canopy plugin with them is installed here)"
+        return unasked and f"{unasked} (no canopy plugin with them in HOME, {Path.home()}). " \
+            "If this call changed HOME, change it for the command alone: canopy long -- env HOME=… <command>"
     log = rails_cli.transcript_of(session)
     # Another mode than a runner's: there a rail may correct a call instead of refusing it, and these words stay as they are.
     payload = {"session_id": session, "transcript_path": log, "cwd": cwd, "permission_mode": "default", "hook_event_name": "PreToolUse",
@@ -356,7 +419,8 @@ def long_cmd(ask, stop, limit, seconds, command):
     \b
     canopy long -- uv run pytest -q    start it, or ask about the one running here
     canopy long --ask ID               ask again, from any folder
-    Exit: 0 passed, 1 failed, 2 refused by a rail, 3 still running (ask again), 4 no result (stopped, killed, lost).
+    Exit: 0 passed, 1 failed, 2 refused (a rail, or input on stdin), 3 still running (ask again),
+    4 no result: stopped, killed, lost, or files changed since.
     """
     if fcntl is None:
         raise click.UsageError("not available on Windows")
@@ -366,22 +430,33 @@ def long_cmd(ask, stop, limit, seconds, command):
         raise click.UsageError(f"no such option: {command[0]}")
     if command and len(command) == 1 and " " in command[0]:
         raise click.UsageError("give the command as words, not as one quoted text; for more than one: -- bash -c '…'")
+    try:
+        raise SystemExit(_call(ask, stop, limit, _default_wait() if seconds is None else seconds, list(command)))
+    except OSError as exc:
+        click.echo(f"canopy long: NO RESULT: a run could not be kept or read ({exc}). Nothing is known of the command; it did not pass.")
+        raise SystemExit(NO_RESULT) from None
+
+
+def _call(ask: str | None, stop: str | None, limit: int, seconds: float, command: list[str]) -> int:
     ROOT.mkdir(mode=0o700, parents=True, exist_ok=True)
-    seconds = _default_wait() if seconds is None else seconds
     if ask or stop:
         run = ROOT / (ask or stop)
         if run.parent != ROOT or _state(run)[0] == "none":
             click.echo(f"canopy long: no run {ask or stop} on this machine. `canopy long -- <command>` starts one.", err=True)
-            raise SystemExit(NO_RESULT)
+            return NO_RESULT
         if stop:
             _stop(run)
         else:
             _wait(run, seconds)
-        raise SystemExit(_tell(run))
-    words, cwd = _argv(list(command)), os.path.realpath(os.getcwd())
+        return _tell(run)
+    if _has_input():
+        click.echo("canopy long: NOT STARTED: it was given input (a pipe, a heredoc or `<`), which a run of its own does not get. Put that in "
+                   "a file and name the file in the command; if the input was meant for something else, add `</dev/null`.", err=True)
+        return REFUSED
+    words, cwd = _argv(command), os.path.realpath(os.getcwd())
     if said := _refusal(words, cwd):
         click.echo(f"canopy long: NOT STARTED: {said}", err=True)
-        raise SystemExit(REFUSED)
+        return REFUSED
     run = ROOT / _id(cwd, words)
     with _only_one(run):
         state, result = _state(run)
@@ -396,4 +471,4 @@ def long_cmd(ask, stop, limit, seconds, command):
             _start(run, words, cwd, limit)
             click.echo(f"canopy long: started, for {limit} minutes at most (id {run.name})", err=True)
     _wait(run, seconds)
-    raise SystemExit(_tell(run))
+    return _tell(run)

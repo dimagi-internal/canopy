@@ -46,7 +46,8 @@ def test_a_suite_runs_as_written(command):
 
 
 @pytest.mark.parametrize("call", ["--limit 9 -- uv run pytest -q", "--ask 0123456789", "--ask=0123456789", "-- bash -c 'pytest -q'",
-                                  "-- A=1 pytest -q", "-- ./check-it"])
+                                  "-- A=1 pytest -q", "-- ./check-it", "./check-it", "./check-it --stop", "./check-it --help", "--stop", "--stop 0123456789",
+                                  "-- pytest --stop"])
 @pytest.mark.parametrize("exit_code, pushed", [(0, True), (1, False), (2, False), (3, False), (4, False)])
 def test_a_push_after_a_long_run_that_did_not_pass_stops(shell, call, exit_code, pushed):  # noqa: F811
     shell.program("bin/canopy", f"#!/bin/bash\nexit {exit_code}\n")
@@ -54,9 +55,9 @@ def test_a_push_after_a_long_run_that_did_not_pass_stops(shell, call, exit_code,
     assert bool(sent) is pushed
 
 
-def test_ending_a_run_or_another_canopy_command_stops_no_push(shell):  # noqa: F811
+def test_another_canopy_command_stops_no_push(shell):  # noqa: F811
     shell.program("bin/canopy", "#!/bin/bash\nexit 4\n")
-    for call in ("canopy long --stop 0123456789", "canopy wait pr 3", "canopy agent tasks long"):
+    for call in ("canopy long --help", "canopy wait pr 3", "canopy agent tasks long"):
         assert shell.run(f"{call}; git push -u origin b")[1]
 
 

@@ -57,9 +57,21 @@ def test_the_exact_command_is_named(told, command, then):
 
 
 @pytest.mark.parametrize("command", ["for p in 1 2; do pytest $p; done", "T(){ pytest \"$@\"; }; T a", "cd $(mktemp -d); pytest",
-                                     "export DB=1; python -m pytest -q", "source .venv/bin/activate && pytest", "pushd web; npm test"])
+                                     "export DB=1; python -m pytest -q", "pytest {a,b}/tests", "DB=$(mktemp) pytest", "cat f | pytest -", "cat f |& (pytest -)",
+                                     "pytest - <<E\na\nE", "pytest -k \"$(cat f)\"", "source .venv/bin/activate && pytest", "pushd web; npm test"])
 def test_where_the_command_cannot_be_read_it_says_how(told, command):
     assert "`canopy long -- <the test command>`" in told(command)
+
+
+def test_what_a_statement_before_it_read_is_no_matter(told):
+    for before in ("echo $(date); ", "cat f | tail\n", "X=$(cat f | tail) && ", "a || "):
+        assert "`cd /r && canopy long -- pytest -q`" in told(before + "pytest -q")
+
+
+def test_a_plain_run_next_to_a_long_one_is_named(told):
+    for command in ("canopy long -- pytest; npm test", "npm test; bash -c 'canopy long -- pytest'"):
+        said = told(command)
+        assert "`cd /r && canopy long -- npm test`" in said and "What `canopy long` started goes on" in said and "only the wait" not in said
 
 
 def test_a_cut_wait_on_a_long_run_is_no_loss(told):
