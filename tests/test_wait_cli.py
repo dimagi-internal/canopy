@@ -1475,6 +1475,8 @@ def turn(gh, web, tmp_path, monkeypatch):
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     monkeypatch.setenv("CANOPY_TURN_ID", "turn-1")
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", SESSION)
+    # Without the variable it is asked here, and would find the turn these tests are run in.
+    monkeypatch.setattr("orchestrator.provenance.resolve_parent", lambda *a, **kw: {})
     main_file = tmp_path / ".claude" / "projects" / "-work" / f"{SESSION}.jsonl"
     at = {"now": datetime.now(timezone.utc)}
     monkeypatch.setattr(wait_cli, "_now", lambda: at["now"])
@@ -1581,6 +1583,32 @@ def test_asking_again_in_a_new_call_is_answered_at_once(turn):
         code, out, waited, asked = again(turn, after=3)
         assert (code, waited, asked) == (3, 0, [MERGED_5]) and HELD in out
     assert [again(turn, after=1)[2] for _ in range(2)] == [15, 30]        # the same call again: a loop
+
+
+SPELLINGS = ['"$HOME/.local/bin/canopy" wait pr 5 --merged', '"$CANOPY_BIN" wait pr 5 --merged', "canopy \\\n  wait pr 5 --merged",
+             "C=canopy; $C wait pr 5 --merged", "python -m orchestrator.cli wait pr 5 --merged", "canopy wait \\\n  pr 5 --merged",
+             """python3 -c 'import subprocess; subprocess.run(["canopy", "wait", "pr", "5", "--merged"])'"""]
+
+
+@pytest.mark.parametrize("command", SPELLINGS)
+def test_a_wait_is_known_however_the_program_is_spelled(turn, command):
+    turn["calls"](turn["main"], command=command)
+    assert again(turn)[2] > 200
+    assert again(turn)[2:] == (0, [MERGED_5])
+    # A helper agent's own wait spelled so is still told apart.
+    turn["calls"](turn["main"], command="uv run pytest -q")
+    turn["calls"](turn["helper"], command=command)
+    _, out, waited, asked = again(turn)
+    assert waited > 200 and not asked and HELD not in out
+    turn["calls"](turn["main"])         # both wait: either may be this one
+    assert again(turn)[2] > 200
+
+
+@pytest.mark.parametrize("command", ["make deploy & wait", "uv run pytest -q", "echo 'wait for the run'", "git commit -m 'wait, then deploy'"])
+def test_another_command_is_no_wait(turn, command):
+    turn["calls"](turn["main"], command=command)
+    again(turn)
+    assert again(turn)[2] > 200
 
 
 @pytest.mark.parametrize("repeat", [False, True])

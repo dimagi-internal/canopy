@@ -511,6 +511,13 @@ def test_the_pull_requests_own_line_is_enough(stop):
     assert stop(CREATED + _call(cmd, "PR #7: OPEN, auto-merge on\n", "t2"))["decision"] == "block"
 
 
+@pytest.mark.parametrize("program", ['"$HOME/.local/bin/canopy" wait', '"$CANOPY_BIN" wait', "canopy \\\n  wait", "C=canopy; $C wait",
+                                     "python -m orchestrator.cli wait"])
+def test_a_wait_carries_it_however_the_program_is_spelled(stop, program):
+    stop.prs["7"] = {}
+    assert stop(CREATED + _call(f"{program} pr 7 --merged --repo o/r", WAITS, "t2")) is None
+
+
 @pytest.mark.parametrize("cmd,said", [
     (WAKE, "canopy will NOT start this conversation again: not a public repository"),
     (WAKE, WAITS.replace("2999", "2020")),

@@ -43,7 +43,7 @@ _RECEIPT = re.compile(_AT + r"(?:\S*/)?(?:canopy\s+email|[\w-]+-email)\s+review-
 _DISPOSE = re.compile(_AT + r"(?:\S*/)?(?:(?:canopy\s+email|[\w-]+-email)\s+|[\w]+-)(?:mark-read|archive)\b(?P<args>[^\n;|&]*)")
 #: What a send prints once it has gone out, by either backend.
 _WENT = re.compile(r"['\"]message_?id['\"]:\s*['\"][\w<]", re.I)
-_WAIT = re.compile(_AT + r"(?:\S*/)?canopy\s+(?:wait|deploy)\b")
+_WAIT = re.compile(_AT + r"(?:(?:\S*/)?canopy|\$\{?\w+\}?|-m\s+orchestrator\.cli)\s+(?:wait|deploy)\b")
 _WAITS = re.compile(r"canopy waits for it until|canopy starts this conversation again at")
 #: The page such a wait is about, in what sets it and in canopy's message that it is over.
 _WAITS_FOR = re.compile(r"(https://\S+): canopy waits for it until")
@@ -149,7 +149,7 @@ def _settles(name: str, given: dict, said: str, failed: bool, thread: str, manua
             return "" if re.search(r'"watching":\s*false', said) else LATER
         return TOLD if _names(thread, said if kind == "send_mail" else asked) else ""
     command = str(given.get("command") or "") if name == "Bash" else ""
-    if not re.search(r"email|canopy|mark-read|archive|live-turns", command):
+    if not re.search(r"email|canopy|mark-read|archive|live-turns|wait", command):
         return ""
     if given.get("run_in_background"):
         return ""

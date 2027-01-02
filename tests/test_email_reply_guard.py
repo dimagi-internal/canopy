@@ -307,6 +307,8 @@ THROUGH = [
       for mode in ("auto", "manual")],
     # wake-ups: the command exits 3 when it has set one, which Claude Code records as an error
     done("wake-up set", MAIL, bash(WAIT_PR, "Exit code 3\n" + WAITS, error=True)),
+    *[done(f"wake-up set by {how}", MAIL, bash(f"{how} wait pr 7 --merged", "Exit code 3\n" + WAITS, error=True)) for how in
+      ('"$HOME/.local/bin/canopy"', '"$CANOPY_BIN"', "canopy \\\n ", "C=canopy; $C", "python -m orchestrator.cli")],
     done("wake-up set, no error flag", MAIL, bash(WAIT_PR + " | tail -5", WAITS)),
     done("wake-up set after the last one ended", MAIL, WAIT_OVER, bash(WAIT_PR, "Exit code 3\n" + WAITS, error=True, blocks=True)),
     done("timed wake-up set", MAIL, bash("canopy wait time 30",

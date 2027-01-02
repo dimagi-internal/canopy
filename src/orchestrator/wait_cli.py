@@ -1160,7 +1160,9 @@ ASK_TIMEOUT = 10
 #: No Bash call runs longer, so one without an answer that began before is not running.
 _LONGEST_CALL = timedelta(minutes=10)
 _TRANSCRIPT_TAIL = 2 * 1024 * 1024
-_A_WAIT = re.compile(r"\bcanopy\s+wait\b")
+#: However the program is spelled (`"$CANOPY_BIN" wait pr 5`, `python -m orchestrator.cli wait run 7`, a line break between). Missing
+#: one waits in full each time; reading too much only makes a helper's call and the main conversation's harder to tell apart.
+_A_WAIT = re.compile(r"""\bcanopy["'\s\\]+wait\b|\bwait["',\s\\]+(?:pr|deploy|run)\b""")
 
 
 def _waiting_now(transcript: Path, *, helpers: bool, before: Optional[datetime] = None) -> list:
