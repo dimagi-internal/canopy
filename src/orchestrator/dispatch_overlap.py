@@ -220,23 +220,25 @@ def _both_name(brief: Brief, files) -> list:
     return [p for p in files if _counts(p) and any(same_file(n, p) for n in brief.files)]
 
 
-def why_same(brief: Brief, repo: str, pr: dict, files: list, words: set, *, now: "dt.datetime | None" = None) -> str:
-    """Why `pr` looks like the work of the brief, '' when it does not."""
+def why_same(brief: Brief, repo: str, pr: dict, files: list, words: set, *, now: "dt.datetime | None" = None,
+             named: str = "which the brief names", fewest: int = 1) -> str:
+    """Why `pr` looks like the work of the brief, '' when it does not. `named`: what is said of a file or issue both have.
+    `fewest`: the shared words an open one needs beside a shared file."""
     title, body = pr.get("title") or "", pr.get("body") or ""
     if both := brief.findings & _findings(f"{title}\n{body}"):
         return f"both name finding {', '.join(sorted(both))}"
     issues = {int(n) for n in _CLOSES.findall(f"{title}\n{body}")}
     if both := numbers_in(brief, repo) & issues:
-        return f"it closes #{min(both)}, which the brief names"
+        return f"it closes #{min(both)}, {named}"
     if both := brief.symbols & (_symbols(title) | set(re.findall(r"[\w-]+", title))):
         return f"its title names {', '.join(sorted(both))}"
     shared = _both_name(brief, files)
     words = words - _path_words(shared)
     # Two that change one file at the same time meet at merge, so for an open one less is enough.
     going = not pr.get("merged_at") and _age_h(pr.get("created_at"), now) <= FRESH_HOURS
-    if shared and _unusual(words) and len(words) >= (1 if going else 2):
+    if shared and _unusual(words) and len(words) >= (fewest if going else 2):
         said = [w for w in dict.fromkeys(_WORD.findall(title.lower())) if w not in _STOP and _stem(w) in words]
-        return (f"it change{'d' if pr.get('merged_at') else 's'} {_few(shared)}, which the brief names, "
+        return (f"it change{'d' if pr.get('merged_at') else 's'} {_few(shared)}, {named}, "
                 f"and its title is about the same ({', '.join(said)})")
     return ""
 

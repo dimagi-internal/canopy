@@ -379,6 +379,8 @@ def credential_failure(data: dict) -> str:
 
 #: A shell or git could not change folder: what lost_folder.py is loaded for.
 _NO_FOLDER = re.compile(r"(?:cd|pushd): .{1,300}: No such file|can't cd to |:(?:cd|pushd):|cannot change to '|cd: no such file")
+#: The command sends a change on its way: what same_work.py is loaded for.
+_SENDS_CHANGE = re.compile(r"\bgit\b[^;&|\n]*\b(?:commit|push)\b|\bgh\b[^;&|\n]*\bpr\b[^;&|\n]*\b(?:create|new)\b")
 HIDDEN = "[hidden]"
 _CALL_LOG = "Call log:"
 _ANSI = r"\x1b\[[\d;]*m"
@@ -791,8 +793,9 @@ def _helper(name: str):
 
 
 def add_notes(data: dict, out: dict | None) -> dict | None:
-    """`out` with what helps after this failure: where a folder is that a relative `cd` of this call did not find
-    (lost_folder.py), and how to run tests that the call's time limit cut (cut_tests.py). Each is loaded only then."""
+    """`out` with what helps after this call: where a folder is that a relative `cd` of it did not find (lost_folder.py),
+    how to run tests that its time limit cut (cut_tests.py), and, after a commit, a push or `gh pr create`, whose pull request
+    looks like the same change (same_work.py). Each is loaded only then."""
     if data.get("tool_name") != "Bash" or (out and ("continue" in out or "decision" in out)):
         return out
     try:
@@ -804,6 +807,9 @@ def add_notes(data: dict, out: dict | None) -> dict | None:
         if not note and "Command timed out after" in text[:80]:
             cut = _helper("cut_tests")
             note = cut.note(command, cwd) if cut.CUT.match(text) else ""
+        # A call that failed may still have opened one.
+        if not note and _SENDS_CHANGE.search(command) and ("error" not in data or "/pull/" in text):
+            note = _helper("same_work").note(command, text, cwd, str(data.get("session_id") or ""), str(data.get("transcript_path") or ""))
     except Exception:  # noqa: BLE001 — a help, never a reason to lose what the guard has to say
         return out
     if not note:
