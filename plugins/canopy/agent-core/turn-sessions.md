@@ -77,6 +77,7 @@ default: `canopy agent dispatch` and `canopy project dispatch` refuse without `-
   that agent until you say `--task T27` or `--only-mentions`, and refuses `--task` on a card that already has a
   dispatched turn going: send your brief there (`canopy agent reply`), or pass `--alongside` when you mean a second.
 - **Read the pull request or turn a refused dispatch names.** Same work: send nothing. Comes after it: name it in the brief. Other work: `--prs-seen`.
+- **Warning a session that is working? Mark it `before_turn_ends`** (`canopy_sessions_send`; `canopy agent reply --before-turn-ends`): unmarked, it may be read only when that turn ends. The answer's `note` says if it waits.
 - **Never leave a managed child idle.** `canopy sessions children` lists this turn's children and
   flags the ones to finish; the Stop hook `managed_children_guard.py` holds a turn once that would
   end with an open managed child that is not running. A child that is **still running** may be
