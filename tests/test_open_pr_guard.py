@@ -501,6 +501,23 @@ def test_a_second_foreground_wait_that_set_the_wake_up_itself_carries_it_too(sto
     assert stop(CREATED + _call("canopy wait pr 7 --merged --repo o/r", WAITS, "t2"), last_assistant_message="PR 7 is merging.") is None
 
 
+def test_the_pull_requests_own_line_is_enough(stop):
+    """`canopy wait pr 7 --merged | grep "^PR"`: the reminder told the agent to wait for what canopy already waits for."""
+    stop.prs["7"] = {}
+    line = ("PR #7: OPEN, auto-merge on. End your turn, don't wait again: canopy starts this conversation again when it is over. "
+            "https://github.com/o/r/pull/7: canopy waits for it until 2999-01-01T00:00:00Z\n")
+    cmd = "canopy wait pr 7 --merged --repo o/r | grep '^PR'"
+    assert stop(CREATED + _call(cmd, line, "t2")) is None
+    assert stop(CREATED + _call(cmd, "PR #7: OPEN, auto-merge on\n", "t2"))["decision"] == "block"
+
+
+@pytest.mark.parametrize("program", ['"$HOME/.local/bin/canopy" wait', '"$CANOPY_BIN" wait', "canopy \\\n  wait", "C=canopy; $C wait",
+                                     "python -m orchestrator.cli wait"])
+def test_a_wait_carries_it_however_the_program_is_spelled(stop, program):
+    stop.prs["7"] = {}
+    assert stop(CREATED + _call(f"{program} pr 7 --merged --repo o/r", WAITS, "t2")) is None
+
+
 @pytest.mark.parametrize("cmd,said", [
     (WAKE, "canopy will NOT start this conversation again: not a public repository"),
     (WAKE, WAITS.replace("2999", "2020")),

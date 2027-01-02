@@ -103,7 +103,7 @@ at most 240 s, so the prompt cache stays warm, prints the state table, and its e
 |---|---|---|
 | 0 | settled and good | go on |
 | 1 | settled and not good: a check failed, it conflicts with its base branch or is behind one that must be up to date, a required check never started, no check started within 5 minutes of the push, the PR closed, it left the merge queue unmerged, or the queue calls it unmergeable or is testing a commit from before your last push (it prints the steps) | read the table, fix |
-| 3 | not settled | checks or a run: the same command again. A merge or a deploy: other work, then `--wake` and end the turn (below). A second wait on it in the same turn (not a helper agent's) does not wait: it sets that wake-up itself, and says so |
+| 3 | not settled | checks: the same command again. A merge, a deploy or a run: other work, then `--wake` and end the turn (below). A second wait on it in the same turn (not a helper agent's) does not wait: it sets that wake-up itself, and says so in the line with the state |
 | 4 | GitHub could not be read | see below. A used-up limit is named with its reset time: stop reading until then |
 
 **A merge queue or a deploy that takes long: end your turn, don't hold it open.**
