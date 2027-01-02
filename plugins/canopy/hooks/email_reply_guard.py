@@ -27,6 +27,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from caller_context import PRESENT_ORIGINS  # noqa: E402
 from open_pr_guard import _blocks, _text  # noqa: E402
 from reply_check import _run, own_words  # noqa: E402
+from send_back import send_back  # noqa: E402
 from status_line_guard import last_assistant_text, presence  # noqa: E402
 
 CALLER_ROOT = os.path.expanduser("~/.canopy/caller")
@@ -255,7 +256,7 @@ def main() -> int:
     try:
         reason = decide(json.load(sys.stdin))
         if reason:
-            print(json.dumps({"decision": "block", "reason": reason}))
+            print(json.dumps(send_back(reason, "email-reply")))
     except Exception:  # noqa: BLE001
         pass
     return 0

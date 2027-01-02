@@ -160,7 +160,8 @@ def check(payload):
     for doc_id in stale:
         _touch("blocked", doc_id)
     sys.stderr.write(
-        "BLOCKED: you are handing over " + str(len(stale)) + " Google Doc link(s) you WROTE "
+        # Which check this is, for canopy-web (hooks/send_back.py); Claude Code puts "[<command>]: " before it.
+        "[canopy-check: gdoc] BLOCKED: you are handing over " + str(len(stale)) + " Google Doc link(s) you WROTE "
         "and have not reviewed since. \"It published\" is not \"it looks right\" — review "
         "each, fix any FAIL, then close:\n"
         + "".join(f"  uv run --project \"$CANOPY_ROOT\" canopy gdoc check {d}\n" for d in stale)

@@ -28,6 +28,9 @@ import os
 import re
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from send_back import send_back  # noqa: E402
+
 CALLER_ROOT = os.path.expanduser("~/.canopy/caller")
 _SID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
 STATUS_LINE = re.compile(r"Session (complete|paused|monitoring|incomplete)", re.IGNORECASE)
@@ -102,8 +105,7 @@ def main() -> int:
             return 0
         if not STATUS_LINE.search(last_line(last_assistant_text(data))):
             return 0
-        print(json.dumps({"decision": "block",
-                          "reason": REASON.format(origin=rec.get("origin") or "chat")}))
+        print(json.dumps(send_back(REASON.format(origin=rec.get("origin") or "chat"), "status-line")))
     except Exception:  # noqa: BLE001 — never wedge a session on a broken guard
         return 0
     return 0

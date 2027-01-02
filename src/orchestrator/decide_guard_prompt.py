@@ -81,7 +81,10 @@ STATUS_MESSAGE = "decide-guard: checking whether the close hands back a call"
 # rest of decide_guard_examples.jsonl is the held-out eval set. PROMPT_BUDGET is enforced.
 PROMPT_BUDGET = 3000
 
+# First its code, so that a session shows which check sent the reply back (`hooks/send_back.py`): Claude Code writes
+# "[<this prompt>]: <the judge's words>" in the transcript, and only what stands at the start counts.
 _HEADER = """\
+[canopy-check: decide]
 Judge an AI agent's final message (last_assistant_message in the input below).
 If stop_hook_active is true, respond {"ok": true} and stop.
 

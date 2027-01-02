@@ -33,6 +33,7 @@ from datetime import datetime, timezone
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from managed_children_guard import current_turn  # noqa: E402
 from pr_words import answers, claims_done, told  # noqa: E402
+from send_back import send_back  # noqa: E402
 from status_line_guard import last_assistant_text, presence  # noqa: E402
 
 GH_TIMEOUT = 5
@@ -279,9 +280,9 @@ def decide(data: dict):
         _remember(sid, passed)
     if not names or not _remember(sid, names):
         return None
-    return {"decision": "block", "reason": REASON.format(
+    return send_back(REASON.format(
         what="a PR that is" if len(names) == 1 else "%d PRs that are" % len(names),
-        rows="\n".join("  - " + n for n in names))}
+        rows="\n".join("  - " + n for n in names)), "open-pr")
 
 
 def main() -> int:

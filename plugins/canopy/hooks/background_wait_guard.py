@@ -41,6 +41,9 @@ import re
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from send_back import send_back  # noqa: E402
+
 #: Blocks per session before the guard lets a stop through regardless.
 MAX_BLOCKS = 12
 _ID = r"[A-Za-z0-9_-]{4,64}"
@@ -207,7 +210,7 @@ def on_stop(data: dict):
         said.append("what `canopy long` started is still running, and when this turn ends nobody hears its result. Ask for it ("
                     + "; ".join(f"`canopy long --ask {run}`" for run in long[:10])
                     + "; exit 3: ask again), or end it with `--stop` and the same id.")
-    return {"decision": "block", "reason": "canopy background_wait_guard: " + " Also, ".join(said)}
+    return send_back("canopy background_wait_guard: " + " Also, ".join(said), "background-wait")
 
 
 def main() -> int:

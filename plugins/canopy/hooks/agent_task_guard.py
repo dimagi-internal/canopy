@@ -25,6 +25,9 @@ import subprocess
 import sys
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from send_back import send_back  # noqa: E402
+
 CALLER_ROOT = os.path.expanduser("~/.canopy/caller")
 BASE_URL = os.environ.get("CANOPY_WEB_URL", "https://canopy.dimagi.com").rstrip("/")
 HEADERS_HELPER = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
@@ -114,8 +117,8 @@ def main() -> int:
             return 0
         if _count(sid, str(task["id"])) > MAX_BLOCKS:
             return 0
-        print(json.dumps({"decision": "block", "reason": REASON.format(
-            name=task.get("name") or "", id=task["id"], status=status)}))
+        print(json.dumps(send_back(REASON.format(
+            name=task.get("name") or "", id=task["id"], status=status), "agent-task")))
     except Exception:  # noqa: BLE001 — never wedge a session on a broken guard
         return 0
     return 0
