@@ -107,13 +107,22 @@ _LATER = re.compile(
     r"|\bI won['’]t (?:see|know)[^.\n]{0,30}\bunless you"
     r"|\bI (?:haven['’]t|have not) (?:yet )?seen (?:it|this|that) (?:work|happen|run)\b(?! since)"
     r"|\b(?:hasn['’]t|has not) been (?:tested|tried|seen)\b[^.\n]{0,60}\byet\b"
-    r"|\bonly (?:the|my|our|its)(?: own)? tests? (?:shows?|proves?|covers?|says?) (?:it|this|that|so)\b"
-    r"|\bI (?:could not|couldn['’]t|cannot|can['’]t) (?:try|test|watch|see (?:it|this|that)) ?[^.;\n]{0,60}\b(?:live|for real|in real use)\b(?! at first)"
     r"|\bthe (?:real|first real) (?:test|proof) (?:is|comes|will)\b|\bthe proof (?:comes|will come)\b"
     r"|\bwe['’]ll (?:only )?know (?:tomorrow|tonight|next|when|once|after)\b"
     r"|\bworth checking\b[^.\n]{0,40}\bin (?:a|two|\d+) (?:day|week|month)", re.I)
 _BOOKED = re.compile(r"\bI(?:['’]ve| have|['’]ll)? (?:also )?(?:booked|scheduled|set up|check(?:ed)? again|look again|read (?:it|them) again)\b"
                      r"|\b(?:check|follow-?up|run|schedule)\b[^.\n]{0,40}\b(?:runs|is booked|is scheduled|is set|will (?:run|read|check|look|tell))\b", re.I)
+#: Said of a fix that is live, with no try of it told after it and no check named: then the proof is left to the person too. The words
+#: alone are not enough: without the other two, 33 of 41 ordinary replies a tester wrote were sent back.
+_UNTRIED = re.compile(r"\b(?:only|just)(?: covered by| proven by)?(?: (?:the|my|our|its))?(?: own| automated| unit)* tests\b(?: (?:shows?|proves?|covers?)\b)?(?! said| failed)"
+                      r"|\bI (?:could not|couldn['’]t|cannot|can['’]t|was not able to|wasn['’]t able to|have not been able to|haven['’]t been able to) "
+                      r"(?:try|test|verify|trigger) (?:it|this|that|the (?:refusal|fix|change|new \w+|\w+ itself))\b"
+                      r"|\b(?:is|are) (?:still )?untested (?:in production|live|on the live site)\b", re.I)
+_IS_LIVE = re.compile(r"(?<!nothing )(?<!none )(?:\b(?:is|are|went|now)|['’]s)(?: now| both| all)? (?:live|deployed|out)\b|\band deployed\b", re.I)
+_TRIED = re.compile(r"\bI (?:also |then |have |since )?(?:sent|opened|used|tried|ran|asked|did|saw|read|clicked|loaded|replayed)\b|\bnow (?:it |the \w+ )?(?:works|shows)\b|\b(?:and|so) it works\b"
+                    r"|\bwas (?:refused|sent back|accepted|shown)\b|\bwent through\b|\bit is there\b", re.I)
+_NAMED = re.compile(r"\bbooked\b|\b(?:on|next) (?:Mon|Tues|Wednes|Thurs|Fri|Satur|Sun)day\b|day['’]s (?:run|check)\b|\bat \d\d?:\d\d\b|\btomorrow\b|\b(?:next|daily|nightly|scheduled) (?:run|check)\b"
+                    r"|\bI(?:['’]ll| will) (?:check|look|try|read|watch|test)\b|\bI(?:['’]m| am) keeping\b[^.\n]{0,60}\bopen\b|\buntil\b", re.I)
 _BROKEN = r"(?:fail(?:s|ed|ing|ures?)?|flaky|broken|red|timed out|errors)"
 _NOT_MINE = (r"(?:unrelated|pre-?existing|not (?:from |in |caused by |related to )(?:my|this|the)(?: \w+)? (?:change|fix|work|pull request)"
              r"|n['’]t (?:from|in|caused by|related to|cause)\b|nothing to do with|(?:already |also )?(?:failing |broken |red |fails? )?on `?main\b"
@@ -233,6 +242,10 @@ def text_problems(reply: str) -> dict:
     if host := next(wrong, None):
         found["wrong_host"] = _short(host)
     if (m := _LATER.search(body)) and not _BOOKED.search(body):
+        found["no_followup"] = _short(m.group(0))
+    elif m := next((m for m in _UNTRIED.finditer(body)
+                    if _IS_LIVE.search(body[max(0, m.start() - 400):m.start()])
+                    and not any(r.search(body[max(0, m.start() - 30):m.end() + 300]) for r in (_TRIED, _NAMED))), None):
         found["no_followup"] = _short(m.group(0))
     return found
 
