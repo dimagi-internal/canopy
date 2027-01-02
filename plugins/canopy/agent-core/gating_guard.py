@@ -6139,31 +6139,116 @@ def _fetches_every_branch(cwd):
     return not specs or any("*" in s for s in specs)
 
 
-#: `gh pr create` with the current branch as --head, unless the call names one (or is on none) or this
-#: clone fetches every branch, where gh finds the pushed one itself.
-_GH_WITH_HEAD = (
-    'gh() { if [ "$1 $2" = "pr create" ]; then local a b; for a in "$@"; do case "$a" in '
-    '-H*|--head|--head=*|-h|--help) command gh "$@"; return;; esac; done; '
-    'case "$(git config --get-all remote.origin.fetch)" in ""|*"*"*) command gh "$@"; return;; esac; '
-    'b=$(git branch --show-current 2>/dev/null); [ -z "$b" ] || set -- "$@" --head "$b"; fi; command gh "$@"; }')
+#: An argument of `gh pr create` that names its branch (`-fH x` does too), or asks for help: nothing to fill in.
+_HEAD_NAMED = re.compile(r"-H|-[defw].*H|--head(?:=|$)|--help$|-h$", re.S)
+#: Bash and zsh. Runs "$@", with the current branch as --head when that is a `gh pr create` that names none, in a clone that
+#: fetches one branch only, where no remote is known to hold it: everywhere else gh finds the pushed one itself. What comes
+#: before `gh` is read as `_fills_head` reads it. A command's own `set -eu` and IFS hold in here too.
+_HEADED = r"""_canopy_headless() {
+  local p= a
+  while [ $# -gt 0 ]; do
+    a="${1##*/}"; shift
+    case "$a" in
+    timeout) while [ $# -gt 1 ]; do case "$1" in -k|-s|--kill-after|--signal) shift 2;; -*) shift;; *) break;; esac; done
+      [ $# -eq 0 ] || shift;;
+    nice) while [ $# -gt 1 ]; do case "$1" in -n|--adjustment) shift 2;; -*) shift;; *) break;; esac; done;;
+    env) while [ $# -gt 1 ]; do case "$1" in GIT_*|-*) return 1;; *=*) shift;; *) break;; esac; done;;
+    nohup) ;;
+    gh) break;;
+    *) return 1;;
+    esac
+  done
+  while [ $# -gt 0 ]; do
+    a="$1"; shift
+    case "$a" in
+    -R|--repo) [ $# -eq 0 ] || shift;;
+    -R*|--repo=*) ;;
+    *) p="$p $a"; case "$p" in " pr") ;; " pr create"|" pr new") break;; *) return 1;; esac;;
+    esac
+  done
+  case "$p" in " pr create"|" pr new") ;; *) return 1;; esac
+  for a in "$@"; do case "$a" in -H*|-[defw]*H*|--head|--head=*|-h|--help) return 1;; esac; done
+}
+_canopy_headed() {
+  local _canopy_b=
+  if _canopy_headless "$@"; then
+    case "$(git config --get-all remote.origin.fetch 2>/dev/null </dev/null)" in ""|*"*"*) ;; *)
+      _canopy_b="$(git branch --show-current 2>/dev/null </dev/null)" || _canopy_b=
+      [ -z "$_canopy_b" ] || [ -n "$(git for-each-ref --points-at HEAD "refs/remotes/*/$_canopy_b" 2>/dev/null </dev/null)" ] \
+        || set -- "$@" --head "$_canopy_b";;
+    esac
+  fi
+  command "$@"
+}"""
+#: Made into a function for it, beside `gh`: each runs the command it is given, and nothing else.
+_RUN_AS_FUNCTIONS = frozenset({"timeout", "nice", "nohup", "env"})
+
+
+def _fills_head(named):
+    """Whether `named`, a `gh pr create` from the name the shell looks up on, is one `_HEADED` can fill a branch in for."""
+    w = list(named)
+    while w and os.path.basename(w[0]) in _RUN_AS_FUNCTIONS:
+        prog, values = os.path.basename(w.pop(0)), {"timeout": ("-k", "-s", "--kill-after", "--signal"), "nice": ("-n", "--adjustment")}
+        if prog == "env":
+            while w and "=" in w[0] and not w[0].startswith(("-", "GIT_")):
+                del w[0]
+        elif prog in values:
+            while w and w[0].startswith("-"):
+                del w[:1 + (w[0] in values[prog])]
+            del w[:prog == "timeout"]
+    return bool(w) and os.path.basename(w[0]) == "gh" and _gh_parts(w)[1][:2] in (["pr", "create"], ["pr", "new"])
+
+
+def _head_names(tool_name, payload, subject):
+    """The programs to run through `_canopy_headed`, by the names the command calls them, so that each `gh pr create` in it
+    without a branch gets one. Empty when that is not certain for all of them: the command is then left as it was, or
+    refused where it is bound to fail. Only in `bypassPermissions` mode (every runner session): elsewhere the changed
+    command could miss an allow rule and prompt somebody. Only where this shell runs `gh` itself, in a compound statement or
+    not: a function is out of reach of `sudo`, `xargs`, `command` or `bash -c`."""
+    if tool_name != "Bash" or payload.get("permission_mode") != "bypassPermissions":
+        return set()
+    names, looked_up = set(), set()
+    for words in _scan_commands(subject):
+        named = _named_first([x for x in words if x != _OPAQUE_ARGS])
+        w = _drop_redirects(_strip_wrappers(named))
+        if not w:
+            continue
+        if _reads_names(named) and (named[0] == "unset" or not {(">", "/dev/null"), ("&>", "/dev/null")} & set(_redirects(named)[1])):
+            looked_up.update(named[1:])
+        if os.path.basename(w[0]) in _SHELLS and re.search(r"\bgh\b[\s\S]*\bpr\b", " ".join(w)):
+            return set()
+        if os.path.basename(w[0]) != "gh" or _gh_parts(w)[1][:2] not in (["pr", "create"], ["pr", "new"]) \
+                or any(_HEAD_NAMED.match(a) for a in w):
+            continue
+        if not _fills_head(named) or not re.fullmatch(r"[\w./+][\w./+-]*", named[0]):
+            return set()
+        names.add(named[0])
+    # `command -v gh` would give the function, and `$!` after one sent to the background the shell it runs in.
+    if names & looked_up or re.search(r"\b(?:create|new)\b[\s\S]*\$!", subject) or any(os.path.basename(x) != "gh" for x in names) \
+            and _ONE_AMPERSAND.search(_blank_inert(subject)):
+        return set()
+    return names
+
+
+def _reads_names(named):
+    """Whether `named` asks the shell what a name stands for, where a function put in would be seen."""
+    return named[0] in ("type", "which", "whence", "hash", "unset") or named[0] == "command" and named[1:2] in (["-v"], ["-V"])
+
+
+def _as_functions(names, runner):
+    """Definitions that run each of `names` through `runner`. One the person's own shell has as a function (nvm's `npm`)
+    stays theirs. `function`: an alias of that name is not put in."""
+    return "\n".join(f'typeset -f {name} >/dev/null 2>&1 || function {name} {{ {runner} {name} "$@"; }}' for name in sorted(names))
 
 
 def with_head(tool_name, payload, subject):
-    """The same Bash call with `gh pr create` filling in its branch as it runs, or None when that
-    cannot be done and the call is refused instead. Only in `bypassPermissions` mode (every runner
-    session): elsewhere the changed command could miss an allow rule and prompt somebody. Only where
-    this shell runs `gh` itself: a function is out of reach of `timeout`, `env` or `bash -c`."""
-    if tool_name != "Bash" or payload.get("permission_mode") != "bypassPermissions" \
-            or re.search(r"\b(?:ba|z|da|k)?sh\s+(?:-\w+\s+)*-\w*c\b|\bxargs\b", subject):
+    """The same Bash call with each `gh pr create` in it filling in its branch as it runs, or None when that cannot be done
+    (`_head_names`). What it adds stands on the command's first line, so that line numbers in errors stay right."""
+    names = _head_names(tool_name, payload, subject)
+    if not names:
         return None
-    for words in _scan_commands(subject):
-        w = [x for x in words if x != _OPAQUE_ARGS]
-        parts = _gh_parts(_drop_redirects(_strip_wrappers(w)))[1][:2] if w else []
-        while w and _ASSIGNMENT.match(w[0]):            # `X=1 gh pr create` runs the function
-            del w[0]
-        if parts == ["pr", "create"] and w[:3] != ["gh", "pr", "create"]:
-            return None
-    return {**payload["tool_input"], "command": f"{_GH_WITH_HEAD}\n{subject}"}
+    added = f"{_HEADED}\n{_as_functions(names, '_canopy_headed')}".replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+    return {**payload["tool_input"], "command": f"eval $'{added}'; {subject}"}
 
 
 # ── a push after a test run that failed, in the same command ──
@@ -6239,7 +6324,7 @@ _canopy_unrun() {
 _canopy_run() {
   local k= anyway= rc=0
   _canopy_may "$@" || return 1
-  case "$k" in py|js|long) ;; *) command "$@"; return;; esac
+  case "$k" in py|js|long) ;; *) @RUN@ "$@"; return;; esac
   command "$@" || rc=$?
   if [ $rc -ne 0 ]; then _canopy_note "$*" ", exit $rc"
   elif [ -e @NOTE@."$k" ]; then command rm -f @NOTE@."$k" 2>/dev/null || :; fi
@@ -6345,7 +6430,7 @@ def _with_tests_noted(tool_name, payload, subject, filled):
         w = _strip_wrappers(named)
         if not w:
             continue
-        if named[0] in ("type", "which", "whence", "hash", "unset") or named[0] == "command" and named[1:2] in (["-v"], ["-V"]):
+        if _reads_names(named):
             looked_up.update(named[1:])
         if w[0] == "sleep":
             looped = re.search(r"\b(?:while|until|for)\b", subject)
@@ -6373,16 +6458,12 @@ def _with_tests_noted(tool_name, payload, subject, filled):
     if not sends or names & looked_up or slept > 200 or _ONE_AMPERSAND.search(_blank_inert(subject)):
         return None
     note = _note_of_failed_tests()
-    head = "gh() { "
-    command = (filled or payload["tool_input"])["command"]
-    if filled and command.startswith(head):
-        names.discard("gh")
-        command = f'{head}local k= anyway=; _canopy_may gh "$@" || return 1; {command[len(head):]}'
-    # One the person's own shell has as a function (nvm's `npm`) stays theirs. `function`: an alias of that name is not put in.
-    unrun = "".join(f"_canopy_unrun {run}\n" for run in unrun)
-    named = "\n".join(f'typeset -f {name} >/dev/null 2>&1 || function {name} {{ _canopy_run {name} "$@"; }}' for name in sorted(names))
-    return {**(filled or payload["tool_input"]),
-            "command": f"{_TESTS_NOTED.replace('@NOTE@', shlex.quote(note))}\n{unrun}{named}\n{command}"}
+    noted, run = _TESTS_NOTED.replace("@NOTE@", shlex.quote(note)), "command"
+    if filled:                                          # a send that may go gets its branch there
+        names, noted, run = names | _head_names(tool_name, payload, subject), f"{_HEADED}\n{noted}", "_canopy_headed"
+    unrun = "".join(f"_canopy_unrun {test}\n" for test in unrun)
+    return {**payload["tool_input"],
+            "command": f"{noted.replace('@RUN@', run)}\n{unrun}{_as_functions(names, '_canopy_run')}\n{subject}"}
 
 
 def _note_of_failed_tests():
@@ -6579,16 +6660,18 @@ def _gh_pr_calls(subject, cwd, *verbs):
         w = _drop_redirects(_strip_wrappers([x for x in words if x != _OPAQUE_ARGS]))
         if not w:
             continue
-        if w[0] == "cd":
-            cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
+        if w[0] in ("cd", "pushd"):
+            cwd = _chdir(cwd, w[1]) if len(w) > 1 else _chdir(cwd, "~") if w[0] == "cd" else None
+        elif w[0] == "popd":
+            cwd = None
         elif os.path.basename(w[0]) == "gh" and _gh_parts(w)[1][:2] in [["pr", v] for v in verbs] \
                 and not {"--help", "-h"} & set(w):
             yield w, cwd if cwd and os.path.isdir(cwd) else None
 
 
 def _headless_pr_creates(subject, cwd):
-    return [(w, where) for w, where in _gh_pr_calls(subject, cwd, "create")
-            if not any(a.startswith(("-H", "--head")) for a in w)]
+    return [(w, where) for w, where in _gh_pr_calls(subject, cwd, "create", "new")
+            if not any(_HEAD_NAMED.match(a) for a in w)]
 
 
 def pr_create_refusal(subject, cwd):
@@ -6616,7 +6699,7 @@ _CLOSES = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+"
 def closes_a_pr_refusal(subject, cwd):
     """The deny message for a PR description whose "Fix: o/r#9" names another OPEN PR: merging it closes that one and
     drops it from the merge queue. "" otherwise, and when GitHub cannot be read."""
-    for w, where in _gh_pr_calls(subject, cwd, "create", "edit"):
+    for w, where in _gh_pr_calls(subject, cwd, "create", "new", "edit"):
         text, (repo, pos) = subject, _gh_parts(w)
         for i, a in enumerate(w):
             path = w[i + 1] if a in ("--body-file", "-F") and i + 1 < len(w) else a[12:] if a.startswith("--body-file=") else ""

@@ -21,7 +21,7 @@ all="$*"; case "$all" in *exit*) n="${all##*exit}"; exit "${n%%[!0-9]*}";; esac
 """
 #: Notes what it was asked, one line a call. `config` and `branch` answer as a `--depth` clone on branch b does.
 SENDS = """#!/bin/bash
-case "$1" in config) echo +refs/heads/main:refs/remotes/origin/main; exit;; branch) echo b; exit;; esac
+case "$1" in config) echo +refs/heads/main:refs/remotes/origin/main; exit;; branch) echo b; exit;; for-each-ref) exit;; esac
 echo "$(basename "$0") $*" >> "$SENT"; [ "$1" != fail ]
 """
 TIMEOUT = '#!/bin/bash\nwhile [ "${1#-}" != "$1" ]; do shift; done; shift; exec "$@"\n'
@@ -332,6 +332,10 @@ def test_it_composes_with_the_filled_in_head(shell):
     where = 'cd "$PWD" && gh pr create --fill'                # the folder is not known: `with_head` looks as it runs
     assert shell.run(f"pytest exit1; {where}")[1] == []
     assert shell.run(f"pytest; {where}")[1] == ["gh pr create --fill --head b"]
+    for send in ("if true; then gh pr create --fill; fi", "timeout 60 gh pr create --fill", "U=$(gh pr create --fill)"):
+        assert shell.run(f'pytest exit1; cd "$PWD"; {send}')[1] == []
+        assert shell.run(f'pytest; cd "$PWD"; {send}')[1] == ["gh pr create --fill --head b"]
+        assert shell.run(f'timeout 9 pytest exit1 | tail -1; cd "$PWD"; {send}')[1] == []
     assert shell.run("pytest exit1; cd \"$PWD\"; CANOPY_PUSH_ANYWAY=1 gh pr create --fill")[1] == ["gh pr create --fill --head b"]
 
 
