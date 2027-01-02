@@ -43,8 +43,9 @@ _PR_LINE = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)\s
 #: Without `--wake` too: a second wait in a turn sets the wake-up itself.
 _WAKE = re.compile(r"""\bcanopy["']?[\s\\]+wait[\s\\]+(?:pr|deploy)\b""")
 #: What `canopy wait` prints about a PR (`src/orchestrator/wait_cli.py`): canopy waits for it until then, or canopy-web says there is
-#: nothing to wait for. With the second it has taken back a wait set earlier, and the PR may be open still.
-_SAID = re.compile(r"^\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): (?:canopy waits for it until (\S+)\s*$|"
+#: nothing to wait for. With the second it has taken back a wait set earlier, and the PR may be open still. The first also ends
+#: the line with the PR's or its deploy's state, which is all that is left after `| grep "^PR"`.
+_SAID = re.compile(r"^(?:(?:PR #|run )\d+: .*?[.] )?\s*https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+): (?:canopy waits for it until (\S+)\s*$|"
                    r"(?:merged|closed|conflict|check_failed)\s*$|canopy sets no wake-up for this \()", re.M)
 #: canopy's message when that wait has ended (canopy-web `apps/canopy_sessions/pr_watches.py`), and what it adds for a second one.
 _WAIT_OVER = re.compile(r"(?:Automatic message from canopy: the wait you set here is over|Another wait you set here is over too)\. "

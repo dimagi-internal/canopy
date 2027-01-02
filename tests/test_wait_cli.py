@@ -1,7 +1,9 @@
 """`canopy wait`: one bounded call, a state table, and an exit code that says settled or not."""
+import importlib.util
 import json
 import subprocess
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 from click.testing import CliRunner
@@ -1482,11 +1484,11 @@ def turn(gh, web, tmp_path, monkeypatch):
         monkeypatch.setattr(wait_cli, "_now", lambda: at["now"])
         calls(main_file)
 
-    def calls(path, command="canopy wait pr 5 --merged", answered=False, **over):
-        use = {"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": command}}
+    def calls(path, command="canopy wait pr 5 --merged", answered=False, id="t1", **over):
+        use = {"type": "tool_use", "id": id, "name": "Bash", "input": {"command": command}}
         rows = [{"timestamp": at["now"].isoformat(), "message": {"content": [use]}, **over}]
         if answered:
-            rows.append({"message": {"content": [{"type": "tool_result", "tool_use_id": "t1"}]}})
+            rows.append({"message": {"content": [{"type": "tool_result", "tool_use_id": id}]}})
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(r) + "\n" for r in rows))
 
@@ -1518,6 +1520,121 @@ def test_a_second_wait_on_one_merge_sets_the_wake_up_and_returns_at_once(turn):
         assert HELD in out and "end your turn" in out and "run this again" not in out
         assert "https://github.com/o/r/pull/5: canopy waits for it until 2026-01-02T03:04:05Z\n" in out     # read by open_pr_guard
     assert again(turn, "pr", "5", "--merged", "--repo", "o/r", "--seconds", "240", after=120)[2] == 0      # no way round it by --seconds
+
+
+#: The command's own line on stderr, which `2>&1` puts first.
+WRITING_AS = "[canopy] writing as helper@example.org for agent 'helper'\n"
+
+
+def left_by(kept, out):
+    """What the shell filter ``kept`` leaves of ``out``. (`subprocess.run` is the stand-in for `gh` here.)"""
+    sh = subprocess.Popen(["sh", "-c", kept], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    return sh.communicate(WRITING_AS + out)[0]
+
+
+@pytest.mark.parametrize("kept", ['grep "^PR"', 'grep "#5"', "head -2", "head -3", "tail -3", "tail -2", "tail -1 | cut -c1-80",
+                                  'grep -iE "PR #|fail"', 'grep -E "PR #|settled"', "grep -v '^.canopy.' | head -1"])
+def test_whatever_line_an_agent_keeps_says_that_canopy_wakes_it(turn, kept):
+    """The wake-up was set, and agents asked up to 13 times more: `| grep "^PR"` left "PR #5: OPEN, in the merge queue"."""
+    again(turn)
+    assert "canopy starts this conversation again" in left_by(kept, again(turn)[1])
+
+
+@pytest.mark.parametrize("kept", ['grep "^run"', "grep run", 'grep "^PR"', "head -2", "head -4", "tail -4",
+                                  'grep -E "^run|success|fail|live" | head -3', 'grep -E "run |settled"'])
+def test_so_does_a_deploys(turn, slow_deploy, kept):
+    turn["now_is"]("2026-12-24T22:41:00+00:00")
+    args = ("deploy", "7", "-R", "o/r", "--seconds", "240")
+    again(turn, *args)
+    assert "canopy starts this conversation again" in left_by(kept, again(turn, *args)[1])
+
+
+@pytest.mark.parametrize("args", [("pr", "5", "--merged", "--wake"), ("pr", "5", "--merged"), ("deploy", "7", "--wake")])
+def test_open_pr_guard_reads_the_wait_in_that_line(turn, request, args):
+    """It held the end of the turn for a pull request canopy waits for, and told the agent to wait for it."""
+    path = Path(__file__).parent.parent / "plugins/canopy/hooks/open_pr_guard.py"
+    spec = importlib.util.spec_from_file_location("open_pr_guard", path)
+    guard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(guard)
+    if args[0] == "deploy":
+        request.getfixturevalue("slow_deploy")
+        turn["now_is"]("2026-12-24T22:41:00+00:00")
+    elif "--wake" not in args:
+        again(turn)
+    lines = left_by('grep -E "^(PR|run) "', again(turn, *args, "--repo", "o/r")[1]).splitlines()
+    assert lines and all(guard._SAID.findall(line) == [("o", "r", "5", YES["expires_at"])] for line in lines), lines
+
+
+def test_an_unsettled_wait_that_sets_nothing_does_not_say_so(turn):
+    assert "starts this conversation again when it is over. https" not in again(turn)[1]
+    turn["web"]["answer"] = RuntimeError("not a public repository")
+    for args in (), ("pr", "5", "--merged", "--wake", "--repo", "o/r"):
+        out = again(turn, *args)[1]
+        assert "\nPR #5: OPEN, in the merge queue\n" in out and "canopy waits for it until" not in out
+
+
+def test_asking_again_in_a_new_call_is_answered_at_once(turn):
+    """It paused as in a loop, longer each time: 13 calls held one turn open for 25 minutes."""
+    again(turn)
+    for n in range(2, 9):
+        turn["calls"](turn["main"], id=f"t{n}")
+        code, out, waited, asked = again(turn, after=3)
+        assert (code, waited, asked) == (3, 0, [MERGED_5]) and HELD in out
+    assert [again(turn, after=1)[2] for _ in range(2)] == [15, 30]        # the same call again: a loop
+
+
+@pytest.mark.parametrize("repeat", [False, True])
+def test_a_call_that_is_written_down_a_moment_late_is_known_then(turn, monkeypatch, repeat):
+    """The first of several calls in one answer runs while the rest is being written, and did not count."""
+    if repeat:
+        again(turn)
+    written = turn["main"].read_text()
+    turn["main"].write_text("")
+    sleep = wait_cli.wait_until.__kwdefaults__["sleep"]
+
+    def late(seconds):
+        sleep(seconds)
+        turn["main"].write_text(written)
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__", {**wait_cli.wait_until.__kwdefaults__, "sleep": late})
+    code, out, waited, asked = again(turn)
+    assert code == 3 and (waited == wait_cli.MERGE_INTERVAL and HELD in out if repeat else waited > 200 and not asked)
+    assert again(turn)[2:] == (0, [MERGED_5])
+
+
+def test_a_wait_in_the_background_is_not_taken_for_a_later_one(turn, monkeypatch):
+    again(turn)
+    turn["calls"](turn["main"], answered=True)
+    sleep = wait_cli.wait_until.__kwdefaults__["sleep"]
+
+    def meanwhile(seconds):
+        sleep(seconds)
+        turn["at"]["now"] += timedelta(seconds=seconds)
+        turn["calls"](turn["main"], command="canopy wait pr 6 --merged", id="t2")
+    monkeypatch.setattr(wait_cli.wait_until, "__kwdefaults__", {**wait_cli.wait_until.__kwdefaults__, "sleep": meanwhile})
+    code, out, waited, asked = again(turn)
+    assert code == 3 and waited > 200 and not asked and HELD not in out
+
+
+def test_a_second_wait_on_a_workflow_run_sets_its_wake_up_too(turn):
+    turn["gh"]["answers"] = [RUN]
+    turn["web"]["answer"] = {**YES, "link": "https://github.com/o/r/actions/runs/7"}
+    args = ("run", "7", "--repo", "o/r")
+    code, _, waited, asked = again(turn, *args)
+    assert code == 3 and waited > 200 and not asked
+    code, out, waited, asked = again(turn, *args)
+    assert (code, waited, asked) == (3, 0, [{"repo": "o/r", "run_id": 7, "hours": 6}]) and HELD in out
+    assert turn["web"]["asked"][0][1] == "/api/canopy-sessions/workflow-run-watches"
+    line = next(line for line in out.splitlines() if line.startswith("run 7 (Nightly): in_progress. "))
+    assert "canopy starts this conversation again" in line
+    assert again(turn, "run", "8", "--repo", "o/r")[2] > 200            # another run
+    assert again(turn, *args, "--seconds", "0")[3] == []                # a look
+    turn["web"]["answer"] = RuntimeError("not a public repository")
+    code, out, waited, _ = again(turn, *args)
+    assert code == 3 and waited > 200 and "so this call waits" in out
+    turn["gh"]["answers"] = [{**RUN, "status": "completed", "conclusion": "failure"}]
+    assert again(turn, *args)[0] == 1
+    turn["gh"]["answers"] = [RUN]                                       # run again
+    assert again(turn, *args)[2] > 200
 
 
 def a_loop_is_paced(turn, *args):
