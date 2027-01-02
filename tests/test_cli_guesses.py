@@ -45,6 +45,23 @@ def test_what_was_still_typed_wrong_in_late_december(typed, real):
     assert cli_guesses.find(main, typed).callback is cli_guesses.find(main, real).callback
 
 
+@pytest.mark.parametrize("args", [["pr", "7", "--checks"], ["checks", "7"], ["checks", "7", "--checks", "-R", "o/r"]])
+def test_waiting_for_the_checks_may_be_said(args):
+    """`--checks` is what `canopy wait pr` does without `--merged`."""
+    with mock.patch("orchestrator.wait_cli.read_checks", return_value=(0, "all passed")) as checks, \
+            mock.patch("orchestrator.wait_cli.read_merge") as merge:
+        out = run("wait", *args, "--seconds", "0")
+    assert out.exit_code == 0 and "all passed" in out.output
+    assert checks.called and not merge.called
+
+
+@pytest.mark.parametrize("args", [["pr", "7", "--checks", "--merged"], ["checks", "7", "--merged"]])
+def test_checks_and_merged_together_wait_for_neither(args):
+    with mock.patch("orchestrator.wait_cli.wait_until") as wait:
+        out = run("wait", *args)
+    assert out.exit_code == 2 and not wait.called and "--merged" in out.output
+
+
 @pytest.mark.parametrize("args", [["--slug", "ada"], ["list", "--slug", "ada"], ["--agent", "ada"]])
 def test_agent_schedules_lists_them(args):
     cmd = cli_guesses.find(main, "agent schedules")
@@ -162,7 +179,7 @@ def test_sessions_show_prints_the_sessions_state_and_none_of_the_rest():
 
 
 class TestUpdate:
-    def say(self, tmp_path, line):
+    def say(self, tmp_path, line, *args):
         plugin = tmp_path / "plugin"
         (plugin / "scripts").mkdir(parents=True)
         (plugin / "scripts" / "canopy-update-check.sh").write_text(f"echo '{line}'\n")
@@ -171,7 +188,11 @@ class TestUpdate:
         (registry / "installed_plugins.json").write_text(
             json.dumps({"plugins": {"canopy@canopy": [{"installPath": str(plugin)}]}}))
         with mock.patch("pathlib.Path.home", return_value=tmp_path):
-            return run("update")
+            return run("update", *args)
+
+    def test_check_is_what_it_does_anyway(self, tmp_path):
+        out = self.say(tmp_path, "UP_TO_DATE 1.0.0", "--check")
+        assert out.exit_code == 0 and "Nothing to do" in out.output
 
     @pytest.mark.parametrize("line, hint", [
         ("UP_TO_DATE 1.0.0", "Nothing to do"), ("UPGRADE_AVAILABLE 1.0.0 1.0.1", "canopy:update skill"),
