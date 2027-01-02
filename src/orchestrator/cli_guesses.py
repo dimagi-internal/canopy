@@ -32,6 +32,7 @@ COMMANDS = {
     "aws roles": "aws requests",
     "email list": "email inbox",
     "sessions export": "runner export",
+    "wait checks": "wait pr",
 }
 #: Aliases typed with no agent named: in an agent's session they are about that agent.
 OWN_AGENT = {"agent list"}
@@ -119,6 +120,7 @@ _UPDATE_SAYS = {
 
 
 @click.command("update", hidden=True)
+@click.option("--check", is_flag=True, hidden=True, expose_value=False)     # looking is all it does
 def update_cmd():
     """Is a newer canopy plugin out? It looks and installs nothing: installing is the canopy:update skill's work."""
     import json

@@ -1562,15 +1562,18 @@ def wait_group():
 @wait_group.command("pr")
 @_pr_number
 @click.option("--merged", is_flag=True, help="Wait for the merge instead of the checks.")
+@click.option("--checks", is_flag=True, hidden=True)        # what it does without --merged, said
 @_wake_flag
 @_hours
 @_repo
 @_seconds
-def wait_pr(number: int, merged: bool, wake: bool, hours: int, repo: str, seconds: int):
+def wait_pr(number: int, merged: bool, checks: bool, wake: bool, hours: int, repo: str, seconds: int):
     """Wait until PR NUMBER's checks have finished, or it is merged.
 
     In an agent's turn a second wait on the same merge sets the wake-up instead, as --wake does.
     """
+    if merged and (checks or click.get_current_context().info_name == "checks"):
+        raise click.UsageError("the checks or the merge? `canopy wait pr NUMBER` waits for the checks, and with --merged for the merge")
     if wake and not merged:
         raise click.UsageError("--wake waits for the merge, not for the checks alone: add --merged")
     if wake:
