@@ -55,7 +55,7 @@ def test_green_none_unreadable_or_run_again_goes_through(github, runs):
 
 @pytest.mark.parametrize("command", [
     "gh pr merge 7 --repo o/r --auto", "gh pr merge 7 --disable-auto", f"canopy wait pr 7 --repo o/r && {MERGE}",
-    "gh pr view 7", "git merge main", f"git commit -m '{MERGE}'"])
+    f"canopy wait checks 7 --repo o/r && {MERGE}", "gh pr view 7", "git merge main", f"git commit -m '{MERGE}'"])
 def test_a_merge_that_waits_and_other_commands_never_ask_github(github, command):
     github["runs"] = [GOING]
     assert guard.merge_before_checks_refusal(command, "/") == "" and not github["asked"]
