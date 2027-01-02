@@ -8,6 +8,7 @@ acts only in that mode looked broken. So this sends what Claude Code sends: the 
     canopy rails try 'gh pr merge 12'                       the rails on main, not installed here yet
     canopy rails try --at 1640 'gh pr merge 12'             a pull request (merged: what it merged as)
     canopy rails try --at installed --file case.sh          the ones this machine runs, a command kept in a file
+    canopy rails try --agent echo 'gog gmail send'          as another agent's call, by that agent's rules
     canopy rails try --after 200 'sleep 200' 'sleep 200'    a rail that counts what the session did before
 
 The rails running now read the text of this command too: a case they refuse goes in a file (`--file`).
@@ -203,20 +204,40 @@ def hooks_for(plugin: Path, tool: str) -> list[dict]:
             for hook in group["hooks"]]
 
 
-def _environment(plugin: Path, start: str) -> dict:
+def _environment(plugin: Path, start: str, agent: str = "") -> dict:
     env = {**os.environ, "CLAUDE_PLUGIN_ROOT": str(plugin), "CANOPY_PLUGIN_DIR": str(plugin)}
+    if agent:
+        env.pop("CANOPY_AGENT_REPO", None)
+        env.update(CANOPY_AGENT_SLUG=agent, CANOPY_AGENT=agent, CLAUDE_PROJECT_DIR=start)
     env.setdefault("CLAUDE_PROJECT_DIR", start)
     if env.pop("VIRTUAL_ENV", None) or sys.prefix != sys.base_prefix:     # canopy's own python is not the one hooks get
         env["PATH"] = os.pathsep.join(d for d in env.get("PATH", "").split(os.pathsep) if d != str(Path(sys.prefix) / "bin"))
     return env
 
 
-def ask(hook: dict, plugin: Path, payload: dict, start: str) -> tuple[str, str]:
+def rules_of(agent: str, plugin: Path, start: str) -> str:
+    """The folder whose rules the gate of `plugin` holds `agent` to: a checkout of its repo at ``start``, else the one
+    installed here. Without it the gate judges by guesses, and a try would say nothing about that agent."""
+    guard = plugin / "agent-core" / "gating_guard.py"
+    asked = subprocess.run(
+        [sys.executable, "-c", "import json, runpy, sys; g = runpy.run_path(sys.argv[1]); "
+                               "print(json.dumps(g['session_agent']({}, {'CANOPY_AGENT_SLUG': sys.argv[2], 'CLAUDE_PROJECT_DIR': sys.argv[3]})))",
+         str(guard), agent, start], capture_output=True, text=True, timeout=HOOK_TIMEOUT_S)
+    try:
+        slug, folder = json.loads(asked.stdout)
+    except ValueError:
+        raise click.ClickException(f"that canopy's gate could not be asked about {agent}: {asked.stderr.strip()[-300:]}") from None
+    if slug != agent or not folder:
+        raise click.ClickException(f"{agent}'s rules are not on this machine: clone its repo and run this from that folder")
+    return folder
+
+
+def ask(hook: dict, plugin: Path, payload: dict, start: str, agent: str = "") -> tuple[str, str]:
     """What one hook answers, as Claude Code reads it: (let through | refused | asks | changed | broke, its words)."""
     limit = hook.get("timeout") or HOOK_TIMEOUT_S
     try:
         got = subprocess.run(["sh", "-c", hook["command"]], input=json.dumps(payload), capture_output=True, text=True,
-                             timeout=limit, cwd=payload["cwd"], env=_environment(plugin, start))
+                             timeout=limit, cwd=payload["cwd"], env=_environment(plugin, start, agent))
     except subprocess.TimeoutExpired:
         return "broke", f"no answer in {limit} s"
     if got.returncode == 2:
@@ -273,13 +294,15 @@ def rails_group():
 @click.option("--with", "extra", metavar="JSON", help='More of the tool\'s input: \'{"timeout": 270000, "run_in_background": true}\'.')
 @click.option("--mode", default=MODE, show_default=True, help="The permission mode. This one is how runner sessions run.")
 @click.option("--payload", "more", metavar="JSON", help='More of what the hook is told: \'{"agent_id": "x"}\' for a helper agent.')
+@click.option("--agent", metavar="SLUG", help="Judge it as this agent's call, by the rules in a checkout of its repo you are in, else the installed "
+                                             "ones. The turn and who asked stay this session's.")
 @click.option("--after", nargs=2, type=(click.IntRange(min=0), str), multiple=True, metavar="SECONDS COMMAND",
               help="A Bash call this session made just before, and how long it took; repeat for more. The rails then see "
                    "only these, not this session's own calls.")
-def try_cmd(call, file, at, tool, extra, mode, more, after):
+def try_cmd(call, file, at, tool, extra, mode, more, agent, after):
     """Say what canopy's rails do with CALL, a shell command, without running it.
 
-    It is judged as this session's own call. Not covered: the hooks of other plugins, what a hook does after a call,
+    It is judged as this session's own call, or with --agent as another agent's. Not covered: the hooks of other plugins, what a hook does after a call,
     and Claude Code's own permission rules.
 
     Exit 0: it goes through, as written or changed. 2: refused, or a person is asked. 1: it could not be tried, a hook broke, or it cannot tell.
@@ -299,7 +322,9 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
         raise click.ClickException(f"no folder {payload['cwd']} to make the call in")
     with plugin_at(at) as (plugin, name), tempfile.TemporaryDirectory(prefix="canopy-rails-") as tmp:
         own = payload["transcript_path"]
-        start = start_folder(own) or payload["cwd"]
+        agent = (agent or "").strip().lower()
+        start = (not agent and start_folder(own)) or payload["cwd"]
+        rules = rules_of(agent, plugin, start) if agent else ""
         if after:
             history = Path(tmp) / f"{session_id or 'session'}.jsonl"
             payload["transcript_path"] = str(history)
@@ -321,7 +346,7 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
             rail = _name(hook)
             sent = {**payload, **({"transcript_path": own} if rail in BY_PLACE else {}),
                     **({"session_id": str(uuid.uuid4())} if rail in COUNTS_ITSELF and payload["session_id"] else {})}
-            kind, words = ask(hook, plugin, sent, start)
+            kind, words = ask(hook, plugin, sent, start, agent)
             for ours, typed in back.items():
                 # Reached through a file, a link or a variable: a session of the version tried would have its own there, and trust it.
                 kind = "unsure" if kind == "refused" and _names_a_file_in(typed, words) else kind
@@ -329,7 +354,8 @@ def try_cmd(call, file, at, tool, extra, mode, more, after):
             answers.append((rail, kind, words))
     click.echo(f"canopy {name}: {tool} call in {payload['permission_mode']} mode, "
                + (f"session {session_id}" if session_id else "in no session")
-               + (f", agent {os.environ['CANOPY_AGENT']}" if os.environ.get("CANOPY_AGENT") else ""))
+               + (f", as agent {agent} by the rules in {rules}" if agent
+                  else f", agent {os.environ['CANOPY_AGENT']}" if os.environ.get("CANOPY_AGENT") else ""))
     kinds = {kind for _, kind, _ in answers}
     for rail, kind, words in answers:
         if kind in HEAD:

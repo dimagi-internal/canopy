@@ -19,7 +19,7 @@ REPO = "dimagi-internal/canopy"
 def session(tmp_path, monkeypatch):
     """A runner's turn of nobody's, with a home of its own."""
     monkeypatch.setenv("HOME", str(tmp_path))
-    for name in ("CANOPY_AGENT", "CANOPY_TURN_ID", "CANOPY_PROFILE", "CANOPY_CALLER", "CANOPY_SLEEP_CAP_SECONDS",
+    for name in ("CANOPY_AGENT", "CANOPY_AGENT_SLUG", "CANOPY_TURN_ID", "CANOPY_PROFILE", "CANOPY_CALLER", "CANOPY_SLEEP_CAP_SECONDS",
                  "CANOPY_AGENT_REPO", "CLAUDE_PROJECT_DIR", "CANOPY_AGENT_ENV_FILE"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "11111111-2222-3333-4444-555555555555")
@@ -328,3 +328,20 @@ def test_the_rails_read_their_own_baseline_not_the_installed_one(tmp_path, monke
     monkeypatch.setenv("CANOPY_PLUGIN_DIR", "/installed")
     plugin = fake(tmp_path / "p", "sys.stderr.write(os.environ['CANOPY_PLUGIN_DIR'] + ' ' + os.environ['CLAUDE_PLUGIN_ROOT']); sys.exit(2)")
     assert f"{plugin} {plugin}" in run("--at", plugin, "ls").output
+
+
+# ── as another agent ─────────────────────────────────────────────────────────
+
+def test_another_agents_rules_judge_the_call(tmp_path, monkeypatch):
+    monkeypatch.setenv("CANOPY_AGENT", "ada")
+    monkeypatch.setenv("CANOPY_AGENT_SLUG", "ada")
+    repo = tmp_path / "echo"
+    (repo / "config").mkdir(parents=True)
+    (repo / "config" / "gating.json").write_text(json.dumps({"slug": "echo", "channels": [], "approve": [], "deny": [
+        {"tool": "Bash", "pattern": "frobnicate", "message": "echo never frobnicates"}]}))
+    missing = run("--at", PLUGIN, "--agent", "echo", "frobnicate now")
+    assert missing.exit_code == 1 and "echo's rules are not on this machine" in missing.output, missing.output
+    monkeypatch.chdir(repo)
+    assert run("--at", PLUGIN, "frobnicate now").exit_code == 0           # not Ada's rule
+    out = run("--at", PLUGIN, "--agent", "echo", "frobnicate now")
+    assert out.exit_code == 2 and "echo never frobnicates" in out.output and "as agent echo" in out.output, out.output
