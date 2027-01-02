@@ -194,6 +194,17 @@ FILLED = {
     "asked whether it is there": "command -v gh >/dev/null 2>&1 && gh pr create --fill; type gh &> /dev/null && gh pr create",
     "a comment first": "# open it\ngh pr create --fill",
     "set -eu": "set -euo pipefail; gh pr create --fill; echo after",
+    "names of its own": "readonly p=1 a=2 b=3 k=4 n=5; gh pr create --fill; timeout 9 gh pr create --fill; echo $p$a$b$k$n",
+    "a number, a list, a name for another": "declare -i p=1; declare -a a=(1 2); declare -n b=p; gh pr create --fill; echo $p ${a[1]} $b",
+    "odd separators, its own arguments": "set -- x 'y z'; IFS=/pr; gh pr create --title 'a b'; echo \"$#$2$IFS\"",
+    "no globs, all exported": "set -fa; p=1; gh pr create --title '*'; echo *",
+    "a trap on errors": "set -E; trap 'echo trapped $? $LINENO' ERR\ngh pr create -t exit3\necho after",
+    "a trap on the end": "trap 'echo bye $?' EXIT; set -e; gh pr create -t exit3; echo after",
+    "a git of its own": "git() { echo mine; command git \"$@\"; }; gh pr create --fill; git --version",
+    "an alias": "shopt -s expand_aliases\nalias git='echo mine' local=false shift=false gh='gh -R o/r'\ngh pr create --fill",
+    "a value like an option": "gh pr create --body '-fixes the Header'",
+    "a value that reads as a branch": "gh pr create --title '-H x' -b --head -fdt -Hx -F -H",
+    "a value made as it runs": "gh pr create --title $(echo -H) --body `echo --head`; T='-H x'; gh pr create -t \"$T\" --label=-H",
     "another job in the background": "(sleep 0 & wait $!); gh pr create --fill",
     "a shell beside it": "bash -c 'echo hi'; gh pr create --fill",
 }
@@ -254,7 +265,39 @@ def test_what_gh_finds_by_itself_is_left_to_it(both, clones, tmp_path):
     assert written == changed
 
 
-@pytest.mark.parametrize("flag", ["-dHmine", "-fH mine", "-H mine", "--head=mine", "$H"])
+def test_what_the_shell_prints_with_set_x_is_short(both):
+    _, changed = both("set -x; gh pr create --fill")
+    assert changed[1].count("[--head][fix/x]") == 1
+    assert "_canopy_headless" not in changed[2] and "git" not in changed[2]
+
+
+@pytest.mark.parametrize("line", ["+refs/pull/*/head:refs/remotes/pull/*", "+refs/tags/*:refs/tags/*"])
+def test_a_line_that_fetches_something_else_is_not_every_branch(clones, gh, line):
+    """Pull requests or tags fetched beside the one branch: gh is as blind to the pushed branch as without them."""
+    _git(clones[0], "config", "--add", "remote.origin.fetch", line)
+    assert guard.pr_create_refusal("gh pr create --fill", str(clones[0]))
+    for command in ("gh pr create --fill", f"D={clones[0]}; cd $D; gh pr create --fill"):
+        assert gh(clones[0], _judge(clones[0], command)[1]["updatedInput"]["command"])[-2:] == ["--head", "fix/x"]
+
+
+@pytest.mark.parametrize("line", ["+refs/heads/*:refs/remotes/origin/*", "+refs/*:refs/*"])
+def test_a_line_that_fetches_every_branch(both, clones, line):
+    _git(clones[0], "config", "--add", "remote.origin.fetch", line)
+    written, changed = both(f"D={clones[0]}; cd $D; gh pr create --fill")
+    assert written == changed
+
+
+def test_the_one_remote_under_another_name(both, clones):
+    for clone, heads in zip(clones, (1, 0)):
+        _git(clone, "remote", "rename", "origin", "upstream")
+        for command in ("gh pr create --fill", f"D={clone}; cd $D; gh pr create --fill"):
+            assert _without_head(both(command, clone)[1][1])[1] == heads
+    assert guard.pr_create_refusal("gh pr create --fill", str(clones[0]))
+    _git(clones[0], "remote", "add", "other", "https://example.com/x.git")
+    assert not guard.pr_create_refusal("gh pr create --fill", str(clones[0])), "which of two it is cannot be told"
+
+
+@pytest.mark.parametrize("flag", ["-dHmine", "-fH mine", "-H mine", "--head=mine", "$H", "-t x -Hmine", "--title $(echo a) -H mine", "-b --head -fH mine"])
 def test_a_branch_named_in_any_spelling_is_kept(both, flag):
     written, changed = both(f"H='--head mine'; if true; then gh pr create {flag}; fi")
     assert written == changed
@@ -293,7 +336,9 @@ def _made(rng, depth=0):
 def test_bash_runs_random_commands_the_same_apart_from_the_head(both):
     rng, filled = random.Random(7), 0
     for _ in range(150):
-        command = "x=1; " + _made(rng)
+        # What the shell was set to before, or may not assign, has to hold as written too.
+        set_to = rng.choice(["", "set -eu; ", "set -Eu; trap 'echo T$?' ERR; ", "readonly p=1 a=2 b=3; ", "IFS=/x; ", "set -fa; "])
+        command = f"{set_to}x=1; {_made(rng)}"
         written, changed = both(command)
         said, heads = _without_head(changed[1])
         err, more = _without_head(changed[2])

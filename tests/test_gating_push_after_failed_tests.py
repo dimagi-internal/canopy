@@ -259,6 +259,7 @@ def test_other_git_and_gh_calls_run_after_a_failed_run(shell, call):
     "timeout; env >/dev/null; pytest; timeout 5 pytest; env A=1 pytest; git; git push",
     "if ! pytest exit1; then echo red; exit 4; fi; git push",
     "cat <<'EOF'\npytest exit1; git push\nEOF\npytest; git push",
+    "readonly k=1 p=2 a=3 f=4 rc=5 line=6 failed=7 anyway=8; pytest exit3.py; pytest; git push; echo $k$p$a$f$rc",
 ])
 def test_exit_codes_output_and_flow_are_as_written(shell, command):
     changed = shell.judged(command)
@@ -371,7 +372,7 @@ def test_git_costs_nothing_noticeable(shell):
                                    "python -m unittest discover", "uv run coverage run -m unittest"])
 def test_the_hook_and_the_shell_agree_on_what_a_test_run_is(shell, words):
     w = guard._strip_wrappers(words.split())
-    r, _ = shell.bash(f'set -eu\n{guard._TESTS_NOTED}\nk=; _canopy_kind {words}; echo "$k"')
+    r, _ = shell.bash(f'set -eu\n{guard._TESTS_NOTED}\n_canopy_k=; _canopy_kind {words}; echo "$_canopy_k"')
     assert r.returncode == 0 and bool(r.stdout.strip()) is bool(w and guard._test_kind(w))
 
 
