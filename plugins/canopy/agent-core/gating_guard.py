@@ -6527,7 +6527,7 @@ def merge_before_checks_refusal(subject, cwd):
         if w[0] == "cd":
             cwd = _chdir(cwd, w[1] if len(w) > 1 else "~")
             continue
-        waited = waited or [os.path.basename(w[0]), *w[1:3]] == ["canopy", "wait", "pr"] or (
+        waited = waited or [os.path.basename(w[0]), *w[1:3]] in (["canopy", "wait", "pr"], ["canopy", "wait", "checks"]) or (
             [os.path.basename(w[0]), *w[1:2]] == ["canopy", "pr-checks"])
         if waited or os.path.basename(w[0]) != "gh":
             continue

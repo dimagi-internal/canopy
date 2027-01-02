@@ -27,6 +27,7 @@ def judge(command, mode="bypassPermissions"):
     (f"canopy wait pr 7 --repo o/r | tail -2 && {MERGE}", f"canopy wait pr 7 --repo o/r && {MERGE}"),
     (f"canopy wait pr 7 2>&1 | tail -n 3 | head -1 && {MERGE}", f"canopy wait pr 7 2>&1 && {MERGE}"),
     (f"git log | head -1; canopy wait pr 7 |tail -2 &&\n  {MERGE}", f"git log | head -1; canopy wait pr 7 &&\n  {MERGE}"),
+    (f"canopy wait checks 7 | tail -2 && {MERGE}", f"canopy wait checks 7 && {MERGE}"),
     (f"canopy wait run 5 | cat && echo ok && {MERGE} --auto", f"canopy wait run 5 && echo ok && {MERGE} --auto"),
 ])
 def test_a_pipe_that_only_trims_is_taken_out(command, runs):
@@ -34,6 +35,7 @@ def test_a_pipe_that_only_trims_is_taken_out(command, runs):
 
 
 @pytest.mark.parametrize("command", [f"canopy wait pr 7 | tee /tmp/x && {MERGE}",
+                                     f"canopy wait checks 7 | tee /tmp/x && {MERGE}",
                                      f"canopy pr-checks 7 -R o/r 2>&1 | grep -q pass && {MERGE}",
                                      f"canopy wait pr 7 | grep settled && {MERGE}",
                                      f"canopy wait pr 7 | tail -3 | grep settled && {MERGE}"])
