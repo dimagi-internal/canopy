@@ -27,6 +27,9 @@ import shutil
 import subprocess
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from send_back import send_back  # noqa: E402
+
 CALLER_ROOT = os.path.expanduser("~/.canopy/caller")
 CLI_TIMEOUT = 15
 _ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$")
@@ -120,7 +123,7 @@ def main() -> int:
         kids = to_finish(doc)
         if not kids:
             return 0
-        print(json.dumps({"decision": "block", "reason": reason_for(kids)}))
+        print(json.dumps(send_back(reason_for(kids), "managed-children")))
     except Exception:  # noqa: BLE001 — never wedge a session on a broken guard
         return 0
     return 0

@@ -41,6 +41,7 @@ from itertools import islice
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from caller_context import PRESENT_ORIGINS  # noqa: E402
+from send_back import send_back  # noqa: E402
 from status_line_guard import presence  # noqa: E402
 
 WEB = "dimagi-internal/canopy-web"
@@ -403,15 +404,18 @@ def wanted(env=os.environ) -> bool:
         return json.load(fh).get("reply_check") is True
 
 
+def sent_back_for(found: dict) -> dict:
+    return send_back("Before this reply goes out:\n" + "\n".join("- " + SAY[k].format(what=v) for k, v in found.items())
+                     + "\n" + AGAIN, *("reply-" + k.replace("_", "-") for k in found))
+
+
 def main() -> int:
     try:
         if not wanted():
             return 0
         found = problems(json.load(sys.stdin))
         if found:
-            print(json.dumps({"decision": "block", "reason": "Before this reply goes out:\n" + "\n".join(
-                "- " + SAY[k].format(what=v) for k, v in found.items()) +
-                "\n" + AGAIN}))
+            print(json.dumps(sent_back_for(found)))
     except Exception:  # noqa: BLE001 -- a broken check never keeps a turn from ending
         pass
     return 0
